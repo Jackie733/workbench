@@ -3,7 +3,6 @@ import { AlertTriangle, RefreshCw } from "lucide-react";
 import { t, type UiLanguage } from "../i18n.ts";
 import { Icon } from "./Icon.tsx";
 import { AsyncButton } from "./ui/async-button.tsx";
-import { Card } from "./ui/card.tsx";
 import { Skeleton } from "./ui/skeleton.tsx";
 import { Spinner } from "./ui/spinner.tsx";
 
@@ -126,20 +125,20 @@ export function WorkspaceLoadingState({
 
       <div className="ws-loading-body">
         <div className="ws-loading-cards" aria-hidden="true">
-          <Card className="ws-loading-skel-card">
+          <div className="ws-loading-skel-card flex flex-col border-b border-border pb-5">
             <Skeleton className="ws-skel-card-heading" />
             <Skeleton className="ws-skel-line ws-skel-line-100" />
             <Skeleton className="ws-skel-line ws-skel-line-92" />
             <Skeleton className="ws-skel-line ws-skel-line-78" />
             <Skeleton className="ws-skel-line ws-skel-line-64" />
-          </Card>
+          </div>
 
-          <Card className="ws-loading-skel-card">
+          <div className="ws-loading-skel-card flex flex-col pt-1">
             <Skeleton className="ws-skel-card-heading ws-skel-card-heading-sm" />
             <Skeleton className="ws-skel-line ws-skel-line-100" />
             <Skeleton className="ws-skel-line ws-skel-line-92" />
             <Skeleton className="ws-skel-line ws-skel-line-78" />
-          </Card>
+          </div>
         </div>
 
         <div className="ws-loading-overlay">

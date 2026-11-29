@@ -49,6 +49,7 @@ import {
   invalidateAllWorkbenchQueries,
   openRequirement,
   runBusy,
+  submitAcceptance,
   submitAcceptOverride,
   submitAnnotation,
   submitFeedback,
@@ -1786,25 +1787,55 @@ export function Modals() {
     );
   }
 
-  if (m.kind === "accept_override") {
-    const isBlock = m.verdict === "block";
-    const requiresReason = isBlock || m.verdict === "stale";
-    const title = isBlock
+  if (m.kind === "accept" || m.kind === "accept_override") {
+    const ordinary = m.kind === "accept";
+    const isBlock = !ordinary && m.verdict === "block";
+    const requiresReason = isBlock || (!ordinary && m.verdict === "stale");
+    const title = ordinary ? t(language, "accept.exitAccept") : isBlock
       ? t(language, "acceptOverride.titleBlock")
       : m.verdict === "concern"
         ? t(language, "acceptOverride.titleConcern")
         : t(language, "acceptOverride.titleStale");
     return (
-      <ModalShell onClose={close} testId="accept-override-modal" hasExplicitTitle>
+      <ModalShell onClose={close} testId={ordinary ? "accept-modal" : "accept-override-modal"} hasExplicitTitle>
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
-            <Icon icon={AlertTriangle} size={20} />
+            <Icon icon={ordinary ? Check : AlertTriangle} size={20} />
             <span>{title}</span>
           </DialogTitle>
         </DialogHeader>
         <DialogPanel className="space-y-3">
           {runLocked && <RunLockNotice />}
-          <Alert variant={requiresReason ? "error" : "warning"}>
+          {detail && (
+            <div
+              className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md border bg-muted/35 px-3 py-2 text-xs text-muted-foreground tabular-nums"
+              data-testid="accept-modal-recap"
+            >
+              <span className="font-mono font-medium text-foreground">{detail.state.id}</span>
+              <span>·</span>
+              <span>
+                {t(language, "accept.coverageLine", {
+                  passed: detail.validity.coverage.requiredPassed,
+                  total: detail.validity.coverage.requiredTotal,
+                })}
+              </span>
+              {detail.state.reviewReport && (
+                <>
+                  <span>·</span>
+                  <span>
+                    {detail.validity.reviewValidity.effectiveState === "current"
+                      ? detail.state.reviewReport.verdict === "pass"
+                        ? t(language, "accept.reviewPassed")
+                        : detail.state.reviewReport.verdict === "block"
+                          ? t(language, "accept.reviewBlock")
+                          : t(language, "accept.reviewConcern")
+                      : t(language, "accept.reviewStale")}
+                  </span>
+                </>
+              )}
+            </div>
+          )}
+          {!ordinary && <Alert variant={requiresReason ? "error" : "warning"}>
             <Icon icon={AlertTriangle} size={14} />
             <AlertDescription className="space-y-1.5">
               <div>
@@ -1819,32 +1850,33 @@ export function Modals() {
                 </ul>
               )}
             </AlertDescription>
-          </Alert>
+          </Alert>}
           <div>
-            <Label className="mb-1 block text-xs text-muted-foreground font-normal">
-              {requiresReason ? t(language, "acceptOverride.reasonBlockLabel") : t(language, "acceptOverride.reasonConcernLabel")}
+            <Label htmlFor="acceptance-note" className="mb-1 block text-xs text-muted-foreground font-normal">
+              {ordinary ? t(language, "accept.note") : requiresReason ? t(language, "acceptOverride.reasonBlockLabel") : t(language, "acceptOverride.reasonConcernLabel")}
             </Label>
             <Textarea
-              data-testid="accept-override-reason"
+              id="acceptance-note"
+              data-testid={ordinary ? "accept-summary-note" : "accept-override-reason"}
               autoFocus
               value={m.reason}
               placeholder={
-                requiresReason
+                ordinary ? undefined : requiresReason
                   ? t(language, "acceptOverride.reasonBlockPlaceholder")
                   : t(language, "acceptOverride.reasonConcernPlaceholder")
               }
               onChange={(e) =>
-                setModal((prev) => (prev?.kind === "accept_override" ? { ...prev, reason: e.target.value } : prev))
+                setModal((prev) => (prev?.kind === m.kind ? { ...prev, reason: e.target.value } : prev))
               }
             />
           </div>
           <Label className="flex items-center gap-2 text-[13px] font-normal">
             <Checkbox
-              data-testid="accept-override-remember-lesson"
+              data-testid={ordinary ? "accept-remember-lesson" : "accept-override-remember-lesson"}
               checked={Boolean(m.rememberLesson)}
               onCheckedChange={(checked) =>
                 setModal((prev) =>
-                  prev?.kind === "accept_override" ? { ...prev, rememberLesson: Boolean(checked) } : prev,
+                  prev?.kind === m.kind ? { ...prev, rememberLesson: Boolean(checked) } : prev,
                 )
               }
             />
@@ -1852,16 +1884,19 @@ export function Modals() {
           </Label>
           <Label className="flex items-center gap-2 text-[13px] font-normal">
             <Checkbox
-              data-testid="accept-override-open-deliver"
+              data-testid={ordinary ? "accept-and-deliver-checkbox" : "accept-override-open-deliver"}
               checked={Boolean(m.openDeliverAfter)}
               onCheckedChange={(checked) =>
                 setModal((prev) =>
-                  prev?.kind === "accept_override" ? { ...prev, openDeliverAfter: Boolean(checked) } : prev,
+                  prev?.kind === m.kind ? { ...prev, openDeliverAfter: Boolean(checked) } : prev,
                 )
               }
             />
             <span>{t(language, "accept.openDeliverAfter")}</span>
           </Label>
+          {ordinary && m.rememberLesson && !m.reason.trim() && (
+            <p className="text-xs text-warning-foreground">{t(language, "accept.rememberEmptyHint")}</p>
+          )}
         </DialogPanel>
         <DialogFooter>
           <Button variant="ghost" type="button" onClick={close}>
@@ -1870,10 +1905,10 @@ export function Modals() {
           <AsyncButton
             variant="default"
             type="button"
-            data-testid="confirm-accept-override-btn"
-            disabled={busy || runLocked || (requiresReason && !m.reason.trim())}
+            data-testid={ordinary ? "acceptance-exit-accept-btn" : "confirm-accept-override-btn"}
+            disabled={busy || runLocked || ((requiresReason || (ordinary && Boolean(m.rememberLesson))) && !m.reason.trim())}
             onAction={() =>
-              detail
+              detail && ordinary ? submitAcceptance(detail, m) : detail && !ordinary
                 ? submitAcceptOverride(detail, m.verdict, m.reason, m.acceptedRisks, {
                     rememberLesson: Boolean(m.rememberLesson),
                     openDeliverAfter: Boolean(m.openDeliverAfter),
@@ -1881,7 +1916,7 @@ export function Modals() {
                 : undefined
             }
           >
-            <Icon icon={Check} size={14} /> {t(language, "acceptOverride.confirm")}
+            <Icon icon={Check} size={14} /> {t(language, ordinary ? "accept.exitAccept" : "acceptOverride.confirm")}
           </AsyncButton>
         </DialogFooter>
       </ModalShell>

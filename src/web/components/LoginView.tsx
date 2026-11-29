@@ -42,7 +42,7 @@ export function LoginView({ onAuthenticated }: { onAuthenticated: () => void }) 
       className="flex min-h-screen items-center justify-center bg-background p-5"
       data-testid="login-view"
     >
-      <Card className="w-full max-w-md shadow-md">
+      <Card className="w-full max-w-md rounded-xl shadow-xs">
         <form onSubmit={(e) => void handleSubmit(e)}>
           <CardHeader className="gap-3">
             <div className="flex items-center justify-between gap-2">

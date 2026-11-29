@@ -134,7 +134,6 @@ import { Alert, AlertDescription, AlertTitle } from "./ui/alert.tsx";
 import { AsyncButton } from "./ui/async-button.tsx";
 import { Badge } from "./ui/badge.tsx";
 import { Button } from "./ui/button.tsx";
-import { Card } from "./ui/card.tsx";
 import { Checkbox } from "./ui/checkbox.tsx";
 import { DialogDescription, DialogFooter, DialogHeader, DialogPanel, DialogTitle } from "./ui/dialog.tsx";
 import { Input } from "./ui/input.tsx";
@@ -419,18 +418,18 @@ function ManualChecksChecklistCard({
       : null;
   if (items.length === 0) return null;
 
-  return (
-    <Card
-      className={compact ? "p-3 border-border/70 bg-background/50" : "p-4 mb-3.5"}
-      data-testid={testId}
-    >
-      <div className="flex flex-wrap items-start justify-between gap-2 mb-2.5">
-        <div className="min-w-0">
-          <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground flex items-center gap-1.5">
-            <Icon icon={BANNER_ACTION_ICONS.focus_manual_checks} size={14} />{" "}
-            {t(language, "accept.manualChecksTitle")}
-          </h3>
-          <p className="text-xs text-muted-foreground mt-1 mb-0">{t(language, "accept.manualChecksHint")}</p>
+  const passedCount = items.filter((item) => item.state === "passed").length;
+  const content = (
+    <>
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+        <div className="min-w-0 flex items-center gap-2 flex-wrap">
+          <h4 className="text-xs font-semibold text-foreground flex items-center gap-1.5 m-0">
+            <Icon icon={BANNER_ACTION_ICONS.focus_manual_checks} size={14} className="text-muted-foreground" />
+            <span>{t(language, "accept.manualChecksTitle")}</span>
+          </h4>
+          <span className="text-[11px] text-muted-foreground tabular-nums">
+            {passedCount}/{items.length}
+          </span>
         </div>
         {latestShotBatch && latestShotBatch.shots.length > 0 && (
           <span className="text-[11px] text-muted-foreground">
@@ -439,8 +438,9 @@ function ManualChecksChecklistCard({
           </span>
         )}
       </div>
+      <p className="text-xs text-muted-foreground mt-0 mb-2">{t(language, "accept.manualChecksHint")}</p>
 
-      <div className="space-y-2">
+      <div className="manual-check-list">
         {items.map((item) => {
           const passed = item.state === "passed";
           const stateLabel = passed
@@ -461,70 +461,69 @@ function ManualChecksChecklistCard({
           return (
             <div
               key={item.criterion.id}
-              className="rounded-lg border border-border/70 bg-card/60 p-2.5"
+              className="manual-check-row"
               data-testid={`${testId}-row-${item.criterion.id}`}
             >
-              <div className="flex flex-wrap items-start justify-between gap-2">
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-1.5 text-xs font-medium">
-                    <span className="req-id">{item.criterion.id}</span>
-                    <Badge variant="secondary" size="sm">
-                      {item.criterion.required ? t(language, "common.required") : t(language, "common.reference")}
-                    </Badge>
-                    <Badge variant={stateTone} size="sm">
-                      <Icon icon={COVERAGE_ICONS[item.state]} size={14} /> {stateLabel}
-                    </Badge>
-                  </div>
-                  <div className="text-xs text-muted-foreground mt-1 [overflow-wrap:anywhere]">
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                  <span className={`status-dot ${stateTone === "secondary" ? "" : stateTone}`} aria-hidden="true" />
+                  <span className="req-id font-medium">{item.criterion.id}</span>
+                  <span className="text-foreground font-medium [overflow-wrap:anywhere]">
                     {item.criterion.description}
-                  </div>
-                  {item.criterion.steps?.trim() && (
-                    <div className="text-xs mt-1.5 [overflow-wrap:anywhere]">
-                      <strong>{t(language, "spec.manualStepsLabel")}</strong>
-                      <span className="whitespace-pre-wrap">{item.criterion.steps}</span>
-                    </div>
-                  )}
-                  {(item.reason || item.reasonKey) && (
-                    <div className="text-[11px] text-warning mt-1 [overflow-wrap:anywhere]">
-                      {translateRef(language, item.reasonKey, item.reason ?? "", item.reasonParams)}
-                    </div>
-                  )}
+                  </span>
+                  <span className="text-[11px] text-muted-foreground">
+                    · {item.criterion.required ? t(language, "common.required") : t(language, "common.reference")}
+                  </span>
+                  <Badge variant={stateTone} size="sm">
+                    <Icon icon={COVERAGE_ICONS[item.state]} size={14} /> {stateLabel}
+                  </Badge>
                 </div>
-                {s.stage === "coding" && (
-                  <AsyncButton
-                    size="xs"
-                    variant={passed ? "default" : "outline"}
-                    type="button"
-                    data-testid={`${testId}-toggle-${item.criterion.id}`}
-                    aria-pressed={passed}
-                    disabled={busy || runLocked}
-                    onAction={async () => {
-                      if (guardRequirementRunLock(s.id)) return;
-                      const out = await runBusy(() =>
-                        api.setManualCheck(s.id, {
-                          criterionId: item.criterion.id,
-                          checked: !passed,
-                          expectedRevision: s.revision,
-                        }),
-                      );
-                      if (out) {
-                        await invalidateAllWorkbenchQueries();
-                        showToastKey("spec.manualCheckSaved");
-                      }
-                    }}
-                  >
-                    <Icon icon={Check} size={14} />{" "}
-                    {passed ? t(language, "spec.manualVerified") : t(language, "spec.manualMarkVerified")}
-                  </AsyncButton>
+                {item.criterion.steps?.trim() && (
+                  <div className="text-xs text-muted-foreground mt-1 pl-3.5 [overflow-wrap:anywhere]">
+                    <span className="font-medium text-foreground/80">{t(language, "spec.manualStepsLabel")}</span>
+                    <span className="whitespace-pre-wrap">{item.criterion.steps}</span>
+                  </div>
+                )}
+                {(item.reason || item.reasonKey) && (
+                  <div className="text-[11px] text-warning-foreground mt-1 pl-3.5 [overflow-wrap:anywhere]">
+                    {translateRef(language, item.reasonKey, item.reason ?? "", item.reasonParams)}
+                  </div>
                 )}
               </div>
+              {s.stage === "coding" && (
+                <AsyncButton
+                  size="xs"
+                  variant={passed ? "secondary" : "outline"}
+                  type="button"
+                  data-testid={`${testId}-toggle-${item.criterion.id}`}
+                  aria-pressed={passed}
+                  disabled={busy || runLocked}
+                  onAction={async () => {
+                    if (guardRequirementRunLock(s.id)) return;
+                    const out = await runBusy(() =>
+                      api.setManualCheck(s.id, {
+                        criterionId: item.criterion.id,
+                        checked: !passed,
+                        expectedRevision: s.revision,
+                      }),
+                    );
+                    if (out) {
+                      await invalidateAllWorkbenchQueries();
+                      showToastKey("spec.manualCheckSaved");
+                    }
+                  }}
+                >
+                  <Icon icon={Check} size={14} />{" "}
+                  {passed ? t(language, "spec.manualVerified") : t(language, "spec.manualMarkVerified")}
+                </AsyncButton>
+              )}
             </div>
           );
         })}
       </div>
 
-      {latestShotBatch && latestShotBatch.shots.length > 0 && (
-        <div className="flex flex-wrap gap-2 mt-2.5">
+      {!compact && latestShotBatch && latestShotBatch.shots.length > 0 && (
+        <div className="flex flex-wrap gap-2 mt-3">
           {latestShotBatch.shots.slice(0, 4).map((shot) => (
             <a
               key={shot.id}
@@ -537,33 +536,42 @@ function ManualChecksChecklistCard({
               <img
                 src={screenshotUrl(s.id, shot.id)}
                 alt={shot.label}
-                className="h-14 w-24 rounded border object-cover"
+                className="h-14 w-24 rounded-md border object-cover"
               />
             </a>
           ))}
         </div>
       )}
-    </Card>
+    </>
+  );
+
+  if (compact) {
+    return (
+      <div className="acceptance-subband" data-testid={testId}>
+        {content}
+      </div>
+    );
+  }
+
+  return (
+    <section className="doc-section" data-testid={testId}>
+      {content}
+    </section>
   );
 }
 
 function AcceptanceSummaryPanel({
   d,
-  busy,
   runLocked,
   onOpenDiff,
 }: {
   d: RequirementDetail;
-  busy: boolean;
   runLocked: boolean;
   onOpenDiff: () => void;
 }) {
   const language = useUiStore((st) => st.language);
   const activeProjectId = useUiStore((st) => st.activeProjectId);
   const { data: diffData } = useDiffQuery(activeProjectId, d.state.id, true, false);
-  const [openDeliverAfter, setOpenDeliverAfter] = useState(false);
-  const [acceptNote, setAcceptNote] = useState("");
-  const [rememberLesson, setRememberLesson] = useState(false);
   const s = d.state;
   const cov = d.validity.coverage;
   const rev = s.reviewReport;
@@ -582,6 +590,9 @@ function AcceptanceSummaryPanel({
   const showScreenshots = Boolean(s.uiRelated || (latestShotBatch && latestShotBatch.shots.length > 0));
   const manualItems = cov.items.filter((item) => isManualChecklistCriterion(item.criterion));
   const manualPending = d.validity.manualCheckPending ?? null;
+  const readyForAcceptance = d.validity.acceptanceGate.ok && !manualPending;
+  const hasDanger = tamperingSignals.length > 0 || (rev && revState === "current" && rev.verdict === "block");
+  const gateToneClass = hasDanger ? "is-danger" : readyForAcceptance ? "is-ready" : "is-warn";
   const manualPendingHint = manualPending
     ? t(language, "accept.manualChecksPendingHint", {
         count: manualPending.pendingItems.length,
@@ -600,70 +611,87 @@ function AcceptanceSummaryPanel({
         ? t(language, "accept.reviewStale")
         : t(language, "accept.reviewMissing");
 
+  const reviewDotTone =
+    rev && revState === "current"
+      ? rev.verdict === "pass"
+        ? "success"
+        : rev.verdict === "block"
+          ? "error"
+          : "warning"
+      : revState === "stale"
+        ? "warning"
+        : "";
+
+  const covDotTone = d.validity.acceptanceGate.ok ? "success" : "warning";
+  const diffDotTone = tamperingSignals.length > 0 ? "error" : fileCount > 0 ? "info" : "";
+
   return (
-    <Card className="p-3.5 mb-3.5 border-primary/30 bg-card" data-testid="acceptance-summary-panel">
-      <div className="flex items-center justify-between gap-2 mb-2.5 flex-wrap">
-        <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground flex items-center gap-1.5">
-          <Icon icon={ShieldCheck} size={14} /> {t(language, "accept.panelTitle")}
-        </h3>
+    <section
+      className={`acceptance-gate ${gateToneClass}`}
+      aria-label={t(language, "accept.panelTitle")}
+      data-testid="acceptance-summary-panel"
+    >
+      <div className="acceptance-gate-head">
+        <div className="flex items-center gap-2 min-w-0 flex-wrap">
+          <Icon icon={ShieldCheck} size={14} className="text-foreground shrink-0" />
+          <h3 className="m-0 text-[13.5px] font-semibold tracking-tight">{t(language, "accept.panelTitle")}</h3>
+          <Badge variant={hasDanger ? "error" : readyForAcceptance ? "success" : "warning"} size="sm">
+            {t(language, readyForAcceptance ? "accept.ready" : "accept.needsReview")}
+          </Badge>
+        </div>
+        <Button size="xs" variant="ghost" type="button" onClick={onOpenDiff} data-testid="acceptance-view-diff-btn">
+          <Icon icon={FileDiff} size={14} /> {t(language, "accept.viewDiffBtn")}
+        </Button>
       </div>
 
-      <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
-        <div className="rounded-lg border bg-background/70 p-2.5 space-y-1.5" data-testid="acceptance-credibility-card">
-          <div className="text-xs font-semibold">{t(language, "accept.credibilityTitle")}</div>
-          <div className="flex flex-wrap items-center gap-1.5 text-xs">
-            <Badge variant={d.validity.acceptanceGate.ok ? "success" : "warning"} size="sm">
-              {t(language, "accept.coverageLine", { passed: cov.requiredPassed, total: cov.requiredTotal })}
-            </Badge>
-            <Badge
-              variant={
-                rev && revState === "current"
-                  ? rev.verdict === "pass"
-                    ? "success"
-                    : rev.verdict === "block"
-                      ? "error"
-                      : "warning"
-                  : "secondary"
-              }
-              size="sm"
-            >
-              {reviewLabel}
-            </Badge>
+      <div className="acceptance-metrics">
+        <div className="acceptance-metric" data-testid="acceptance-credibility-card">
+          <div className="text-[11.5px] text-muted-foreground">{t(language, "accept.credibilityTitle")}</div>
+          <div className="flex items-start gap-1.5 text-[13px] font-semibold leading-snug tabular-nums">
+            <span className={`status-dot mt-[5px] ${covDotTone}`} aria-hidden="true" />
+            <span>{t(language, "accept.coverageLine", { passed: cov.requiredPassed, total: cov.requiredTotal })}</span>
           </div>
           {d.validity.baselineOnlyWarning && (
-            <Alert variant="warning" data-testid="fast-track-baseline-warning" className="py-1.5 px-2.5">
-              <Icon icon={AlertTriangle} size={14} />
-              <AlertDescription className="text-xs">
-                {t(language, "accept.fastTrackBaselineWarn")}
-              </AlertDescription>
-            </Alert>
+            <div data-testid="fast-track-baseline-warning" className="mt-1 flex items-start gap-1.5 text-[11.5px] leading-snug text-warning-foreground">
+              <Icon icon={AlertTriangle} size={14} className="mt-0.5 shrink-0" />
+              <span>{t(language, "accept.fastTrackBaselineWarn")}</span>
+            </div>
           )}
         </div>
 
-        <div className="rounded-lg border bg-background/70 p-2.5 space-y-1.5" data-testid="acceptance-diff-card">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-semibold">{t(language, "accept.diffTitle")}</span>
-            <Button size="xs" variant="outline" type="button" onClick={onOpenDiff} data-testid="acceptance-view-diff-btn">
-              <Icon icon={FileDiff} size={14} /> {t(language, "accept.viewDiffBtn")}
-            </Button>
+        <div className="acceptance-metric">
+          <div className="text-[11.5px] text-muted-foreground">{t(language, "accept.reviewTitle")}</div>
+          <div className="flex items-start gap-1.5 text-[13px] font-semibold leading-snug">
+            <span className={`status-dot mt-[5px] ${reviewDotTone}`} aria-hidden="true" />
+            <span>{reviewLabel}</span>
           </div>
-          <div className="text-xs text-muted-foreground">
-            {t(language, "accept.diffFilesCount", { count: fileCount })}
+          {rev && (
+            <div className="text-[11.5px] text-muted-foreground font-mono truncate">
+              {rev.reviewerHarness}/{rev.reviewerModel}
+            </div>
+          )}
+        </div>
+
+        <div className="acceptance-metric" data-testid="acceptance-diff-card">
+          <div className="text-[11.5px] text-muted-foreground">{t(language, "accept.diffTitle")}</div>
+          <div className="flex items-start gap-1.5 text-[13px] font-semibold leading-snug tabular-nums">
+            <span className={`status-dot mt-[5px] ${diffDotTone}`} aria-hidden="true" />
+            <span>{t(language, "accept.diffFilesCount", { count: fileCount })}</span>
           </div>
           {tamperingSignals.length > 0 && (
-            <Alert variant="error" data-testid="acceptance-tampering-warning" className="py-1.5 px-2.5">
-              <Icon icon={AlertTriangle} size={14} />
-              <AlertDescription className="text-xs">
-                {t(language, "accept.tamperingWarn", { detail: tamperingSignals.join("；") })}
-              </AlertDescription>
-            </Alert>
+            <div data-testid="acceptance-tampering-warning" className="mt-1 flex items-start gap-1.5 text-[11.5px] leading-snug text-destructive-foreground">
+              <Icon icon={AlertTriangle} size={14} className="mt-0.5 shrink-0" />
+              <span>{t(language, "accept.tamperingWarn", { detail: tamperingSignals.join("；") })}</span>
+            </div>
           )}
         </div>
+      </div>
 
-        {showScreenshots && (
-          <div className="rounded-lg border bg-background/70 p-2.5 space-y-1.5 md:col-span-2" data-testid="acceptance-screenshots-card">
-            <div className="flex items-center justify-between gap-2 flex-wrap">
-              <div className="text-xs font-semibold">{t(language, "accept.screenshotsTitle")}</div>
+      {showScreenshots && (
+        <div className="acceptance-subband space-y-2" data-testid="acceptance-screenshots-card">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-semibold">{t(language, "accept.screenshotsTitle")}</span>
               {latestShotBatch && (
                 <Badge
                   variant={screenshotBatchSource(latestShotBatch) === "scenario" ? "success" : "secondary"}
@@ -678,137 +706,74 @@ function AcceptanceSummaryPanel({
                   )}
                 </Badge>
               )}
+              <span className="text-[11.5px] text-muted-foreground">
+                {t(language, "accept.screenshotsCount", { count: latestShotBatch?.shots.length ?? 0 })}
+              </span>
             </div>
-            <div className="text-xs text-muted-foreground">
-              {t(language, "accept.screenshotsCount", { count: latestShotBatch?.shots.length ?? 0 })}
-            </div>
-            {latestShotBatch && latestShotBatch.shots.length > 0 ? (
-              <div className="flex flex-wrap gap-2">
-                {latestShotBatch.shots.slice(0, 4).map((shot) => {
-                  const phaseLabel = screenshotPhaseBadge(language, shot.phase);
-                  return (
-                    <div
-                      key={shot.id}
-                      className="relative w-28 rounded border bg-background/60 p-1"
-                      data-testid={`acceptance-screenshot-${shot.id}`}
-                    >
-                      <img
-                        src={screenshotUrl(s.id, shot.id)}
-                        alt={shot.label}
-                        className="h-16 w-full rounded object-cover"
-                      />
-                      {phaseLabel && (
-                        <Badge
-                          variant={shot.phase === "before" ? "secondary" : "success"}
-                          size="sm"
-                          className="absolute left-1 top-1"
-                          data-testid={`acceptance-shot-phase-${shot.id}`}
-                        >
-                          {phaseLabel}
-                        </Badge>
-                      )}
-                      <div className="mt-1 truncate text-[11px] text-muted-foreground">{shot.label}</div>
-                    </div>
-                  );
-                })}
-              </div>
-            ) : (
-              <div className="text-xs text-muted-foreground" data-testid="acceptance-screenshot-empty">
-                {t(language, "shot.scenarioEmpty")}
-              </div>
-            )}
           </div>
-        )}
-      </div>
-
-      {manualItems.length > 0 && (
-        <div className="mt-2.5">
-          <ManualChecksChecklistCard
-            d={d}
-            runLocked={runLocked}
-            testId="acceptance-manual-checks-card"
-            compact
-          />
+          {latestShotBatch && latestShotBatch.shots.length > 0 ? (
+            <div className="flex flex-wrap gap-2.5">
+              {latestShotBatch.shots.slice(0, 4).map((shot) => {
+                const phaseLabel = screenshotPhaseBadge(language, shot.phase);
+                return (
+                  <a
+                    key={shot.id}
+                    href={screenshotUrl(s.id, shot.id)}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="group relative block w-32 overflow-hidden rounded-md border border-border bg-muted/30 transition-colors hover:border-primary/50"
+                    data-testid={`acceptance-screenshot-${shot.id}`}
+                    title={shot.label}
+                  >
+                    <img
+                      src={screenshotUrl(s.id, shot.id)}
+                      alt={shot.label}
+                      className="h-[72px] w-full object-cover object-top"
+                    />
+                    {phaseLabel && (
+                      <Badge
+                        variant={shot.phase === "before" ? "secondary" : "success"}
+                        size="sm"
+                        className="absolute left-1 top-1"
+                        data-testid={`acceptance-shot-phase-${shot.id}`}
+                      >
+                        {phaseLabel}
+                      </Badge>
+                    )}
+                    <div className="truncate px-1.5 py-1 text-[11px] text-muted-foreground group-hover:text-foreground">
+                      {shot.label}
+                    </div>
+                  </a>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="text-xs text-muted-foreground" data-testid="acceptance-screenshot-empty">
+              {t(language, "shot.scenarioEmpty")}
+            </div>
+          )}
         </div>
       )}
 
-      <div className="mt-2.5 pt-2.5 border-t space-y-2" data-testid="acceptance-exit-actions">
-        <div className="flex flex-wrap items-center gap-3">
-          <Input
-            size="sm"
-            className="max-w-sm"
-            data-testid="accept-summary-note"
-            value={acceptNote}
-            placeholder={t(language, "deliver.notePlaceholder")}
-            onChange={(e) => setAcceptNote(e.target.value)}
-          />
-          <Label className="flex items-center gap-1.5 text-xs font-normal">
-            <Checkbox
-              data-testid="accept-remember-lesson"
-              checked={rememberLesson}
-              onCheckedChange={(checked) => setRememberLesson(Boolean(checked))}
-            />
-            <span>{t(language, "playbook.rememberLabel")}</span>
-          </Label>
-          <Label className="flex items-center gap-1.5 text-xs font-normal">
-            <Checkbox
-              data-testid="accept-and-deliver-checkbox"
-              checked={openDeliverAfter}
-              onCheckedChange={(checked) => setOpenDeliverAfter(Boolean(checked))}
-            />
-            <span>{t(language, "accept.openDeliverAfter")}</span>
-          </Label>
+      {manualItems.length > 0 && (
+        <ManualChecksChecklistCard
+          d={d}
+          runLocked={runLocked}
+          testId="acceptance-manual-checks-card"
+          compact
+        />
+      )}
+
+      {manualPendingHint && (
+        <div
+          className="acceptance-subband flex items-center gap-1.5 py-2 text-xs text-warning-foreground bg-warning/5"
+          data-testid="acceptance-manual-pending-hint"
+        >
+          <Icon icon={AlertTriangle} size={14} className="shrink-0" />
+          <span>{manualPendingHint}</span>
         </div>
-        {rememberLesson && !acceptNote.trim() && (
-          <div className="text-[11px] text-warning" data-testid="accept-remember-empty-hint">
-            {t(language, "accept.rememberEmptyHint")}
-          </div>
-        )}
-        {manualPendingHint && (
-          <div className="text-[11px] text-warning" data-testid="acceptance-manual-pending-hint">
-            {manualPendingHint}
-          </div>
-        )}
-        <div className="flex flex-wrap items-center gap-2">
-          <AsyncButton
-            size="sm"
-            type="button"
-            data-testid="acceptance-exit-accept-btn"
-            disabled={busy || runLocked || !d.validity.acceptanceGate.ok || Boolean(manualPending)}
-            title={manualPendingHint ?? undefined}
-            onAction={() =>
-              handleBannerAction(d, "accept", {
-                openDeliverAfter,
-                rememberLesson,
-                note: acceptNote,
-              })
-            }
-          >
-            <Icon icon={Check} size={14} /> {t(language, "accept.exitAccept")}
-          </AsyncButton>
-          <AsyncButton
-            size="sm"
-            variant="outline"
-            type="button"
-            data-testid="acceptance-exit-reject-btn"
-            disabled={busy || runLocked}
-            onAction={() => handleBannerAction(d, "request_changes")}
-          >
-            <Icon icon={Undo2} size={14} /> {t(language, "accept.exitReject")}
-          </AsyncButton>
-          <AsyncButton
-            size="sm"
-            variant="outline"
-            type="button"
-            data-testid="acceptance-exit-revise-btn"
-            disabled={busy || runLocked}
-            onAction={() => handleBannerAction(d, "revise_plan")}
-          >
-            <Icon icon={RotateCcw} size={14} /> {t(language, "accept.exitRevisePlan")}
-          </AsyncButton>
-        </div>
-      </div>
-    </Card>
+      )}
+    </section>
   );
 }
 
@@ -951,15 +916,15 @@ function InlineDecisionCard({
   const unresolvedRefineCount = (s.discussions ?? []).filter((disc) => disc.mode === "refine" && !disc.resolved).length;
 
   return (
-    <Card className="p-4 mb-3.5 border-warning/45 bg-warning/5" data-testid="decision-card">
-      <div className="card-head">
+    <section className="decision-panel" data-testid="decision-card">
+      <div className="doc-section-head mb-2">
         <div>
           <h3>{t(language, "decisions.cardTitle", { count: pending.length })}</h3>
-          <div className="muted xs mt-1">{t(language, "decisions.cardSubtitle")}</div>
+          <div className="muted xs mt-0.5">{t(language, "decisions.cardSubtitle")}</div>
         </div>
       </div>
 
-      <div className="flex flex-col gap-3 mt-2">
+      <div>
         {pending.map((item) => {
           const cur = drafts[item.id] ?? { selectedOptionId: null, customAnswer: "" };
           const hasCustom = cur.customAnswer.trim().length > 0;
@@ -967,7 +932,7 @@ function InlineDecisionCard({
             <div
               key={item.id}
               data-testid={`decision-item-${item.id}`}
-              className="rounded-lg border bg-background p-3 space-y-2"
+              className="decision-item-row"
             >
               <div className="flex items-start gap-2">
                 <Badge variant="warning" size="sm">
@@ -990,8 +955,8 @@ function InlineDecisionCard({
                       aria-pressed={selected}
                       className={`flex w-full items-start gap-2 rounded-md border px-2.5 py-2 text-left text-xs transition-colors ${
                         selected
-                          ? "border-primary bg-primary/8 font-medium"
-                          : "border-border hover:border-primary/40 hover:bg-accent/40"
+                          ? "border-primary bg-primary/6 font-medium"
+                          : "border-transparent bg-background/80 hover:border-border hover:bg-background"
                       }`}
                       onMouseDown={(e) => e.preventDefault()}
                       onClick={() => selectPresetOption(item.id, opt.id)}
@@ -1041,7 +1006,7 @@ function InlineDecisionCard({
         })}
       </div>
 
-      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t pt-3">
+      <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t pt-3">
         <div className="muted xs" data-testid="decision-direct-hint">
           {!directCheck.allowed
             ? translateRef(language, directCheck.reasonKey, directCheck.reason ?? "")
@@ -1074,7 +1039,7 @@ function InlineDecisionCard({
           </AsyncButton>
         </div>
       </div>
-    </Card>
+    </section>
   );
 }
 
@@ -1105,24 +1070,24 @@ function SpecReviewCard({
   };
 
   return (
-    <Card className={`review-card p-4 mb-3.5 ${VERDICT_META[review.verdict].tone}`} data-testid="review-report-card">
-      <div className="card-head">
-        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+    <section className={`review-panel ${VERDICT_META[review.verdict].tone}`} data-testid="review-report-card">
+      <div className="doc-section-head mb-2.5">
+        <div className="flex items-center gap-2 flex-wrap">
           <h3>{t(language, "review.title")}</h3>
-          <Badge variant={mapTone(VERDICT_META[review.verdict].tone)}>
+          <Badge variant={mapTone(VERDICT_META[review.verdict].tone)} size="sm">
             <Icon icon={VERDICT_ICONS[review.verdict]} size={14} />{" "}
             {VERDICT_META[review.verdict].labels[language]}
           </Badge>
-          <Badge variant={revValid.effectiveState === "current" ? "info" : "warning"}>
+          <Badge variant={revValid.effectiveState === "current" ? "info" : "warning"} size="sm">
             {revValid.effectiveState === "current"
               ? t(language, "review.currentValid")
               : translateRef(language, revValid.reasonKey, t(language, "review.stale"))}
           </Badge>
-          <span className="muted xs">
+          <span className="muted xs font-mono">
             {review.reviewerHarness} · {review.reviewerModel}
           </span>
         </div>
-        <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+        <div className="flex gap-1.5 flex-wrap">
           {s.stage !== "done" && s.stage !== "cancelled" && review.verdict !== "pass" && (
             <>
               <AsyncButton
@@ -1173,7 +1138,7 @@ function SpecReviewCard({
           )}
           <AsyncButton
             size="xs"
-            variant={!isReviewCurrent ? "default" : "outline"}
+            variant={!isReviewCurrent ? "default" : "ghost"}
             type="button"
             data-testid="review-rerun-btn"
             disabled={busy || runLocked}
@@ -1183,7 +1148,7 @@ function SpecReviewCard({
           </AsyncButton>
           <AsyncButton
             size="xs"
-            variant="outline"
+            variant="ghost"
             type="button"
             data-testid="review-fresh-rerun-btn"
             disabled={busy || runLocked}
@@ -1193,7 +1158,7 @@ function SpecReviewCard({
           </AsyncButton>
           <Button
             size="xs"
-            variant="outline"
+            variant="ghost"
             type="button"
             data-testid="review-compare-diff-btn"
             onClick={() => {
@@ -1205,7 +1170,7 @@ function SpecReviewCard({
           </Button>
         </div>
       </div>
-      <div style={{ fontWeight: 500, marginBottom: 8 }}>{review.summary}</div>
+      <div className="text-[13.5px] font-medium mb-2.5">{review.summary}</div>
 
       {findings.length > 0 && (
         <div className="review-findings-list" data-testid="review-findings-list">
@@ -1229,15 +1194,15 @@ function SpecReviewCard({
                 )}
                 <div style={{ minWidth: 0, flex: 1 }}>
                   <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-                    <Badge variant={sevTone}>{sevLabel}</Badge>
-                    <code className="xs">{f.id}</code>
-                    <strong style={{ fontSize: 13 }}>{f.title}</strong>
+                    <Badge variant={sevTone} size="sm">{sevLabel}</Badge>
+                    <code className="xs text-muted-foreground">{f.id}</code>
+                    <strong className="text-[13px]">{f.title}</strong>
                     {f.criterionIds && f.criterionIds.length > 0 && (
-                      <Badge variant="info">{f.criterionIds.join(", ")}</Badge>
+                      <Badge variant="info" size="sm">{f.criterionIds.join(", ")}</Badge>
                     )}
                   </div>
                   {f.files && f.files.length > 0 && (
-                    <div className="muted xs" style={{ marginTop: 2 }}>
+                    <div className="muted xs font-mono" style={{ marginTop: 2 }}>
                       {t(language, "review.filesLabel")}
                       {f.files.join(" · ")}
                     </div>
@@ -1259,13 +1224,13 @@ function SpecReviewCard({
         <summary className="xs muted" style={{ cursor: "pointer" }}>
           {t(language, "review.expand")}
         </summary>
-        <MarkdownView markdown={review.markdown} className="md-body xs" />
+        <MarkdownView markdown={review.markdown} className="md-body xs mt-2" />
       </details>
       {review.verdict === "block" && (
-        <div className="mt-2 pt-2 border-t flex justify-end">
+        <div className="mt-2.5 pt-2 border-t flex justify-end">
           <AsyncButton
             size="xs"
-            variant="outline"
+            variant="ghost"
             type="button"
             data-testid="review-remember-lesson-btn"
             disabled={busy}
@@ -1275,7 +1240,7 @@ function SpecReviewCard({
           </AsyncButton>
         </div>
       )}
-    </Card>
+    </section>
   );
 }
 
@@ -1590,22 +1555,25 @@ function SpecDesignTab({
       )}
 
       {s.stage === "planning" && Boolean(s.designHash) && (
-        <Card
-          className={`p-4 mb-3.5 ${
+        <section
+          className={`review-panel ${
             s.designReviewReport?.verdict === "block"
-              ? "border-destructive/50 bg-destructive/5"
+              ? "danger"
               : s.designReviewReport?.verdict === "concern"
-                ? "border-warning/45 bg-warning/5"
-                : "border-border bg-muted/20"
+                ? "warning"
+                : s.designReviewReport?.verdict === "pass"
+                  ? "success"
+                  : ""
           }`}
           data-testid="design-review-card"
         >
-          <div className="card-head" style={{ marginBottom: s.designReviewReport ? 8 : 0 }}>
-            <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+          <div className="doc-section-head" style={{ marginBottom: s.designReviewReport ? 8 : 0 }}>
+            <div className="flex items-center gap-2 flex-wrap">
               <h3>{t(language, "designReview.cardTitle")}</h3>
               {s.designReviewReport && (
                 <>
                   <Badge
+                    size="sm"
                     variant={
                       s.designReviewReport.verdict === "pass"
                         ? "success"
@@ -1619,17 +1587,17 @@ function SpecDesignTab({
                     {VERDICT_META[s.designReviewReport.verdict].labels[language]}
                   </Badge>
                   {d.validity.designReviewValidity?.effectiveState === "stale" && (
-                    <Badge variant="warning" data-testid="design-review-stale-badge">
+                    <Badge size="sm" variant="warning" data-testid="design-review-stale-badge">
                       {t(language, "designReview.staleBadge")}
                     </Badge>
                   )}
-                  <span className="muted xs">
+                  <span className="muted xs font-mono">
                     {s.designReviewReport.reviewerHarness}/{s.designReviewReport.reviewerModel}
                   </span>
                 </>
               )}
             </div>
-            <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+            <div className="flex gap-1.5 flex-wrap">
               {s.designReviewReport && s.designReviewReport.verdict !== "pass" && (
                 <AsyncButton
                   size="xs"
@@ -1656,19 +1624,19 @@ function SpecDesignTab({
           </div>
           {s.designReviewReport && (
             <>
-              <div style={{ fontWeight: 500, marginBottom: 6 }}>{s.designReviewReport.summary}</div>
+              <div className="text-[13.5px] font-medium mb-2">{s.designReviewReport.summary}</div>
               {s.designReviewReport.verdict === "block" && (
                 <div className="muted xs mb-2">{t(language, "designReview.nonBlockingNote")}</div>
               )}
               {s.designReviewReport.findings && s.designReviewReport.findings.length > 0 && (
-                <div className="space-y-1.5 mb-2">
+                <div className="review-findings-list mb-2">
                   {s.designReviewReport.findings.map((f) => (
-                    <div key={f.id} className="rounded border bg-background/80 px-2.5 py-1.5 text-xs">
+                    <div key={f.id} className="py-2 border-b border-border last:border-b-0 text-xs">
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <Badge variant={f.severity === "high" ? "error" : f.severity === "medium" ? "warning" : "secondary"} size="sm">
                           {f.severity}
                         </Badge>
-                        <code>{f.id}</code>
+                        <code className="text-muted-foreground">{f.id}</code>
                         <strong>{f.title}</strong>
                       </div>
                       {f.detail && <div className="muted mt-0.5">{f.detail}</div>}
@@ -1681,54 +1649,54 @@ function SpecDesignTab({
                 <summary className="xs muted" style={{ cursor: "pointer" }}>
                   {t(language, "designReview.expand")}
                 </summary>
-                <MarkdownView markdown={s.designReviewReport.markdown} className="md-body xs" />
+                <MarkdownView markdown={s.designReviewReport.markdown} className="md-body xs mt-2" />
               </details>
             </>
           )}
-        </Card>
+        </section>
       )}
 
       {s.originalGoal && (
-        <Card className="p-3.5 mb-3.5 bg-muted/30" data-testid="original-goal-card">
-          <div className="card-head" style={{ marginBottom: 6 }}>
-            <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+        <section className="goal-quote" data-testid="original-goal-card">
+          <div className="flex items-center gap-2 mb-1">
+            <span className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
               {t(language, "spec.originalGoalTitle")}
-            </h3>
-            <Badge variant="secondary" size="sm">
+            </span>
+            <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
               <Icon icon={Lock} size={14} /> {t(language, "spec.frozen")}
-            </Badge>
+            </span>
           </div>
-          <div className="text-[13px] whitespace-pre-wrap break-words" data-testid="original-goal-text">
+          <div className="text-[13px] leading-relaxed text-foreground/90 whitespace-pre-wrap break-words" data-testid="original-goal-text">
             {s.originalGoal}
           </div>
-        </Card>
+        </section>
       )}
 
       <InlineDecisionCard d={d} runLocked={runLocked} confirmApproval={confirmApproval} />
 
       {s.humanDecisions && s.humanDecisions.length > 0 && (
-        <Card className="p-3.5 mb-3.5 border-info/35 bg-info/5" data-testid="adopted-decisions-card">
-          <div className="card-head" style={{ marginBottom: 6 }}>
-            <h3>{t(language, "decisions.adoptedTitle", { count: s.humanDecisions.length })}</h3>
+        <section className="adopted-decisions-bar" data-testid="adopted-decisions-card">
+          <div className="text-xs font-semibold text-muted-foreground mb-1.5">
+            {t(language, "decisions.adoptedTitle", { count: s.humanDecisions.length })}
           </div>
           <div className="flex flex-col gap-1.5 text-xs">
             {s.humanDecisions.map((dec) => (
               <div key={dec.id} className="flex flex-wrap items-baseline gap-1.5">
                 <Badge variant="info" size="sm">{dec.id}</Badge>
                 <span className="text-muted-foreground">{dec.question}</span>
-                <span>→</span>
-                <strong>{dec.answer}</strong>
+                <span className="text-muted-foreground">→</span>
+                <strong className="text-foreground">{dec.answer}</strong>
               </div>
             ))}
           </div>
-        </Card>
+        </section>
       )}
 
-      <Card className="p-4 mb-3.5">
-        <div className="card-head">
+      <section className="doc-section">
+        <div className="doc-section-head">
           <h3>{t(language, "spec.title")}</h3>
           {editingSpec ? (
-            <div style={{ display: "flex", gap: 8 }}>
+            <div className="flex gap-1.5">
               <Button
                 size="xs"
                 variant="outline"
@@ -1753,7 +1721,7 @@ function SpecDesignTab({
             s.stage !== "cancelled" && (
               <Button
                 size="xs"
-                variant="outline"
+                variant="ghost"
                 type="button"
                 data-action="start-edit-spec"
                 disabled={runLocked}
@@ -1907,13 +1875,13 @@ function SpecDesignTab({
             onAnnotate={openAnnotate}
           />
         )}
-      </Card>
+      </section>
 
-      <Card className="p-4 mb-3.5" data-testid="requirement-attachments-card">
-        <div className="card-head">
+      <section className="doc-section" data-testid="requirement-attachments-card">
+        <div className="doc-section-head">
           <h3>{t(language, "spec.attachmentTitle", { count: attachments.length })}</h3>
           {!canEditAttachments && (
-            <Badge variant="secondary">
+            <Badge variant="secondary" size="sm">
               <Icon icon={Lock} size={14} /> {t(language, "spec.frozen")}
             </Badge>
           )}
@@ -1931,11 +1899,11 @@ function SpecDesignTab({
             <AttachmentPicker value={[]} onChange={(metas) => void addAttachments(metas)} disabled={busy || runLocked} />
           </div>
         )}
-      </Card>
+      </section>
 
-      <Card className="p-4 mb-3.5">
-        <div className="card-head">
-          <h3>
+      <section className="doc-section">
+        <div className="doc-section-head">
+          <h3 className="tabular-nums">
             {t(language, "spec.criteriaHeading", {
               passed: validity.coverage.requiredPassed,
               total: validity.coverage.requiredTotal,
@@ -1943,6 +1911,7 @@ function SpecDesignTab({
           </h3>
           {validity.evidenceContext !== "live" && (
             <Badge
+              size="sm"
               variant={validity.evidenceContext === "accepted" ? "success" : "warning"}
               data-testid="coverage-context-badge"
             >
@@ -2099,20 +2068,20 @@ function SpecDesignTab({
             );
           })
         )}
-      </Card>
+      </section>
 
-      <Card className="p-4 mb-3.5">
-        <div className="card-head">
+      <section className="doc-section">
+        <div className="doc-section-head">
           <h3>
             {t(language, "spec.designTitle", {
               version: s.designVersion > 0 ? t(language, "spec.versionSuffix", { version: activeVer }) : "",
             })}
           </h3>
-          <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+          <div className="flex gap-1.5 items-center flex-wrap">
             {d.designMarkdown.trim() && s.stage !== "cancelled" && !editingDesign && (
               <Button
                 size="xs"
-                variant="outline"
+                variant="ghost"
                 type="button"
                 data-testid="spawn-children-btn"
                 disabled={runLocked}
@@ -2131,7 +2100,7 @@ function SpecDesignTab({
             {historyVers.length > 1 && (
               <Button
                 size="xs"
-                variant="outline"
+                variant="ghost"
                 type="button"
                 data-action="toggle-design-diff"
                 onClick={() => void toggleDesignDiff()}
@@ -2167,7 +2136,7 @@ function SpecDesignTab({
               s.stage !== "cancelled" && (
                 <Button
                   size="xs"
-                  variant="outline"
+                  variant="ghost"
                   type="button"
                   data-testid="start-edit-design-btn"
                   disabled={runLocked}
@@ -2213,11 +2182,11 @@ function SpecDesignTab({
             {t(language, "spec.designEmpty")}
           </p>
         )}
-      </Card>
+      </section>
 
       {d.subRequirements && d.subRequirements.length > 0 && (
-        <Card className="p-4 mb-3.5" data-testid="sub-requirements-card">
-          <div className="card-head">
+        <section className="doc-section" data-testid="sub-requirements-card">
+          <div className="doc-section-head">
             <h3>
               {t(language, "spec.subReqsTitle", {
                 done: d.subRequirements.filter((c) => c.stage === "done").length,
@@ -2225,7 +2194,7 @@ function SpecDesignTab({
               })}
             </h3>
           </div>
-          <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+          <div className="divide-y divide-border">
             {d.subRequirements.map((child) => {
               const meta = STAGE_META[child.stage];
               return (
@@ -2234,7 +2203,7 @@ function SpecDesignTab({
                   type="button"
                   variant="ghost"
                   data-testid={`sub-req-link-${child.id}`}
-                  className="justify-between text-left px-2 py-1.5"
+                  className="w-full justify-between rounded-md text-left px-2 py-2"
                   onClick={() => void openRequirement(child.id)}
                 >
                   <span style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
@@ -2243,7 +2212,7 @@ function SpecDesignTab({
                       {child.title}
                     </span>
                   </span>
-                  <Badge variant={mapTone(meta.tone)}>
+                  <Badge size="sm" variant={mapTone(meta.tone)}>
                     <Icon icon={STAGE_ICONS[child.stage]} size={14} />
                     {meta.labels[language]}
                   </Badge>
@@ -2251,7 +2220,7 @@ function SpecDesignTab({
               );
             })}
           </div>
-        </Card>
+        </section>
       )}
     </div>
   );
@@ -2422,18 +2391,18 @@ function ScreenshotEvidenceSection({ d, runLocked }: { d: RequirementDetail; run
   };
 
   return (
-    <Card className="p-4 mb-3.5" data-testid="screenshot-section">
-      <div className="card-head">
-        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+    <section className="doc-section" data-testid="screenshot-section">
+      <div className="doc-section-head">
+        <div className="flex items-center gap-2 flex-wrap">
           <h3>{t(language, "shot.title")}</h3>
           {isDone && (
-            <Badge variant="success">
+            <Badge size="sm" variant="success">
               <Icon icon={Lock} size={14} /> {t(language, "shot.frozen")}
             </Badge>
           )}
         </div>
         {canCapture && (
-          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+          <div className="flex items-center gap-1.5 flex-wrap">
             <input
               ref={uploadInputRef}
               type="file"
@@ -2455,7 +2424,7 @@ function ScreenshotEvidenceSection({ d, runLocked }: { d: RequirementDetail; run
             </Button>
             <AsyncButton
               size="xs"
-              variant="outline"
+              variant="ghost"
               type="button"
               data-testid="screenshot-recapture"
               disabled={capturing || runLocked}
@@ -2557,31 +2526,33 @@ function ScreenshotEvidenceSection({ d, runLocked }: { d: RequirementDetail; run
                           onClick={() => setLightbox({ batchId: batch.id, index })}
                         >
                           <img src={screenshotUrl(d.state.id, shot.id)} alt={shot.label} loading="lazy" />
-                          <span style={{ display: "flex", alignItems: "center", gap: 4, flexWrap: "wrap" }}>
-                            {phaseLabel && (
-                              <Badge
-                                variant={shot.phase === "before" ? "secondary" : "success"}
-                                size="sm"
-                                data-testid={`screenshot-phase-${shot.id}`}
-                              >
-                                {phaseLabel}
-                              </Badge>
-                            )}
-                            <span className="screenshot-thumb-label">{shot.label}</span>
-                          </span>
-                          {shot.description && (
-                            <span
-                              className="muted"
-                              style={{ fontSize: 11 }}
-                              data-testid={`screenshot-description-${shot.id}`}
-                            >
-                              {shot.description}
+                          <div className="screenshot-thumb-meta">
+                            <span style={{ display: "flex", alignItems: "center", gap: 4, flexWrap: "wrap" }}>
+                              {phaseLabel && (
+                                <Badge
+                                  variant={shot.phase === "before" ? "secondary" : "success"}
+                                  size="sm"
+                                  data-testid={`screenshot-phase-${shot.id}`}
+                                >
+                                  {phaseLabel}
+                                </Badge>
+                              )}
+                              <span className="screenshot-thumb-label">{shot.label}</span>
                             </span>
-                          )}
-                          <span className="muted" style={{ fontSize: 11 }}>
-                            {shot.viewport} ·{" "}
-                            {shot.theme === "dark" ? t(language, "shot.theme.dark") : t(language, "shot.theme.light")}
-                          </span>
+                            {shot.description && (
+                              <span
+                                className="muted"
+                                style={{ fontSize: 11 }}
+                                data-testid={`screenshot-description-${shot.id}`}
+                              >
+                                {shot.description}
+                              </span>
+                            )}
+                            <span className="muted" style={{ fontSize: 11 }}>
+                              {shot.viewport} ·{" "}
+                              {shot.theme === "dark" ? t(language, "shot.theme.dark") : t(language, "shot.theme.light")}
+                            </span>
+                          </div>
                         </button>
                       );
                     })}
@@ -2686,7 +2657,7 @@ function ScreenshotEvidenceSection({ d, runLocked }: { d: RequirementDetail; run
           </DialogFooter>
         </ModalShell>
       )}
-    </Card>
+    </section>
   );
 }
 
@@ -2762,12 +2733,13 @@ export function DiffViewerPanel({ d, inDrawer = false }: { d: RequirementDetail;
 
   return (
     <>
-      <Card className={`diff-panel-card p-4 mb-3.5 ${inDrawer ? "in-drawer" : ""}`} data-testid={inDrawer ? "drawer-diff-panel" : "diff-viewer-panel"}>
-        <div className="card-head">
+      <div className={`diff-frame diff-panel-card ${inDrawer ? "in-drawer" : ""}`} data-testid={inDrawer ? "drawer-diff-panel" : "diff-viewer-panel"}>
+        <div className="diff-frame-head">
           <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-            <h3>{isDone ? t(language, "changes.diffTitleDone") : t(language, "changes.diffTitleLive")}</h3>
+            <h3 className="m-0 text-[13px] font-semibold">{isDone ? t(language, "changes.diffTitleDone") : t(language, "changes.diffTitleLive")}</h3>
             {isDone && (
               <Badge
+                size="sm"
                 variant={evidenceSummary.tone === "success" ? "success" : "warning"}
                 data-testid={tid("diff-context-badge")}
               >
@@ -2779,7 +2751,7 @@ export function DiffViewerPanel({ d, inDrawer = false }: { d: RequirementDetail;
               </Badge>
             )}
             {parsedFiles.length > 0 && (
-              <Badge variant="info" data-testid={tid("diff-stats-badge")}>
+              <Badge size="sm" variant="secondary" className="font-mono tabular-nums" data-testid={tid("diff-stats-badge")}>
                 {t(language, "changes.statsSummary", {
                   files: parsedFiles.length,
                   add: totalAdditions,
@@ -2792,7 +2764,7 @@ export function DiffViewerPanel({ d, inDrawer = false }: { d: RequirementDetail;
             {parsedFiles.length > 0 && (
               <SegmentedControl
                 size="sm"
-                className="h-8 sm:h-7 [&_[data-slot=segmented-control-item]]:h-7 sm:[&_[data-slot=segmented-control-item]]:h-6 [&_[data-slot=segmented-control-item]]:w-7 [&_[data-slot=segmented-control-item]]:px-0"
+                className="h-7 [&_[data-slot=segmented-control-item]]:h-6 [&_[data-slot=segmented-control-item]]:w-7 [&_[data-slot=segmented-control-item]]:px-0"
                 data-testid={tid("diff-view-mode-toggle")}
                 render={
                   <RadioGroupPrimitive
@@ -2820,7 +2792,7 @@ export function DiffViewerPanel({ d, inDrawer = false }: { d: RequirementDetail;
             )}
             <Button
               size="sm"
-              variant="outline"
+              variant="ghost"
               type="button"
               data-testid={tid("dock-diff-to-drawer-btn")}
               onClick={() => {
@@ -2838,7 +2810,7 @@ export function DiffViewerPanel({ d, inDrawer = false }: { d: RequirementDetail;
             {!isDone && (
               <Button
                 size="icon-sm"
-                variant="outline"
+                variant="ghost"
                 type="button"
                 aria-label={t(language, "changes.refreshDiff")}
                 title={t(language, "changes.refreshDiff")}
@@ -2854,7 +2826,7 @@ export function DiffViewerPanel({ d, inDrawer = false }: { d: RequirementDetail;
           </div>
         </div>
         {isDone && (
-          <div className="muted" style={{ fontSize: 12.5, marginBottom: 10 }} data-testid={tid("diff-provenance-meta")}>
+          <div className="muted px-3 py-2 border-b text-xs" data-testid={tid("diff-provenance-meta")}>
             {evidenceSummary.acceptedAtText && (
               <span>{t(language, "spec.evidenceTimeLabel", { time: evidenceSummary.acceptedAtText })} · </span>
             )}
@@ -2863,68 +2835,76 @@ export function DiffViewerPanel({ d, inDrawer = false }: { d: RequirementDetail;
           </div>
         )}
         {diffRes?.testTamperingSignals && diffRes.testTamperingSignals.length > 0 && (
-          <Alert variant="warning" className="mb-2.5 text-xs" data-testid={tid("test-tampering-alert")}>
-            <Icon icon={AlertTriangle} size={14} />
-            <AlertTitle>{t(language, "ws.tampering.title")}</AlertTitle>
-            <AlertDescription className="text-foreground">
-              <div>{t(language, "ws.tampering.desc")}</div>
-              <ul className="mt-1 list-disc pl-4 space-y-0.5">
-                {diffRes.testTamperingSignals.map((sig, i) => (
-                  <li key={i}>{sig}</li>
-                ))}
-              </ul>
-            </AlertDescription>
-          </Alert>
+          <div className="px-3 py-2 border-b bg-warning/6">
+            <Alert variant="warning" className="text-xs" data-testid={tid("test-tampering-alert")}>
+              <Icon icon={AlertTriangle} size={14} />
+              <AlertTitle>{t(language, "ws.tampering.title")}</AlertTitle>
+              <AlertDescription className="text-foreground">
+                <div>{t(language, "ws.tampering.desc")}</div>
+                <ul className="mt-1 list-disc pl-4 space-y-0.5">
+                  {diffRes.testTamperingSignals.map((sig, i) => (
+                    <li key={i}>{sig}</li>
+                  ))}
+                </ul>
+              </AlertDescription>
+            </Alert>
+          </div>
         )}
         {evidenceSummary.truncationFlags.length > 0 && (
-          <Alert variant="warning" className="mb-2.5 text-xs" data-testid={tid("diff-truncation-notice")}>
-            <Icon icon={AlertTriangle} size={14} />
-            <AlertDescription className="text-foreground">
-              {evidenceSummary.truncationFlags.join(t(language, "changes.truncJoin"))}
-            </AlertDescription>
-          </Alert>
+          <div className="px-3 py-2 border-b">
+            <Alert variant="warning" className="text-xs" data-testid={tid("diff-truncation-notice")}>
+              <Icon icon={AlertTriangle} size={14} />
+              <AlertDescription className="text-foreground">
+                {evidenceSummary.truncationFlags.join(t(language, "changes.truncJoin"))}
+              </AlertDescription>
+            </Alert>
+          </div>
         )}
         {!diffRes ? (
-          <p className="muted" style={{ fontSize: 13, margin: 0 }}>
+          <p className="muted p-4 text-[13px] m-0">
             {t(language, "changes.loading")}
           </p>
         ) : diffRes.status === "unavailable" || !diffObs ? (
-          <Alert variant="warning" className="text-xs" data-testid={tid("diff-unavailable-notice")}>
-            <Icon icon={AlertTriangle} size={14} />
-            <AlertDescription className="text-foreground">
-              <strong>{t(language, "changes.unavailable")}</strong>：
-              {translateRef(
-                language,
-                diffRes.reasonKey,
-                evidenceSummary.unavailableReason ?? diffRes.reason ?? "",
-                diffRes.reasonParams,
-              ) || t(language, "changes.cannotLoad")}
-            </AlertDescription>
-          </Alert>
+          <div className="p-3">
+            <Alert variant="warning" className="text-xs" data-testid={tid("diff-unavailable-notice")}>
+              <Icon icon={AlertTriangle} size={14} />
+              <AlertDescription className="text-foreground">
+                <strong>{t(language, "changes.unavailable")}</strong>：
+                {translateRef(
+                  language,
+                  diffRes.reasonKey,
+                  evidenceSummary.unavailableReason ?? diffRes.reason ?? "",
+                  diffRes.reasonParams,
+                ) || t(language, "changes.cannotLoad")}
+              </AlertDescription>
+            </Alert>
+          </div>
         ) : !diffObs.isGitRepo ? (
-          <p className="muted" style={{ fontSize: 13, margin: 0 }}>
+          <p className="muted p-4 text-[13px] m-0">
             {t(language, "changes.notGit")}
           </p>
         ) : diffRes.status === "empty" || diffObs.files.length === 0 ? (
-          <p className="muted" style={{ fontSize: 13, margin: 0 }}>
+          <p className="muted p-4 text-[13px] m-0">
             {isDone ? t(language, "changes.emptyDone") : t(language, "changes.emptyLive")}
           </p>
         ) : effectiveMode === "unified" ? (
           <div className="diff-unified-list" data-testid={tid("diff-unified-list")}>
             {parsedFiles.length > 3 && (
-              <InputGroup className="mb-1">
-                <InputGroupAddon>
-                  <Icon icon={Search} size={14} />
-                </InputGroupAddon>
-                <InputGroupInput
-                  size="sm"
-                  data-testid={tid("diff-file-search")}
-                  type="search"
-                  value={diffFileQuery}
-                  placeholder={t(language, "changes.fileSearchPlaceholder")}
-                  onChange={(e) => setDiffFileQuery(e.target.value)}
-                />
-              </InputGroup>
+              <div className="p-2 border-b bg-muted/20">
+                <InputGroup>
+                  <InputGroupAddon>
+                    <Icon icon={Search} size={14} />
+                  </InputGroupAddon>
+                  <InputGroupInput
+                    size="sm"
+                    data-testid={tid("diff-file-search")}
+                    type="search"
+                    value={diffFileQuery}
+                    placeholder={t(language, "changes.fileSearchPlaceholder")}
+                    onChange={(e) => setDiffFileQuery(e.target.value)}
+                  />
+                </InputGroup>
+              </div>
             )}
             {parsedFiles.length === 0 ? (
               rawDiffHtml ? (
@@ -3030,7 +3010,7 @@ export function DiffViewerPanel({ d, inDrawer = false }: { d: RequirementDetail;
             )}
           </div>
         )}
-      </Card>
+      </div>
     </>
   );
 }
@@ -3137,8 +3117,8 @@ function ChangesVerifyTab({
         </Alert>
       )}
 
-      <Card className="p-4 mb-3.5">
-        <div className="card-head">
+      <section className="doc-section">
+        <div className="doc-section-head">
           <h3>{t(language, "changes.evidenceTitle")}</h3>
           {s.criteria.some((c) => c.command) && s.stage !== "done" && s.stage !== "cancelled" && (
             <AsyncButton
@@ -3253,7 +3233,7 @@ function ChangesVerifyTab({
             </AsyncButton>
           </div>
         )}
-      </Card>
+      </section>
 
       {/* REQ-028 F-4: when the acceptance overview is pinned above, its embedded
           manual checklist is authoritative; avoid rendering a duplicate list here. */}
@@ -3263,23 +3243,24 @@ function ChangesVerifyTab({
 
       <ScreenshotEvidenceSection d={d} runLocked={runLocked} />
 
-      <Card className="p-4 mb-3.5" data-testid="verify-diff-shortcut-card">
-        <div className="card-head" style={{ marginBottom: 0 }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+      <section className="doc-section" data-testid="verify-diff-shortcut-card">
+        <div className="doc-section-head mb-0">
+          <div className="flex items-center gap-2 flex-wrap">
             <h3>{isDone ? t(language, "changes.diffTitleDone") : t(language, "changes.diffTitleLive")}</h3>
             {isDone && (
-              <Badge variant={evidenceSummary.tone === "success" ? "success" : "warning"}>
+              <Badge size="sm" variant={evidenceSummary.tone === "success" ? "success" : "warning"}>
                 <Icon icon={evidenceSummary.tone === "success" ? ShieldCheck : AlertTriangle} size={14} />{" "}
                 {evidenceSummary.title}
               </Badge>
             )}
             {diffObs && diffObs.files.length > 0 && (
-              <Badge variant="info">{diffObs.files.length}</Badge>
+              <Badge size="sm" variant="secondary" className="tabular-nums">{diffObs.files.length}</Badge>
             )}
           </div>
-          <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+          <div className="flex gap-1.5 flex-wrap">
             <Button
               size="xs"
+              variant="outline"
               type="button"
               data-testid="open-diff-tab-btn"
               onClick={() => setWorkspaceTab("diff")}
@@ -3288,7 +3269,7 @@ function ChangesVerifyTab({
             </Button>
             <Button
               size="xs"
-              variant="outline"
+              variant="ghost"
               type="button"
               data-testid="verify-dock-diff-btn"
               onClick={() => {
@@ -3300,7 +3281,7 @@ function ChangesVerifyTab({
             </Button>
           </div>
         </div>
-      </Card>
+      </section>
     </>
   );
 }
@@ -3564,29 +3545,33 @@ export function WorkspaceView() {
   return (
     <div className="workspace-detail" data-testid="workspace-detail">
       <div className="workspace-pinned" data-testid="workspace-pinned">
-        <StageStepper d={d} running={runningThis} />
+        <div className="flex items-center justify-between gap-2 mb-1.5 min-w-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="req-id font-medium" style={{ fontSize: 12.5 }}>
+              {s.id}
+            </span>
+            {s.kind === "bug" && (
+              <Badge size="sm" className="ws-bug-badge" variant="error" data-testid="bug-kind-badge" title={t(language, "kind.bugBadge")}>
+                <Icon icon={Bug} size={14} /> <span className="ws-compact-label">{t(language, "kind.bugBadge")}</span>
+              </Badge>
+            )}
+            <Badge size="sm" className="ws-stage-badge" variant={mapTone(stageMeta.tone)} data-testid="ws-stage-badge">
+              <Icon icon={STAGE_ICONS[s.stage]} size={14} />
+              {stageMeta.labels[language]}
+            </Badge>
+            {derivedPill && (
+              <Badge size="sm" className="ws-derived-badge" variant={derivedPill.tone} data-testid="ws-derived-status-badge">
+                {derivedPill.label}
+              </Badge>
+            )}
+          </div>
+          <StageStepper d={d} running={runningThis} />
+        </div>
 
         <div className="ws-head">
-        <span className="req-id" style={{ fontSize: 14 }}>
-          {s.id}
-        </span>
-        {s.kind === "bug" && (
-          <Badge className="ws-bug-badge" variant="error" data-testid="bug-kind-badge" title={t(language, "kind.bugBadge")}>
-            <Icon icon={Bug} size={14} /> <span className="ws-compact-label">{t(language, "kind.bugBadge")}</span>
-          </Badge>
-        )}
         <WorkspaceTitle title={s.title} />
         {reqData?.sandbox && (
           <WorkspaceSandbox key={`${activeProjectId}:${s.id}`} d={d} sandbox={reqData.sandbox} drift={reqData.sandboxDrift} running={runningThis} />
-        )}
-        <Badge className="ws-stage-badge" variant={mapTone(stageMeta.tone)} data-testid="ws-stage-badge">
-          <Icon icon={STAGE_ICONS[s.stage]} size={14} />
-          {stageMeta.labels[language]}
-        </Badge>
-        {derivedPill && (
-          <Badge className="ws-derived-badge" variant={derivedPill.tone} data-testid="ws-derived-status-badge">
-            {derivedPill.label}
-          </Badge>
         )}
         <div className="more-wrap">
           <Menu open={moreMenuOpen} onOpenChange={setMoreMenuOpen}>
@@ -3980,7 +3965,7 @@ export function WorkspaceView() {
       )}
 
       <Tabs
-        className="w-full shrink-0 gap-0 mb-4 border-b border-border"
+        className="w-full shrink-0 gap-0 mb-3 border-b border-border"
         value={workspaceTab}
         onValueChange={(next) => setWorkspaceTab(next as typeof workspaceTab)}
       >
@@ -3988,7 +3973,7 @@ export function WorkspaceView() {
           variant="underline"
           size="lg"
           data-testid="workspace-tabs"
-          className="w-full justify-start overflow-x-auto overflow-y-hidden max-sm:flex-wrap"
+          className="workspace-tabs-bar w-full justify-start overflow-x-auto overflow-y-hidden max-sm:flex-wrap"
         >
           <TabsTab className="grow-0" value="spec" data-testid="tab-spec">
             <Icon icon={FileText} size={14} /> {t(language, "ws.tab.spec")}
@@ -4008,14 +3993,16 @@ export function WorkspaceView() {
         </TabsList>
       </Tabs>
 
-      <div className="workspace-tab-scroll" data-testid="workspace-tab-scroll">
+      <div
+        className={`workspace-tab-scroll ${workspaceTab === "diff" ? "is-diff" : ""}`}
+        data-testid="workspace-tab-scroll"
+      >
         {workspaceTab === "spec" ? (
-          <>
+          <div className="doc-flow">
             {showAcceptancePanel && (
               <AcceptanceSummaryPanel
                 key={s.id}
                 d={d}
-                busy={busy}
                 runLocked={runningThis}
                 onOpenDiff={() => setWorkspaceTab("diff")}
               />
@@ -4026,22 +4013,21 @@ export function WorkspaceView() {
               runLocked={runningThis}
               confirmApproval={confirmApproval}
             />
-          </>
+          </div>
         ) : workspaceTab === "diff" ? (
           <DiffViewerPanel d={d} />
         ) : workspaceTab === "changes" ? (
-          <>
+          <div className="doc-flow">
             {showAcceptancePanel && (
               <AcceptanceSummaryPanel
                 key={`${s.id}:changes`}
                 d={d}
-                busy={busy}
                 runLocked={runningThis}
                 onOpenDiff={() => setWorkspaceTab("diff")}
               />
             )}
             <ChangesVerifyTab d={d} runLocked={runningThis} hideManualChecks={showAcceptancePanel} />
-          </>
+          </div>
         ) : workspaceTab === "audit" ? (
           <ExecutionAuditTab d={d} />
         ) : (

@@ -667,7 +667,7 @@ describe.skipIf(!HAS_BROWSER)("Real browser review triage, fix dispatch, overrid
       await page.waitForSelector('[data-testid="acceptance-manual-checks-card-toggle-AC-2"]', { timeout: 5_000 });
       expect(
         await page.evaluate(
-          () => (document.querySelector('[data-testid="acceptance-exit-accept-btn"]') as HTMLButtonElement).disabled,
+          () => !document.querySelector('[data-testid="action-accept"]:not(:disabled)'),
         ),
       ).toBe(true);
       expect(
@@ -694,7 +694,7 @@ describe.skipIf(!HAS_BROWSER)("Real browser review triage, fix dispatch, overrid
       // 6. F-1：在验证页签就地勾选最后一项人工核验，验收总览不消失且验收按钮即时解锁。
       await clickReady(page, '[data-testid="acceptance-manual-checks-card-toggle-AC-2"]');
       await page.waitForFunction(
-        () => !(document.querySelector('[data-testid="acceptance-exit-accept-btn"]') as HTMLButtonElement | null)?.disabled,
+        () => Boolean(document.querySelector('[data-testid="action-accept"]:not(:disabled)')),
         { timeout: 5_000 },
       );
       expect(

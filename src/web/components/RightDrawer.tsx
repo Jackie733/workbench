@@ -82,7 +82,6 @@ import { Alert, AlertDescription } from "./ui/alert.tsx";
 import { AsyncButton } from "./ui/async-button.tsx";
 import { Badge } from "./ui/badge.tsx";
 import { Button } from "./ui/button.tsx";
-import { Card } from "./ui/card.tsx";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "./ui/collapsible.tsx";
 import {
   Composer,
@@ -855,7 +854,7 @@ function DrawerDiscussionPane({
                       </span>
                     </div>
                   }
-                  bubbleProps={{ variant: "card", className: "w-full" }}
+                  bubbleProps={{ variant: "plain", className: "w-full" }}
                   footer={
                     <div className="flex w-full flex-col gap-1.5 pt-1">
                       <div className="flex flex-wrap items-center gap-1">
@@ -1274,9 +1273,9 @@ function DrawerConsolePane({
           />
         </>
       ) : (
-        <Card className="p-4 text-center text-xs text-muted-foreground">
+        <div className="py-8 text-center text-xs text-muted-foreground">
           {t(language, "drawer.consoleEmpty")}
-        </Card>
+        </div>
       )}
     </div>
   );

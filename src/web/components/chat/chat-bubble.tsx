@@ -7,7 +7,7 @@ import { cn } from "../../lib/utils.ts";
 
 export type ChatBubbleProps = useRender.ComponentProps<"div"> & {
   align?: "start" | "end";
-  variant?: "default" | "muted" | "card";
+  variant?: "default" | "muted" | "card" | "plain";
   grouped?: boolean;
 };
 
@@ -25,13 +25,17 @@ export function ChatBubble({
     "data-variant": variant,
     "data-grouped": grouped || undefined,
     className: cn(
-      "relative flex min-w-0 flex-col gap-2 rounded-2xl px-3.5 py-2.5 text-foreground",
+      variant === "plain"
+        ? "relative flex min-w-0 flex-col gap-2 py-0.5 text-foreground"
+        : "relative flex min-w-0 flex-col gap-2 rounded-xl px-3 py-2 text-foreground",
       variant === "default"
-        ? "bg-primary/10 dark:bg-primary/15 border border-primary/15"
+        ? "bg-muted/80 border border-border/70"
         : variant === "card"
-          ? "bg-card border border-border shadow-2xs"
-          : "bg-muted/80",
-      !grouped && (align === "end" ? "rounded-se-md" : "rounded-ss-md"),
+          ? "bg-card border border-border"
+          : variant === "plain"
+            ? ""
+            : "bg-muted/70",
+      variant !== "plain" && !grouped && (align === "end" ? "rounded-se-sm" : "rounded-ss-sm"),
       className,
     ),
   };

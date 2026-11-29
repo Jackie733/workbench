@@ -70,9 +70,9 @@ export function RemoteNodeOfflineCard({ project }: { project: HubProjectSummary 
   const nodeLabel = project.nodeName ?? project.nodeId ?? "remote";
   const reconnectCommand = "wb node reconnect";
   return (
-    <Card className="mx-auto my-6 max-w-2xl" data-testid="remote-node-offline-card">
+    <Card className="mx-auto my-8 max-w-xl rounded-xl shadow-xs" data-testid="remote-node-offline-card">
       <CardHeader>
-        <CardTitle className="flex items-center gap-2">
+        <CardTitle className="flex items-center gap-2 text-base">
           <Icon icon={WifiOff} size={20} />
           <span>{t(language, "remote.title", { node: nodeLabel })}</span>
         </CardTitle>
@@ -130,7 +130,7 @@ export function RemoteNodeOfflineCard({ project }: { project: HubProjectSummary 
 export function EmptyHubCard() {
   const language = useUiStore((s) => s.language);
   return (
-    <Card className="mx-auto my-6 max-w-2xl" data-testid="empty-hub-card">
+    <div className="mx-auto my-12 max-w-lg" data-testid="empty-hub-card">
       <Empty className="py-10 md:py-12">
         <EmptyHeader>
           <EmptyMedia variant="icon">
@@ -149,7 +149,7 @@ export function EmptyHubCard() {
           </Button>
         </EmptyContent>
       </Empty>
-    </Card>
+    </div>
   );
 }
 
@@ -158,7 +158,7 @@ export function EmptyRequirementsCard({ hasHistory }: { hasHistory: boolean }) {
   const setModal = useUiStore((s) => s.setModal);
   const setScope = useUiStore((s) => s.setScope);
   return (
-    <Card className="mx-auto my-6 max-w-2xl" data-testid="empty-state">
+    <div className="mx-auto my-12 max-w-lg" data-testid="empty-state">
       <Empty className="py-10 md:py-12">
         <EmptyHeader>
           <EmptyTitle>{t(language, hasHistory ? "home.emptyActive" : "home.emptyTitle")}</EmptyTitle>
@@ -188,7 +188,7 @@ export function EmptyRequirementsCard({ hasHistory }: { hasHistory: boolean }) {
           )}
         </EmptyContent>
       </Empty>
-    </Card>
+    </div>
   );
 }
 
@@ -207,7 +207,7 @@ export function InitCard() {
   const rootLabel = project?.root ?? "";
 
   return (
-    <Card className="mx-auto my-6 max-w-2xl" data-testid="init-card">
+    <Card className="mx-auto my-8 max-w-xl rounded-xl shadow-xs" data-testid="init-card">
       <CardHeader>
         <CardTitle className="flex items-center gap-2">
           <Icon icon={FolderGit2} size={20} />
@@ -500,7 +500,7 @@ export function HomeView() {
               <RequirementListLoadingState language={language} />
             )
           ) : listSource.length === 0 ? (
-            <Card className="sb-empty-box text-center p-3.5" data-testid="sb-empty-state">
+            <div className="sb-empty-box py-6 px-3 text-center" data-testid="sb-empty-state">
               <p className="muted xs" style={{ margin: "0 0 10px" }}>
                 {allBaseItems.length === 0
                   ? t(language, "home.emptyTitle")
@@ -522,9 +522,9 @@ export function HomeView() {
                   <Icon icon={Plus} size={14} /> {t(language, "home.emptyNew")}
                 </Button>
               )}
-            </Card>
+            </div>
           ) : visible.length === 0 ? (
-            <Card className="sb-empty-box text-center p-3.5" data-testid="sb-empty-search">
+            <div className="sb-empty-box py-6 px-3 text-center" data-testid="sb-empty-search">
               <p className="muted xs" style={{ margin: "0 0 10px" }}>
                 {t(language, "home.noMatch", { query })}
               </p>
@@ -537,7 +537,7 @@ export function HomeView() {
               >
                 <Icon icon={X} size={14} /> {t(language, "home.clearSearch")}
               </Button>
-            </Card>
+            </div>
           ) : (
             <div className="req-list" data-testid="req-list">
               {visible.map((item) => {
@@ -560,7 +560,7 @@ export function HomeView() {
                         ? "info"
                         : "success"
                   : null;
-                const stageBadgeTone: "secondary" | "info" | "success" | "warning" | "error" =
+                const stageDotTone =
                   meta.tone === "danger"
                     ? "error"
                     : meta.tone === "warning"
@@ -569,7 +569,7 @@ export function HomeView() {
                         ? "success"
                         : meta.tone === "info"
                           ? "info"
-                          : "secondary";
+                          : "";
                 return (
                   <div
                     key={item.id}
@@ -600,6 +600,7 @@ export function HomeView() {
                           )}
                           {isPendingDecision && (
                             <Badge
+                              size="sm"
                               variant={isBlockingDecision ? "error" : "warning"}
                               data-testid={`req-decision-badge-${item.id}`}
                             >
@@ -617,29 +618,37 @@ export function HomeView() {
                       </div>
                       <div className="req-title">{item.title}</div>
                       <div className="req-sub">
-                        <Badge variant={stageBadgeTone}>
-                          <Icon icon={STAGE_ICONS[item.stage]} size={14} /> {meta.labels[language]}
-                        </Badge>
+                        <span className="inline-flex items-center gap-1 text-foreground/80">
+                          <span className={`status-dot ${stageDotTone}`} aria-hidden="true" />
+                          <Icon icon={STAGE_ICONS[item.stage]} size={14} className="text-muted-foreground" />
+                          <span>{meta.labels[language]}</span>
+                        </span>
                         {item.github?.issue && (
-                          <Badge variant="secondary">
-                            <Icon icon={Link2} size={14} /> Issue #{item.github.issue.number}
-                          </Badge>
+                          <span className="inline-flex items-center gap-0.5 font-mono text-[11px] text-muted-foreground">
+                            <Icon icon={Link2} size={14} /> #{item.github.issue.number}
+                          </span>
                         )}
                         {item.github?.pr && (
-                          <Badge variant={item.github.pr.state === "merged" ? "success" : "info"}>
-                            <Icon icon={GitPullRequest} size={14} /> PR #{item.github.pr.number}
-                          </Badge>
+                          <span
+                            className={`inline-flex items-center gap-0.5 font-mono text-[11px] ${
+                              item.github.pr.state === "merged" ? "text-success-foreground" : "text-info-foreground"
+                            }`}
+                          >
+                            <Icon icon={GitPullRequest} size={14} /> #{item.github.pr.number}
+                          </span>
                         )}
                         {activeReqRun && (
-                          <Badge variant="info">
-                            <span className="pulse-dot" />{" "}
-                            {t(language, "home.running", {
-                              harness: activeReqRun.harness,
-                              model: activeReqRun.model,
-                            })}
-                          </Badge>
+                          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-info-foreground">
+                            <span className="pulse-dot" />
+                            <span className="truncate max-w-[140px]">
+                              {t(language, "home.running", {
+                                harness: activeReqRun.harness,
+                                model: activeReqRun.model,
+                              })}
+                            </span>
+                          </span>
                         )}
-                        {detail && <span>{detail}</span>}
+                        {detail && <span className="truncate">{detail}</span>}
                       </div>
                       {mergeInfo && reasonKey && reasonTone && (
                         <div className="req-sandbox-strip" data-testid={`req-sandbox-strip-${item.id}`}>

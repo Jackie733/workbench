@@ -578,6 +578,7 @@ describe("post-acceptance delivery wrap-up UI", () => {
       // Dirty tracked file right before Accept so server observes stale verification against current snapshot.
       fs.writeFileSync(path.join(repo, "app.ts"), "export const v = 99;\n");
       await clickWithDetachedRetry(page, '[data-testid="action-accept"]');
+      await clickWithDetachedRetry(page, '[data-testid="acceptance-exit-accept-btn"]');
       await page.waitForFunction(
         () =>
           Array.from(document.querySelectorAll('[data-slot="toast-root"]')).some(

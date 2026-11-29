@@ -94,7 +94,7 @@ suite("Web E2E layout, routing picker, and bilingual UI flows", () => {
     }
   }, 30_000);
 
-  test("Global Header, collapsible left/right sidebars, 720px default drawer, and resizable 50% equal-width split", async () => {
+  test("Global Header, collapsible left/right sidebars, 520px default drawer, and resizable 50% equal-width split", async () => {
     const hubDir = fs.mkdtempSync(path.join(os.tmpdir(), "wb-e2e-layout-hub-"));
     tempDirs.push(hubDir);
     process.env.WORKBENCH_HUB_DIR = hubDir;
@@ -131,10 +131,10 @@ suite("Web E2E layout, routing picker, and bilingual UI flows", () => {
       });
       expect(headerBox.headerWidth).toBeGreaterThanOrEqual(1900);
       expect(headerBox.sidebarTop).toBeGreaterThanOrEqual(headerBox.headerBottom - 1);
-      expect(headerBox.sidebarWidth).toBe(360);
+      expect(headerBox.sidebarWidth).toBe(300);
       expect(headerBox.drawerBtnDisabled).toBe(false);
 
-      // 1b. Drag left sidebar resizer to adjust width and double-click to reset to 360px
+      // 1b. Drag left sidebar resizer to adjust width and double-click to reset to 300px
       const sbResizer = await page.evaluate(() => {
         const r = document.querySelector('[data-testid="sidebar-resizer"]')?.getBoundingClientRect();
         return r ? { x: r.left + r.width / 2, y: r.top + r.height / 2 } : null;
@@ -149,14 +149,14 @@ suite("Web E2E layout, routing picker, and bilingual UI flows", () => {
         width: Math.round(document.querySelector('[data-testid="hub-sidebar"]')?.getBoundingClientRect().width ?? 0),
         saved: localStorage.getItem("wb-sidebar-width"),
       }));
-      expect(resizedSidebar.width).toBe(440);
-      expect(resizedSidebar.saved).toBe("440");
+      expect(resizedSidebar.width).toBe(380);
+      expect(resizedSidebar.saved).toBe("380");
 
       await page.evaluate(() => {
         document.querySelector('[data-testid="sidebar-resizer"]')?.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
       });
       await page.waitForFunction(
-        () => Math.round(document.querySelector('[data-testid="hub-sidebar"]')?.getBoundingClientRect().width ?? 0) === 360,
+        () => Math.round(document.querySelector('[data-testid="hub-sidebar"]')?.getBoundingClientRect().width ?? 0) === 300,
         { timeout: 5000 },
       );
 
@@ -191,13 +191,13 @@ suite("Web E2E layout, routing picker, and bilingual UI flows", () => {
       expect(bottomPinned.pinned).toBe(true);
       expect(bottomPinned.toggleAfterBrand).toBe(true);
 
-      // 3. Open REQ-001 -> open RightDrawer via Header -> verify 720px default and no X close button inside drawer
+      // 3. Open REQ-001 -> open RightDrawer via Header -> verify 520px default and no X close button inside drawer
       await clickReady(page, '[data-testid="req-row-REQ-001"]');
       await page.waitForSelector('[data-testid="ws-stage-badge"]', { timeout: 5000 });
       await clickReady(page, '[data-testid="toggle-drawer-btn"]');
       await page.waitForSelector('[data-testid="right-drawer"].open', { timeout: 5000 });
       await page.waitForFunction(
-        () => Math.round(document.querySelector('[data-testid="right-drawer"]')?.getBoundingClientRect().width ?? 0) === 720,
+        () => Math.round(document.querySelector('[data-testid="right-drawer"]')?.getBoundingClientRect().width ?? 0) === 520,
         { timeout: 3000 },
       );
 
@@ -216,13 +216,13 @@ suite("Web E2E layout, routing picker, and bilingual UI flows", () => {
           tabsBottom: tabs.getBoundingClientRect().bottom,
         };
       });
-      expect(initialDrawer.width).toBe(720);
+      expect(initialDrawer.width).toBe(520);
       expect(initialDrawer.hasHeadCloseX).toBe(false);
       expect(initialDrawer.verticalOverflow).toBe("hidden");
       expect(initialDrawer.tabsScrollHeight).toBeLessThanOrEqual(initialDrawer.tabsHeight);
       expect(initialDrawer.indicatorBottom).toBeLessThanOrEqual(initialDrawer.tabsBottom);
 
-      // 4. Drag resizer left to reach 50% equal width (780px on 1920px viewport with 360px sidebar)
+      // 4. Drag resizer left to reach 50% equal width (810px on 1920px viewport with 300px sidebar)
       const resizerRect = await page.evaluate(() => {
         const r = document.querySelector('[data-testid="drawer-resizer"]')?.getBoundingClientRect();
         return r ? { x: r.left + r.width / 2, y: r.top + r.height / 2 } : null;
@@ -230,7 +230,7 @@ suite("Web E2E layout, routing picker, and bilingual UI flows", () => {
       expect(resizerRect).not.toBeNull();
       await page.mouse.move(resizerRect!.x, resizerRect!.y);
       await page.mouse.down();
-      await page.mouse.move(resizerRect!.x - 300, resizerRect!.y, { steps: 6 });
+      await page.mouse.move(resizerRect!.x - 360, resizerRect!.y, { steps: 6 });
       await page.mouse.up();
 
       await new Promise((r) => setTimeout(r, 80));
@@ -1496,6 +1496,42 @@ suite("Web E2E layout, routing picker, and bilingual UI flows", () => {
         await page.evaluate(() => document.querySelectorAll('[data-testid="diff-viewer-panel"] .diff-file-btn').length),
       ).toBe(diffFiles.length);
       await clickReady(page, '[data-testid="toggle-drawer-btn"]');
+
+      // 3b. Unified diff in main Diff tab scrolls inside .diff-frame instead of clipping,
+      // and 2K viewport keeps detail-mode shell padding-bottom at 0 while scaling title.
+      await page.evaluate(() => {
+        const radios = document.querySelectorAll('[data-testid="diff-view-mode-toggle"] [role="radio"]');
+        (radios[1] as HTMLElement | undefined)?.click();
+      });
+      await page.waitForSelector('[data-testid="diff-unified-list"]', { timeout: 5000 });
+      const unifiedScroll = await page.evaluate(() => {
+        const list = document.querySelector('[data-testid="diff-unified-list"]') as HTMLElement;
+        const head = document.querySelector('[data-testid="diff-viewer-panel"] .diff-frame-head') as HTMLElement;
+        list.scrollTop = 240;
+        const scrolled = list.scrollTop;
+        list.scrollTop = 0;
+        return {
+          scrolled,
+          overflowY: getComputedStyle(list).overflowY,
+          headHeight: head.getBoundingClientRect().height,
+        };
+      });
+      expect(unifiedScroll.scrolled).toBeGreaterThan(0);
+      expect(unifiedScroll.overflowY).toBe("auto");
+      expect(unifiedScroll.headHeight).toBeGreaterThanOrEqual(32);
+
+      await page.setViewport({ width: 2560, height: 1440 });
+      const qhdStyle = await page.evaluate(() => {
+        const shell = document.querySelector(".app-shell.detail-mode .shell") as HTMLElement;
+        const title = document.querySelector(".ws-title") as HTMLElement;
+        return {
+          shellPaddingBottom: getComputedStyle(shell).paddingBottom,
+          titleFontSize: getComputedStyle(title).fontSize,
+        };
+      });
+      expect(qhdStyle.shellPaddingBottom).toBe("0px");
+      expect(qhdStyle.titleFontSize).toBe("20.5px");
+      await page.setViewport({ width: 1360, height: 860 });
 
       // 4. Clicking back-home-btn preserves in-progress design editing draft
       await clickReady(page, '[data-testid="tab-spec"]');

@@ -368,7 +368,7 @@ export function RoutingSettingsModal({
           ) : (
             <>
               <DialogPanel className="space-y-3">
-                <div className="space-y-2.5" data-testid="routing-roles-list">
+                <div className="divide-y divide-border" data-testid="routing-roles-list">
                   {ROUTING_ROLES.map((role) => {
                     const rule = cfg[role];
                     const selectedVal = `${rule.primary.harness}::${rule.primary.model}`;
@@ -380,7 +380,7 @@ export function RoutingSettingsModal({
                     });
 
                     return (
-                      <div key={role} className="rounded-lg border p-3 space-y-2" data-testid={`routing-role-${role}`}>
+                      <div key={role} className="py-3 first:pt-1 last:pb-1 space-y-2" data-testid={`routing-role-${role}`}>
                         <div className="flex flex-wrap items-start justify-between gap-2">
                           <div className="min-w-0 flex-1">
                             <div className="text-[13px] font-semibold">{t(language, ROLE_META[role].labelKey)}</div>

@@ -718,8 +718,13 @@ export function HubSidebar({ layoutRef }: { layoutRef?: RefObject<HTMLDivElement
                   }
                 }}
               >
-                <Badge variant="info" className="truncate max-w-[140px]">{leadLabel}</Badge>
-                <span className="muted xs">
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <span className="status-dot info" aria-hidden="true" />
+                  <span className="truncate font-mono text-[11.5px] font-medium text-foreground max-w-[145px]">
+                    {leadLabel}
+                  </span>
+                </div>
+                <span className="muted text-[11px] tabular-nums shrink-0">
                   {t(language, "sidebar.harnessesReady", {
                     ready: installedHarnesses.length,
                     total: harnesses.length,

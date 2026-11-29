@@ -235,7 +235,7 @@ export function DiscussStreamCard({
 
           <div className="w-full min-w-0" data-testid="discuss-stream-output">
             {derived.answerMarkdown ? (
-              <ChatBubble align="start" variant="card" className="w-full border-primary/35">
+              <ChatBubble align="start" variant="plain" className="w-full">
                 <div className="discuss-ai-body">
                   <ConsoleMarkdown text={derived.answerMarkdown} language={language} />
                   <span className="discuss-stream-cursor" aria-hidden="true" />

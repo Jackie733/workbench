@@ -127,27 +127,30 @@ export function Topbar() {
 
         {projName && (
           <div className="app-breadcrumb">
-            <span className="muted">/</span>
+            <span className="text-border select-none">/</span>
             {selectedId ? (
               <>
                 <Button
                   size="xs"
                   type="button"
                   variant="ghost"
+                  className="h-6 px-1.5 font-medium text-muted-foreground hover:text-foreground"
                   data-action="back-home"
                   data-testid="back-home-btn"
                   onClick={() => backHome()}
                 >
-                  <Icon icon={ArrowLeft} size={14} /> {projName}
+                  <Icon icon={ArrowLeft} size={14} />
+                  <span className="truncate max-w-[200px]">{projName}</span>
                 </Button>
-                <span className="muted">/</span>
-                <strong className="app-req-id">{selectedId}</strong>
+                <span className="text-border select-none">/</span>
+                <span className="app-req-id text-muted-foreground font-medium">{selectedId}</span>
               </>
             ) : (
-              <span className="brand">{projName}</span>
+              <span className="brand truncate max-w-[220px]">{projName}</span>
             )}
             {isRemoteProj && activeSummary && (
               <Badge
+                size="sm"
                 variant={activeSummary.nodeOnline === false ? "warning" : "info"}
                 title={t(language, "topbar.nodeTitle", {
                   node: activeSummary.nodeName ?? activeSummary.nodeId ?? "",
@@ -164,21 +167,22 @@ export function Topbar() {
 
         {!projName && selectedId && (
           <div className="app-breadcrumb">
+            <span className="text-border select-none">/</span>
             <Button
               size="xs"
               type="button"
               variant="ghost"
+              className="h-6 px-1.5 font-medium text-muted-foreground hover:text-foreground"
               data-action="back-home"
               data-testid="back-home-btn"
               onClick={() => backHome()}
             >
               <Icon icon={ArrowLeft} size={14} /> {t(language, "topbar.workspace")}
             </Button>
-            <span className="muted">/</span>
-            <strong className="app-req-id">{selectedId}</strong>
+            <span className="text-border select-none">/</span>
+            <span className="app-req-id text-muted-foreground font-medium">{selectedId}</span>
           </div>
         )}
-
       </div>
 
       <div className="topbar-right">

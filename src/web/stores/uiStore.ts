@@ -26,11 +26,11 @@ import {
   type WorkspaceTab,
 } from "../state.ts";
 
-export const DEFAULT_SIDEBAR_WIDTH = 360;
-export const MIN_SIDEBAR_WIDTH = 280;
-export const MAX_SIDEBAR_WIDTH = 520;
-export const DEFAULT_DRAWER_WIDTH = 720;
-export const MIN_DRAWER_WIDTH = 320;
+export const DEFAULT_SIDEBAR_WIDTH = 300;
+export const MIN_SIDEBAR_WIDTH = 240;
+export const MAX_SIDEBAR_WIDTH = 460;
+export const DEFAULT_DRAWER_WIDTH = 520;
+export const MIN_DRAWER_WIDTH = 340;
 /** 暂缓热刷新提示的固定 id：重复事件只更新同一条提示，不堆叠。 */
 export const RELOAD_PENDING_TOAST_ID = "web-reload-pending";
 

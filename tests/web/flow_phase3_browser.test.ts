@@ -272,12 +272,13 @@ describe("Flow Phase 3 real Chromium E2E (WB-21 – WB-24)", () => {
       await page.waitForSelector('[data-testid="acceptance-credibility-card"]', { timeout: 5_000 });
       await page.waitForSelector('[data-testid="fast-track-baseline-warning"]', { timeout: 5_000 });
       await page.waitForSelector('[data-testid="acceptance-diff-card"]', { timeout: 5_000 });
-      await page.waitForSelector('[data-testid="acceptance-exit-actions"]', { timeout: 5_000 });
       // Non-UI item hides screenshots card cleanly (zero noise)
       const hasShotsCard = await page.evaluate(() => Boolean(document.querySelector('[data-testid="acceptance-screenshots-card"]')));
       expect(hasShotsCard).toBe(false);
 
       // Type acceptance note, check "remember lesson" + "open deliver after accept", click accept!
+      await page.click('[data-testid="action-accept"]');
+      await page.waitForSelector('[data-testid="accept-modal"]');
       await page.type('[data-testid="accept-summary-note"]', "页脚年份统一从统一常量读取");
       await page.click('[data-testid="accept-remember-lesson"]');
       await page.click('[data-testid="accept-and-deliver-checkbox"]');
@@ -354,8 +355,8 @@ describe("Flow Phase 3 real Chromium E2E (WB-21 – WB-24)", () => {
       // 1. REQ-001 stale block -> accept opens accept-override-modal with disabled confirm button until reason typed
       await page.waitForSelector('[data-testid="req-row-REQ-001"]', { timeout: 10_000 });
       await page.click('[data-testid="req-row-REQ-001"]');
-      await page.waitForSelector('[data-testid="acceptance-exit-accept-btn"]', { timeout: 10_000 });
-      await page.click('[data-testid="acceptance-exit-accept-btn"]');
+      await page.waitForSelector('[data-testid="action-accept"]', { timeout: 10_000 });
+      await page.click('[data-testid="action-accept"]');
       await page.waitForSelector('[data-testid="accept-override-modal"]', { timeout: 5_000 });
 
       const disabledWhenEmpty = await page.evaluate(

@@ -30,7 +30,6 @@ import { Icon } from "./Icon.tsx";
 import { Alert, AlertDescription } from "./ui/alert.tsx";
 import { Badge } from "./ui/badge.tsx";
 import { Button } from "./ui/button.tsx";
-import { Card } from "./ui/card.tsx";
 import { RadioGroupPrimitive, RadioPrimitive } from "./ui/radio-group.tsx";
 import { SegmentedControl, SegmentedControlItem } from "./ui/segmented-control.tsx";
 import { SimpleSelect } from "./ui/select.tsx";
@@ -236,7 +235,7 @@ export function InsightsView() {
         </div>
       </div>
 
-      <Card className="insights-filter-bar flex-row flex-wrap items-center gap-2 p-2.5" data-testid="insights-filter-bar">
+      <div className="insights-filter-bar" data-testid="insights-filter-bar">
         <SegmentedControl
           size="sm"
           render={
@@ -336,64 +335,64 @@ export function InsightsView() {
             {t(language, "insights.resetFilters")}
           </Button>
         )}
-      </Card>
+      </div>
 
       {isLoading && !insights ? (
-        <div className="muted">{t(language, "common.loading")}</div>
+        <div className="muted py-6">{t(language, "common.loading")}</div>
       ) : kpi && kpi.totalRuns === 0 ? (
-        <Card className="p-4">
-          <div className="muted">{t(language, "insights.empty")}</div>
-        </Card>
+        <div className="py-10 text-center text-sm text-muted-foreground">
+          {t(language, "insights.empty")}
+        </div>
       ) : kpi ? (
         <>
           <div className="insights-kpi-grid" data-testid="insights-kpi-grid">
-            <Card className="insights-kpi-card p-3">
-              <div className="muted xs"><Icon icon={Activity} size={14} /> {t(language, "insights.kpi.runs")}</div>
+            <div className="insights-kpi-card">
+              <div className="muted xs inline-flex items-center gap-1"><Icon icon={Activity} size={14} /> {t(language, "insights.kpi.runs")}</div>
               <div className="insights-kpi-val">{kpi.totalRuns}</div>
-              <div className="muted xs">
+              <div className="muted xs tabular-nums">
                 {t(language, "insights.kpi.successRate")}: <strong>{formatPercent(kpi.successRate)}</strong> ({kpi.succeededRuns}/{kpi.failedRuns} err)
               </div>
-            </Card>
-            <Card className="insights-kpi-card p-3">
-              <div className="muted xs"><Icon icon={Cpu} size={14} /> {t(language, "insights.kpi.tokens")}</div>
+            </div>
+            <div className="insights-kpi-card">
+              <div className="muted xs inline-flex items-center gap-1"><Icon icon={Cpu} size={14} /> {t(language, "insights.kpi.tokens")}</div>
               <div className="insights-kpi-val">{formatTokenCount(kpi.totalTokens)}</div>
-              <div className="muted xs">
+              <div className="muted xs tabular-nums">
                 {t(language, "audit.cacheHitRate")}: <strong>{formatPercent(kpi.cacheHitRate)}</strong> ({formatTokenCount(kpi.cacheReadTokens)})
               </div>
-            </Card>
-            <Card className="insights-kpi-card p-3">
+            </div>
+            <div className="insights-kpi-card">
               <div className="muted xs">{t(language, "audit.dualCost")}</div>
               <div className="insights-kpi-val">{formatUsd(kpi.apiCostUsd)}</div>
-              <div className="muted xs">
+              <div className="muted xs tabular-nums">
                 {t(language, "audit.equivShort")}: <strong>{formatUsd(kpi.equivalentCostUsd)}</strong>
               </div>
-            </Card>
-            <Card className="insights-kpi-card p-3">
-              <div className="muted xs"><Icon icon={Clock} size={14} /> {t(language, "insights.kpi.duration")}</div>
+            </div>
+            <div className="insights-kpi-card">
+              <div className="muted xs inline-flex items-center gap-1"><Icon icon={Clock} size={14} /> {t(language, "insights.kpi.duration")}</div>
               <div className="insights-kpi-val">{formatDurationHuman(kpi.avgDurationMs)}</div>
-              <div className="muted xs">
+              <div className="muted xs tabular-nums">
                 P50 {formatDurationHuman(kpi.p50DurationMs)} · P95 {formatDurationHuman(kpi.p95DurationMs)}
               </div>
-            </Card>
-            <Card className="insights-kpi-card p-3">
-              <div className="muted xs"><Icon icon={Wrench} size={14} /> {t(language, "insights.kpi.tools")}</div>
+            </div>
+            <div className="insights-kpi-card">
+              <div className="muted xs inline-flex items-center gap-1"><Icon icon={Wrench} size={14} /> {t(language, "insights.kpi.tools")}</div>
               <div className="insights-kpi-val">{kpi.totalToolCalls}</div>
-              <div className="muted xs">
+              <div className="muted xs tabular-nums">
                 {t(language, "insights.kpi.toolErrors")}: <strong>{kpi.totalToolErrors}</strong>
               </div>
-            </Card>
-            <Card className="insights-kpi-card p-3">
+            </div>
+            <div className="insights-kpi-card">
               <div className="muted xs">{t(language, "insights.kpi.reliability")}</div>
               <div className="insights-kpi-val">{kpi.totalCompactions}</div>
-              <div className="muted xs">
+              <div className="muted xs tabular-nums">
                 429 {kpi.rateLimitedRuns} · timeout {kpi.timedOutRuns} · fallback {kpi.degradedRuns}
               </div>
-            </Card>
+            </div>
           </div>
 
           <div className="insights-charts-grid">
-            <Card className="p-4">
-              <div className="card-head">
+            <section className="insights-panel">
+              <div className="doc-section-head">
                 <h3>{t(language, "insights.dailyTrend")}</h3>
                 <SegmentedControl
                   size="sm"
@@ -419,22 +418,22 @@ export function InsightsView() {
                 data={stackedData}
                 formatValue={metricMode === "cost" ? formatUsd : metricMode === "tokens" ? formatTokenCount : undefined}
               />
-            </Card>
+            </section>
 
-            <Card className="p-4">
-              <div className="card-head">
+            <section className="insights-panel">
+              <div className="doc-section-head">
                 <h3>{t(language, "insights.heatmap84d")}</h3>
               </div>
               <ActivityHeatmap
                 days={insights.heatmap}
                 formatTooltip={(d) => `${d.date}: ${d.runs} runs · ${formatTokenCount(d.tokens)} tok · ${formatUsd(d.equivalentCostUsd)}`}
               />
-            </Card>
+            </section>
           </div>
 
           <div className="insights-charts-grid">
-            <Card className="p-4" data-testid="insights-quota-pools-card">
-              <div className="card-head">
+            <section className="insights-panel" data-testid="insights-quota-pools-card">
+              <div className="doc-section-head">
                 <h3>{t(language, "insights.byQuotaPool")}</h3>
               </div>
               <DonutRingChart
@@ -458,10 +457,10 @@ export function InsightsView() {
                   </div>
                 ))}
               </div>
-            </Card>
+            </section>
 
-            <Card className="p-4">
-              <div className="card-head">
+            <section className="insights-panel">
+              <div className="doc-section-head">
                 <h3>{t(language, "insights.byStage")}</h3>
               </div>
               <DonutRingChart
@@ -469,12 +468,12 @@ export function InsightsView() {
                 centerLabel="runs"
                 segments={actionSegments}
               />
-            </Card>
+            </section>
           </div>
 
           {insights.diagnostics.length > 0 && (
-            <Card className="p-4" data-testid="insights-diagnostics-card">
-              <div className="card-head">
+            <section className="doc-section" data-testid="insights-diagnostics-card">
+              <div className="doc-section-head">
                 <h3>{t(language, "insights.diagnosticsTitle")}</h3>
               </div>
               <div className="flex flex-col gap-2">
@@ -506,14 +505,14 @@ export function InsightsView() {
                   </Alert>
                 ))}
               </div>
-            </Card>
+            </section>
           )}
 
-          <Card className="p-4" data-testid="insights-model-table-card">
-            <div className="card-head">
+          <section className="doc-section" data-testid="insights-model-table-card">
+            <div className="doc-section-head">
               <h3>{t(language, "insights.modelEfficiencyTitle")}</h3>
             </div>
-            <Table className="text-xs">
+            <Table className="text-xs tabular-nums">
               <TableHeader>
                 <TableRow>
                   <TableHead>Harness / Model</TableHead>
@@ -521,32 +520,32 @@ export function InsightsView() {
                   <TableHead>{t(language, "insights.col.pool")}</TableHead>
                   <TableHead>
                     <button type="button" className="table-sort-btn" onClick={() => handleSort("runs")}>
-                      Runs
+                      Runs {sortBy === "runs" ? (sortAsc ? "↑" : "↓") : ""}
                     </button>
                   </TableHead>
                   <TableHead>
                     <button type="button" className="table-sort-btn" onClick={() => handleSort("successRate")}>
-                      {t(language, "insights.kpi.successRate")}
+                      {t(language, "insights.kpi.successRate")} {sortBy === "successRate" ? (sortAsc ? "↑" : "↓") : ""}
                     </button>
                   </TableHead>
                   <TableHead>
                     <button type="button" className="table-sort-btn" onClick={() => handleSort("avgDurationMs")}>
-                      {t(language, "insights.kpi.duration")}
+                      {t(language, "insights.kpi.duration")} {sortBy === "avgDurationMs" ? (sortAsc ? "↑" : "↓") : ""}
                     </button>
                   </TableHead>
                   <TableHead>
                     <button type="button" className="table-sort-btn" onClick={() => handleSort("avgTokens")}>
-                      Avg Tok
+                      Avg Tok {sortBy === "avgTokens" ? (sortAsc ? "↑" : "↓") : ""}
                     </button>
                   </TableHead>
                   <TableHead>
                     <button type="button" className="table-sort-btn" onClick={() => handleSort("cacheHitRate")}>
-                      Cache
+                      Cache {sortBy === "cacheHitRate" ? (sortAsc ? "↑" : "↓") : ""}
                     </button>
                   </TableHead>
                   <TableHead>
                     <button type="button" className="table-sort-btn" onClick={() => handleSort("totalEquivalentCostUsd")}>
-                      Equiv USD
+                      Equiv USD {sortBy === "totalEquivalentCostUsd" ? (sortAsc ? "↑" : "↓") : ""}
                     </button>
                   </TableHead>
                   <TableHead>Status</TableHead>
@@ -555,7 +554,7 @@ export function InsightsView() {
               <TableBody>
                 {sortedModels.map((m) => (
                   <TableRow key={`${m.harness}-${m.model}-${m.action}`}>
-                    <TableCell>
+                    <TableCell className="font-mono">
                       <strong>{m.harness}</strong> / {m.model}
                     </TableCell>
                     <TableCell>{formatAgentActionLabel(language, m.action)}</TableCell>
@@ -591,11 +590,11 @@ export function InsightsView() {
                 ))}
               </TableBody>
             </Table>
-          </Card>
+          </section>
 
           {insights.topRequirements.length > 0 && (
-            <Card className="p-4" data-testid="insights-top-reqs-card">
-              <div className="card-head">
+            <section className="doc-section" data-testid="insights-top-reqs-card">
+              <div className="doc-section-head">
                 <h3>{t(language, "insights.topRequirementsTitle")}</h3>
               </div>
               <div className="audit-section-table">
@@ -613,19 +612,19 @@ export function InsightsView() {
                         data-testid={`insights-jump-req-${r.requirementId}`}
                         onClick={() => void jumpToRequirementFromInsights(r.projectId, r.requirementId)}
                       >
-                        <strong>{r.requirementId}</strong>
+                        <strong className="font-mono">{r.requirementId}</strong>
                       </Button>{" "}
                       <span className="xs">{r.requirementTitle}</span>{" "}
                       <span className="muted xs">({r.projectName})</span>
                     </div>
-                    <div className="muted xs">
+                    <div className="muted xs tabular-nums">
                       {r.runs} runs{r.fixRuns > 0 ? ` (${r.fixRuns} fix)` : ""} · {formatTokenCount(r.tokens)} tok · API{" "}
                       {formatUsd(r.apiCostUsd)} / eq {formatUsd(r.equivalentCostUsd)}
                     </div>
                   </div>
                 ))}
               </div>
-            </Card>
+            </section>
           )}
         </>
       ) : null}

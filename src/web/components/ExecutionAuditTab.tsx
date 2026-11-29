@@ -66,7 +66,6 @@ import { MarkdownView } from "./Primitives.tsx";
 import { Alert, AlertDescription } from "./ui/alert.tsx";
 import { Badge } from "./ui/badge.tsx";
 import { Button } from "./ui/button.tsx";
-import { Card } from "./ui/card.tsx";
 import { RadioGroupPrimitive, RadioPrimitive } from "./ui/radio-group.tsx";
 import { SegmentedControl, SegmentedControlItem } from "./ui/segmented-control.tsx";
 
@@ -729,8 +728,8 @@ function RunInspectorSection({
         : "audit.source.reported";
 
   return (
-    <Card className="audit-inspector-card p-4" data-testid="run-inspector-panel">
-      <div className="card-head" style={{ flexWrap: "wrap", gap: 8 }}>
+    <section className="doc-section audit-inspector-card" data-testid="run-inspector-panel">
+      <div className="doc-section-head" style={{ flexWrap: "wrap", gap: 8 }}>
         <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
           <h3 style={{ margin: 0 }}>
             {t(language, "audit.inspectorTitle", { runId: inspectedRun.id })}
@@ -1276,7 +1275,7 @@ function RunInspectorSection({
           )}
         </div>
       )}
-    </Card>
+    </section>
   );
 }
 
@@ -1333,12 +1332,12 @@ function TimelineRunsTabInner({
   }, [d.state.timeline, timelineFilter]);
 
   return (
-    <>
+    <div className="doc-flow">
       {runs.length > 0 && (
-        <Card className="mb-3.5 p-4">
-          <div className="card-head">
+        <section className="doc-section">
+          <div className="doc-section-head">
             <h3>{t(language, "timeline.runs")}</h3>
-            <Button size="xs" variant="outline" type="button" onClick={() => void openHandoff(d.state.id)}>
+            <Button size="xs" variant="ghost" type="button" onClick={() => void openHandoff(d.state.id)}>
               <Icon icon={FileText} size={14} /> {t(language, "timeline.viewHandoff")}
             </Button>
           </div>
@@ -1350,7 +1349,7 @@ function TimelineRunsTabInner({
               style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}
             >
               <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-                <Badge variant={mapRunToneToBadge(AGENT_RUN_TONE[r.status])}>
+                <Badge size="sm" variant={mapRunToneToBadge(AGENT_RUN_TONE[r.status])}>
                   <Icon
                     icon={
                       r.status === "running"
@@ -1366,7 +1365,7 @@ function TimelineRunsTabInner({
                   />{" "}
                   {formatAgentActionLabel(language, r.action)} · {formatAgentStatusLabel(language, r.status)}
                 </Badge>
-                <strong style={{ fontSize: 13 }}>
+                <strong className="font-mono text-[12.5px]">
                   {r.harness} / {r.model}
                 </strong>
                 {r.modelFallback && r.effectiveModel && (
@@ -1374,11 +1373,11 @@ function TimelineRunsTabInner({
                     {t(language, "timeline.actual", { model: r.effectiveModel })}
                   </Badge>
                 )}
-                <span className="muted xs">
+                <span className="muted xs tabular-nums">
                   {formatDurationHuman(r.durationMs)}
                 </span>
               </div>
-              <div style={{ display: "flex", gap: 6 }}>
+              <div style={{ display: "flex", gap: 4 }}>
                 {hasQueryClient && (
                   <Button
                     size="xs"
@@ -1405,11 +1404,11 @@ function TimelineRunsTabInner({
               </div>
             </div>
           ))}
-        </Card>
+        </section>
       )}
 
-      <Card className="p-4">
-        <div className="card-head" style={{ flexWrap: "wrap", gap: 8 }}>
+      <section className="doc-section">
+        <div className="doc-section-head" style={{ flexWrap: "wrap", gap: 8 }}>
           <h3>{t(language, "timeline.title")}</h3>
           <SegmentedControl
             size="sm"
@@ -1428,38 +1427,44 @@ function TimelineRunsTabInner({
             ))}
           </SegmentedControl>
         </div>
-        {events.map((ev, i) => (
-          <div key={`${ev.at}-${i}`} className="timeline-item">
-            <div style={{ display: "flex", justifyContent: "space-between", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
-              <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                <strong style={{ fontSize: 13.5 }}>{ev.summary}</strong>
-                {ev.runId && (
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="ghost"
-                    onClick={() => {
-                      setInspectedRunId(ev.runId!);
-                      void openRunConsole(d.state.id, ev.runId!);
-                    }}
-                  >
-                    <Icon icon={Terminal} size={14} /> {ev.runId.slice(-6)}
-                  </Button>
+        <div className="timeline-rail">
+          {events.map((ev, i) => {
+            const cat = timelineCategory(ev);
+            return (
+              <div key={`${ev.at}-${i}`} className="timeline-item timeline-rail-item">
+                <span className={`timeline-rail-dot tone-${cat}`} aria-hidden="true" />
+                <div style={{ display: "flex", justifyContent: "space-between", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                    <strong className="text-[13px] font-medium">{ev.summary}</strong>
+                    {ev.runId && (
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="ghost"
+                        onClick={() => {
+                          setInspectedRunId(ev.runId!);
+                          void openRunConsole(d.state.id, ev.runId!);
+                        }}
+                      >
+                        <Icon icon={Terminal} size={14} /> {ev.runId.slice(-6)}
+                      </Button>
+                    )}
+                  </div>
+                  <span className="muted text-[11.5px] tabular-nums">
+                    {formatDateTime(ev.at, language)}
+                  </span>
+                </div>
+                {ev.detail && (
+                  <div className="muted text-xs mt-1">
+                    {ev.detail}
+                  </div>
                 )}
               </div>
-              <span className="muted" style={{ fontSize: 12 }}>
-                {formatDateTime(ev.at, language)}
-              </span>
-            </div>
-            {ev.detail && (
-              <div className="muted" style={{ fontSize: 12.5, marginTop: 4 }}>
-                {ev.detail}
-              </div>
-            )}
-          </div>
-        ))}
-      </Card>
-    </>
+            );
+          })}
+        </div>
+      </section>
+    </div>
   );
 }
 
@@ -1520,9 +1525,9 @@ function ExecutionAuditTabInner({
 
   if (runs.length === 0) {
     return (
-      <Card className="p-4" data-testid="audit-empty-state">
-        <p className="muted" style={{ margin: 0 }}>{t(language, "audit.emptyRuns")}</p>
-      </Card>
+      <div className="py-10 text-center text-sm text-muted-foreground" data-testid="audit-empty-state">
+        {t(language, "audit.emptyRuns")}
+      </div>
     );
   }
 
@@ -1530,42 +1535,62 @@ function ExecutionAuditTabInner({
     <>
       <div className="audit-summary-strip" data-testid="req-audit-summary">
         <div className="audit-sum-pill">
-          <Icon icon={Activity} size={14} />
-          <span>{t(language, "audit.runsCount", { count: runs.length })}</span>
-        </div>
-        <div className="audit-sum-pill">
-          <Icon icon={Cpu} size={14} />
-          <span>
-            {formatTokenCount(totals.tokens)} tok ({t(language, "audit.cacheShort")} {formatPercent(totals.cacheHitRate)})
+          <span className="muted text-[11px] inline-flex items-center gap-1">
+            <Icon icon={Activity} size={14} /> {t(language, "audit.runsLabel")}
           </span>
+          <strong className="text-[14px] tabular-nums">{runs.length}</strong>
         </div>
         <div className="audit-sum-pill">
-          <span>
-            API {formatUsd(totals.apiCost)} · {t(language, "audit.equivShort")} {formatUsd(totals.equivCost)}
+          <span className="muted text-[11px] inline-flex items-center gap-1">
+            <Icon icon={Cpu} size={14} /> {t(language, "audit.tokens")}
           </span>
+          <strong className="text-[14px] tabular-nums">
+            {formatTokenCount(totals.tokens)}{" "}
+            <span className="text-[11px] font-normal text-muted-foreground">
+              ({t(language, "audit.cacheShort")} {formatPercent(totals.cacheHitRate)})
+            </span>
+          </strong>
         </div>
         <div className="audit-sum-pill">
-          <Icon icon={Clock} size={14} />
-          <span>{formatDurationHuman(totals.durationMs)}</span>
+          <span className="muted text-[11px]">{t(language, "audit.dualCost")}</span>
+          <strong className="text-[14px] tabular-nums">
+            {formatUsd(totals.apiCost)}{" "}
+            <span className="text-[11px] font-normal text-muted-foreground">
+              / {t(language, "audit.equivShort")} {formatUsd(totals.equivCost)}
+            </span>
+          </strong>
         </div>
         <div className="audit-sum-pill">
-          <Icon icon={Wrench} size={14} />
-          <span>
-            {totals.toolCalls} tools{totals.toolErrors > 0 ? ` (${totals.toolErrors} err)` : ""}
+          <span className="muted text-[11px] inline-flex items-center gap-1">
+            <Icon icon={Clock} size={14} /> {t(language, "audit.elapsed")}
           </span>
+          <strong className="text-[14px] tabular-nums">{formatDurationHuman(totals.durationMs)}</strong>
+        </div>
+        <div className="audit-sum-pill">
+          <span className="muted text-[11px] inline-flex items-center gap-1">
+            <Icon icon={Wrench} size={14} /> {t(language, "audit.toolsLabel")}
+          </span>
+          <strong className="text-[14px] tabular-nums">
+            {totals.toolCalls}
+            {totals.toolErrors > 0 && (
+              <span className="text-[11px] font-normal text-destructive-foreground"> ({totals.toolErrors} err)</span>
+            )}
+          </strong>
         </div>
         {totals.compactions > 0 && (
           <div className="audit-sum-pill">
-            <Icon icon={Layers} size={14} />
-            <span>{totals.compactions} compactions</span>
+            <span className="muted text-[11px] inline-flex items-center gap-1">
+              <Icon icon={Layers} size={14} /> {t(language, "audit.compactionsLabel")}
+            </span>
+            <strong className="text-[14px] tabular-nums">{totals.compactions}</strong>
           </div>
         )}
       </div>
 
-      <Card className="mb-3.5 p-4">
-        <div className="card-head">
+      <section className="doc-section">
+        <div className="doc-section-head">
           <h3>{t(language, "audit.runsTableTitle")}</h3>
-          <Button size="xs" variant="outline" type="button" onClick={() => void openHandoff(d.state.id)}>
+          <Button size="xs" variant="ghost" type="button" onClick={() => void openHandoff(d.state.id)}>
             <Icon icon={FileText} size={14} /> {t(language, "timeline.viewHandoff")}
           </Button>
         </div>
@@ -1580,7 +1605,7 @@ function ExecutionAuditTabInner({
               style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}
             >
               <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-                <Badge variant={mapRunToneToBadge(AGENT_RUN_TONE[r.status])}>
+                <Badge size="sm" variant={mapRunToneToBadge(AGENT_RUN_TONE[r.status])}>
                   <Icon
                     icon={
                       r.status === "running"
@@ -1596,7 +1621,7 @@ function ExecutionAuditTabInner({
                   />{" "}
                   {formatAgentActionLabel(language, r.action)} · {formatAgentStatusLabel(language, r.status)}
                 </Badge>
-                <strong style={{ fontSize: 13 }}>
+                <strong className="font-mono text-[12.5px]">
                   {r.harness} / {r.model}
                 </strong>
                 {r.modelFallback && r.effectiveModel && (
@@ -1624,7 +1649,7 @@ function ExecutionAuditTabInner({
                     )}
                   </span>
                 )}
-                <span className="muted xs">
+                <span className="muted xs tabular-nums">
                   {formatDurationHuman(r.durationMs)}
                   {r.usage?.totalTokens ? ` · ${formatTokenCount(r.usage.totalTokens)} tok` : ""}
                   {r.usage && r.usage.inputTokens > 0
@@ -1633,11 +1658,11 @@ function ExecutionAuditTabInner({
                   {r.cost?.equivalentCostUsd ? ` · ${formatUsd(r.cost.equivalentCostUsd)}` : ""}
                 </span>
               </div>
-              <div style={{ display: "flex", gap: 6 }}>
+              <div style={{ display: "flex", gap: 4 }}>
                 {hasQueryClient && (
                   <Button
                     size="xs"
-                    variant={selected ? "default" : "ghost"}
+                    variant={selected ? "secondary" : "ghost"}
                     type="button"
                     data-testid={`inspect-run-btn-${r.id}`}
                     onClick={() => {
@@ -1661,7 +1686,7 @@ function ExecutionAuditTabInner({
             </div>
           );
         })}
-      </Card>
+      </section>
 
       {hasQueryClient && inspectedRun && (
         <RunInspectorSection d={d} reqId={d.state.id} runs={runs} inspectedRun={inspectedRun} />

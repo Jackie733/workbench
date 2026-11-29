@@ -1308,7 +1308,7 @@ export async function rememberProjectLesson(
 export async function handleBannerAction(
   detail: RequirementDetail,
   actionId: string,
-  opts?: { resetSandbox?: boolean; openDeliverAfter?: boolean; rememberLesson?: boolean; note?: string },
+  opts?: { resetSandbox?: boolean },
 ): Promise<void> {
   const id = detail.state.id;
   if (guardRequirementRunLock(id)) return;
@@ -1423,10 +1423,8 @@ export async function handleBannerAction(
           kind: "accept_override",
           verdict: "block",
           summary: detail.validity.acceptanceGate.blockers.join("；"),
-          reason: opts?.note?.trim() ?? "",
+          reason: "",
           acceptedRisks: detail.validity.acceptanceGate.blockers,
-          rememberLesson: Boolean(opts?.rememberLesson),
-          openDeliverAfter: Boolean(opts?.openDeliverAfter),
         });
         break;
       }
@@ -1441,27 +1439,12 @@ export async function handleBannerAction(
           kind: "accept_override",
           verdict: revState === "stale" ? "stale" : report.verdict,
           summary: report.summary,
-          reason: opts?.note?.trim() ?? "",
+          reason: "",
           acceptedRisks: (report.findings ?? []).map((f) => `[${f.severity}] ${f.id}: ${f.title}`),
-          rememberLesson: Boolean(opts?.rememberLesson),
-          openDeliverAfter: Boolean(opts?.openDeliverAfter),
         });
         break;
       }
-      const res = await runBusy(() =>
-        api.accept(id, {
-          expectedRevision: rev,
-          ...(opts?.note?.trim() ? { note: opts.note.trim() } : {}),
-          ...(opts?.rememberLesson ? { rememberLesson: true, lessonText: opts.note?.trim() } : {}),
-        }),
-      );
-      if (res) {
-        await invalidateAllWorkbenchQueries();
-        ui.showToastKey("toast.accepted", { id });
-        if (opts?.openDeliverAfter) {
-          await openDeliverModal(id, { preferredMode: "local_merge" });
-        }
-      }
+      ui.setModal({ kind: "accept", reason: "" });
       break;
     }
     case "reopen":
@@ -1757,6 +1740,27 @@ export async function submitFeedback(
       ui.showToastKey("toast.changesRecordedFix");
     }
   }
+}
+
+export async function submitAcceptance(
+  detail: RequirementDetail,
+  draft: { reason: string; rememberLesson?: boolean; openDeliverAfter?: boolean },
+): Promise<void> {
+  const id = detail.state.id;
+  if (guardRequirementRunLock(id)) return;
+  const ui = useUiStore.getState();
+  const instance = ui.modalInstanceId;
+  const note = draft.reason.trim();
+  const res = await runBusy(() => api.accept(id, {
+    expectedRevision: detail.state.revision,
+    ...(note ? { note } : {}),
+    ...(draft.rememberLesson ? { rememberLesson: true, lessonText: note } : {}),
+  }));
+  if (!res) return;
+  ui.closeModal(instance);
+  await invalidateAllWorkbenchQueries();
+  ui.showToastKey("toast.accepted", { id });
+  if (draft.openDeliverAfter) await openDeliverModal(id, { preferredMode: "local_merge" });
 }
 
 export async function submitAcceptOverride(
