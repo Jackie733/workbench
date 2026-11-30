@@ -463,6 +463,7 @@ export interface NodeClientOptions {
     read(): NodeUpdateReport | undefined;
     blocksWork(revision: string | undefined): boolean;
     start(id: string, target: string, running: string): Promise<void>;
+    reconcile?(runningRevision: string | undefined): void;
   };
 }
 
@@ -508,6 +509,11 @@ export function startWorkbenchNodeClient(options: NodeClientOptions): NodeClient
   const platform = process.platform;
   const version = packageInfo.version;
   const revision = readSourceRevision();
+  try {
+    options.updates?.reconcile?.(revision);
+  } catch (error) {
+    console.error("Node update reconciliation failed:", error);
+  }
   const wsUrl = buildNodeWebSocketUrl(options.hubUrl, { nodeId, nodeName, hostname, platform, version });
 
   let syncedPrefs: {

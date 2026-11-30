@@ -4,7 +4,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { NodeServiceInstallation } from "../../src/cli/node_service.ts";
-import { applyNodeUpdate, nodeUpdateBlocksWork, readNodeUpdate } from "../../src/cli/node_update.ts";
+import { applyNodeUpdate, NODE_UPDATE_TIMEOUT_MS, nodeUpdateBlocksWork, readNodeUpdate, reconcileNodeUpdateStatus } from "../../src/cli/node_update.ts";
 import { isSourceRevisionPublished } from "../../src/core/revision.ts";
 import { NodeUpdates } from "../../src/hub/node_updates.ts";
 import type { RemoteNodeRegistry } from "../../src/hub/node_bridge.ts";
@@ -122,6 +122,52 @@ test("surfaces actionable validation errors in status message and recovers when 
   fs.writeFileSync(path.join(f3.root, "dirty.txt"), "x");
   await expect(applyNodeUpdate(f3.installation, crypto.randomUUID(), f3.revision, f3.previous)).rejects.toThrow("dirty");
   expect(readNodeUpdate(f3.hubDir)?.message).toBe("Validate installed checkout: Git checkout is dirty");
+});
+
+test("startup reconciliation clears stale update reports that no longer match the running revision", () => {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "wb-node-reconcile-")));
+  temp.push(dir);
+  const running = "c".repeat(40);
+  const target = "d".repeat(40);
+  const write = (report: Record<string, unknown>) =>
+    fs.writeFileSync(path.join(dir, "node-update-status.json"), JSON.stringify(report));
+
+  // Failed update left the checkout moved; a later manual repair restarted the node on another commit.
+  write({ id: crypto.randomUUID(), revision: target, phase: "failed", startedAt: Date.now(), checkoutChanged: true, checkoutRevision: target, message: "Install failed" });
+  expect(nodeUpdateBlocksWork(readNodeUpdate(dir), running)).toBe(true);
+  reconcileNodeUpdateStatus(dir, running);
+  expect(readNodeUpdate(dir)?.checkoutChanged).toBe(false);
+  expect(readNodeUpdate(dir)?.message).toBe("Install failed");
+  expect(nodeUpdateBlocksWork(readNodeUpdate(dir), running)).toBe(false);
+
+  // Restart report that landed on a revision other than its target no longer describes this process.
+  write({ id: crypto.randomUUID(), revision: target, phase: "restarting", startedAt: Date.now(), checkoutChanged: true, checkoutRevision: target });
+  reconcileNodeUpdateStatus(dir, running);
+  expect(readNodeUpdate(dir)?.phase).toBe("failed");
+  expect(nodeUpdateBlocksWork(readNodeUpdate(dir), running)).toBe(false);
+
+  // A live updater may still move the checkout, so a recent preparing report stays in force.
+  write({ id: crypto.randomUUID(), revision: target, phase: "preparing", startedAt: Date.now(), checkoutChanged: true, checkoutRevision: target });
+  reconcileNodeUpdateStatus(dir, running);
+  expect(readNodeUpdate(dir)?.checkoutChanged).toBe(true);
+  expect(nodeUpdateBlocksWork(readNodeUpdate(dir), running)).toBe(true);
+
+  // Beyond the updater's runtime cap no worker can still be acting on the report.
+  write({ id: crypto.randomUUID(), revision: target, phase: "preparing", startedAt: Date.now() - NODE_UPDATE_TIMEOUT_MS - 1000, checkoutChanged: true, checkoutRevision: target });
+  reconcileNodeUpdateStatus(dir, running);
+  expect(readNodeUpdate(dir)?.checkoutChanged).toBe(false);
+  expect(nodeUpdateBlocksWork(readNodeUpdate(dir), running)).toBe(false);
+
+  // The running target keeps its restarting phase for Hub verification.
+  write({ id: crypto.randomUUID(), revision: running, phase: "restarting", startedAt: Date.now(), checkoutChanged: true, checkoutRevision: running });
+  reconcileNodeUpdateStatus(dir, running);
+  expect(readNodeUpdate(dir)?.phase).toBe("restarting");
+  expect(nodeUpdateBlocksWork(readNodeUpdate(dir), running)).toBe(false);
+
+  // Missing status is not an error.
+  fs.rmSync(path.join(dir, "node-update-status.json"));
+  expect(() => reconcileNodeUpdateStatus(dir, running)).not.toThrow();
+  expect(fs.existsSync(path.join(dir, "node-update-status.json"))).toBe(false);
 });
 
 test("isSourceRevisionPublished detects pushed vs unpushed commits and ignores repos without origin refs", () => {

@@ -10,7 +10,7 @@ import { WorkbenchError } from "../core/errors.ts";
 import { atomicWriteFile, atomicWriteJson, readJsonStrict } from "../core/fs.ts";
 import { buildNodeWebSocketUrl, startWorkbenchNodeClient } from "../hub/node_bridge.ts";
 import { isLocalNodeId, isRemoteNodeId, resolveHubDir } from "../hub/registry.ts";
-import { nodeUpdateBlocksWork, queueNodeUpdate, readNodeUpdate, readUpdateBranch } from "./node_update.ts";
+import { nodeUpdateBlocksWork, queueNodeUpdate, readNodeUpdate, readUpdateBranch, reconcileNodeUpdateStatus } from "./node_update.ts";
 
 type Manager = "launchd" | "systemd";
 type NodeServiceAction = "start" | "stop" | "restart" | "status" | "uninstall";
@@ -706,6 +706,7 @@ export async function runNodeForeground(cfg: NodeConfig, hubDir: string = resolv
     updates: updatesEnabled ? {
       read: () => readNodeUpdate(hubDir),
       blocksWork: (revision) => nodeUpdateBlocksWork(readNodeUpdate(hubDir), revision),
+      reconcile: (runningRevision) => reconcileNodeUpdateStatus(hubDir, runningRevision),
       start: async (id, revision, runningRevision) => {
         const installation = manager.readInstallation();
         if (!installation || (await manager.getStatus()).pid !== process.pid) throw new Error("Update requires the installed systemd node");

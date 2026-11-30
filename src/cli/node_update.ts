@@ -62,6 +62,39 @@ export function nodeUpdateBlocksWork(report: NodeUpdateReport | undefined, runni
   return report.phase !== "failed" && Date.now() - report.startedAt < NODE_UPDATE_TIMEOUT_MS;
 }
 
+/**
+ * A node reads its running revision from the checkout when the process starts. A report whose target
+ * is not that revision no longer describes the code being served, so its checkout-drift flag must not
+ * pause work for the life of the process after a rollback or a manual repair. Reports that a live
+ * updater may still act on are kept: failed reports (the updater has exited), restart reports (the
+ * checkout was already moved before the restart), reports whose recorded checkout is the running
+ * revision, and preparing reports older than the updater's maximum runtime.
+ */
+export function reconcileNodeUpdateStatus(hubDir: string, runningRevision: string | undefined): void {
+  if (!runningRevision) return;
+  const report = readNodeUpdate(hubDir);
+  if (!report || report.revision === runningRevision) return;
+  const orphaned =
+    report.phase === "failed"
+    || report.phase === "restarting"
+    || (report.checkoutChanged && report.checkoutRevision === runningRevision)
+    || Date.now() - report.startedAt >= NODE_UPDATE_TIMEOUT_MS;
+  if (!orphaned) return;
+  const next: NodeUpdateReport = {
+    ...report,
+    phase: "failed",
+    checkoutChanged: false,
+    message: report.phase === "failed"
+      ? report.message
+      : `Update to ${report.revision.slice(0, 7)} did not take effect; node restarted on ${runningRevision.slice(0, 7)}`,
+  };
+  try {
+    atomicWriteJson(path.join(hubDir, "node-update-status.json"), next, 0o600);
+  } catch {
+    // The status file is advisory; never block node startup on it.
+  }
+}
+
 function run(command: string, args: string[], options: { cwd?: string; env?: NodeJS.ProcessEnv; timeout: number }): Promise<string> {
   const { promise, resolve, reject } = Promise.withResolvers<string>();
   execFile(command, args, { ...options, encoding: "utf8" }, (error, stdout, stderr) => {
