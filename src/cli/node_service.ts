@@ -142,7 +142,7 @@ export function defaultNodeIdentity(env: NodeJS.ProcessEnv = process.env): { nod
     .replace(/^-+|-+$/g, "")
     .slice(0, 32);
   const nodeId = rawId && !isLocalNodeId(rawId) ? rawId : "remote-node";
-  const nodeName = wslDistro ? `Windows WSL2 (${wslDistro})` : host;
+  const nodeName = wslDistro ? `WSL (${wslDistro})` : host;
   return { nodeId, nodeName };
 }
 

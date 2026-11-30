@@ -1436,7 +1436,7 @@ export function Modals() {
               <AlertDescription className="space-y-1.5">
                 <div>{t(language, "addProject.helpDesc")}</div>
                 <pre className="whitespace-pre-wrap font-mono text-[11.5px]">
-                  {`wb node install --hub ${originHint} --token <${t(language, "addProject.installToken")}> --id wsl-work --name "Windows WSL2"`}
+                  {`wb node install --hub ${originHint} --token <${t(language, "addProject.installToken")}> --id wsl-work --name "WSL"`}
                 </pre>
                 <div className="muted">
                   {t(language, "addProject.helpNotePrefix")}

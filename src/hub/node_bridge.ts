@@ -24,7 +24,7 @@ import {
 import { HubExecutor, type CustomCommandBuilder, type TelemetryOutcomeInput } from "./executor.ts";
 import type { RunLedgerEntry } from "./ledger.ts";
 import { enrichAgentRunRecord } from "./pricing.ts";
-import { browseDirectory, readHubConfig } from "./registry.ts";
+import { browseDirectory, formatNodeLabel, readHubConfig } from "./registry.ts";
 import { buildInitialProjectRouting } from "./routing.ts";
 import type { NodeUpdateReport } from "../cli/node_update.ts";
 import type { HarnessInfo, HubObservabilityConfig, RemoteNodeInfo } from "./types.ts";
@@ -128,7 +128,7 @@ export class RemoteNodeRegistry {
       ws,
       info: {
         nodeId: meta.nodeId,
-        name: meta.name || meta.nodeId,
+        name: formatNodeLabel(meta.name || meta.nodeId),
         isLocal: false,
         hostname: meta.hostname || meta.nodeId,
         platform: meta.platform || "linux",
@@ -177,7 +177,7 @@ export class RemoteNodeRegistry {
     }
 
     if (parsed.type === "node.hello") {
-      if (typeof parsed.name === "string" && parsed.name.trim()) entry.info.name = parsed.name.trim();
+      if (typeof parsed.name === "string" && parsed.name.trim()) entry.info.name = formatNodeLabel(parsed.name.trim());
       if (typeof parsed.hostname === "string" && parsed.hostname.trim()) entry.info.hostname = parsed.hostname.trim();
       if (typeof parsed.platform === "string" && parsed.platform.trim()) entry.info.platform = parsed.platform.trim();
       if (typeof parsed.workbenchVersion === "string") entry.info.workbenchVersion = parsed.workbenchVersion;

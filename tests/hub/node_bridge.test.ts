@@ -231,7 +231,7 @@ describe("cross-machine Hub + outbound remote node bridge (wb node)", () => {
       expect(state1.nodes.some((n) => n.nodeId === "local" && n.isLocal && n.connected)).toBe(true);
       let wslNode = state1.nodes.find((n) => n.nodeId === "wsl-work");
       expect(wslNode?.connected).toBe(true);
-      expect(wslNode?.name).toBe("Windows WSL2");
+      expect(wslNode?.name).toBe("WSL");
       const helloDeadline = Date.now() + 2_000;
       while ((wslNode?.harnesses.length ?? 0) === 0 && Date.now() < helloDeadline) {
         await delay(20);
@@ -263,7 +263,7 @@ describe("cross-machine Hub + outbound remote node bridge (wb node)", () => {
         project: { id: string; nodeId?: string; nodeName?: string; root: string };
       };
       expect(added.project.nodeId).toBe("wsl-work");
-      expect(added.project.nodeName).toBe("Windows WSL2");
+      expect(added.project.nodeName).toBe("WSL");
       expect(fs.existsSync(path.join(remoteRepo, ".workbench", "project.json"))).toBe(true);
 
       // Verify remote entry persists in hub.json even across readHubConfig() (never pruned by local fs.existsSync)
@@ -474,7 +474,7 @@ describe("cross-machine Hub + outbound remote node bridge (wb node)", () => {
 
     const defaults = defaultNodeIdentity({ WSL_DISTRO_NAME: "Ubuntu-Work" });
     expect(defaults.nodeId).toBe("wsl-ubuntu-work");
-    expect(defaults.nodeName).toContain("Ubuntu-Work");
+    expect(defaults.nodeName).toBe("WSL (Ubuntu-Work)");
 
     const secretToken = "super-secret-hub-password";
     const status = await mgr.installService({

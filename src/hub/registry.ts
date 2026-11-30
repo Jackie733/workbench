@@ -50,6 +50,11 @@ export function isRemoteNodeId(nodeId: unknown): nodeId is string {
   return typeof nodeId === "string" && !isLocalNodeId(nodeId) && /^[A-Za-z0-9._-]{1,64}$/.test(nodeId);
 }
 
+/** Node labels are display-only; the legacy default prefix "Windows WSL2" is shown as "WSL". */
+export function formatNodeLabel(name: string): string {
+  return name.replace(/^Windows\s+WSL2(?=\s*\(|$)/i, "WSL");
+}
+
 function normalizeRemoteRoot(root: string): string {
   const trimmed = root.trim();
   if (!trimmed || /[\0\r\n]/.test(trimmed)) {
@@ -92,7 +97,7 @@ export function readHubConfig(): HubConfig {
       const obj = p as Record<string, unknown>;
       if (typeof obj.id !== "string" || typeof obj.root !== "string") continue;
       const nodeId = typeof obj.nodeId === "string" && !isLocalNodeId(obj.nodeId) ? obj.nodeId.trim() : undefined;
-      const nodeName = typeof obj.nodeName === "string" && obj.nodeName.trim() ? obj.nodeName.trim() : undefined;
+      const nodeName = typeof obj.nodeName === "string" && obj.nodeName.trim() ? formatNodeLabel(obj.nodeName.trim()) : undefined;
       const dedupeKey = `${nodeId ?? LOCAL_NODE_ID}::${obj.root}`;
       if ((!nodeId && !fs.existsSync(obj.root)) || seenKeys.has(dedupeKey)) continue;
       seenKeys.add(dedupeKey);

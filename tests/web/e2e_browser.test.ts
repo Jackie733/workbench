@@ -1605,13 +1605,13 @@ suite("WB-05 & WB-06 real Chromium E2E flows", () => {
       });
 
       // 远程节点徽标单行（离线节点场景，修复前为两行 35px）。
-      expect(metrics.badgeText).toContain("Windows WSL2");
+      expect(metrics.badgeText).toContain("WSL");
       expect(metrics.badgeHeight).toBeGreaterThan(0);
       expect(metrics.badgeHeight).toBeLessThanOrEqual(24);
       // 项目名继续单行省略，不被徽标挤压换行。
       expect(metrics.projectNameHeight).toBeLessThanOrEqual(24);
       // 路由区头标题含长节点后缀仍单行（修复前两行 35px）。
-      expect(metrics.routingTitleText).toContain("Windows WSL2");
+      expect(metrics.routingTitleText).toContain("WSL");
       expect(metrics.routingTitleHeight).toBeLessThanOrEqual(24);
       // 配置按钮图标与文本单行横排（修复前逐字竖排 46px）。
       expect(metrics.routingBtnHeight).toBeGreaterThan(0);
