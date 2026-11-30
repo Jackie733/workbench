@@ -101,6 +101,8 @@ export function ModelRunnerBar({
 
   const resolvedSide = popoverSide ?? (compact ? "top" : "bottom");
   const resolvedAlign = popoverAlign ?? (compact ? "start" : "end");
+  // 与思考强度控件共用同一套图标尺寸，保证紧凑/标准两种密度下四枚图标一致。
+  const iconSizeClass = compact ? "size-3.5" : "size-4";
 
   return (
     <div className={cn("inline-flex items-center flex-wrap", compact ? "gap-1 min-w-0" : "gap-1.5")}>
@@ -146,7 +148,7 @@ export function ModelRunnerBar({
                 className={cn(
                   "model-runner-trigger min-w-0 shrink justify-start",
                   compact
-                    ? "h-7 max-w-[180px] rounded-lg px-2 text-muted-foreground hover:text-foreground"
+                    ? "h-7 max-w-[180px] rounded-lg px-2 text-muted-foreground hover:text-foreground sm:h-7"
                     : "max-w-[235px]",
                 )}
                 data-testid={`${testId}-trigger`}
@@ -155,7 +157,7 @@ export function ModelRunnerBar({
                 <span className={cn("truncate min-w-0 font-mono", compact ? "text-[11px]" : "text-[11.5px]")}>
                   {compact ? compactDisplay : currentDisplay}
                 </span>
-                <Icon icon={ChevronsUpDown} size={14} className="shrink-0 opacity-60" />
+                <Icon icon={ChevronsUpDown} size={14} className={cn("shrink-0 opacity-60", iconSizeClass)} />
               </Button>
             }
           />
@@ -187,21 +189,18 @@ export function ModelRunnerBar({
 
       {/* Reasoning Effort selector: 3-state adaptive (configurable / locked / unsupported) */}
       {effortCap.mode === "configurable" && (
-        <div className="inline-flex items-center gap-1" title={t(language, "runner.effortTitle")}>
-          {!compact && (
-            <span className="hidden sm:inline-flex items-center text-muted-foreground">
-              <Icon icon={Gauge} size={14} />
-            </span>
-          )}
+        <div className="inline-flex items-center" data-testid={`${testId}-effort-group`}>
           <SimpleSelect
+            leadingIcon={<Icon icon={Gauge} size={14} className={cn("shrink-0 opacity-70", iconSizeClass)} />}
             className={cn(
               "w-auto font-mono",
               compact
-                ? "h-7 min-h-7 min-w-[74px] rounded-lg border-transparent bg-transparent px-2 text-[11px] text-muted-foreground shadow-none before:hidden hover:bg-accent hover:text-foreground dark:bg-transparent"
-                : "min-w-[96px] text-xs",
+                ? "h-7 min-h-7 min-w-[74px] rounded-lg border-transparent bg-transparent px-2 text-[11px] text-muted-foreground shadow-none before:hidden hover:bg-accent hover:text-foreground dark:bg-transparent sm:text-[11px]"
+                : "min-w-[96px] text-[11.5px] sm:text-[11.5px]",
             )}
             data-field="effort-select"
             data-testid={`${testId}-effort`}
+            iconClassName={cn("-me-1 opacity-60", iconSizeClass)}
             options={[
               {
                 value: "",
@@ -213,6 +212,7 @@ export function ModelRunnerBar({
               })),
             ]}
             size="sm"
+            title={t(language, "runner.effortTitle")}
             value={effortValue}
             onValueChange={(next) => setSelectedEffort(next as ReasoningEffort | "", stageAction)}
           />
@@ -222,13 +222,17 @@ export function ModelRunnerBar({
         <Badge
           variant="outline"
           className={cn(
-            "gap-1 font-mono text-muted-foreground",
-            compact ? "h-6 px-1.5 text-[11px]" : "h-7 px-2 text-xs",
+            // Badge 默认变体带有 rounded-sm / sm:h-4.5 / sm:text-xs，必须显式覆盖，
+            // 否则桌面端会缩回 18px 并与模型选择按钮错位。
+            "gap-1 rounded-lg font-mono text-muted-foreground",
+            compact
+              ? "h-7 px-2 text-[11px] sm:h-7 sm:text-[11px]"
+              : "h-8 px-2 text-[11.5px] sm:h-7 sm:text-[11.5px]",
           )}
           data-testid={`${testId}-effort-locked`}
           title={t(language, "runner.effortLockedTitle")}
         >
-          <Icon icon={Gauge} size={14} />
+          <Icon icon={Gauge} size={14} className={cn("shrink-0", iconSizeClass)} />
           <span>
             {t(language, "runner.effortLockedLabel", {
               effort: lockedEffort

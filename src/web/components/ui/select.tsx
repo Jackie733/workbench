@@ -71,10 +71,14 @@ export function SelectButton({
 export function SelectTrigger({
   className,
   size = "default",
+  iconClassName,
   children,
   ...props
 }: SelectPrimitive.Trigger.Props &
-  VariantProps<typeof selectTriggerVariants>): React.ReactElement {
+  VariantProps<typeof selectTriggerVariants> & {
+    /** 覆盖尾部展开图标的尺寸类，便于与同排控件共用图标规范。 */
+    iconClassName?: string;
+  }): React.ReactElement {
   return (
     <SelectPrimitive.Trigger
       className={cn(selectTriggerVariants({ size }), className)}
@@ -83,7 +87,7 @@ export function SelectTrigger({
     >
       {children}
       <SelectPrimitive.Icon data-slot="select-icon">
-        <ChevronsUpDownIcon className={selectTriggerIconClassName} />
+        <ChevronsUpDownIcon className={iconClassName ?? selectTriggerIconClassName} />
       </SelectPrimitive.Icon>
     </SelectPrimitive.Trigger>
   );
@@ -283,6 +287,8 @@ export function SimpleSelect({
   alignItemWithTrigger = false,
   id,
   title,
+  leadingIcon,
+  iconClassName,
   "aria-label": ariaLabel,
   "data-testid": testId,
   "data-field": dataField,
@@ -299,6 +305,10 @@ export function SimpleSelect({
   alignItemWithTrigger?: boolean;
   id?: string;
   title?: string;
+  /** 触发器内部的前置图标，与同排其他控件保持图标内嵌的统一规范。 */
+  leadingIcon?: React.ReactNode;
+  /** 触发器尾部展开图标的尺寸类，默认沿用组件内置规范。 */
+  iconClassName?: string;
   "aria-label"?: string;
   "data-testid"?: string;
   "data-field"?: string;
@@ -330,9 +340,15 @@ export function SimpleSelect({
         data-testid={testId}
         data-value={value}
         id={id}
+        iconClassName={iconClassName}
         size={size}
         title={title}
       >
+        {leadingIcon ? (
+          <span className="-ms-0.5 inline-flex shrink-0 items-center" data-slot="select-leading-icon">
+            {leadingIcon}
+          </span>
+        ) : null}
         <SelectValue placeholder={placeholder} />
       </SelectTrigger>
       <SelectPopup
