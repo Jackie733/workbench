@@ -28,14 +28,23 @@ import {
   observeIncrementalDiff,
 } from "../core/git.ts";
 import { isHeavyVerificationCommand } from "../core/runner.ts";
+import { resolveEffectiveOutputLanguage } from "../core/language.ts";
 import { resolveCodeRoot } from "../core/sandbox.ts";
 import { screenshotStagingDir } from "../core/screenshots.ts";
+import {
+  appendThreadMessage,
+  extractThreadActions,
+  getProjectThread,
+  listProjectThreads,
+  recordThreadAgentRun,
+} from "../core/threads.ts";
 import {
   MAX_RUN_LOG_BYTES,
   WORKBENCH_DIR,
   type AgentAction,
   type AgentRunRecord,
   type OutputLanguage,
+  type ProjectThread,
   type RequirementDetail,
   type RunBillingMode,
   type RunContextSnapshot,
@@ -44,7 +53,7 @@ import {
   type RunTokenUsage,
   type RunTraceEvent,
 } from "../core/types.ts";
-import { clipHeadTailUtf8, sanitizeOutput } from "../core/validate.ts";
+import { assertRequirementId, assertThreadId, clipHeadTailUtf8, sanitizeOutput } from "../core/validate.ts";
 import { evaluateApproval } from "../core/validity.ts";
 import {
   commitSandboxWipCheckpoint,
@@ -77,7 +86,7 @@ import {
   syncDesignRunResult,
 } from "./post_run.ts";
 import { estimateTokens, resolveModelSpec, resolveQuotaPool } from "./pricing.ts";
-import { buildExecutionPrompt } from "./prompt.ts";
+import { buildExecutionPrompt, buildProjectThreadPrompt } from "./prompt.ts";
 import { readHubConfig } from "./registry.ts";
 import {
   detectModelUnavailableError,
@@ -92,7 +101,7 @@ import { isModelCoolingDown, recordModelRunOutcome } from "./telemetry.ts";
 import { RunTraceCollector } from "./trace_collector.ts";
 import type { HarnessId, HarnessInfo, HubObservabilityConfig, ModelTarget, RoutingConfig } from "./types.ts";
 
-export { buildExecutionPrompt } from "./prompt.ts";
+export { buildExecutionPrompt, buildProjectThreadPrompt } from "./prompt.ts";
 export {
   buildHarnessCommand,
   buildHarnessIsolationEnv,
@@ -116,6 +125,7 @@ export interface RunExecutorEvent {
     | "hub.updated";
   root: string;
   requirementId: string;
+  threadId?: string;
   runId: string;
   reason?: string;
   action?: AgentAction;
@@ -176,10 +186,32 @@ export interface StartRunInput {
   resolveConflict?: boolean;
 }
 
+export interface StartThreadRunInput {
+  root: string;
+  threadId: string;
+  message: string;
+  focusedReqId?: string;
+  anchor?: string;
+  harness?: string;
+  model?: string;
+  reasoningEffort?: ModelTarget["reasoningEffort"];
+  forceFreshSession?: boolean;
+  useFallback?: boolean;
+  autoFallbackAttempt?: number;
+  failedTargets?: string[];
+  failedQuotaPools?: string[];
+  forcePlainText?: boolean;
+  disableRpcStdio?: boolean;
+  isInternalRetry?: boolean;
+  timeoutMs?: number;
+  idleTimeoutMs?: number;
+}
+
 interface ActiveJob {
   runId: string;
   root: string;
   requirementId: string;
+  threadId?: string;
   action: AgentAction;
   target: ModelTarget;
   effectiveModel?: string;
@@ -263,6 +295,33 @@ function checkAutoLoopBudget(
   return { exceeded: false };
 }
 
+const INVALID_SESSION_TOKENS = new Set([
+  "string",
+  "number",
+  "boolean",
+  "undefined",
+  "null",
+  "object",
+  "unknown",
+  "default",
+  "canresumesameharness",
+]);
+
+function extractNativeSessionIdFromLog(rawLog: string): string | undefined {
+  const sessMatches = Array.from(
+    rawLog.matchAll(
+      /^(?:session id|session_id)\s*:\s*["']?([0-9a-f]{8}-[0-9a-f-]{27}|[A-Za-z0-9][A-Za-z0-9._-]{7,63})["']?\s*$/gim,
+    ),
+  );
+  for (let i = sessMatches.length - 1; i >= 0; i--) {
+    const cand = sessMatches[i]![1]!;
+    if (!INVALID_SESSION_TOKENS.has(cand.toLowerCase())) {
+      return cand;
+    }
+  }
+  return undefined;
+}
+
 function isHealthyForNativeResume(candidate: AgentRunRecord | null | undefined): boolean {
   if (!candidate || !candidate.nativeSessionId) return false;
   if (candidate.status === "cancelled" || candidate.rateLimited) return false;
@@ -277,6 +336,7 @@ export type TelemetryOutcomeInput = Parameters<typeof recordModelRunOutcome>[0];
 
 export class HubExecutor {
   private readonly activeJobs = new Map<string, ActiveJob>();
+  private readonly startingThreads = new Set<string>();
   private readonly runLogs = new Map<string, string>();
   private readonly traceCollectors = new Map<string, RunTraceCollector>();
   private readonly plainTextFallbackHarnesses = new Set<HarnessId>();
@@ -342,6 +402,113 @@ export class HubExecutor {
         // Ignore subscriber failures.
       }
     }
+  }
+
+  private resolveSpawnCommand(opts: {
+    target: ModelTarget;
+    action: AgentAction;
+    structuredJsonEnabled: boolean;
+    disableRpcStdio?: boolean;
+    resumedSessionId?: string;
+    targetHarnessInfo?: HarnessInfo;
+    built: { command: string; args: string[]; displayCommand: string };
+  }): {
+    useOpencodeAcp: boolean;
+    useCodexAppServer: boolean;
+    useRpcStdio: boolean;
+    spawnCommand: string;
+    spawnArgs: string[];
+    displayCommand: string;
+  } {
+    const rpcStdioAllowed =
+      opts.structuredJsonEnabled &&
+      !opts.disableRpcStdio &&
+      !this.rpcFallbackHarnesses.has(opts.target.harness) &&
+      !this.commandBuilder;
+    const useOpencodeAcp = opts.target.harness === "opencode" && opts.action === "ask" && rpcStdioAllowed;
+    const useCodexAppServer = opts.target.harness === "codex" && opts.action === "ask" && rpcStdioAllowed;
+    const useRpcStdio = useOpencodeAcp || useCodexAppServer;
+    const opencodeBin = opts.targetHarnessInfo?.executable || "opencode";
+    const codexBin = opts.targetHarnessInfo?.executable || "codex";
+    const spawnCommand = useOpencodeAcp
+      ? opencodeBin
+      : useCodexAppServer
+        ? codexBin
+        : opts.built.command;
+    const spawnArgs = useOpencodeAcp
+      ? ["acp"]
+      : useCodexAppServer
+        ? ["app-server", "--stdio"]
+        : opts.built.args;
+    const displayCommand = useOpencodeAcp
+      ? `${opencodeBin} acp --model ${opts.target.model}${opts.resumedSessionId ? ` --resume ${opts.resumedSessionId}` : ""}`
+      : useCodexAppServer
+        ? `${codexBin} app-server --stdio --model ${opts.target.model}${opts.resumedSessionId ? ` --resume ${opts.resumedSessionId}` : ""}`
+        : opts.built.displayCommand;
+    return {
+      useOpencodeAcp,
+      useCodexAppServer,
+      useRpcStdio,
+      spawnCommand,
+      spawnArgs,
+      displayCommand,
+    };
+  }
+
+  private createRunTimeoutController(
+    job: ActiveJob,
+    idleTimeoutMs: number,
+    maxDurationMs: number,
+    isFinalized: () => boolean,
+  ): {
+    resetIdleTimer: () => void;
+    clearTimers: () => void;
+  } {
+    let idleTimer: ReturnType<typeof setTimeout> | undefined;
+    const triggerTimeout = (reason: TimeoutReason) => {
+      if (isFinalized() || job.cancelled || job.timedOut) return;
+      job.timedOut = true;
+      job.timeoutReason = reason;
+      job.onCancel?.();
+      this.killProcessGroup(job);
+    };
+    const resetIdleTimer = () => {
+      if (isFinalized() || job.cancelled || job.timedOut) return;
+      if (idleTimer) clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => triggerTimeout("idle"), idleTimeoutMs);
+    };
+    resetIdleTimer();
+    const maxDurationTimer = setTimeout(() => triggerTimeout("max_duration"), maxDurationMs);
+    return {
+      resetIdleTimer,
+      clearTimers: () => {
+        if (idleTimer) clearTimeout(idleTimer);
+        clearTimeout(maxDurationTimer);
+      },
+    };
+  }
+
+  private dispatchRunSidecars(outcome: TelemetryOutcomeInput, ledgerEntry: RunLedgerEntry): void {
+    queueMicrotask(() => {
+      try {
+        if (this.onTelemetryOutcome) {
+          this.onTelemetryOutcome(outcome);
+        } else {
+          recordModelRunOutcome(outcome);
+        }
+      } catch {
+        // Sidecar telemetry must never crash executor.
+      }
+      try {
+        if (this.onLedgerEntry) {
+          this.onLedgerEntry(ledgerEntry);
+        } else if (!this.nodeId) {
+          appendRunLedger(ledgerEntry);
+        }
+      } catch {
+        // Sidecar ledger must never crash executor.
+      }
+    });
   }
 
   private harnessesSignature(list: HarnessInfo[] | null): string {
@@ -436,14 +603,15 @@ export class HubExecutor {
     return normalizeRoutingConfig(status.project.routing);
   }
 
-  getActiveRuns(root?: string): Array<AgentRunRecord & { requirementId: string; root?: string }> {
-    const out: Array<AgentRunRecord & { requirementId: string; root?: string }> = [];
+  getActiveRuns(root?: string): Array<AgentRunRecord & { requirementId: string; threadId?: string; root?: string }> {
+    const out: Array<AgentRunRecord & { requirementId: string; threadId?: string; root?: string }> = [];
     for (const job of this.activeJobs.values()) {
       if (root && job.root !== root) continue;
       const liveMetrics = this.traceCollectors.get(job.runId)?.snapshotMetrics();
       out.push({
         id: job.runId,
         requirementId: job.requirementId,
+        ...(job.threadId ? { threadId: job.threadId } : {}),
         root: job.root,
         action: job.action,
         harness: job.target.harness,
@@ -1137,37 +1305,22 @@ export class HubExecutor {
       }
     };
 
-    const rpcStdioAllowed =
-      structuredJsonEnabled &&
-      !input.disableRpcStdio &&
-      !this.rpcFallbackHarnesses.has(target.harness) &&
-      !this.commandBuilder;
-    const useOpencodeAcp =
-      target.harness === "opencode" &&
-      input.action === "ask" &&
-      rpcStdioAllowed;
-    const useCodexAppServer =
-      target.harness === "codex" &&
-      input.action === "ask" &&
-      rpcStdioAllowed;
-    const useRpcStdio = useOpencodeAcp || useCodexAppServer;
-    const opencodeBin = targetHarnessInfo?.executable || "opencode";
-    const codexBin = targetHarnessInfo?.executable || "codex";
-    const spawnCommand = useOpencodeAcp
-      ? opencodeBin
-      : useCodexAppServer
-        ? codexBin
-        : built.command;
-    const spawnArgs = useOpencodeAcp
-      ? ["acp"]
-      : useCodexAppServer
-        ? ["app-server", "--stdio"]
-        : built.args;
-    const displayCommand = useOpencodeAcp
-      ? `${opencodeBin} acp --model ${target.model}${resumedSessionId ? ` --resume ${resumedSessionId}` : ""}`
-      : useCodexAppServer
-        ? `${codexBin} app-server --stdio --model ${target.model}${resumedSessionId ? ` --resume ${resumedSessionId}` : ""}`
-        : built.displayCommand;
+    const {
+      useOpencodeAcp,
+      useCodexAppServer,
+      useRpcStdio,
+      spawnCommand,
+      spawnArgs,
+      displayCommand,
+    } = this.resolveSpawnCommand({
+      target,
+      action: input.action,
+      structuredJsonEnabled,
+      disableRpcStdio: input.disableRpcStdio,
+      resumedSessionId,
+      targetHarnessInfo,
+      built,
+    });
 
     const initialCmdLine = `$ ${displayCommand}\n`;
     this.runLogs.set(runId, initialCmdLine);
@@ -1209,25 +1362,13 @@ export class HubExecutor {
       idleTimeoutMs: input.idleTimeoutMs,
     });
     let finalized = false;
-    let idleTimer: ReturnType<typeof setTimeout> | undefined;
     let livenessTimer: ReturnType<typeof setInterval> | undefined;
-
-    const triggerTimeout = (reason: TimeoutReason) => {
-      if (finalized || job.cancelled || job.timedOut) return;
-      job.timedOut = true;
-      job.timeoutReason = reason;
-      job.onCancel?.();
-      this.killProcessGroup(job);
-    };
-
-    const resetIdleTimer = () => {
-      if (finalized || job.cancelled || job.timedOut) return;
-      if (idleTimer) clearTimeout(idleTimer);
-      idleTimer = setTimeout(() => triggerTimeout("idle"), idleTimeoutMs);
-    };
-
-    resetIdleTimer();
-    const maxDurationTimer = setTimeout(() => triggerTimeout("max_duration"), maxDurationMs);
+    const { resetIdleTimer, clearTimers } = this.createRunTimeoutController(
+      job,
+      idleTimeoutMs,
+      maxDurationMs,
+      () => finalized,
+    );
 
     if (idleTimeoutMs >= 10_000) {
       const stateFile = path.join(base, WORKBENCH_DIR, "items", id, "state.json");
@@ -1419,8 +1560,7 @@ export class HubExecutor {
     ) => {
       if (finalized) return;
       finalized = true;
-      if (idleTimer) clearTimeout(idleTimer);
-      clearTimeout(maxDurationTimer);
+      clearTimers();
       if (livenessTimer) clearInterval(livenessTimer);
       if (job.killTimer) clearTimeout(job.killTimer);
 
@@ -1556,29 +1696,7 @@ export class HubExecutor {
         reviewParseFailed = status === "succeeded" && input.action === "review" && parsedReview === null;
         if (reviewParseFailed) status = "failed";
 
-        const invalidSessionTokens = new Set([
-          "string",
-          "number",
-          "boolean",
-          "undefined",
-          "null",
-          "object",
-          "unknown",
-          "default",
-          "canresumesameharness",
-        ]);
-        const sessMatches = Array.from(
-          rawLog.matchAll(/^(?:session id|session_id)\s*:\s*["']?([0-9a-f]{8}-[0-9a-f-]{27}|[A-Za-z0-9][A-Za-z0-9._-]{7,63})["']?\s*$/gim),
-        );
-        let matchedSessionId: string | undefined;
-        for (let i = sessMatches.length - 1; i >= 0; i--) {
-          const cand = sessMatches[i]![1]!;
-          if (!invalidSessionTokens.has(cand.toLowerCase())) {
-            matchedSessionId = cand;
-            break;
-          }
-        }
-        nativeSessionId = capturedSessionId ?? matchedSessionId;
+        nativeSessionId = capturedSessionId ?? extractNativeSessionIdFromLog(rawLog);
         canRescueReviewFormat =
           reviewParseFailed &&
           !input.reviewFormatRescue &&
@@ -1860,85 +1978,65 @@ export class HubExecutor {
 
       // Decoupled fire-and-forget telemetry & ledger sidecars
       if (!shouldFallbackFromRpc && !shouldRetryPlainText && !sessionExpired) {
-        queueMicrotask(() => {
-          try {
-            const outcome: TelemetryOutcomeInput = {
-              harness: target.harness,
-              model: target.model,
-              action: input.action,
-              status,
-              durationMs,
-              quotaPool: poolInfo.quotaPool,
-              rateLimited,
-              timedOut: job.timedOut,
-              modelFallback: job.modelFallback === true,
-              modelUnavailable,
-              now: endedAt,
-              ...(traceSummary.usage?.totalTokens ? { tokens: traceSummary.usage.totalTokens } : {}),
-              ...(traceSummary.usage?.cacheReadTokens ? { cacheReadTokens: traceSummary.usage.cacheReadTokens } : {}),
-              apiCostUsd: traceSummary.cost.apiCostUsd,
-              equivalentCostUsd: traceSummary.cost.equivalentCostUsd,
-              toolCalls: traceSummary.toolCallsCount,
-            };
-            if (this.onTelemetryOutcome) {
-              this.onTelemetryOutcome(outcome);
-            } else {
-              recordModelRunOutcome(outcome);
-            }
-          } catch {
-            // Sidecar telemetry must never crash executor.
-          }
-
-          try {
-            const ledgerEntry: RunLedgerEntry = {
-              schemaVersion: 1,
-              runId,
-              projectRoot: base,
-              nodeId: this.nodeId ?? "local",
-              requirementId: id,
-              requirementTitle: (postRunDetail ?? latestReq ?? currentDetail).state.title,
-              action: input.action,
-              harness: target.harness,
-              model: target.model,
-              ...(job.effectiveModel ? { effectiveModel: job.effectiveModel } : {}),
-              ...(job.modelFallback ? { modelFallback: true } : {}),
-              ...(target.reasoningEffort ? { reasoningEffort: target.reasoningEffort } : {}),
-              quotaPool: poolInfo.quotaPool,
-              billingMode: poolInfo.billingMode,
-              status,
-              dispatchReason,
-              handoffMode,
-              startedAt,
-              endedAt,
-              durationMs,
-              llmDurationMs: traceSummary.llmDurationMs,
-              toolDurationMs: traceSummary.toolDurationMs,
-              ...(traceSummary.ttftMs !== undefined ? { ttftMs: traceSummary.ttftMs } : {}),
-              ...(traceSummary.usage ? { usage: traceSummary.usage } : {}),
-              apiCostUsd: traceSummary.cost.apiCostUsd,
-              equivalentCostUsd: traceSummary.cost.equivalentCostUsd,
-              costSource: traceSummary.cost.costSource,
-              turnsCount: traceSummary.turnsCount,
-              toolCallsCount: traceSummary.toolCallsCount,
-              toolErrorCount: traceSummary.toolErrorCount,
-              compactionCount: traceSummary.compactionCount,
-              ...(traceSummary.peakContextTokens !== undefined ? { peakContextTokens: traceSummary.peakContextTokens } : {}),
-              contextWindow: traceSummary.contextWindow,
-              ...(composition.truncatedSections.length > 0 ? { handoffTruncated: true } : {}),
-              ...(rateLimited ? { rateLimited: true } : {}),
-              ...(job.timedOut ? { timedOut: true } : {}),
-              specChanged,
-              codeChanged,
-            };
-            if (this.onLedgerEntry) {
-              this.onLedgerEntry(ledgerEntry);
-            } else if (!this.nodeId) {
-              appendRunLedger(ledgerEntry);
-            }
-          } catch {
-            // Sidecar ledger must never crash executor.
-          }
-        });
+        const outcome: TelemetryOutcomeInput = {
+          harness: target.harness,
+          model: target.model,
+          action: input.action,
+          status,
+          durationMs,
+          quotaPool: poolInfo.quotaPool,
+          rateLimited,
+          timedOut: job.timedOut,
+          modelFallback: job.modelFallback === true,
+          modelUnavailable,
+          now: endedAt,
+          ...(traceSummary.usage?.totalTokens ? { tokens: traceSummary.usage.totalTokens } : {}),
+          ...(traceSummary.usage?.cacheReadTokens ? { cacheReadTokens: traceSummary.usage.cacheReadTokens } : {}),
+          apiCostUsd: traceSummary.cost.apiCostUsd,
+          equivalentCostUsd: traceSummary.cost.equivalentCostUsd,
+          toolCalls: traceSummary.toolCallsCount,
+        };
+        const ledgerEntry: RunLedgerEntry = {
+          schemaVersion: 1,
+          runId,
+          projectRoot: base,
+          nodeId: this.nodeId ?? "local",
+          requirementId: id,
+          requirementTitle: (postRunDetail ?? latestReq ?? currentDetail).state.title,
+          action: input.action,
+          harness: target.harness,
+          model: target.model,
+          ...(job.effectiveModel ? { effectiveModel: job.effectiveModel } : {}),
+          ...(job.modelFallback ? { modelFallback: true } : {}),
+          ...(target.reasoningEffort ? { reasoningEffort: target.reasoningEffort } : {}),
+          quotaPool: poolInfo.quotaPool,
+          billingMode: poolInfo.billingMode,
+          status,
+          dispatchReason,
+          handoffMode,
+          startedAt,
+          endedAt,
+          durationMs,
+          llmDurationMs: traceSummary.llmDurationMs,
+          toolDurationMs: traceSummary.toolDurationMs,
+          ...(traceSummary.ttftMs !== undefined ? { ttftMs: traceSummary.ttftMs } : {}),
+          ...(traceSummary.usage ? { usage: traceSummary.usage } : {}),
+          apiCostUsd: traceSummary.cost.apiCostUsd,
+          equivalentCostUsd: traceSummary.cost.equivalentCostUsd,
+          costSource: traceSummary.cost.costSource,
+          turnsCount: traceSummary.turnsCount,
+          toolCallsCount: traceSummary.toolCallsCount,
+          toolErrorCount: traceSummary.toolErrorCount,
+          compactionCount: traceSummary.compactionCount,
+          ...(traceSummary.peakContextTokens !== undefined ? { peakContextTokens: traceSummary.peakContextTokens } : {}),
+          contextWindow: traceSummary.contextWindow,
+          ...(composition.truncatedSections.length > 0 ? { handoffTruncated: true } : {}),
+          ...(rateLimited ? { rateLimited: true } : {}),
+          ...(job.timedOut ? { timedOut: true } : {}),
+          specChanged,
+          codeChanged,
+        };
+        this.dispatchRunSidecars(outcome, ledgerEntry);
       }
 
       this.traceCollectors.delete(runId);
@@ -2402,6 +2500,997 @@ export class HubExecutor {
     }
   }
 
+  /**
+   * Starts a strictly read-only project-scoped thread turn.
+   * Never acquires a `codeRoot` write lock and runs concurrently with requirement tasks.
+   */
+  async startThreadRun(
+    input: StartThreadRunInput,
+  ): Promise<{ run: AgentRunRecord; thread: ProjectThread; target: ModelTarget }> {
+    const base = canonicalRoot(input.root);
+    const threadId = assertThreadId(input.threadId);
+    const message = input.message.trim();
+    if (!message) {
+      throw new WorkbenchError("invalid_input", "对话消息内容不能为空");
+    }
+
+    const threadKey = `${base}::${threadId}`;
+    if (this.startingThreads.has(threadKey)) {
+      throw new WorkbenchError(
+        "revision_conflict",
+        `该话题（${threadId}）正在启动回复生成，请勿重复提交`,
+      );
+    }
+    for (const job of this.activeJobs.values()) {
+      if (job.root === base && job.threadId === threadId) {
+        throw new WorkbenchError(
+          "revision_conflict",
+          `该话题（${threadId}）当前已有正在生成的回复（${job.target.harness}/${job.target.model}），请等待完成或先停止`,
+        );
+      }
+    }
+    this.startingThreads.add(threadKey);
+
+    try {
+      const prefs = this.getHubPreferences?.();
+    const harnesses = await this.getHarnesses(false);
+    const activeRouting = this.resolveProjectRouting(base);
+    const cfg = prefs?.outputLanguage !== undefined && prefs?.observability !== undefined ? null : readHubConfig();
+    const hubOutputLanguage = prefs?.outputLanguage ?? cfg?.outputLanguage;
+    const observability = prefs?.observability ?? cfg?.observability;
+
+    let currentThread = getProjectThread(base, threadId);
+    let focusedReq: RequirementDetail | null = null;
+    if (input.focusedReqId?.trim()) {
+      const reqId = assertRequirementId(input.focusedReqId.trim());
+      try {
+        focusedReq = getRequirement(base, reqId);
+      } catch {
+        focusedReq = null;
+      }
+    }
+
+    const tier = focusedReq?.state.tier ?? "standard";
+    const runsList = currentThread.agentRuns ?? [];
+    const prevRun = [...runsList].reverse().find((r) => r.status !== "running") ?? null;
+
+    const override: Partial<ModelTarget> | null =
+      input.harness && input.model
+        ? {
+            harness: input.harness as HarnessId,
+            model: input.model,
+            ...(input.reasoningEffort ? { reasoningEffort: input.reasoningEffort } : {}),
+          }
+        : input.reasoningEffort
+          ? { reasoningEffort: input.reasoningEffort }
+          : null;
+
+    const candidates = resolveRouteCandidates(activeRouting, harnesses, "ask", tier, override);
+    let target = candidates[0]!;
+    if (
+      input.useFallback &&
+      prevRun &&
+      !(input.autoFallbackAttempt && input.autoFallbackAttempt > 0 && input.harness && input.model)
+    ) {
+      const next = candidates.find((c) => `${c.harness}::${c.model}` !== `${prevRun.harness}::${prevRun.model}`);
+      if (next) target = next;
+    }
+
+    const canResumeSameHarness = Boolean(
+      !input.useFallback &&
+        !input.forceFreshSession &&
+        !input.forcePlainText &&
+        !input.disableRpcStdio &&
+        prevRun &&
+        prevRun.harness === target.harness &&
+        isHealthyForNativeResume(prevRun),
+    );
+    const resumedSessionId = canResumeSameHarness ? prevRun!.nativeSessionId : undefined;
+    const handoffMode: RunHandoffMode = canResumeSameHarness
+      ? "native_resume"
+      : currentThread.messages.length > 0
+        ? "fresh_handoff"
+        : "first_run";
+    const parentRunId = prevRun?.id;
+
+    const priorMessages = currentThread.messages;
+    const shouldAppendHuman =
+      !input.isInternalRetry && !(input.autoFallbackAttempt && input.autoFallbackAttempt > 0);
+    if (shouldAppendHuman) {
+      const appended = await appendThreadMessage(base, threadId, {
+        actor: "human",
+        message,
+        focusedReqId: focusedReq?.state.id,
+        anchor: input.anchor,
+      });
+      currentThread = appended.thread;
+      this.emit({
+        type: "workbench.updated",
+        reason: "thread.updated",
+        root: base,
+        requirementId: "",
+        threadId,
+        runId: "",
+        at: Date.now(),
+      });
+    }
+
+    const historyForHandoff =
+      !shouldAppendHuman &&
+      priorMessages.length > 0 &&
+      priorMessages[priorMessages.length - 1]!.actor === "human" &&
+      priorMessages[priorMessages.length - 1]!.message.trim() === message
+        ? priorMessages.slice(0, -1)
+        : priorMessages;
+
+    const projectStatus = getProjectStatus(base);
+    const projectName = projectStatus.project?.name || path.basename(base);
+    const outputLanguage = resolveEffectiveOutputLanguage({
+      projectLanguage: projectStatus.project?.outputLanguage,
+      hubLanguage: hubOutputLanguage,
+      contextText: message,
+    });
+    const requirements = handoffMode === "native_resume" ? [] : listRequirements(base, { scope: "all" });
+
+    const prompt = buildProjectThreadPrompt({
+      root: base,
+      projectName,
+      thread: currentThread,
+      priorMessages: historyForHandoff,
+      message,
+      focusedReq,
+      anchor: input.anchor,
+      requirements,
+      handoffMode,
+      outputLanguage,
+    });
+
+    const structuredJsonEnabled =
+      !input.forcePlainText && !this.plainTextFallbackHarnesses.has(target.harness);
+    const built = this.commandBuilder
+      ? this.commandBuilder(target, {
+          root: base,
+          requirementId: focusedReq?.state.id ?? "",
+          action: "ask",
+          prompt,
+          nativeSessionId: resumedSessionId,
+          harnesses,
+          structuredJson: structuredJsonEnabled,
+        })
+      : buildHarnessCommand(target, {
+          root: base,
+          action: "ask",
+          prompt,
+          nativeSessionId: resumedSessionId,
+          harnesses,
+          structuredJson: structuredJsonEnabled,
+        });
+
+    const targetHarnessInfo = harnesses.find((h) => h.id === target.harness);
+    const targetModelInfo =
+      targetHarnessInfo?.models.find((m) => m.id === target.model) ??
+      targetHarnessInfo?.models.find((m) => m.effortVariants && Object.values(m.effortVariants).includes(target.model));
+    const poolInfo = resolveQuotaPool(target.harness, target.model, {
+      billingOverrides: observability?.billingOverrides,
+      isFreeHint: targetModelInfo?.isFree,
+    });
+    const modelSpec = resolveModelSpec(target.harness, target.model, harnesses, observability);
+
+    const startedAt = Date.now();
+    const runId = `RUN-${startedAt}-${randomUUID().slice(0, 6)}`;
+    const dispatchReason: RunDispatchReason = input.useFallback ? "auto_fallback" : "ask";
+    const logRelPath = `threads/${threadId}/runs/run-${runId}.log`;
+    const traceRelPath = `threads/${threadId}/runs/run-${runId}.events.jsonl`;
+
+    const record: AgentRunRecord = {
+      id: runId,
+      threadId,
+      action: "ask",
+      harness: target.harness,
+      model: target.model,
+      ...(target.reasoningEffort ? { reasoningEffort: target.reasoningEffort } : {}),
+      quotaPool: poolInfo.quotaPool,
+      billingMode: poolInfo.billingMode,
+      dispatchReason,
+      handoffMode,
+      ...(parentRunId ? { parentRunId } : {}),
+      contextWindow: modelSpec.contextWindow,
+      hubPid: process.pid,
+      status: "running",
+      startedAt,
+      endedAt: null,
+      exitCode: null,
+      durationMs: 0,
+      logPath: logRelPath,
+      tracePath: traceRelPath,
+    };
+
+    let persistedRunningRecord: AgentRunRecord | null = null;
+    let emittedStarted = false;
+    let collector!: RunTraceCollector;
+    let emitWarningChunk: ((line: string) => void) | null = null;
+    let useRpcStdio = false;
+    let useOpencodeAcp = false;
+    let useCodexAppServer = false;
+    let child!: ChildProcess;
+    let job!: ActiveJob;
+
+    try {
+      currentThread = await recordThreadAgentRun(base, threadId, record);
+      persistedRunningRecord = record;
+
+      const traceDiskPath = resolveSafePath(base, `${WORKBENCH_DIR}/${traceRelPath}`);
+      fs.mkdirSync(path.dirname(traceDiskPath), { recursive: true });
+      collector = new RunTraceCollector({
+        runId,
+        action: "ask",
+        traceFilePath: traceDiskPath,
+        startedAt,
+        billingMode: poolInfo.billingMode,
+        quotaPool: poolInfo.quotaPool,
+        modelSpec,
+        onWarning: (line) => emitWarningChunk?.(line),
+        onEvent: (ev) => {
+          this.emit({
+            type: "agent.run.event",
+            root: base,
+            requirementId: "",
+            threadId,
+            runId,
+            event: ev,
+            at: ev.ts,
+          });
+        },
+        onMetrics: (metrics) => {
+          this.emit({
+            type: "agent.run.metrics",
+            root: base,
+            requirementId: "",
+            threadId,
+            runId,
+            metrics,
+            at: Date.now(),
+          });
+        },
+      });
+      this.traceCollectors.set(runId, collector);
+      this.emit({
+        type: "agent.run.started",
+        root: base,
+        requirementId: "",
+        threadId,
+        runId,
+        action: "ask",
+        harness: target.harness,
+        model: target.model,
+        ...(target.reasoningEffort ? { reasoningEffort: target.reasoningEffort } : {}),
+        quotaPool: poolInfo.quotaPool,
+        billingMode: poolInfo.billingMode,
+        dispatchReason,
+        handoffMode,
+        ...(parentRunId ? { parentRunId } : {}),
+        contextWindow: modelSpec.contextWindow,
+        tracePath: traceRelPath,
+        metrics: collector.snapshotMetrics(),
+        status: "running",
+        at: startedAt,
+      });
+      emittedStarted = true;
+      collector.append({
+        type: "run.init",
+        action: "ask",
+        harness: target.harness,
+        model: target.model,
+        ...(target.reasoningEffort ? { reasoningEffort: target.reasoningEffort } : {}),
+        quotaPool: poolInfo.quotaPool,
+        billingMode: poolInfo.billingMode,
+        dispatchReason,
+        handoffMode,
+        ...(parentRunId ? { parentRunId } : {}),
+        ...(resumedSessionId ? { resumedSessionId } : {}),
+        structuredJson: structuredJsonEnabled,
+      });
+
+      const shimBin = ensureWbShim(this.cliEntryPath);
+      const childEnv: NodeJS.ProcessEnv = {
+        ...process.env,
+        ...buildHarnessIsolationEnv(target.harness),
+        PATH: `${shimBin}:${process.env.PATH ?? ""}`,
+        WORKBENCH_ROOT: base,
+        WORKBENCH_THREAD_ID: threadId,
+        ...(focusedReq ? { WORKBENCH_REQ_ID: focusedReq.state.id } : {}),
+        WORKBENCH_RUN_ACTION: "ask",
+        WORKBENCH_HUB_PID: String(process.pid),
+        WORKBENCH_OUTPUT_LANGUAGE: outputLanguage,
+        ...(target.harness === "opencode"
+          ? { OPENCODE_CONFIG_CONTENT: buildOpencodeNonInteractiveConfig(process.env.OPENCODE_CONFIG_CONTENT, { readOnly: true }) }
+          : {}),
+      };
+
+      const liveLogPath = resolveSafePath(base, `${WORKBENCH_DIR}/${logRelPath}`);
+      const appendDiskLog = (text: string) => {
+        if (!text) return;
+        try {
+          if (fs.existsSync(path.dirname(liveLogPath))) {
+            fs.appendFileSync(liveLogPath, text, "utf8");
+          }
+        } catch {
+          // Real-time disk flush is best-effort.
+        }
+      };
+
+      const resolvedCmd = this.resolveSpawnCommand({
+        target,
+        action: "ask",
+        structuredJsonEnabled,
+        disableRpcStdio: input.disableRpcStdio,
+        resumedSessionId,
+        targetHarnessInfo,
+        built,
+      });
+      useOpencodeAcp = resolvedCmd.useOpencodeAcp;
+      useCodexAppServer = resolvedCmd.useCodexAppServer;
+      useRpcStdio = resolvedCmd.useRpcStdio;
+
+      const initialCmdLine = `$ ${resolvedCmd.displayCommand}\n`;
+      this.runLogs.set(runId, initialCmdLine);
+      appendDiskLog(initialCmdLine);
+      child = spawn(resolvedCmd.spawnCommand, resolvedCmd.spawnArgs, {
+        cwd: base,
+        detached: process.platform !== "win32",
+        stdio: [useRpcStdio ? "pipe" : "ignore", "pipe", "pipe"],
+        env: childEnv,
+      });
+
+      job = {
+        runId,
+        root: base,
+        requirementId: "",
+        threadId,
+        action: "ask",
+        target,
+        quotaPool: poolInfo.quotaPool,
+        billingMode: poolInfo.billingMode,
+        dispatchReason,
+        handoffMode,
+        ...(parentRunId ? { parentRunId } : {}),
+        ...(resumedSessionId ? { resumedSessionId } : {}),
+        contextWindow: modelSpec.contextWindow,
+        tracePath: traceRelPath,
+        contextPath: "",
+        child,
+        startedAt,
+        cancelled: false,
+        timedOut: false,
+        timeoutReason: null,
+      };
+      this.activeJobs.set(runId, job);
+      globalActiveRunIds.add(runId);
+    } catch (startupErr) {
+      this.traceCollectors.delete(runId);
+      this.runLogs.delete(runId);
+      this.activeJobs.delete(runId);
+      globalActiveRunIds.delete(runId);
+      if (persistedRunningRecord) {
+        const failedAt = Date.now();
+        const errMsg = startupErr instanceof Error ? startupErr.message : String(startupErr);
+        await recordThreadAgentRun(base, threadId, {
+          ...persistedRunningRecord,
+          status: "failed",
+          endedAt: failedAt,
+          exitCode: null,
+          durationMs: Math.max(0, failedAt - startedAt),
+          errorSummary: errMsg,
+        }).catch(() => {});
+        if (emittedStarted) {
+          this.emit({
+            type: "agent.run.finished",
+            root: base,
+            requirementId: "",
+            threadId,
+            runId,
+            action: "ask",
+            harness: target.harness,
+            model: target.model,
+            status: "failed",
+            errorSummary: errMsg,
+            exitCode: null,
+            durationMs: Math.max(0, failedAt - startedAt),
+            at: failedAt,
+          });
+          this.emit({
+            type: "workbench.updated",
+            reason: "thread.updated",
+            root: base,
+            requirementId: "",
+            threadId,
+            runId,
+            at: failedAt,
+          });
+        }
+      }
+      throw startupErr;
+    }
+
+    const liveLogPath = resolveSafePath(base, `${WORKBENCH_DIR}/${logRelPath}`);
+    const appendDiskLog = (text: string) => {
+      if (!text) return;
+      try {
+        if (fs.existsSync(path.dirname(liveLogPath))) {
+          fs.appendFileSync(liveLogPath, text, "utf8");
+        }
+      } catch {
+        // Real-time disk flush is best-effort.
+      }
+    };
+
+    const { idleTimeoutMs, maxDurationMs } = resolveRunTimeouts("ask", {
+      timeoutMs: input.timeoutMs,
+      idleTimeoutMs: input.idleTimeoutMs,
+    });
+    let finalized = false;
+    const { resetIdleTimer, clearTimers } = this.createRunTimeoutController(
+      job,
+      idleTimeoutMs,
+      maxDurationMs,
+      () => finalized,
+    );
+
+    const cleanReplyParts: string[] = [];
+    let stdoutReplyTail = "";
+    let stdoutLineBuf = "";
+    let capturedSessionId: string | undefined;
+
+    const appendStdoutReply = (text: string) => {
+      if (!text) return;
+      const next = stdoutReplyTail + text;
+      stdoutReplyTail = next.length > 64 * 1024 ? next.slice(next.length - 64 * 1024) : next;
+    };
+
+    const emitCleanChunk = (rawChunk: string) => {
+      const text = sanitizeOutput(rawChunk, 64 * 1024).text;
+      if (!text) return;
+      const cur = (this.runLogs.get(runId) ?? "") + text;
+      const bounded =
+        Buffer.byteLength(cur, "utf8") > MAX_RUN_LOG_BYTES
+          ? clipHeadTailUtf8(cur, 1_500_000, 2_500_000).text
+          : cur;
+      this.runLogs.set(runId, bounded);
+      appendDiskLog(text);
+      this.emit({
+        type: "agent.run.output",
+        root: base,
+        requirementId: "",
+        threadId,
+        runId,
+        chunk: text,
+        at: Date.now(),
+      });
+    };
+    emitWarningChunk = emitCleanChunk;
+
+    const streamAdapter = createHarnessStreamAdapter(target.harness, target.model, structuredJsonEnabled);
+
+    const handleAdapterResult = (
+      parsed: ReturnType<typeof streamAdapter.feedLine>,
+      hadTrailingNewline = true,
+    ) => {
+      if (parsed.sessionId) capturedSessionId = parsed.sessionId;
+      if (parsed.effectiveModel) job.effectiveModel = parsed.effectiveModel;
+      if (parsed.modelFallback) job.modelFallback = true;
+      if (
+        parsed.authoritativeUsage ||
+        parsed.authoritativeCostUsd !== undefined ||
+        parsed.authoritativeTurnsCount !== undefined
+      ) {
+        collector.setAuthoritativeTotals({
+          usage: parsed.authoritativeUsage,
+          costUsd: parsed.authoritativeCostUsd,
+          turnsCount: parsed.authoritativeTurnsCount,
+        });
+      }
+      for (const ev of parsed.events) {
+        collector.append(ev);
+      }
+      if (parsed.thinkingDelta) {
+        this.emit({
+          type: "agent.run.delta",
+          root: base,
+          requirementId: "",
+          threadId,
+          runId,
+          action: "ask",
+          channel: "thinking",
+          delta: parsed.thinkingDelta,
+          at: Date.now(),
+        });
+      }
+      if (parsed.textDelta) {
+        this.emit({
+          type: "agent.run.delta",
+          root: base,
+          requirementId: "",
+          threadId,
+          runId,
+          action: "ask",
+          channel: "text",
+          delta: parsed.textDelta,
+          at: Date.now(),
+        });
+      }
+      if (parsed.replyText) {
+        cleanReplyParts.push(parsed.replyText);
+      }
+      if (parsed.displayText) {
+        const allRawLine = parsed.events.length > 0 && parsed.events.every((e) => e.type === "raw.line");
+        const displayOut = !hadTrailingNewline && allRawLine ? parsed.displayText.replace(/\n$/, "") : parsed.displayText;
+        emitCleanChunk(displayOut);
+        if (allRawLine) {
+          appendStdoutReply(displayOut);
+        }
+      }
+    };
+
+    const rpcCallbacks = {
+      cwd: base,
+      prompt,
+      model: target.model,
+      reasoningEffort: target.reasoningEffort,
+      resumedSessionId,
+      readOnly: true,
+      onActivity: resetIdleTimer,
+      onSessionId: (sid: string) => {
+        capturedSessionId = sid;
+      },
+      onDelta: (channel: "text" | "thinking", delta: string) => {
+        this.emit({
+          type: "agent.run.delta",
+          root: base,
+          requirementId: "",
+          threadId,
+          runId,
+          action: "ask",
+          channel,
+          delta,
+          at: Date.now(),
+        });
+      },
+      onTraceEvent: (ev: Parameters<typeof collector.append>[0]) => collector.append(ev),
+      onUsage: (usage: RunTokenUsage, turnsCount?: number) => {
+        collector.setAuthoritativeTotals({ usage, turnsCount });
+      },
+      onReplyText: (text: string) => {
+        cleanReplyParts.push(text);
+      },
+      onDisplayText: (text: string) => emitCleanChunk(text),
+      onWarning: (line: string) => emitCleanChunk(line),
+    };
+
+    const acpHandle = useOpencodeAcp
+      ? driveOpencodeAcpProcess(child, rpcCallbacks)
+      : useCodexAppServer
+        ? driveCodexAppServerProcess(child, rpcCallbacks)
+        : null;
+
+    if (acpHandle) {
+      job.onCancel = acpHandle.cancel;
+    } else {
+      child.stdout?.on("data", (buf: Buffer) => {
+        if (buf.length > 0) resetIdleTimer();
+        stdoutLineBuf += buf.toString("utf8");
+        const lines = stdoutLineBuf.split(/\r?\n/);
+        stdoutLineBuf = lines.pop() ?? "";
+        for (const line of lines) {
+          handleAdapterResult(streamAdapter.feedLine(line), true);
+        }
+      });
+    }
+
+    child.stderr?.on("data", (buf: Buffer) => {
+      if (buf.length > 0) resetIdleTimer();
+      const cleaned = stripCliNoise(buf.toString("utf8"));
+      if (cleaned.trim()) {
+        collector.append({
+          type: "raw.line",
+          stream: "stderr",
+          text: sanitizeOutput(cleaned, 8192).text,
+        });
+        emitCleanChunk(cleaned);
+      }
+    });
+
+    const finalize = async (
+      exitCode: number | null,
+      spawnErr?: string,
+      rpcOpts?: { errorMessage?: string; handshakeFailed?: boolean },
+    ) => {
+      if (finalized) return;
+      finalized = true;
+      clearTimers();
+      if (job.killTimer) clearTimeout(job.killTimer);
+
+      let status: AgentRunRecord["status"] = "failed";
+      let rateLimited = false;
+      let modelUnavailable = false;
+      let sessionExpired = false;
+      let shouldRetryPlainText = false;
+      let shouldFallbackFromRpc = false;
+      let nativeSessionId: string | undefined;
+      let errorSummary: string | undefined;
+      let rawLog = this.runLogs.get(runId) ?? "";
+      let endedAt = Date.now();
+      let durationMs = Math.max(0, endedAt - startedAt);
+
+      try {
+        if (stdoutLineBuf.trim()) {
+          handleAdapterResult(streamAdapter.feedLine(stdoutLineBuf), false);
+          stdoutLineBuf = "";
+        }
+        const flushed = streamAdapter.flush();
+        if (flushed) handleAdapterResult(flushed);
+
+        endedAt = Date.now();
+        durationMs = Math.max(0, endedAt - startedAt);
+        const assembledLog = (this.runLogs.get(runId) ?? "") + (spawnErr ? `\n[spawn error] ${spawnErr}\n` : "");
+        rawLog =
+          Buffer.byteLength(assembledLog, "utf8") > MAX_RUN_LOG_BYTES
+            ? clipHeadTailUtf8(assembledLog, 1_500_000, 2_500_000).text
+            : assembledLog;
+        this.runLogs.set(runId, rawLog);
+
+        rateLimited = !job.cancelled && !job.timedOut && detectRateLimitOrQuotaError(rawLog, exitCode);
+        modelUnavailable = !job.cancelled && !job.timedOut && detectModelUnavailableError(rawLog, exitCode);
+        sessionExpired =
+          canResumeSameHarness &&
+          !input.forceFreshSession &&
+          !job.cancelled &&
+          !job.timedOut &&
+          !spawnErr &&
+          isSessionExpiredError(rawLog, exitCode);
+        shouldFallbackFromRpc =
+          useRpcStdio &&
+          !input.disableRpcStdio &&
+          !job.cancelled &&
+          !job.timedOut &&
+          !spawnErr &&
+          exitCode !== 0 &&
+          durationMs < 5000 &&
+          Boolean(rpcOpts?.handshakeFailed);
+        if (shouldFallbackFromRpc) {
+          this.rpcFallbackHarnesses.add(target.harness);
+        }
+        shouldRetryPlainText =
+          !shouldFallbackFromRpc &&
+          structuredJsonEnabled &&
+          !input.forcePlainText &&
+          !job.cancelled &&
+          !job.timedOut &&
+          !spawnErr &&
+          exitCode !== 0 &&
+          durationMs < 5000 &&
+          isUnsupportedJsonFlagError(rawLog);
+        if (shouldRetryPlainText) {
+          this.plainTextFallbackHarnesses.add(target.harness);
+        }
+
+        status = job.cancelled
+          ? "cancelled"
+          : exitCode === 0 && !spawnErr && !job.timedOut
+            ? "succeeded"
+            : "failed";
+
+        nativeSessionId = capturedSessionId ?? extractNativeSessionIdFromLog(rawLog);
+        errorSummary =
+          status === "failed"
+            ? shouldFallbackFromRpc
+              ? "CLI 不支持流式 RPC 协议，已自动降级为标准命令行模式重试"
+              : shouldRetryPlainText
+                ? "CLI 不支持结构化 JSON 输出参数，已自动降级为纯文本模式重试"
+                : sessionExpired
+                  ? "原生会话已过期或不存在，已自动降级为全新交接重试"
+                  : job.timedOut
+                    ? job.timeoutReason === "max_duration"
+                      ? `执行超时（单次运行已达安全上限 ${Math.round(maxDurationMs / 1000)}s），请重试`
+                      : `执行超时（连续 ${Math.round(idleTimeoutMs / 1000)}s 无输出或进展），建议检查代理或重试`
+                    : modelUnavailable
+                      ? `${target.harness}/${target.model} 模型不可用或未在当前 CLI 授权，建议切换模型重试`
+                      : rateLimited
+                        ? `${target.harness}/${target.model} 疑似额度不足或触发限流，建议切换备援模型重试`
+                        : (spawnErr ||
+                            rpcOpts?.errorMessage ||
+                            rawLog.trim().split(/\r?\n/).slice(-3).join(" | ").slice(0, 300) ||
+                            `退出码 ${exitCode}`)
+            : undefined;
+      } catch (err) {
+        errorSummary = err instanceof Error ? err.message : String(err);
+      }
+
+      const traceSummary = collector.finalizeRun({
+        status,
+        exitCode,
+        durationMs,
+        specChanged: false,
+        codeChanged: false,
+        errorSummary,
+      });
+
+      try {
+        if (status === "succeeded") {
+          const cleanAnswer =
+            cleanReplyParts.join("\n\n").trim() ||
+            stdoutReplyTail.trim() ||
+            stripCliNoise(rawLog.replace(/^\$ .*\n/, "")).trim();
+          if (cleanAnswer) {
+            const extracted = extractThreadActions(cleanAnswer);
+            const boundedMarkdown = extracted.cleanMarkdown.slice(0, 32 * 1024);
+            if (boundedMarkdown.trim() || extracted.actions.length > 0) {
+              currentThread = (
+                await appendThreadMessage(base, threadId, {
+                  actor: "agent",
+                  message: boundedMarkdown,
+                  ...(extracted.actions.length > 0 ? { actions: extracted.actions } : {}),
+                  focusedReqId: focusedReq?.state.id,
+                  anchor: input.anchor,
+                  harness: target.harness,
+                  model: target.model,
+                  runId,
+                  durationMs,
+                  toolCallsCount: traceSummary.toolCallsCount,
+                  handoffMode,
+                })
+              ).thread;
+            }
+          }
+        }
+
+        const finishedRecord: AgentRunRecord = {
+          ...record,
+          status,
+          endedAt,
+          exitCode,
+          durationMs,
+          ...(nativeSessionId ? { nativeSessionId } : {}),
+          ...(rateLimited ? { rateLimited: true } : {}),
+          ...(job.effectiveModel ? { effectiveModel: job.effectiveModel } : {}),
+          ...(job.modelFallback ? { modelFallback: true } : {}),
+          ...(errorSummary ? { errorSummary } : {}),
+          ...(traceSummary.usage ? { usage: traceSummary.usage } : {}),
+          cost: traceSummary.cost,
+          turnsCount: traceSummary.turnsCount,
+          toolCallsCount: traceSummary.toolCallsCount,
+          toolErrorCount: traceSummary.toolErrorCount,
+          compactionCount: traceSummary.compactionCount,
+          ...(traceSummary.peakContextTokens !== undefined ? { peakContextTokens: traceSummary.peakContextTokens } : {}),
+          contextWindow: traceSummary.contextWindow,
+          llmDurationMs: traceSummary.llmDurationMs,
+          toolDurationMs: traceSummary.toolDurationMs,
+          ...(traceSummary.ttftMs !== undefined ? { ttftMs: traceSummary.ttftMs } : {}),
+          ...(traceSummary.traceTruncated ? { traceTruncated: true } : {}),
+          ...(traceSummary.healthWarnings?.length ? { healthWarnings: traceSummary.healthWarnings } : {}),
+        };
+        currentThread = await recordThreadAgentRun(base, threadId, finishedRecord, rawLog);
+      } catch (err) {
+        console.error(
+          `[workbench] thread finalize failed for ${threadId}/${runId}: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      } finally {
+        this.activeJobs.delete(runId);
+        globalActiveRunIds.delete(runId);
+      }
+
+      if (!shouldFallbackFromRpc && !shouldRetryPlainText && !sessionExpired) {
+        const outcome: TelemetryOutcomeInput = {
+          harness: target.harness,
+          model: target.model,
+          action: "ask",
+          status,
+          durationMs,
+          quotaPool: poolInfo.quotaPool,
+          rateLimited,
+          timedOut: job.timedOut,
+          modelFallback: job.modelFallback === true,
+          modelUnavailable,
+          now: endedAt,
+          ...(traceSummary.usage?.totalTokens ? { tokens: traceSummary.usage.totalTokens } : {}),
+          ...(traceSummary.usage?.cacheReadTokens ? { cacheReadTokens: traceSummary.usage.cacheReadTokens } : {}),
+          apiCostUsd: traceSummary.cost.apiCostUsd,
+          equivalentCostUsd: traceSummary.cost.equivalentCostUsd,
+          toolCalls: traceSummary.toolCallsCount,
+        };
+        const ledgerEntry: RunLedgerEntry = {
+          schemaVersion: 1,
+          runId,
+          projectRoot: base,
+          nodeId: this.nodeId ?? "local",
+          requirementId: focusedReq?.state.id ?? threadId,
+          threadId,
+          requirementTitle: currentThread.title || "项目对话",
+          action: "ask",
+          harness: target.harness,
+          model: target.model,
+          ...(job.effectiveModel ? { effectiveModel: job.effectiveModel } : {}),
+          ...(job.modelFallback ? { modelFallback: true } : {}),
+          ...(target.reasoningEffort ? { reasoningEffort: target.reasoningEffort } : {}),
+          quotaPool: poolInfo.quotaPool,
+          billingMode: poolInfo.billingMode,
+          status,
+          dispatchReason,
+          handoffMode,
+          startedAt,
+          endedAt,
+          durationMs,
+          llmDurationMs: traceSummary.llmDurationMs,
+          toolDurationMs: traceSummary.toolDurationMs,
+          ...(traceSummary.ttftMs !== undefined ? { ttftMs: traceSummary.ttftMs } : {}),
+          ...(traceSummary.usage ? { usage: traceSummary.usage } : {}),
+          apiCostUsd: traceSummary.cost.apiCostUsd,
+          equivalentCostUsd: traceSummary.cost.equivalentCostUsd,
+          costSource: traceSummary.cost.costSource,
+          turnsCount: traceSummary.turnsCount,
+          toolCallsCount: traceSummary.toolCallsCount,
+          toolErrorCount: traceSummary.toolErrorCount,
+          compactionCount: traceSummary.compactionCount,
+          ...(traceSummary.peakContextTokens !== undefined ? { peakContextTokens: traceSummary.peakContextTokens } : {}),
+          contextWindow: traceSummary.contextWindow,
+          ...(rateLimited ? { rateLimited: true } : {}),
+          ...(job.timedOut ? { timedOut: true } : {}),
+          specChanged: false,
+          codeChanged: false,
+        };
+        this.dispatchRunSidecars(outcome, ledgerEntry);
+      }
+
+      this.traceCollectors.delete(runId);
+
+      this.emit({
+        type: "agent.run.finished",
+        root: base,
+        requirementId: "",
+        threadId,
+        runId,
+        action: "ask",
+        harness: target.harness,
+        model: target.model,
+        ...(job.effectiveModel ? { effectiveModel: job.effectiveModel } : {}),
+        ...(job.modelFallback ? { modelFallback: true } : {}),
+        status,
+        rateLimited,
+        errorSummary,
+        exitCode,
+        durationMs,
+        metrics: {
+          ...traceSummary,
+          quotaPool: poolInfo.quotaPool,
+          billingMode: poolInfo.billingMode,
+          specChanged: false,
+          codeChanged: false,
+        },
+        at: endedAt,
+      });
+      this.emit({
+        type: "workbench.updated",
+        reason: "thread.updated",
+        root: base,
+        requirementId: "",
+        threadId,
+        runId,
+        at: endedAt,
+      });
+
+      const alreadyRunning = () => this.getActiveRuns(base).some((r) => r.threadId === threadId);
+
+      if (shouldFallbackFromRpc && !alreadyRunning()) {
+        void this.startThreadRun({
+          ...input,
+          harness: target.harness,
+          model: target.model,
+          reasoningEffort: target.reasoningEffort,
+          disableRpcStdio: true,
+          isInternalRetry: true,
+        }).catch(() => {});
+        return;
+      }
+
+      if (shouldRetryPlainText && !alreadyRunning()) {
+        void this.startThreadRun({
+          ...input,
+          harness: target.harness,
+          model: target.model,
+          reasoningEffort: target.reasoningEffort,
+          forcePlainText: true,
+          isInternalRetry: true,
+        }).catch(() => {});
+        return;
+      }
+
+      if (sessionExpired && !alreadyRunning()) {
+        void this.startThreadRun({
+          ...input,
+          forceFreshSession: true,
+          isInternalRetry: true,
+        }).catch(() => {});
+        return;
+      }
+
+      const attempt = input.autoFallbackAttempt ?? 0;
+      const isExplicitOverride = Boolean(input.harness && input.model) && attempt === 0;
+      if (
+        status === "failed" &&
+        !job.cancelled &&
+        !job.timedOut &&
+        attempt < MAX_AUTO_FALLBACK_ATTEMPTS &&
+        !isExplicitOverride &&
+        (modelUnavailable || rateLimited) &&
+        !alreadyRunning()
+      ) {
+        try {
+          const availHarnesses = await this.getHarnesses(false);
+          const latestRouting = this.resolveProjectRouting(base);
+          const fallbackPool = resolveRouteCandidates(latestRouting, availHarnesses, "ask", tier);
+          const nextFailedTargets = Array.from(
+            new Set([...(input.failedTargets ?? []), `${target.harness}::${target.model}`]),
+          );
+          const nextFailedPools = rateLimited
+            ? Array.from(new Set([...(input.failedQuotaPools ?? []), poolInfo.quotaPool]))
+            : [...(input.failedQuotaPools ?? [])];
+          const fallbackCandidate = fallbackPool.find((c) => {
+            const key = `${c.harness}::${c.model}`;
+            if (nextFailedTargets.includes(key)) return false;
+            const cPool = resolveQuotaPool(c.harness, c.model).quotaPool;
+            if (nextFailedPools.includes(cPool)) return false;
+            return availHarnesses.some((h) => h.id === c.harness && h.installed) || Boolean(this.commandBuilder);
+          });
+          if (fallbackCandidate) {
+            void this.startThreadRun({
+              ...input,
+              harness: fallbackCandidate.harness,
+              model: fallbackCandidate.model,
+              reasoningEffort: fallbackCandidate.reasoningEffort,
+              useFallback: true,
+              ...(rateLimited ? { forceFreshSession: true } : {}),
+              autoFallbackAttempt: attempt + 1,
+              failedTargets: nextFailedTargets,
+              failedQuotaPools: nextFailedPools,
+              isInternalRetry: true,
+            }).catch(() => {});
+          }
+        } catch {
+          // Ignore routing errors on auto-fallback.
+        }
+      }
+    };
+
+    if (acpHandle) {
+      void acpHandle.done.then((res) => {
+        if (res.sessionId) capturedSessionId = res.sessionId;
+        void finalize(res.exitCode, undefined, {
+          errorMessage: res.errorMessage,
+          handshakeFailed: res.handshakeFailed,
+        }).finally(() => {
+          this.killProcessGroup(job);
+        });
+      });
+    }
+
+    child.on("error", (err) => {
+      void finalize(1, err.message);
+    });
+    child.on("close", (code) => {
+      if (acpHandle && !finalized) {
+        setTimeout(() => {
+          if (!finalized) void finalize(code);
+        }, 50);
+        return;
+      }
+      void finalize(code);
+    });
+
+    return { run: record, thread: currentThread, target };
+    } finally {
+      this.startingThreads.delete(threadKey);
+    }
+  }
+
   private killProcessGroup(job: ActiveJob): void {
     try {
       job.child.stdout?.destroy();
@@ -2526,6 +3615,87 @@ export class HubExecutor {
               type: "workbench.updated",
               root: base,
               requirementId: summary.id,
+              runId: run.id,
+              at: endedAt,
+            });
+          } catch {
+            // Best-effort recovery.
+          }
+        }
+      }
+
+      // Recover orphaned running runs in project threads as well.
+      let threadSummaries: ReturnType<typeof listProjectThreads> = [];
+      try {
+        threadSummaries = listProjectThreads(base, { includeArchived: true });
+      } catch {
+        threadSummaries = [];
+      }
+      for (const ts of threadSummaries) {
+        let thr: ProjectThread;
+        try {
+          thr = getProjectThread(base, ts.id);
+        } catch {
+          continue;
+        }
+        const staleThreadRuns = thr.agentRuns.filter((run) => {
+          if (run.status !== "running") return false;
+          if (this.activeJobs.has(run.id) || globalActiveRunIds.has(run.id)) return false;
+          if (typeof run.hubPid === "number") {
+            return run.hubPid === process.pid || !isProcessAlive(run.hubPid);
+          }
+          return now - run.startedAt > ORPHAN_LEGACY_GRACE_MS;
+        });
+        for (const run of staleThreadRuns) {
+          let existingLog = "";
+          try {
+            const logFile = resolveSafePath(base, `${WORKBENCH_DIR}/${run.logPath}`);
+            if (fs.existsSync(logFile)) {
+              existingLog = readBoundedText(logFile, MAX_RUN_LOG_BYTES);
+            }
+          } catch {
+            existingLog = "";
+          }
+          const note = "[workbench] 宿主进程已重启或异常退出，孤儿运行已自动回收。\n";
+          const rawLog = existingLog.includes(note.trim()) ? existingLog : `${existingLog}${existingLog.endsWith("\n") || !existingLog ? "" : "\n"}${note}`;
+          const endedAt = Date.now();
+          const errorSummary = "运行宿主已重启或异常退出（孤儿运行已自动回收）";
+          try {
+            await recordThreadAgentRun(
+              base,
+              ts.id,
+              {
+                ...run,
+                status: "failed",
+                endedAt,
+                exitCode: null,
+                durationMs: Math.max(0, endedAt - run.startedAt),
+                errorSummary,
+              },
+              rawLog,
+            );
+            recovered.push({ root: base, requirementId: "", runId: run.id });
+            this.emit({
+              type: "agent.run.finished",
+              root: base,
+              requirementId: "",
+              threadId: ts.id,
+              runId: run.id,
+              action: run.action,
+              harness: run.harness,
+              model: run.model,
+              status: "failed",
+              errorSummary,
+              exitCode: null,
+              durationMs: Math.max(0, endedAt - run.startedAt),
+              at: endedAt,
+            });
+            this.emit({
+              type: "workbench.updated",
+              reason: "thread.updated",
+              root: base,
+              requirementId: "",
+              threadId: ts.id,
               runId: run.id,
               at: endedAt,
             });

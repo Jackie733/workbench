@@ -71,6 +71,8 @@ import {
   useRequirementQuery,
   useRequirementAskRun,
   useRequirementRunLock,
+  useActiveThreadId,
+  useThreadRun,
 } from "../queries.ts";
 import {
   describeClientError,
@@ -530,16 +532,19 @@ export function Modals() {
   const setQuery = useUiStore((s) => s.setQuery);
 
   const { data: hub } = useHubStateQuery();
+  const effectiveProjectId = activeProjectId ?? hub?.activeProjectId ?? null;
   const noHubProject = Boolean(hub?.hubMode && hub.projects.length === 0);
-  const { data: project } = useProjectQuery(activeProjectId);
+  const { data: project } = useProjectQuery(effectiveProjectId);
   const { data: projectSandboxes } = useProjectSandboxesQuery(
-    activeProjectId,
+    effectiveProjectId,
     Boolean(!noHubProject && project?.initialized && m?.kind === "new_req"),
   );
-  const { data: reqData } = useRequirementQuery(activeProjectId, selectedId);
+  const { data: reqData } = useRequirementQuery(effectiveProjectId, selectedId);
   const modalRequirementId = m?.kind === "link_issue" ? m.requirementId : selectedId;
   const runLock = useRequirementRunLock(modalRequirementId);
   const askLock = useRequirementAskRun(modalRequirementId);
+  const { activeThreadId } = useActiveThreadId(effectiveProjectId, Boolean(!noHubProject && project?.initialized));
+  const threadRunLock = useThreadRun(activeThreadId);
   const { data: deliveryPreview } = useDeliveryQuery(
     activeProjectId,
     selectedId,
@@ -1585,7 +1590,7 @@ export function Modals() {
   }
 
   if (m.kind === "annotate_anchor") {
-    const askRunning = askLock !== null;
+    const askRunning = askLock !== null || threadRunLock !== null;
     return (
       <div
         className="annotate-dock-card"

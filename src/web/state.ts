@@ -500,7 +500,7 @@ export function resolveRequirementRunScope(input: RequirementRunScopeInput): Req
   };
 }
 
-export type ScopedRequirementRun = RequirementRunLike & { projectId?: string; root?: string };
+export type ScopedRequirementRun = RequirementRunLike & { threadId?: string; projectId?: string; root?: string };
 
 function runBelongsToScope(run: { projectId?: string; root?: string }, scope: RequirementRunScope): boolean {
   if (scope.projectId === null) {
@@ -538,6 +538,7 @@ export function findLockingRequirementRun<T extends ScopedRequirementRun>(
   requirementId: string,
   scope: RequirementRunScope,
 ): T | undefined {
+  if (!requirementId) return undefined;
   for (const run of runs) {
     if (run.requirementId !== requirementId || run.status !== "running") continue;
     if (run.action === "ask") continue;
@@ -552,9 +553,24 @@ export function findActiveAskRun<T extends ScopedRequirementRun>(
   requirementId: string,
   scope: RequirementRunScope,
 ): T | undefined {
+  if (!requirementId) return undefined;
   for (const run of runs) {
     if (run.requirementId !== requirementId || run.status !== "running") continue;
     if (run.action !== "ask") continue;
+    if (runBelongsToScope(run, scope)) return run;
+  }
+  return undefined;
+}
+
+/** 项目统一话题（thread）正在运行的对话任务查找入口。 */
+export function findActiveThreadRun<T extends ScopedRequirementRun>(
+  runs: Iterable<T>,
+  threadId: string,
+  scope: RequirementRunScope,
+): T | undefined {
+  if (!threadId) return undefined;
+  for (const run of runs) {
+    if (run.threadId !== threadId || run.status !== "running") continue;
     if (runBelongsToScope(run, scope)) return run;
   }
   return undefined;

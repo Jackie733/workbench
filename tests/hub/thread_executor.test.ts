@@ -1,0 +1,470 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { approveDesign, createRequirement, getRequirement, initProject, listRequirements, propose } from "../../src/core/engine.ts";
+import { WorkbenchError } from "../../src/core/errors.ts";
+import { appendThreadMessage, createProjectThread, getProjectThread } from "../../src/core/threads.ts";
+import { buildProjectThreadPrompt, HubExecutor, type RunExecutorEvent } from "../../src/hub/executor.ts";
+import { startWorkbenchNodeClient, type NodeClientHandle } from "../../src/hub/node_bridge.ts";
+import { resetAuthPassword } from "../../src/server/auth.ts";
+import { startWorkbenchServer, type WorkbenchServerHandle } from "../../src/server/index.ts";
+
+const tempDirs: string[] = [];
+const servers: WorkbenchServerHandle[] = [];
+const nodeClients: NodeClientHandle[] = [];
+const origHubDir = process.env.WORKBENCH_HUB_DIR;
+
+function makeTempDir(prefix: string): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return fs.realpathSync(dir);
+}
+
+function makeGitRepo(): string {
+  const dir = makeTempDir("wb-thr-exec-");
+  execFileSync("git", ["init"], { cwd: dir, stdio: "ignore" });
+  execFileSync("git", ["config", "user.name", "Test"], { cwd: dir, stdio: "ignore" });
+  execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: dir, stdio: "ignore" });
+  fs.writeFileSync(path.join(dir, "app.ts"), "export const x = 1;\n");
+  execFileSync("git", ["add", "app.ts"], { cwd: dir, stdio: "ignore" });
+  execFileSync("git", ["commit", "-m", "init"], { cwd: dir, stdio: "ignore" });
+  return dir;
+}
+
+afterEach(() => {
+  while (nodeClients.length > 0) nodeClients.pop()!.stop();
+  while (servers.length > 0) servers.pop()!.stop();
+  if (origHubDir === undefined) delete process.env.WORKBENCH_HUB_DIR;
+  else process.env.WORKBENCH_HUB_DIR = origHubDir;
+  while (tempDirs.length > 0) fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
+});
+
+describe("hub/thread_executor", () => {
+  test("buildProjectThreadPrompt constructs compact project index, focusedReq tail, native_resume, and fresh_handoff summaries", async () => {
+    const repo = makeGitRepo();
+    await initProject(repo, { name: "PromptDemo", privacyMode: "local" });
+    const req = await createRequirement(repo, {
+      title: "搜索排序",
+      goal: "支持按相关性排序",
+    });
+    const thr = await createProjectThread(repo, { title: "搜索规划" });
+
+    const firstPrompt = buildProjectThreadPrompt({
+      root: repo,
+      projectName: "PromptDemo",
+      thread: thr,
+      priorMessages: [],
+      message: "帮我拆成两个子任务",
+      focusedReq: req,
+      anchor: "spec.md#目标",
+      requirements: listRequirements(repo, { scope: "all" }),
+      handoffMode: "first_run",
+      outputLanguage: "zh-CN",
+    });
+
+    expect(firstPrompt).toContain("严格只读");
+    expect(firstPrompt).toContain("workbench-actions");
+    expect(firstPrompt).toContain("REQ-001 | planning | feature | standard");
+    expect(firstPrompt).toContain("**当前聚焦需求**：REQ-001");
+    expect(firstPrompt).toContain("提问锚点：spec.md#目标");
+    expect(firstPrompt).toContain("用户消息：帮我拆成两个子任务");
+
+    const resumedPrompt = buildProjectThreadPrompt({
+      root: repo,
+      projectName: "PromptDemo",
+      thread: thr,
+      priorMessages: thr.messages,
+      message: "继续",
+      focusedReq: null,
+      requirements: [],
+      handoffMode: "native_resume",
+      outputLanguage: "zh-CN",
+    });
+    expect(resumedPrompt).toContain("同会话原生续接");
+    expect(resumedPrompt).not.toContain("需求概览索引");
+
+    await appendThreadMessage(repo, thr.id, { actor: "human", message: "之前讨论过缓存策略" });
+    await appendThreadMessage(repo, thr.id, { actor: "agent", harness: "agy", model: "gemini-4-argon", message: "建议使用 LRU 缓存" });
+    const updatedThr = getProjectThread(repo, thr.id);
+    const handoffPrompt = buildProjectThreadPrompt({
+      root: repo,
+      projectName: "PromptDemo",
+      thread: updatedThr,
+      priorMessages: updatedThr.messages,
+      message: "切模型后继续评估",
+      focusedReq: req,
+      requirements: listRequirements(repo, { scope: "all" }),
+      handoffMode: "fresh_handoff",
+      outputLanguage: "zh-CN",
+    });
+    expect(handoffPrompt).toContain("历史对话上下文摘要");
+    expect(handoffPrompt).toContain("建议使用 LRU 缓存");
+  });
+
+  test("startThreadRun parses workbench-actions, supports native_resume & fresh_handoff, runs concurrently with implement, guards same thread, and cancels", async () => {
+    const hubDir = makeTempDir("wb-thr-hub-");
+    process.env.WORKBENCH_HUB_DIR = hubDir;
+    const repo = makeGitRepo();
+    await initProject(repo, {
+      name: "ExecDemo",
+      privacyMode: "local",
+      routing: {
+        defaultLead: { primary: { harness: "agy", model: "gemini-4-argon" }, fallbacks: [] },
+        sotaLead: { primary: { harness: "agy", model: "gemini-4-argon" }, fallbacks: [] },
+        reviewer: { primary: { harness: "codex", model: "gpt-6-astra" }, fallbacks: [] },
+        autoReview: false,
+        autoHeal: false,
+      },
+    });
+    await createRequirement(repo, {
+      title: "基础模块",
+      goal: "实现基础功能",
+      criteria: [{ id: "AC-1", description: "ok", required: true, command: "echo ok" }],
+    });
+    await propose(repo, "REQ-001", { designMarkdown: "# 设计\n\n方案", actor: "agent" });
+    await approveDesign(repo, "REQ-001");
+
+    const thr = await createProjectThread(repo);
+    const implHoldFile = path.join(hubDir, "impl-hold");
+    const promptsSeen: Array<{ action: string; reqId: string; nativeSessionId?: string; prompt: string }> = [];
+
+    const executor = new HubExecutor({
+      initialHarnesses: [
+        {
+          id: "agy",
+          label: "AGY",
+          subscription: "Pro",
+          installed: true,
+          executable: "agy",
+          models: [{ id: "gemini-4-argon", tier: "sota", source: "detected" }],
+          defaultModel: "gemini-4-argon",
+          detectedAt: Date.now(),
+        },
+        {
+          id: "codex",
+          label: "Codex",
+          subscription: "Plus",
+          installed: true,
+          executable: "codex",
+          models: [{ id: "gpt-6-astra", tier: "sota", source: "detected" }],
+          defaultModel: "gpt-6-astra",
+          detectedAt: Date.now(),
+        },
+      ],
+      commandBuilder: (_target, ctx) => {
+        promptsSeen.push({
+          action: ctx.action,
+          reqId: ctx.requirementId,
+          nativeSessionId: ctx.nativeSessionId,
+          prompt: ctx.prompt,
+        });
+        if (ctx.action === "implement") {
+          return {
+            command: process.execPath,
+            args: [
+              "-e",
+              `const fs=require('fs');const f=${JSON.stringify(implHoldFile)};const t=setInterval(()=>{if(fs.existsSync(f)){clearInterval(t);process.exit(0);}},30);`,
+            ],
+            displayCommand: "mock-implement-hold",
+          };
+        }
+        if (ctx.prompt.includes("HOLD_FOR_CANCEL")) {
+          return {
+            command: process.execPath,
+            args: ["-e", "setInterval(() => {}, 1000);"],
+            displayCommand: "mock-thread-hang",
+          };
+        }
+        return {
+          command: process.execPath,
+          args: [
+            "-e",
+            [
+              `console.log(JSON.stringify({event:"step_update",step_update:{conversation_id:"ses-thr-1",step_index:1,state:"ACTIVE",step_type:"agent_response",text_delta:"建议拆出一条新需求。\\n\\n\`\`\`workbench-actions\\n[{\\"kind\\":\\"create_requirement\\",\\"rationale\\":\\"独立模块\\",\\"payload\\":{\\"title\\":\\"独立缓存\\",\\"spec\\":\\"新增缓存层\\"}}]\\n\`\`\`"}}));`,
+              `console.log(JSON.stringify({event:"step_update",step_update:{conversation_id:"ses-thr-1",step_index:1,state:"DONE",step_type:"agent_response",duration_seconds:0.2}}));`,
+            ].join(""),
+          ],
+          displayCommand: "mock-thread-reply",
+        };
+      },
+    });
+
+    const events: RunExecutorEvent[] = [];
+    executor.subscribe((ev) => events.push(ev));
+
+    // Start an implement run on REQ-001 (holds write lock on codeRoot)
+    await executor.startRun({ root: repo, requirementId: "REQ-001", action: "implement" });
+
+    // Concurrently run startThreadRun (must NOT conflict with implement lock!)
+    const first = await executor.startThreadRun({
+      root: repo,
+      threadId: thr.id,
+      message: "帮我规划一个缓存模块",
+      focusedReqId: "REQ-001",
+    });
+    expect(first.run.threadId).toBe(thr.id);
+    expect(executor.getActiveRuns(repo).some((r) => r.threadId === thr.id && r.requirementId === "")).toBe(true);
+
+    // Wait for thread run to finish
+    for (let i = 0; i < 100; i++) {
+      if (!executor.getActiveRuns(repo).some((r) => r.id === first.run.id)) break;
+      await delay(20);
+    }
+
+    const afterFirst = getProjectThread(repo, thr.id);
+    expect(afterFirst.messages).toHaveLength(2);
+    expect(afterFirst.messages[0]!.actor).toBe("human");
+    expect(afterFirst.messages[1]!.actor).toBe("agent");
+    expect(afterFirst.messages[1]!.message).toBe("建议拆出一条新需求。");
+    expect(afterFirst.messages[1]!.actions).toHaveLength(1);
+    expect(afterFirst.messages[1]!.actions![0]!.kind).toBe("create_requirement");
+    expect(afterFirst.agentRuns[0]!.nativeSessionId).toBe("ses-thr-1");
+
+    // Second turn with same harness resumes nativeSessionId
+    const second = await executor.startThreadRun({
+      root: repo,
+      threadId: thr.id,
+      message: "再补充一点",
+    });
+    for (let i = 0; i < 100; i++) {
+      if (!executor.getActiveRuns(repo).some((r) => r.id === second.run.id)) break;
+      await delay(20);
+    }
+    const threadPrompts = promptsSeen.filter((p) => p.action === "ask");
+    expect(threadPrompts[1]!.nativeSessionId).toBe("ses-thr-1");
+    expect(threadPrompts[1]!.prompt).toContain("同会话原生续接");
+
+    // Switching harness uses fresh_handoff with conversation summary
+    const third = await executor.startThreadRun({
+      root: repo,
+      threadId: thr.id,
+      message: "换模型复核",
+      harness: "codex",
+      model: "gpt-6-astra",
+    });
+    for (let i = 0; i < 100; i++) {
+      if (!executor.getActiveRuns(repo).some((r) => r.id === third.run.id)) break;
+      await delay(20);
+    }
+    const thirdPrompt = promptsSeen.filter((p) => p.action === "ask")[2]!;
+    expect(thirdPrompt.nativeSessionId).toBeUndefined();
+    expect(thirdPrompt.prompt).toContain("历史对话上下文摘要");
+
+    // Same-thread concurrent guard & cancel
+    const fourth = await executor.startThreadRun({
+      root: repo,
+      threadId: thr.id,
+      message: "HOLD_FOR_CANCEL",
+    });
+    await expect(
+      executor.startThreadRun({
+        root: repo,
+        threadId: thr.id,
+        message: "并发消息应被拦截",
+      }),
+    ).rejects.toThrow(WorkbenchError);
+
+    expect(executor.cancelRun(fourth.run.id)).toBe(true);
+    for (let i = 0; i < 100; i++) {
+      if (!executor.getActiveRuns(repo).some((r) => r.id === fourth.run.id)) break;
+      await delay(20);
+    }
+    const afterCancel = getProjectThread(repo, thr.id);
+    expect(afterCancel.agentRuns.find((r) => r.id === fourth.run.id)?.status).toBe("cancelled");
+
+    // Release implement run cleanly and wait for its finalize event before temp dir cleanup
+    fs.writeFileSync(implHoldFile, "go");
+    for (let i = 0; i < 150; i++) {
+      if (events.some((e) => e.type === "agent.run.finished" && e.requirementId === "REQ-001")) break;
+      await delay(20);
+    }
+    expect(events.some((e) => e.type === "agent.run.started" && e.threadId === thr.id && e.requirementId === "")).toBe(true);
+    expect(events.some((e) => e.type === "agent.run.finished" && e.threadId === thr.id && e.requirementId === "")).toBe(true);
+  });
+
+  test("node_bridge forwards threadId in activeRuns", async () => {
+    const hubDir = makeTempDir("wb-thr-bridge-");
+    process.env.WORKBENCH_HUB_DIR = hubDir;
+    const localRepo = makeGitRepo();
+    const remoteRepo = makeGitRepo();
+    await initProject(remoteRepo, {
+      name: "RemoteThreadProj",
+      privacyMode: "local",
+      routing: {
+        defaultLead: { primary: { harness: "codex", model: "gpt-6-astra" }, fallbacks: [] },
+        sotaLead: { primary: { harness: "codex", model: "gpt-6-astra" }, fallbacks: [] },
+        reviewer: { primary: { harness: "codex", model: "gpt-6-astra" }, fallbacks: [] },
+        autoReview: false,
+        autoHeal: false,
+      },
+    });
+    const thr = await createProjectThread(remoteRepo, { title: "远端节点线程" });
+
+    const server = await startWorkbenchServer({ root: localRepo, port: 0, writeDiscovery: false, hubMode: true });
+    servers.push(server);
+
+    const holdFile = path.join(hubDir, "remote-thr-hold");
+    const remoteExecutor = new HubExecutor({
+      nodeId: "remote-1",
+      initialHarnesses: [
+        {
+          id: "codex",
+          label: "Codex",
+          subscription: "Plus",
+          installed: true,
+          executable: "codex",
+          models: [{ id: "gpt-6-astra", tier: "sota", source: "detected" }],
+          defaultModel: "gpt-6-astra",
+          detectedAt: Date.now(),
+        },
+      ],
+      commandBuilder: () => ({
+        command: process.execPath,
+        args: [
+          "-e",
+          `const fs=require('fs');const f=${JSON.stringify(holdFile)};const t=setInterval(()=>{if(fs.existsSync(f)){clearInterval(t);process.exit(0);}},25);`,
+        ],
+        displayCommand: "mock-remote-thread",
+      }),
+    });
+
+    const client = startWorkbenchNodeClient({
+      hubUrl: server.url,
+      token: resetAuthPassword(hubDir).password,
+      nodeId: "remote-1",
+      nodeName: "Remote1",
+      executor: remoteExecutor,
+      initialHarnesses: await remoteExecutor.getHarnesses(),
+    });
+    nodeClients.push(client);
+    await client.waitUntilConnected(5_000);
+
+    await remoteExecutor.startThreadRun({
+      root: remoteRepo,
+      threadId: thr.id,
+      message: "测试远程线程运行透传",
+    });
+
+    let foundThreadRun = false;
+    for (let i = 0; i < 100; i++) {
+      const stateRes = await fetch(`${server.url}/api/hub/state`);
+      const stateJson = (await stateRes.json()) as {
+        nodes: Array<{ nodeId: string; activeRuns: Array<{ threadId?: string; requirementId: string }> }>;
+      };
+      const node = stateJson.nodes.find((n) => n.nodeId === "remote-1");
+      if (node?.activeRuns.some((r) => r.threadId === thr.id && r.requirementId === "")) {
+        foundThreadRun = true;
+        break;
+      }
+      await delay(20);
+    }
+    expect(foundThreadRun).toBe(true);
+
+    fs.writeFileSync(holdFile, "done");
+    for (let i = 0; i < 100; i++) {
+      if (remoteExecutor.getActiveRuns(remoteRepo).length === 0) break;
+      await delay(20);
+    }
+  });
+
+  test("extracts trailing workbench-actions from >32KB reply and guards synchronous concurrent startThreadRun calls", async () => {
+    const hubDir = makeTempDir("wb-thr-edge-hub-");
+    process.env.WORKBENCH_HUB_DIR = hubDir;
+    const repo = makeGitRepo();
+    await initProject(repo, {
+      name: "ThreadEdgeDemo",
+      privacyMode: "local",
+      routing: {
+        defaultLead: { primary: { harness: "agy", model: "gemini-4-argon" }, fallbacks: [] },
+        sotaLead: { primary: { harness: "agy", model: "gemini-4-argon" }, fallbacks: [] },
+        reviewer: { primary: { harness: "agy", model: "gemini-4-argon" }, fallbacks: [] },
+        autoReview: false,
+        autoHeal: false,
+      },
+    });
+    const thrLong = await createProjectThread(repo, { title: "长回复测试" });
+    const thrRace = await createProjectThread(repo, { title: "并发竞争测试" });
+
+    const longBody = "详细分析段落。".repeat(6000); // > 32KB characters
+    const longReply = `${longBody}\n\n\`\`\`workbench-actions\n[{"kind":"append_playbook","payload":{"lesson":"超长回复末尾卡片不可截断"}}]\n\`\`\``;
+    const holdRaceFile = path.join(hubDir, "race-hold");
+
+    const executor = new HubExecutor({
+      initialHarnesses: [
+        {
+          id: "agy",
+          label: "AGY",
+          subscription: "Pro",
+          installed: true,
+          executable: "agy",
+          models: [{ id: "gemini-4-argon", tier: "sota", source: "detected" }],
+          defaultModel: "gemini-4-argon",
+          detectedAt: Date.now(),
+        },
+      ],
+      commandBuilder: (_target, ctx) => {
+        if (ctx.prompt.includes("RACE_TEST")) {
+          return {
+            command: process.execPath,
+            args: [
+              "-e",
+              `const fs=require('fs');const f=${JSON.stringify(holdRaceFile)};const t=setInterval(()=>{if(fs.existsSync(f)){clearInterval(t);process.exit(0);}},25);`,
+            ],
+            displayCommand: "mock-race",
+          };
+        }
+        return {
+          command: process.execPath,
+          args: [
+            "-e",
+            [
+              `console.log(JSON.stringify({event:"step_update",step_update:{conversation_id:"c-long",step_index:1,state:"ACTIVE",step_type:"agent_response",text_delta:${JSON.stringify(longReply)}}}));`,
+              `console.log(JSON.stringify({event:"step_update",step_update:{conversation_id:"c-long",step_index:1,state:"DONE",step_type:"agent_response",duration_seconds:0.1}}));`,
+            ].join(""),
+          ],
+          displayCommand: "mock-long-reply",
+        };
+      },
+    });
+
+    const longRun = await executor.startThreadRun({
+      root: repo,
+      threadId: thrLong.id,
+      message: "请输出详细长回复并附带经验卡片",
+    });
+    for (let i = 0; i < 100; i++) {
+      if (!executor.getActiveRuns(repo).some((r) => r.id === longRun.run.id)) break;
+      await delay(20);
+    }
+    const updatedLong = getProjectThread(repo, thrLong.id);
+    const agentMsg = updatedLong.messages.find((m) => m.actor === "agent");
+    expect(agentMsg).toBeDefined();
+    expect(agentMsg!.actions).toHaveLength(1);
+    expect(agentMsg!.actions![0]!.kind).toBe("append_playbook");
+    expect((agentMsg!.actions![0]!.payload as { lesson: string }).lesson).toBe("超长回复末尾卡片不可截断");
+    expect(agentMsg!.message.length).toBeLessThanOrEqual(32 * 1024);
+
+    // Concurrent Promise.all on the same thread must allow exactly 1 and reject the other with revision_conflict
+    const raceResults = await Promise.allSettled([
+      executor.startThreadRun({ root: repo, threadId: thrRace.id, message: "RACE_TEST 1" }),
+      executor.startThreadRun({ root: repo, threadId: thrRace.id, message: "RACE_TEST 2" }),
+    ]);
+    const fulfilled = raceResults.filter((r) => r.status === "fulfilled");
+    const rejected = raceResults.filter((r) => r.status === "rejected");
+    expect(fulfilled).toHaveLength(1);
+    expect(rejected).toHaveLength(1);
+    if (rejected[0]!.status === "rejected") {
+      expect(rejected[0]!.reason).toBeInstanceOf(WorkbenchError);
+      expect((rejected[0]!.reason as WorkbenchError).code).toBe("revision_conflict");
+    }
+
+    fs.writeFileSync(holdRaceFile, "done");
+    for (let i = 0; i < 100; i++) {
+      if (executor.getActiveRuns(repo).length === 0) break;
+      await delay(20);
+    }
+  });
+});

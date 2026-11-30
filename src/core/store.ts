@@ -49,6 +49,7 @@ import {
   assertRequirementId,
   isSafeText,
   REQUIREMENT_ID_RE,
+  THREAD_ID_RE,
   validateAgentRunRecord,
   validateAcceptanceSnapshot,
   validateMarkdownContent,
@@ -523,15 +524,7 @@ export function pruneProjectRunTraces(
   let freedBytes = 0;
   let scannedRuns = 0;
 
-  let reqIds: string[] = [];
-  try {
-    reqIds = listRequirementIds(base);
-  } catch {
-    return { deletedFiles: 0, freedBytes: 0, scannedRuns: 0 };
-  }
-
-  for (const id of reqIds) {
-    const runsRel = `${WORKBENCH_DIR}/items/${id}/runs`;
+  const pruneRunsDir = (runsRel: string) => {
     const runsDir = resolveSafePath(base, runsRel);
     for (const entry of listDirSafe(runsDir)) {
       if (!entry.isFile() || !entry.name.startsWith("run-") || !entry.name.endsWith(".json")) continue;
@@ -556,6 +549,23 @@ export function pruneProjectRunTraces(
         // Skip corrupt/unreadable run entries safely.
       }
     }
+  };
+
+  let reqIds: string[] = [];
+  try {
+    reqIds = listRequirementIds(base);
+  } catch {
+    return { deletedFiles: 0, freedBytes: 0, scannedRuns: 0 };
+  }
+
+  for (const id of reqIds) {
+    pruneRunsDir(`${WORKBENCH_DIR}/items/${id}/runs`);
+  }
+
+  const threadsDir = resolveSafePath(base, `${WORKBENCH_DIR}/threads`);
+  for (const entry of listDirSafe(threadsDir)) {
+    if (!entry.isDirectory() || !THREAD_ID_RE.test(entry.name)) continue;
+    pruneRunsDir(`${WORKBENCH_DIR}/threads/${entry.name}/runs`);
   }
 
   return { deletedFiles, freedBytes, scannedRuns };

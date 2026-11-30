@@ -186,7 +186,7 @@ describe("REQ-019 审查修复契约", () => {
       queries.indexOf('if (mode === "ask")'),
       queries.indexOf("} else {", queries.indexOf('if (mode === "ask")')),
     );
-    const runIndex = askBranch.indexOf('await triggerActiveRun(reqId, "ask"');
+    const runIndex = askBranch.indexOf("await sendProjectThreadMessage(");
     const closeIndex = askBranch.indexOf("ui.closeModal(modalInstanceId)");
     expect(runIndex).toBeGreaterThan(-1);
     expect(closeIndex).toBeGreaterThan(runIndex);

@@ -1,0 +1,372 @@
+import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { initProject, listRequirements } from "../../src/core/engine.ts";
+import { HubExecutor } from "../../src/hub/executor.ts";
+import { registerHubProject } from "../../src/hub/registry.ts";
+import { startWorkbenchServer, type WorkbenchServerHandle } from "../../src/server/index.ts";
+import { selectUiOption } from "./coss_select_helper.ts";
+import {
+  HAS_BROWSER,
+  cleanupE2eResources,
+  clickReady,
+  closeE2eBrowser,
+  initGitRepoIn,
+  launchE2eBrowser,
+  type BrowserInstance,
+  type BrowserPage,
+} from "./e2e_helpers.ts";
+
+const tempDirs: string[] = [];
+const servers: WorkbenchServerHandle[] = [];
+const origHubDir = process.env.WORKBENCH_HUB_DIR;
+let browser: BrowserInstance | null = null;
+
+beforeEach(() => {
+  const hubDir = fs.mkdtempSync(path.join(os.tmpdir(), "wb-thr-e2e-hub-"));
+  tempDirs.push(hubDir);
+  process.env.WORKBENCH_HUB_DIR = hubDir;
+});
+
+afterEach(() => {
+  cleanupE2eResources(servers, tempDirs, origHubDir);
+});
+
+afterAll(async () => {
+  await closeE2eBrowser(browser);
+  browser = null;
+});
+
+async function scrollAndClick(page: BrowserPage, selector: string): Promise<void> {
+  await page.waitForSelector(selector, { timeout: 10_000 });
+  await page.evaluate((sel: string) => {
+    const el = document.querySelector(sel) as HTMLElement | null;
+    if (el) el.scrollIntoView({ block: "center" });
+  }, selector);
+  await clickReady(page, selector);
+}
+
+async function replaceEditableValue(page: BrowserPage, selector: string, nextValue: string): Promise<void> {
+  await scrollAndClick(page, selector);
+  await page.evaluate((sel: string) => {
+    const el = document.querySelector(sel) as HTMLInputElement | HTMLTextAreaElement | null;
+    if (!el) throw new Error(`Missing editable field: ${sel}`);
+    el.focus();
+    el.setSelectionRange(0, el.value.length);
+  }, selector);
+  await page.keyboard.press("Backspace");
+  await page.type(selector, nextValue);
+}
+
+function buildMockAgyScript(replyText: string): string {
+  return [
+    `console.log(JSON.stringify({event:"step_update",step_update:{conversation_id:"c-thr",step_index:1,state:"ACTIVE",step_type:"agent_response",text_delta:${JSON.stringify(replyText)}}}));`,
+    `console.log(JSON.stringify({event:"step_update",step_update:{conversation_id:"c-thr",step_index:1,state:"DONE",step_type:"agent_response",duration_seconds:0.3}}));`,
+  ].join("");
+}
+
+const FIRST_TURN_REPLY = [
+  "已为你梳理出两条需求与一条项目规范：",
+  "",
+  "```workbench-actions",
+  JSON.stringify(
+    [
+      {
+        kind: "create_requirement",
+        rationale: "先落地核心模块",
+        payload: {
+          title: "原始需求一",
+          kind: "feature",
+          tier: "standard",
+          spec: "原始规格一：需要支持基础创建流程。",
+        },
+      },
+      {
+        kind: "create_requirement",
+        rationale: "补充统计看板",
+        payload: {
+          title: "需求二：统计面板",
+          kind: "feature",
+          tier: "standard",
+          spec: "展示关键统计指标与趋势。",
+        },
+      },
+      {
+        kind: "append_playbook",
+        rationale: "沉淀协作约定",
+        payload: {
+          lesson: "线程讨论产出的关键卡片需先经人工确认",
+        },
+      },
+    ],
+    null,
+    2,
+  ),
+  "```",
+].join("\n");
+
+const SECOND_TURN_REPLY = "第二话题回复：建议使用 TTL 与版本号双检机制防止陈旧覆盖。";
+
+describe.skipIf(!HAS_BROWSER)("web project threads E2E", () => {
+  test(
+    "empty-project drawer, streaming action cards, inline edit + batch/single apply, cross-req continuity, reload persistence, and 360px dark layout",
+    async () => {
+      if (!browser) {
+        browser = await launchE2eBrowser();
+      }
+      expect(browser).not.toBeNull();
+
+      const repo = fs.realpathSync(initGitRepoIn(tempDirs));
+      await initProject(repo, {
+        name: "ThreadsBrowserDemo",
+        privacyMode: "local",
+        routing: {
+          defaultLead: { primary: { harness: "agy", model: "gemini-4-argon" }, fallbacks: [] },
+          sotaLead: { primary: { harness: "agy", model: "gemini-4-argon" }, fallbacks: [] },
+          reviewer: { primary: { harness: "agy", model: "gemini-4-argon" }, fallbacks: [] },
+          autoReview: false,
+          autoHeal: false,
+        },
+      });
+      registerHubProject(repo, { name: "ThreadsBrowserDemo", activate: true });
+
+      const executor = new HubExecutor({
+        initialHarnesses: [
+          {
+            id: "agy",
+            label: "AGY",
+            subscription: "Pro",
+            installed: true,
+            executable: "agy",
+            models: [{ id: "gemini-4-argon", tier: "sota", source: "detected" }],
+            defaultModel: "gemini-4-argon",
+            detectedAt: Date.now(),
+          },
+        ],
+        commandBuilder: (_target, ctx) => {
+          if (ctx.action !== "ask") {
+            return {
+              command: process.execPath,
+              args: ["-e", "console.log('ok');"],
+              displayCommand: "mock-noop",
+            };
+          }
+          const reply = ctx.prompt.includes("第二话题问题") ? SECOND_TURN_REPLY : FIRST_TURN_REPLY;
+          return {
+            command: process.execPath,
+            args: ["-e", buildMockAgyScript(reply)],
+            displayCommand: "mock-agy-thread",
+          };
+        },
+      });
+
+      const server = await startWorkbenchServer({ root: repo, port: 0, writeDiscovery: false, hubMode: true, executor });
+      servers.push(server);
+
+      const page = await browser!.newPage();
+      await page.setViewport({ width: 1440, height: 900 });
+      const pageErrors: string[] = [];
+      page.on("pageerror", (err: Error) => pageErrors.push(err.message));
+
+      try {
+        // 1. Empty project (0 requirements): open drawer from Topbar & verify discuss-only tabs
+        await page.goto(server.url, { waitUntil: "networkidle0" });
+        await page.waitForSelector('[data-testid="empty-discuss-btn"]', { timeout: 10_000 });
+        await clickReady(page, '[data-testid="toggle-drawer-btn"]');
+        await page.waitForSelector('[data-testid="drawer-tab-discuss"]', { timeout: 5_000 });
+
+        const tabsEmptyState = await page.evaluate(() => ({
+          hasDiscuss: Boolean(document.querySelector('[data-testid="drawer-tab-discuss"]')),
+          hasConsole: Boolean(document.querySelector('[data-testid="drawer-tab-console"]')),
+          hasDiff: Boolean(document.querySelector('[data-testid="drawer-tab-diff"]')),
+        }));
+        expect(tabsEmptyState).toEqual({ hasDiscuss: true, hasConsole: false, hasDiff: false });
+
+        // 2. Send first message -> stream reply + 3 structured action cards
+        await page.waitForSelector("#discuss-input", { timeout: 5_000 });
+        await page.type("#discuss-input", "请拆分为两个需求并沉淀规范");
+        await clickReady(page, '[data-testid="run-ask-btn"]');
+
+        await page.waitForFunction(
+          () => {
+            const thread = document.querySelector('[data-testid="discuss-thread"]');
+            const cards = document.querySelectorAll('[data-testid="thread-action-card"]');
+            return (
+              Boolean(thread?.textContent?.includes("已为你梳理出两条需求与一条项目规范：")) &&
+              cards.length === 3
+            );
+          },
+          { timeout: 15_000 },
+        );
+
+        const threadsResp = await fetch(`${server.url}/api/project/threads`);
+        const threadsJson = (await threadsResp.json()) as { threads: Array<{ id: string }> };
+        expect(threadsJson.threads.length).toBe(1);
+        const firstThreadId = threadsJson.threads[0]!.id;
+
+        // 3. Inline edit first create_requirement card -> batch apply -> single apply append_playbook
+        await scrollAndClick(
+          page,
+          '[data-testid="thread-action-card"][data-action-kind="create_requirement"] [data-testid="thread-action-edit-btn"]',
+        );
+        await page.waitForSelector('[data-testid="thread-action-input-title"]', { timeout: 5_000 });
+        await replaceEditableValue(page, '[data-testid="thread-action-input-title"]', "调整后需求一");
+        await replaceEditableValue(page, '[data-testid="thread-action-input-spec"]', "调整后的规格一：支持自定义参数。");
+
+        await scrollAndClick(page, '[data-testid="thread-action-batch-apply-btn"]');
+
+        await page.waitForFunction(
+          () => {
+            const jumps = document.querySelectorAll('[data-testid="thread-action-jump-req"]');
+            const pendingCreates = document.querySelectorAll(
+              '[data-testid="thread-action-card"][data-action-kind="create_requirement"]',
+            );
+            return jumps.length === 2 && pendingCreates.length === 0;
+          },
+          { timeout: 10_000 },
+        );
+
+        const reqsAfterBatch = await listRequirements(repo);
+        expect(reqsAfterBatch.map((r) => r.id).sort()).toEqual(["REQ-001", "REQ-002"]);
+        const req1 = reqsAfterBatch.find((r) => r.id === "REQ-001")!;
+        expect(req1.title).toBe("调整后需求一");
+        expect(fs.readFileSync(path.join(repo, ".workbench", "items", "REQ-001", "spec.md"), "utf8")).toContain(
+          "调整后的规格一：支持自定义参数。",
+        );
+
+        // Apply append_playbook card
+        await scrollAndClick(
+          page,
+          '[data-testid="thread-action-card"][data-action-kind="append_playbook"] [data-testid="thread-action-apply-btn"]',
+        );
+        await page.waitForFunction(
+          () => !document.querySelector('[data-testid="thread-action-card"][data-action-kind="append_playbook"]'),
+          { timeout: 10_000 },
+        );
+        const playbookContent = fs.readFileSync(path.join(repo, ".workbench", "playbook.md"), "utf8");
+        expect(playbookContent).toContain("线程讨论产出的关键卡片需先经人工确认");
+
+        // 4. Jump to REQ-001 and verify cross-requirement thread continuity to REQ-002
+        await page.evaluate(() => {
+          const cards = Array.from(document.querySelectorAll('[data-testid^="thread-action-applied-"]'));
+          const req1Card = cards.find((c) => c.textContent?.includes("REQ-001"));
+          const btn = req1Card?.querySelector('[data-testid="thread-action-jump-req"]') as HTMLButtonElement | null;
+          if (!btn) throw new Error("Missing jump button for REQ-001");
+          btn.click();
+        });
+
+        await page.waitForFunction(
+          () => Boolean(document.querySelector('[data-testid="composer-focus-chip"]')?.textContent?.includes("REQ-001")),
+          { timeout: 10_000 },
+        );
+        expect(
+          await page.evaluate(() =>
+            Boolean(document.querySelector('[data-testid="discuss-thread"]')?.textContent?.includes("已为你梳理出两条需求")),
+          ),
+        ).toBe(true);
+
+        // Navigate back to Home and open REQ-002 -> thread stays intact, focus chip updates
+        await clickReady(page, '[data-testid="back-home-btn"]');
+        await clickReady(page, '[data-testid="req-row-REQ-002"]');
+        await page.waitForFunction(
+          () => Boolean(document.querySelector('[data-testid="composer-focus-chip"]')?.textContent?.includes("REQ-002")),
+          { timeout: 10_000 },
+        );
+        expect(
+          await page.evaluate(() =>
+            Boolean(document.querySelector('[data-testid="discuss-thread"]')?.textContent?.includes("已为你梳理出两条需求")),
+          ),
+        ).toBe(true);
+
+        // 5. Create second thread, send message, reload page, and switch back to first thread
+        await clickReady(page, '[data-testid="new-thread-btn"]');
+        await page.waitForSelector("#discuss-input", { timeout: 5_000 });
+        await page.type("#discuss-input", "第二话题问题：缓存过期策略如何设计？");
+        await clickReady(page, '[data-testid="run-ask-btn"]');
+
+        await page.waitForFunction(
+          () => {
+            const text = document.querySelector('[data-testid="discuss-thread"]')?.textContent ?? "";
+            return (
+              text.includes("第二话题回复：建议使用 TTL 与版本号双检机制防止陈旧覆盖。") &&
+              !text.includes("已为你梳理出两条需求")
+            );
+          },
+          { timeout: 15_000 },
+        );
+
+        // Reload page and confirm persistence + switching via thread-select
+        await page.goto(server.url, { waitUntil: "networkidle0" });
+        await page.waitForSelector('[data-testid="toggle-drawer-btn"]', { timeout: 10_000 });
+        const drawerExpanded = await page.evaluate(
+          () => document.querySelector('[data-testid="toggle-drawer-btn"]')?.getAttribute("aria-expanded") === "true",
+        );
+        if (!drawerExpanded) {
+          await clickReady(page, '[data-testid="toggle-drawer-btn"]');
+        }
+        await page.waitForSelector('[data-testid="thread-select"]', { timeout: 10_000 });
+        await page.waitForFunction(
+          () =>
+            Boolean(
+              document
+                .querySelector('[data-testid="discuss-thread"]')
+                ?.textContent?.includes("第二话题回复：建议使用 TTL 与版本号双检机制防止陈旧覆盖。"),
+            ),
+          { timeout: 10_000 },
+        );
+
+        await selectUiOption(page, '[data-testid="thread-select"]', firstThreadId);
+        await page.waitForFunction(
+          () => {
+            const text = document.querySelector('[data-testid="discuss-thread"]')?.textContent ?? "";
+            const applied = document.querySelectorAll('[data-testid^="thread-action-applied-"]');
+            return text.includes("已为你梳理出两条需求与一条项目规范：") && applied.length === 3;
+          },
+          { timeout: 10_000 },
+        );
+
+        // 6. Narrow 360px + dark theme layout overflow check
+        await page.evaluate(() => {
+          document.documentElement.setAttribute("data-theme", "dark");
+          const hubWs = document.querySelector(".hub-workspace") as HTMLElement | null;
+          if (hubWs) hubWs.style.setProperty("--drawer-w", "360px");
+          const legacyWs = document.querySelector(".workspace-shell") as HTMLElement | null;
+          if (legacyWs) legacyWs.style.setProperty("--drawer-w", "360px");
+        });
+        await new Promise((r) => setTimeout(r, 100));
+
+        const overflow = await page.evaluate(() => {
+          const pane = document.querySelector('[data-testid="discuss-pane"]') as HTMLElement | null;
+          const actions = document.querySelector('[data-slot="composer-actions"]') as HTMLElement | null;
+          const threadBar = document.querySelector('[data-testid="thread-bar"]') as HTMLElement | null;
+          if (!pane || !actions || !threadBar) {
+            return { missing: true, actionsOverflow: true, threadBarOverflow: true };
+          }
+          return {
+            missing: false,
+            actionsOverflow: actions.scrollWidth > pane.clientWidth + 2,
+            threadBarOverflow: threadBar.scrollWidth > pane.clientWidth + 2,
+          };
+        });
+        expect(overflow).toEqual({
+          missing: false,
+          actionsOverflow: false,
+          threadBarOverflow: false,
+        });
+
+        // 7. Delete thread requires inline confirmation and cancel preserves thread
+        await clickReady(page, '[data-testid="thread-menu-trigger"]');
+        await clickReady(page, '[data-testid="thread-delete-btn"]');
+        await page.waitForSelector('[data-testid="thread-delete-confirm-btn"]', { timeout: 5_000 });
+        await clickReady(page, '[data-testid="thread-delete-cancel-btn"]');
+        await page.waitForSelector('[data-testid="thread-select"]', { timeout: 5_000 });
+
+        expect(pageErrors).toEqual([]);
+      } finally {
+        await page.close();
+      }
+    },
+    { timeout: 45_000 },
+  );
+});

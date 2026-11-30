@@ -3,7 +3,7 @@ import { attachmentFileName, formatAttachmentSize } from "../core/attachments.ts
 import { getVerificationEvidence } from "../core/engine.ts";
 import { buildOutputLanguageDirective, buildResumeLanguageReminder, type ResolvedOutputLanguage } from "../core/language.ts";
 import { resolveCodeRoot } from "../core/sandbox.ts";
-import { WORKBENCH_DIR, type AgentAction, type RequirementDetail } from "../core/types.ts";
+import { WORKBENCH_DIR, type AgentAction, type ProjectThread, type RequirementDetail, type RequirementSummary, type RunHandoffMode } from "../core/types.ts";
 import { sanitizeOutput } from "../core/validate.ts";
 import type { ConflictHandoffContext } from "./handoff.ts";
 
@@ -548,4 +548,156 @@ export function buildExecutionPrompt(
   )
     .filter((line, idx, arr) => !(line === "" && arr[idx - 1] === ""))
     .join("\n");
+}
+
+export interface ProjectThreadPromptInput {
+  root: string;
+  projectName: string;
+  thread: ProjectThread;
+  priorMessages: ProjectThread["messages"];
+  message: string;
+  focusedReq?: RequirementDetail | null;
+  anchor?: string;
+  requirements?: RequirementSummary[];
+  handoffMode: RunHandoffMode;
+  outputLanguage: ResolvedOutputLanguage;
+}
+
+function buildCompactProjectOverview(
+  requirements: RequirementSummary[],
+  isEn: boolean,
+): string {
+  const sorted = [...requirements].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 40);
+  const header = isEn
+    ? `- **Project Playbook**: \`${WORKBENCH_DIR}/playbook.md\` (read on demand if relevant)`
+    : `- **项目经验法则**：\`${WORKBENCH_DIR}/playbook.md\`（仅在需要时按需查阅）`;
+  if (sorted.length === 0) {
+    return [
+      header,
+      isEn
+        ? "- **Requirements**: None yet (empty project)."
+        : "- **需求概览**：当前暂无需求（空项目，可直接探讨并提议创建需求）。",
+    ].join("\n");
+  }
+  const lines = sorted.map((r) => {
+    const comp = r.completion?.status ?? r.stage;
+    const kind = r.kind ?? "feature";
+    return `  - ${r.id} | ${r.stage} | ${kind} | ${r.tier} | ${comp} | ${r.title}`;
+  });
+  const intro = isEn
+    ? `- **Requirements Index** (${sorted.length}/${requirements.length}, read \`.workbench/items/<REQ-ID>/spec.md\` or \`design.md\` on demand ONLY when needed):`
+    : `- **需求概览索引**（展示 ${sorted.length}/${requirements.length} 条；仅在需要核对细节时按需读取 \`.workbench/items/<REQ-ID>/spec.md\` 与 \`design.md\`）：`;
+  return [header, intro, ...lines].join("\n").slice(0, 2600);
+}
+
+function buildThreadHistorySummary(
+  messages: ProjectThread["messages"],
+  isEn: boolean,
+): string {
+  if (messages.length === 0) return "";
+  const recent = messages.slice(-10);
+  const lines: string[] = [
+    isEn ? "**Prior Conversation Summary (model handoff)**:" : "**历史对话上下文摘要（切换模型接力）**：",
+  ];
+  let usedBytes = 0;
+  const maxBytes = 5500;
+  for (const m of recent) {
+    const role = m.actor === "human" ? (isEn ? "User" : "用户") : `${m.harness ?? "Agent"}${m.model ? `/${m.model}` : ""}`;
+    const focus = m.focusedReqId ? ` [${m.focusedReqId}]` : "";
+    const body = m.message.replace(/\s+/g, " ").trim().slice(0, 600);
+    const actNotes = (m.actions ?? []).map((a) => `${a.kind}:${a.status}${a.result?.requirementId ? `(${a.result.requirementId})` : ""}`);
+    const actSuffix = actNotes.length > 0 ? ` {actions: ${actNotes.join(", ")}}` : "";
+    const line = `- ${role}${focus}: ${body}${actSuffix}`;
+    const lineBytes = Buffer.byteLength(line, "utf8");
+    if (usedBytes + lineBytes > maxBytes) break;
+    lines.push(line);
+    usedBytes += lineBytes;
+  }
+  return lines.join("\n");
+}
+
+/**
+ * Builds a cache-friendly, strictly read-only prompt for unified project-scoped discussions
+ * with optional structured ```workbench-actions proposal cards.
+ */
+export function buildProjectThreadPrompt(input: ProjectThreadPromptInput): string {
+  const isEn = input.outputLanguage === "en";
+  const langDirective = buildOutputLanguageDirective(input.outputLanguage, "ask");
+
+  const staticHeader = isEn
+    ? [
+        `You are the read-only product & engineering copilot for project "${input.projectName}".`,
+        "Rules:",
+        "- STRICTLY READ-ONLY: NEVER modify repository files, NEVER write directly to `.workbench/`, and NEVER run mutating git/shell commands.",
+        "- Match response depth and tool usage to the user's intent: for greetings, small talk, or general questions, answer concisely without reading files or running commands. Inspect repository files or requirement docs only on demand when needed to answer accurately.",
+        "- You can see both the whole project and whichever requirement the user is currently viewing. Handle single-requirement Q&A, cross-requirement analysis, and 0-to-1 planning naturally.",
+        "- Structured Action Cards (`workbench-actions`): ONLY when you propose concrete requirement management changes (creating 1+ requirements, adding a refine annotation, updating a spec, or recording a project playbook rule) — or when the user asks you to create/split/update items — append ONE fenced `workbench-actions` JSON array at the very end of your reply so the human can review, edit, and confirm:",
+        "```workbench-actions",
+        "[",
+        '  {"kind":"create_requirement","rationale":"Short reason","payload":{"title":"Concise title","kind":"feature","tier":"standard","spec":"Markdown goal & scope"}},',
+        '  {"kind":"add_annotation","rationale":"Short reason","payload":{"requirementId":"REQ-001","anchor":"design.md#Section","message":"Suggested revision note"}},',
+        '  {"kind":"update_spec","rationale":"Short reason","payload":{"requirementId":"REQ-001","spec":"Updated spec markdown"}},',
+        '  {"kind":"append_playbook","rationale":"Short reason","payload":{"lesson":"One concise project rule"}}',
+        "]",
+        "```",
+        "  Do NOT emit `workbench-actions` for ordinary explanations or exploratory questions without concrete changes. Never propose approving, fast-tracking, accepting, or cancelling requirements.",
+        langDirective,
+      ]
+    : [
+        `你是项目「${input.projectName}」的只读产品与架构副驾。`,
+        "规则：",
+        "- 严格只读：严禁修改任何仓库文件，严禁直接写入 `.workbench/`，严禁执行任何修改型命令。",
+        "- 按问题意图自适应回答深度与工具调用：若用户只是打招呼、寒暄或提问无需查代码的常规问题，请直接简明作答，不要主动读文件或运行命令；仅当确实需要核对源码或需求文档时再按需只读查阅。",
+        "- 你可以兼顾当前聚焦需求与全局视角，自然承接单需求答疑、跨需求冲突/依赖分析以及 0→1 需求拆解与立项探讨。",
+        "- 结构化操作卡片（`workbench-actions`）：仅当你明确提出可落地的需求管理建议（新建/拆出需求、给已有需求补充修订批注、更新需求规范、或沉淀一条项目经验到 Playbook），或用户明确要求创建/拆分/调整需求时，才在回复末尾附带**单个** `workbench-actions` JSON 数组代码块，供人工核对、微调并一键确认落地：",
+        "```workbench-actions",
+        "[",
+        '  {"kind":"create_requirement","rationale":"一句话理由","payload":{"title":"简洁标题","kind":"feature","tier":"standard","spec":"Markdown 目标与范围"}},',
+        '  {"kind":"add_annotation","rationale":"一句话理由","payload":{"requirementId":"REQ-001","anchor":"design.md#章节","message":"具体修订批注"}},',
+        '  {"kind":"update_spec","rationale":"一句话理由","payload":{"requirementId":"REQ-001","spec":"更新后的 spec.md 全文"}},',
+        '  {"kind":"append_playbook","rationale":"一句话理由","payload":{"lesson":"一条精炼的项目经验法则"}}',
+        "]",
+        "```",
+        "  普通探讨与问答不要强行输出操作卡片；严禁提议批准、授权快速通道、验收或取消需求。",
+        langDirective,
+      ];
+
+  const dynamicParts: string[] = [];
+  if (input.handoffMode === "native_resume") {
+    dynamicParts.push(
+      isEn
+        ? `- Native session resume active. ${buildResumeLanguageReminder(input.outputLanguage)}`
+        : `- 当前为同会话原生续接。${buildResumeLanguageReminder(input.outputLanguage)}`,
+    );
+  } else {
+    dynamicParts.push(buildCompactProjectOverview(input.requirements ?? [], isEn));
+    if (input.handoffMode === "fresh_handoff" && input.priorMessages.length > 0) {
+      const historyBlock = buildThreadHistorySummary(input.priorMessages, isEn);
+      if (historyBlock) dynamicParts.push(historyBlock);
+    }
+  }
+
+  if (input.focusedReq) {
+    const req = input.focusedReq;
+    const itemHint = `${WORKBENCH_DIR}/items/${req.state.id}`;
+    const codeRoot = resolveCodeRoot(input.root, req.state.id);
+    const sandboxHint =
+      codeRoot !== input.root
+        ? isEn
+          ? ` | Read-only worktree: \`${codeRoot}\``
+          : ` | 只读工作树沙箱：\`${codeRoot}\``
+        : "";
+    dynamicParts.push(
+      isEn
+        ? `- **Currently Focused Requirement**: ${req.state.id} (${req.state.title}) | Stage: \`${req.state.stage}\` | Track: \`${req.state.track}\` | Docs: \`${itemHint}/spec.md\`, \`${itemHint}/design.md\`, \`${itemHint}/handoff.md\`${sandboxHint} (inspect on demand only if relevant)`
+        : `- **当前聚焦需求**：${req.state.id}（${req.state.title}）| 阶段：\`${req.state.stage}\` | 轨道：\`${req.state.track}\` | 文档：\`${itemHint}/spec.md\`、\`${itemHint}/design.md\`、\`${itemHint}/handoff.md\`${sandboxHint}（仅在问题涉及该需求时按需只读查阅）`,
+    );
+  }
+
+  if (input.anchor?.trim()) {
+    dynamicParts.push(isEn ? `Anchor: ${input.anchor.trim()}` : `提问锚点：${input.anchor.trim()}`);
+  }
+  dynamicParts.push(isEn ? `User message: ${input.message.trim()}` : `用户消息：${input.message.trim()}`);
+
+  return [...staticHeader, "", ...dynamicParts].filter((line, idx, arr) => !(line === "" && arr[idx - 1] === "")).join("\n");
 }

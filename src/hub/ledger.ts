@@ -28,6 +28,7 @@ export interface RunLedgerEntry {
   nodeId: string;
   nodeName?: string;
   requirementId: string;
+  threadId?: string;
   requirementTitle?: string;
   action: AgentAction;
   harness: string;

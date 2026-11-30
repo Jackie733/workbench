@@ -29,6 +29,10 @@ export const MAX_SCREENSHOT_TOTAL_MS = 90_000;
 export const MAX_SCREENSHOT_NAV_MS = 15_000;
 export const MAX_TITLE_CHARS = 120;
 export const MAX_REASON_CHARS = 2000;
+export const MAX_THREAD_BYTES = 2 * 1024 * 1024;
+export const MAX_THREAD_MESSAGES = 400;
+export const MAX_THREAD_RUNS = 50;
+export const MAX_ACTIONS_PER_MESSAGE = 12;
 
 /** 附件能力限额（图片与普通文件共用） */
 export const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
@@ -656,6 +660,108 @@ export interface DiscussionEntry {
   handoffMode?: RunHandoffMode;
 }
 
+export const THREAD_ACTION_KINDS = [
+  "create_requirement",
+  "add_annotation",
+  "update_spec",
+  "append_playbook",
+] as const;
+export type ThreadActionKind = (typeof THREAD_ACTION_KINDS)[number];
+
+export type ThreadActionStatus = "pending" | "applied" | "dismissed";
+
+export interface CreateRequirementActionPayload {
+  title: string;
+  kind?: RequirementKind;
+  tier?: RequirementTier;
+  spec: string;
+}
+
+export interface AddAnnotationActionPayload {
+  requirementId: string;
+  anchor?: string;
+  message: string;
+}
+
+export interface UpdateSpecActionPayload {
+  requirementId: string;
+  spec: string;
+  summary?: string;
+}
+
+export interface AppendPlaybookActionPayload {
+  lesson: string;
+}
+
+export type ThreadActionPayload =
+  | CreateRequirementActionPayload
+  | AddAnnotationActionPayload
+  | UpdateSpecActionPayload
+  | AppendPlaybookActionPayload;
+
+export interface ThreadActionResult {
+  requirementId?: string;
+  discussionId?: string;
+  warning?: string;
+}
+
+export interface ThreadActionProposal {
+  id: string;
+  kind: ThreadActionKind;
+  status: ThreadActionStatus;
+  rationale?: string;
+  payload: ThreadActionPayload;
+  appliedAt?: number;
+  dismissedAt?: number;
+  result?: ThreadActionResult;
+}
+
+export interface ThreadSummary {
+  id: string;
+  title: string;
+  createdAt: number;
+  updatedAt: number;
+  messageCount: number;
+  relatedReqIds: string[];
+  pendingActionCount: number;
+  archived?: boolean;
+}
+
+export interface ThreadMessage {
+  id: string;
+  at: number;
+  actor: "human" | "agent";
+  message: string;
+  focusedReqId?: string;
+  anchor?: string;
+  harness?: string;
+  model?: string;
+  runId?: string;
+  durationMs?: number;
+  toolCallsCount?: number;
+  handoffMode?: RunHandoffMode;
+  actions?: ThreadActionProposal[];
+}
+
+export interface ProjectThread {
+  schemaVersion: typeof SCHEMA_VERSION;
+  id: string;
+  title: string;
+  revision: number;
+  createdAt: number;
+  updatedAt: number;
+  relatedReqIds: string[];
+  archived?: boolean;
+  messages: ThreadMessage[];
+  agentRuns: AgentRunRecord[];
+}
+
+export interface ThreadsIndex {
+  schemaVersion: typeof SCHEMA_VERSION;
+  updatedAt: number;
+  threads: ThreadSummary[];
+}
+
 export type RunBillingMode = "subscription" | "api" | "free";
 export type RunCostSource = "reported" | "estimated" | "free" | "unknown";
 export type RunHandoffMode = "first_run" | "native_resume" | "fresh_handoff";
@@ -895,6 +1001,7 @@ export type RunTraceEvent =
 
 export interface AgentRunRecord {
   id: string;
+  threadId?: string;
   action: AgentAction;
   harness: string;
   model: string;

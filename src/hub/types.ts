@@ -88,7 +88,7 @@ export interface RemoteNodeInfo {
   connectedAt: number | null;
   lastSeenAt: number | null;
   harnesses: HarnessInfo[];
-  activeRuns: Array<AgentRunRecord & { requirementId: string; root?: string; projectId?: string }>;
+  activeRuns: Array<AgentRunRecord & { requirementId: string; threadId?: string; root?: string; projectId?: string }>;
   workbenchVersion?: string;
   revision?: string;
   updateEnabled?: boolean;

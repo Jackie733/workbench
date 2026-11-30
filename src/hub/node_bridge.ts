@@ -400,6 +400,7 @@ export class RemoteNodeRegistry {
         {
           id: runId,
           requirementId: typeof evt.requirementId === "string" ? evt.requirementId : "",
+          ...(typeof evt.threadId === "string" ? { threadId: evt.threadId } : {}),
           ...(typeof evt.root === "string" ? { root: evt.root } : {}),
           action: (evt.action as AgentAction) ?? "design",
           harness: String(evt.harness ?? ""),
@@ -423,7 +424,10 @@ export class RemoteNodeRegistry {
           endedAt: null,
           exitCode: null,
           durationMs: typeof metricsPatch.durationMs === "number" ? metricsPatch.durationMs : 0,
-          logPath: `runs/run-${runId}.log`,
+          logPath:
+            typeof evt.threadId === "string"
+              ? `threads/${evt.threadId}/runs/run-${runId}.log`
+              : `runs/run-${runId}.log`,
         },
         undefined,
         { harnesses: entry.info.harnesses, observability: obs },

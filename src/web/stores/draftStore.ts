@@ -72,6 +72,8 @@ export interface DraftStoreState {
   discussDraftByReq: Record<string, string>;
   discussAnchorByReq: Record<string, string | null>;
   discussFreshSessionByReq: Record<string, boolean>;
+  threadDraftByProject: Record<string, string>;
+  threadAnchorByProject: Record<string, { reqId?: string; anchor: string } | null>;
 
   setProjectScope: (projectId: string | null) => void;
   setSelectedRunnerKey: (key: string, action?: AgentAction) => void;
@@ -90,6 +92,8 @@ export interface DraftStoreState {
   setDiscussDraft: (reqId: string, draft: string) => void;
   setDiscussAnchor: (reqId: string, anchor: string | null) => void;
   setDiscussFreshSession: (reqId: string, fresh: boolean) => void;
+  setThreadDraft: (projectId: string | null, draft: string) => void;
+  setThreadAnchor: (projectId: string | null, anchor: { reqId?: string; anchor: string } | null) => void;
 }
 
 export const useDraftStore = create<DraftStoreState>((set) => ({
@@ -109,6 +113,8 @@ export const useDraftStore = create<DraftStoreState>((set) => ({
   discussDraftByReq: {},
   discussAnchorByReq: {},
   discussFreshSessionByReq: {},
+  threadDraftByProject: {},
+  threadAnchorByProject: {},
 
   setProjectScope: (projectScopeId) =>
     set((s) => {
@@ -193,5 +199,13 @@ export const useDraftStore = create<DraftStoreState>((set) => ({
   setDiscussFreshSession: (reqId, fresh) =>
     set((s) => ({
       discussFreshSessionByReq: { ...s.discussFreshSessionByReq, [reqId]: fresh },
+    })),
+  setThreadDraft: (projectId, draft) =>
+    set((s) => ({
+      threadDraftByProject: { ...s.threadDraftByProject, [projectId || "__local__"]: draft },
+    })),
+  setThreadAnchor: (projectId, anchor) =>
+    set((s) => ({
+      threadAnchorByProject: { ...s.threadAnchorByProject, [projectId || "__local__"]: anchor },
     })),
 }));

@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import type { AgentRunRecord, RunTraceEvent } from "../../core/types.ts";
 
-export type ActiveRunItem = AgentRunRecord & { requirementId: string; root?: string; projectId?: string };
+export type ActiveRunItem = AgentRunRecord & { requirementId: string; threadId?: string; root?: string; projectId?: string };
 
 export interface RunTraceState {
   events: RunTraceEvent[];
@@ -18,6 +18,7 @@ export interface LiveStreamDelta {
 
 export interface AskPromptRecord {
   reqId: string;
+  threadId?: string;
   message: string;
   anchor?: string;
   forceFreshSession?: boolean;
@@ -27,6 +28,7 @@ export interface AskPromptRecord {
 
 export interface LastAskErrorItem {
   reqId?: string;
+  threadId?: string;
   runId: string;
   status: "failed" | "cancelled";
   errorSummary?: string;
@@ -53,6 +55,7 @@ export interface StreamStoreState {
   /** 最近发起的 ask 提示词索引，用于在失败/中止时提供一键重试卡片。 */
   askPromptsByRun: Record<string, AskPromptRecord>;
   lastAskErrorByReq: Record<string, LastAskErrorItem | null>;
+  lastThreadErrorByThread: Record<string, LastAskErrorItem | null>;
   logHydrated: Record<string, boolean>;
   runTraces: Record<string, RunTraceState>;
   liveRunMetrics: Record<string, Partial<AgentRunRecord>>;
@@ -66,6 +69,11 @@ export interface StreamStoreState {
   recordAskPrompt: (runId: string, prompt: AskPromptRecord) => void;
   setLastAskError: (
     reqId: string,
+    item: LastAskErrorItem | null,
+    scope?: { projectId?: string; root?: string },
+  ) => void;
+  setLastThreadError: (
+    threadId: string,
     item: LastAskErrorItem | null,
     scope?: { projectId?: string; root?: string },
   ) => void;
@@ -87,11 +95,13 @@ function makeAskErrorKey(reqId: string, projectId?: string, root?: string): stri
 
 function matchesAskErrorEntry(
   entry: LastAskErrorItem | null | undefined,
-  reqId: string,
+  targetId: string,
   scope?: { projectId?: string; root?: string },
+  isThread = false,
 ): boolean {
   if (!entry) return false;
-  if (entry.reqId && entry.reqId !== reqId) return false;
+  const entryTargetId = isThread ? entry.threadId : entry.reqId;
+  if (entryTargetId && entryTargetId !== targetId) return false;
   if (!scope || (!scope.projectId && !scope.root)) return true;
   if (scope.projectId && entry.projectId) return entry.projectId === scope.projectId;
   if (scope.root && entry.root) return entry.root === scope.root;
@@ -100,14 +110,15 @@ function matchesAskErrorEntry(
 
 function filterOutAskError(
   prev: Record<string, LastAskErrorItem | null>,
-  reqId: string,
+  targetId: string,
   scope?: { projectId?: string; root?: string },
+  isThread = false,
 ): Record<string, LastAskErrorItem | null> {
   const next: Record<string, LastAskErrorItem | null> = {};
-  const exactKey = makeAskErrorKey(reqId, scope?.projectId, scope?.root);
+  const exactKey = makeAskErrorKey(targetId, scope?.projectId, scope?.root);
   for (const [k, v] of Object.entries(prev)) {
-    if (k === exactKey || k === reqId || k.endsWith(`::${reqId}`)) {
-      if (v && !matchesAskErrorEntry(v, reqId, scope)) {
+    if (k === exactKey || k === targetId || k.endsWith(`::${targetId}`)) {
+      if (v && !matchesAskErrorEntry(v, targetId, scope, isThread)) {
         next[k] = v;
       }
       continue;
@@ -134,6 +145,7 @@ export const useStreamStore = create<StreamStoreState>((set) => ({
   liveStreamDeltas: {},
   askPromptsByRun: {},
   lastAskErrorByReq: {},
+  lastThreadErrorByThread: {},
   logHydrated: {},
   runTraces: {},
   liveRunMetrics: {},
@@ -176,10 +188,11 @@ export const useStreamStore = create<StreamStoreState>((set) => ({
         return s;
       }
       const hasPrimarySelected = Boolean(
-        s.selectedRunByReq[run.requirementId] ||
-          Object.values(s.activeRuns).some((r) => r.requirementId === run.requirementId && r.action !== "ask"),
+        run.requirementId &&
+          (s.selectedRunByReq[run.requirementId] ||
+            Object.values(s.activeRuns).some((r) => r.requirementId === run.requirementId && r.action !== "ask")),
       );
-      const shouldSelectRun = run.action !== "ask" || !hasPrimarySelected;
+      const shouldSelectRun = Boolean(run.requirementId) && (run.action !== "ask" || !hasPrimarySelected);
       return {
         activeRuns: { ...s.activeRuns, [run.id]: run },
         locallyStartedRuns: { ...s.locallyStartedRuns, [run.id]: Date.now() },
@@ -240,10 +253,18 @@ export const useStreamStore = create<StreamStoreState>((set) => ({
   recordAskPrompt: (runId, prompt) =>
     set((s) => ({
       askPromptsByRun: { ...s.askPromptsByRun, [runId]: prompt },
-      lastAskErrorByReq: filterOutAskError(s.lastAskErrorByReq, prompt.reqId, {
-        projectId: prompt.projectId,
-        root: prompt.root,
-      }),
+      lastAskErrorByReq: prompt.reqId
+        ? filterOutAskError(s.lastAskErrorByReq, prompt.reqId, {
+            projectId: prompt.projectId,
+            root: prompt.root,
+          })
+        : s.lastAskErrorByReq,
+      lastThreadErrorByThread: prompt.threadId
+        ? filterOutAskError(s.lastThreadErrorByThread, prompt.threadId, {
+            projectId: prompt.projectId,
+            root: prompt.root,
+          }, true)
+        : s.lastThreadErrorByThread,
     })),
 
   setLastAskError: (reqId, item, scope) =>
@@ -261,6 +282,25 @@ export const useStreamStore = create<StreamStoreState>((set) => ({
         lastAskErrorByReq: {
           ...cleaned,
           [key]: { ...item, reqId: item.reqId ?? reqId },
+        },
+      };
+    }),
+
+  setLastThreadError: (threadId, item, scope) =>
+    set((s) => {
+      const effectiveScope = {
+        projectId: item?.projectId ?? scope?.projectId,
+        root: item?.root ?? scope?.root,
+      };
+      const cleaned = filterOutAskError(s.lastThreadErrorByThread, threadId, effectiveScope, true);
+      if (!item) {
+        return { lastThreadErrorByThread: cleaned };
+      }
+      const key = makeAskErrorKey(threadId, effectiveScope.projectId, effectiveScope.root);
+      return {
+        lastThreadErrorByThread: {
+          ...cleaned,
+          [key]: { ...item, threadId: item.threadId ?? threadId },
         },
       };
     }),

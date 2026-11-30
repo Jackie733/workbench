@@ -16,6 +16,11 @@
 .workbench/
 ├── project.json                  # 项目级元数据 (schemaVersion: 6, projectId, name, nextNumber, privacyMode, routing, outputLanguage?, github?, gitee?, verification?, worktree?)
 ├── playbook.md                   # 轻量项目经验法则（上限 16KB，勾选沉淀后即时生效于非审查交接简报，不污染业务代码与 Git）
+├── threads/                      # 项目级多话题研讨持久化目录（不占用 codeRoot 写锁，随 .workbench/ 归属项目自身）
+│   ├── index.json                # schemaVersion: 6 轻量话题索引（ThreadSummary[]：id, title, createdAt, updatedAt, messageCount, relatedReqIds, pendingActionCount）
+│   └── thr-<id>/
+│       ├── thread.json           # schemaVersion: 6 完整话题状态：ProjectThread（messages[], agentRuns[], activeNativeSession）
+│       └── runs/                 # 话题只读对话运行记录：run-<id>.json / .log / .events.jsonl / .context.json
 └── items/
     └── REQ-001/
         ├── spec.md               # 需求目标 (Goal) 与范围 (Scope) 的 Markdown 正文
@@ -74,10 +79,15 @@
 | `items/REQ-xxx/attachments/<attId>.<ext>`（v5.2） | 附件二进制独立落盘；`state.attachments` 仅保存 `{ id, name, mimeType, size, sha256, addedAt }`，禁止 base64 内嵌。白名单：图片 `png/jpeg/jpg/gif/webp`，文件 `pdf/txt/md/json/csv/log/zip`；严禁 `svg/html` 与可执行类型。单文件 ≤10MB、单条 ≤8 个、合计 ≤20MB。 |
 | `items/REQ-xxx/evidence/verify-<id>.json` & `.log` | 不可变验证证据：包含 `id`, `command`, `cwd`, `criterionIds`, `specHash`, `codeSnapshotHash`, `exitCode`, `timedOut`, `durationMs`, `startedAt`, `endedAt`, `passed`, `outputPath`, `outputPreview`, `truncated`。 |
 | `items/REQ-xxx/runs/run-<id>.json` & `.log`（v5） | 主动调度运行记录：`id`, `action` (`ask` \| `design` \| `implement` \| `fix` \| `review`), `dispatchReason?`（含 `auto_heal` 等）, `harness`, `model`, `effectiveModel?`, `modelFallback?`, `reasoningEffort?`, `nativeSessionId?`, `status` (`running` \| `succeeded` \| `failed` \| `cancelled`), `startedAt`, `endedAt`, `exitCode`, `durationMs`, `rateLimited?`, `errorSummary?`, `logPath`。其中 `model` 是请求目标，`effectiveModel` 是 CLI 回报的实际模型，`modelFallback` 表示 CLI 已将请求模型降级。 |
+| `threads/index.json` | schemaVersion: 6 话题索引：`{ schemaVersion: 6, threads: ThreadSummary[] }`；写入或迁移缺失时可从各 `thr-*/thread.json` 自动重建。 |
+| `threads/thr-<id>/thread.json` | 项目级多话题完整状态：`schemaVersion: 6`, `id` (`thr-xxxxxxxx`), `title`, `revision` (CAS 整数), `messages: ThreadMessage[]`（含人类/Agent 正文、`focusedReqId?`、`actions?: ThreadActionProposal[]`）, `agentRuns[]`（同 `AgentRunRecord` 附加 `threadId`）, `createdAt`, `updatedAt`。 |
 
 v5 新增在 `state.json` 上的结构（向后兼容旧记录，缺失时默认 `[]` / `null`）：
 - `handoffNote`（或 `null`）：结构化交接备忘 `{ updatedAt, keyDecisions: string[], deadEnds: string[], nextSteps: string[] }`，允许 Agent 在 `wb_propose` / `wb_update_tasks` 时沉淀高价值定位与踩坑警示。
-- `discussions[]`：需求内段落批注与问答讨论流 `{ id, at, actor: "human" | "agent", mode: "ask" | "refine", anchor?: string, harness?: string, model?: string, message: string, resolved?: boolean }`。
+- `threads/`（项目级统一话题与结构化动作卡片）：
+  - `ThreadActionProposal`：`{ id, kind, status: "pending" | "applied" | "dismissed", rationale?, payload, appliedAt?, dismissedAt?, result? }`；
+  - 允许的 4 种受控动作类型：`create_requirement`（创建需求，应用后可选触发 `startDesign`）、`add_annotation`（向指定需求写入 `refine` 批注）、`update_spec`（更新指定需求规范正文；若目标已批准/已进入 `coding`，需显式 `confirmInvalidateApproval: true` 或由前端转为 `refine` 批注）、`append_playbook`（向 `.workbench/playbook.md` 追加项目经验）；严禁 `approve`、`fast_track`、`accept`、`cancel`、`revisePlan` 或写业务代码/Git。
+- `discussions[]`：需求内段落批注与问答讨论流 `{ id, at, actor: "human" | "agent", mode: "ask" | "refine", anchor?: string, harness?: string, model?: string, message: string, resolved?: boolean }`（历史 `ask` 保留只读回溯，`refine` 继续承载需求内待提交批注队列）。
 - `agentRuns[]`：记录最近运行摘要 `{ id, action, harness, model, effectiveModel?, modelFallback?, nativeSessionId?, status, startedAt, endedAt, exitCode, durationMs, errorSummary? }`，便于前端重连与同构续接。
 - `attachments?`：附件元数据数组 `{ id, name, mimeType, size, sha256, addedAt }`；二进制位于同需求 `attachments/` 目录。已最终验收（`done` 且 `acceptance` 非空）的需求禁止增删附件（返回 409）；痛点转正时附件复制到新需求，并在交接简报中列出绝对路径。
 - `reviewReport`（或 `null`）：最新一次编码后跨模型代码审查结果 `{ id, reviewerHarness, reviewerModel, verdict: "pass" | "concern" | "block", summary, markdown, findings?, reviewedSpecHash, reviewedCodeSnapshotHash, reviewedCommit?, reviewerSessionId?, reviewedAt }`；当 `specHash` 或当前代码内容树快照发生变化时标记为 `stale`；若 `verdict === "block"` 且变为 `stale`，跳过复审直接验收同样必须填写 `overrideReason`。
@@ -123,8 +133,8 @@ v5 新增在 `state.json` 上的结构（向后兼容旧记录，缺失时默认
 - **跨模型审查定位（v5 明确约定）**：`codex` / `agy`（Antigravity / Gemini CLI） / `DeepSeek-V4-Pro` 产出的跨模型审查报告（`reviewReport`）作为人类验收时的强决策辅助信号（标注 `pass / concern / block`），**审查模型本身也不能替代人类点击 `accept` 完成最终验收**；同时单项目内不因执行子进程失败/限流而污染 `.workbench/` 状态机一致性。
 - **验收门禁（Acceptance Gate）**：必须满足非阻塞/非取消/非完成、至少定义了 1 条必需验收条件（禁止 `0/0` 直接通过）、且全部必需验收条件在当前 `specHash` 与当前最新 `codeSnapshotHash` 下均为 `passed`。
 
-### 3.5 跨 Harness 上下文交接与方案共创不变量（Context Continuity & Co-Design，v5 新增）
-- **仅提问探讨（`ask`）只读无副作用**：`ask` 模式下调用的 Agent 只能向 `discussions[]` 写入问答答复，**严禁改变需求 `stage`、不得覆盖 `spec.md`/`design.md`、也不得使既有 `approval` 失效**。
+### 3.5 跨 Harness 上下文交接与方案共创不变量（Context Continuity & Co-Design，v5/v6）
+- **仅提问探讨（项目级 Thread / 历史 `ask`）只读无副作用**：项目级话题运行保持严格只读（`isReadOnly = true`，不获取 `codeRoot` 编码写锁，可与 `implement` / `fix` 并行运行），Agent 只能向话题流追加只读回答与建议性 ```` ```workbench-actions ```` 提案块；**严禁改写仓库源码或 Git 状态、不得改变需求 `stage`、不得覆盖 `spec.md`/`design.md`、也不得使既有 `approval` 失效**。一切提案（建单、加批注、改规范、写经验）均须由人类在 Web UI 经核验与显式确认（支持单条或批量确认及行内编辑）后经 Core API 原子落盘，且同一动作严格幂等；绝不向话题动作暴露 `approve`、`fast_track`、`accept`、`cancel`、`revisePlan` 等越权决策。
 - **跨模型切换自动现场同步**：每当切换 Harness 或在上一轮 `failed` / `cancelled` / `rateLimited` 后接力重试时，引擎必须基于磁盘权威状态（`spec.md`、`design.md`、`handoffNote`、最新 `observeGitChanges` 真实代码改动、失败 `evidence/` 摘要与未解决 `discussions[]`）重新生成有界 `handoff.md`，确保即使前一模型崩溃未总结也能精准接续，而不转储原始探索噪音。
 
 ### 3.6 自进化与 RSI 递归防熔断不变量（Self-Evolution & Anti-Recursion，v5.1 新增）

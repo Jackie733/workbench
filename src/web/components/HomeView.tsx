@@ -11,6 +11,7 @@ import {
   GitPullRequest,
   Info,
   Link2,
+  MessageSquare,
   Plus,
   RefreshCw,
   Search,
@@ -157,6 +158,8 @@ export function EmptyRequirementsCard({ hasHistory }: { hasHistory: boolean }) {
   const language = useUiStore((s) => s.language);
   const setModal = useUiStore((s) => s.setModal);
   const setScope = useUiStore((s) => s.setScope);
+  const setDrawerOpen = useUiStore((s) => s.setDrawerOpen);
+  const setDrawerTab = useUiStore((s) => s.setDrawerTab);
   return (
     <div className="mx-auto my-12 max-w-lg" data-testid="empty-state">
       <Empty className="py-10 md:py-12">
@@ -172,6 +175,17 @@ export function EmptyRequirementsCard({ hasHistory }: { hasHistory: boolean }) {
             onClick={() => setModal({ kind: "new_req", goal: "" })}
           >
             <Icon icon={Plus} size={14} /> {t(language, hasHistory ? "home.newRequirement" : "home.emptyNew")}
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            data-testid="empty-discuss-btn"
+            onClick={() => {
+              setDrawerOpen(true);
+              setDrawerTab("discuss");
+            }}
+          >
+            <Icon icon={MessageSquare} size={14} /> {t(language, "drawer.newThread")}
           </Button>
           {hasHistory && (
             <Button

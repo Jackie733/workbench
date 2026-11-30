@@ -14,6 +14,7 @@ import type {
   ProjectGiteeConfig,
   ProjectGitHubConfig,
   ProjectMetadata,
+  ProjectThread,
   ProjectVerificationConfig,
   ProjectWorktreeConfig,
   RequirementDetail,
@@ -29,6 +30,9 @@ import type {
   ScreenshotCaptureResult,
   ScreenshotPhase,
   Stage,
+  ThreadActionPayload,
+  ThreadActionProposal,
+  ThreadSummary,
   Track,
   VerificationRecord,
 } from "../core/types.ts";
@@ -834,6 +838,114 @@ export const api = {
       method: "POST",
       body: JSON.stringify(input),
     }),
+  listThreads: (projectId: string | null, includeArchived = false) =>
+    requestJson<{ threads: ThreadSummary[] }>(
+      withProjectParam(`/api/project/threads${includeArchived ? "?includeArchived=1" : ""}`, projectId),
+    ),
+  createThread: (input: { title?: string } = {}) =>
+    requestJson<{ thread: ProjectThread }>(withProjectParam("/api/project/threads"), {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  getThread: (projectId: string | null, threadId: string) =>
+    requestJson<{ thread: ProjectThread }>(
+      withProjectParam(`/api/project/threads/${encodeURIComponent(threadId)}`, projectId),
+    ),
+  updateThread: (threadId: string, input: { title?: string; archived?: boolean; expectedRevision?: number }) =>
+    requestJson<{ thread: ProjectThread }>(
+      withProjectParam(`/api/project/threads/${encodeURIComponent(threadId)}`),
+      { method: "PATCH", body: JSON.stringify(input) },
+    ),
+  deleteThread: (threadId: string) =>
+    requestJson<{ ok: boolean; threadId: string }>(
+      withProjectParam(`/api/project/threads/${encodeURIComponent(threadId)}`),
+      { method: "DELETE" },
+    ),
+  sendThreadMessage: (
+    threadId: string,
+    input: {
+      message: string;
+      focusedReqId?: string;
+      anchor?: string;
+      harness?: string;
+      model?: string;
+      reasoningEffort?: ModelTarget["reasoningEffort"];
+      forceFreshSession?: boolean;
+    },
+  ) =>
+    requestJson<{ run: AgentRunRecord; thread: ProjectThread; target: ModelTarget }>(
+      withProjectParam(`/api/project/threads/${encodeURIComponent(threadId)}/messages`),
+      { method: "POST", body: JSON.stringify(input) },
+    ),
+  applyThreadAction: (
+    threadId: string,
+    actionId: string,
+    input: {
+      messageId: string;
+      payload?: ThreadActionPayload;
+      startDesign?: boolean;
+      confirmInvalidateApproval?: boolean;
+    },
+  ) =>
+    requestJson<{
+      thread: ProjectThread;
+      action: ThreadActionProposal;
+      requirement?: RequirementDetail;
+      designRun?: AgentRunRecord;
+      designStartError?: string;
+    }>(
+      withProjectParam(
+        `/api/project/threads/${encodeURIComponent(threadId)}/actions/${encodeURIComponent(actionId)}/apply`,
+      ),
+      { method: "POST", body: JSON.stringify(input) },
+    ),
+  applyThreadActionsBatch: (
+    threadId: string,
+    input: {
+      messageId: string;
+      items: Array<{
+        actionId: string;
+        payload?: ThreadActionPayload;
+        startDesign?: boolean;
+        confirmInvalidateApproval?: boolean;
+      }>;
+    },
+  ) =>
+    requestJson<{
+      thread: ProjectThread;
+      results: Array<{
+        actionId: string;
+        ok: boolean;
+        action?: ThreadActionProposal;
+        requirement?: RequirementDetail;
+        designRun?: AgentRunRecord;
+        designStartError?: string;
+        error?: { code: string; message: string; details?: Record<string, unknown> };
+      }>;
+    }>(withProjectParam(`/api/project/threads/${encodeURIComponent(threadId)}/actions/apply-batch`), {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  dismissThreadAction: (threadId: string, actionId: string, input: { messageId: string }) =>
+    requestJson<{ thread: ProjectThread }>(
+      withProjectParam(
+        `/api/project/threads/${encodeURIComponent(threadId)}/actions/${encodeURIComponent(actionId)}/dismiss`,
+      ),
+      { method: "POST", body: JSON.stringify(input) },
+    ),
+  cancelThreadRun: (threadId: string, runId: string) =>
+    requestJson<{ cancelled: boolean; runId: string }>(
+      withProjectParam(
+        `/api/project/threads/${encodeURIComponent(threadId)}/runs/${encodeURIComponent(runId)}/cancel`,
+      ),
+      { method: "POST" },
+    ),
+  getThreadRunTrace: (threadId: string, runId: string, afterSeq = 0, limit = 2000) =>
+    requestJson<RunTraceResponse>(
+      withProjectParam(
+        `/api/project/threads/${encodeURIComponent(threadId)}/runs/${encodeURIComponent(runId)}/trace?afterSeq=${afterSeq}&limit=${limit}`,
+      ),
+    ),
 };
 
 export function connectUiWebSocket(

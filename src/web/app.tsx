@@ -136,7 +136,7 @@ function WorkbenchShell() {
     const onKeyDown = (ev: KeyboardEvent) => {
       if ((ev.ctrlKey || ev.metaKey) && ev.key === "\\") {
         const ui = useUiStore.getState();
-        if (ui.selectedId) {
+        if (ui.mainView !== "insights") {
           ev.preventDefault();
           ui.setDrawerOpen(!ui.drawerOpen);
         }
@@ -158,7 +158,8 @@ function WorkbenchShell() {
   const remoteOffline = Boolean(hub?.hubMode && activeSummary && activeSummary.nodeOnline === false);
   const projectReady = Boolean(project?.initialized && !noHubProject && !remoteOffline);
   const showSidebar = Boolean(hub?.hubMode || project?.initialized);
-  const showDrawer = Boolean(selectedId) && drawerOpen && !remoteOffline;
+  const canShowDrawer = Boolean(projectReady && mainView !== "insights");
+  const showDrawer = canShowDrawer && drawerOpen;
   const shellWide = mainView === "insights";
 
   const { data: allReqList, isError: reqListError } = useRequirementsQuery(activeProjectId, "all", projectReady);
@@ -243,7 +244,7 @@ function WorkbenchShell() {
                 )}
               </div>
             </div>
-            {selectedId && !remoteOffline && mainView !== "insights" && <RightDrawer workspaceRef={workspaceRef} />}
+            {canShowDrawer && <RightDrawer workspaceRef={workspaceRef} />}
           </div>
         </div>
       </div>

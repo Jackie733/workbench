@@ -1290,6 +1290,8 @@ function SpecDesignTab({
   const clearAnchorHighlight = useUiStore((s) => s.clearAnchorHighlight);
   const setDiscussDraft = useDraftStore((s) => s.setDiscussDraft);
   const setDiscussAnchor = useDraftStore((s) => s.setDiscussAnchor);
+  const setThreadDraft = useDraftStore((s) => s.setThreadDraft);
+  const setThreadAnchor = useDraftStore((s) => s.setThreadAnchor);
   const specContainerRef = useRef<HTMLDivElement | null>(null);
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const highlightedElRef = useRef<HTMLElement | null>(null);
@@ -1532,9 +1534,16 @@ function SpecDesignTab({
             data-testid="selection-ask-btn"
             onClick={() => {
               const quote = `> ${selectionBar.text.replace(/\r?\n+/g, "\n> ")}\n\n`;
-              const existing = useDraftStore.getState().discussDraftByReq[s.id] ?? "";
+              const draftState = useDraftStore.getState();
+              const projKey = activeProjectId || "__local__";
+              const existingThread = draftState.threadDraftByProject[projKey] ?? "";
+              const existingReq = draftState.discussDraftByReq[s.id] ?? "";
+              const nextThreadDraft = existingThread.trim() ? `${existingThread.trimEnd()}\n\n${quote}` : quote;
+              const nextReqDraft = existingReq.trim() ? `${existingReq.trimEnd()}\n\n${quote}` : quote;
+              setThreadAnchor(activeProjectId, { reqId: s.id, anchor: selectionBar.anchor });
+              setThreadDraft(activeProjectId, nextThreadDraft);
               setDiscussAnchor(s.id, selectionBar.anchor);
-              setDiscussDraft(s.id, existing.trim() ? `${existing.trimEnd()}\n\n${quote}` : quote);
+              setDiscussDraft(s.id, nextReqDraft);
               setDrawerOpen(true);
               setDrawerTab("discuss");
               setSelectionBar(null);

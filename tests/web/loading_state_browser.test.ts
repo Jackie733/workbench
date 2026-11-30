@@ -124,7 +124,11 @@ async function installRunHoldStub(page: BrowserPage): Promise<void> {
       const raw = typeof input === "string" ? input : input instanceof Request ? input.url : String(input);
       const url = new URL(raw, window.location.href);
       const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
-      if (method === "POST" && /\/api\/requirements\/[^/]+\/run$/.test(url.pathname)) {
+      if (
+        method === "POST" &&
+        (/\/api\/requirements\/[^/]+\/run$/.test(url.pathname) ||
+          /\/api\/project\/threads\/[^/]+\/messages$/.test(url.pathname))
+      ) {
         w.__wbRunHoldCount += 1;
         w.__wbRunHeld = true;
         const pending = nativeFetch(input as RequestInfo, init);
@@ -137,7 +141,8 @@ async function installRunHoldStub(page: BrowserPage): Promise<void> {
       }
       if (
         method === "GET" &&
-        /\/api\/requirements\/[^/]+$/.test(url.pathname) &&
+        (/\/api\/requirements\/[^/]+$/.test(url.pathname) ||
+          /\/api\/project\/threads(\/[^/]+)?$/.test(url.pathname)) &&
         w.__wbRunSettled
       ) {
         return nativeFetch(input as RequestInfo, init).then((response) => {

@@ -8,6 +8,8 @@ import {
   LogOut,
   PanelLeftClose,
   PanelLeftOpen,
+  PanelRightClose,
+  PanelRightOpen,
   Moon,
   Settings,
   Sun,
@@ -42,6 +44,8 @@ export function Topbar() {
   const desktopSidebarOpen = useUiStore((s) => s.desktopSidebarOpen);
   const setSidebarOpen = useUiStore((s) => s.setSidebarOpen);
   const setDesktopSidebarOpen = useUiStore((s) => s.setDesktopSidebarOpen);
+  const drawerOpen = useUiStore((s) => s.drawerOpen);
+  const setDrawerOpen = useUiStore((s) => s.setDrawerOpen);
   const setModal = useUiStore((s) => s.setModal);
   const toggleTheme = useUiStore((s) => s.toggleTheme);
 
@@ -85,6 +89,8 @@ export function Topbar() {
   const noHubProject = Boolean(hub?.hubMode && hub.projects.length === 0);
   const activeSummary = hub?.projects.find((p) => p.id === (activeProjectId ?? hub.activeProjectId)) ?? hub?.projects[0];
   const isRemoteProj = Boolean(activeSummary?.nodeId && activeSummary.nodeId !== "local");
+  const remoteOffline = Boolean(hub?.hubMode && activeSummary && activeSummary.nodeOnline === false);
+  const projectReady = Boolean(project?.initialized && !noHubProject && !remoteOffline);
   const projName = noHubProject
     ? ""
     : (activeSummary?.name ?? project?.project?.name ?? project?.root.split("/").pop() ?? "");
@@ -245,6 +251,23 @@ export function Topbar() {
         </Button>
 
         <UiLanguageSelect iconOnly />
+
+        {projectReady && mainView !== "insights" && !selectedId && (
+          <Button
+            size="xs"
+            type="button"
+            variant="ghost"
+            className={`ws-drawer-toggle ${drawerOpen ? "open" : ""}`}
+            data-action="toggle-drawer"
+            data-testid="toggle-drawer-btn"
+            aria-expanded={drawerOpen}
+            aria-label={drawerOpen ? t(language, "topbar.collapseDrawer") : t(language, "topbar.expandDrawer")}
+            title={drawerOpen ? t(language, "topbar.drawerTitleOpen") : t(language, "topbar.drawerTitleClosed")}
+            onClick={() => setDrawerOpen(!drawerOpen)}
+          >
+            <Icon icon={drawerOpen ? PanelRightClose : PanelRightOpen} size={14} />
+          </Button>
+        )}
 
         {auth?.required && auth?.authenticated && (
           <>
