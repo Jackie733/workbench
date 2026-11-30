@@ -360,6 +360,18 @@ suite("Agent Observability E2E (Chromium)", () => {
     await page.waitForSelector('[data-testid="pool-row-opencode-go"]', { timeout: 5000 });
     const hasOmpPool = await page.evaluate(() => Boolean(document.querySelector('[data-testid="pool-row-omp"]')));
     expect(hasOmpPool).toBe(false);
+    // A loaded canvas must shrink with its panel, not preserve desktop min-content width.
+    await page.setViewport({ width: 1440, height: 900 });
+    await page.waitForSelector(".insights-panel canvas", { timeout: 5000 });
+    await page.setViewport({ width: 390, height: 844 });
+    await page.waitForFunction(() => {
+      const panels = Array.from(document.querySelectorAll(".insights-panel"));
+      return panels.length > 0 && panels.every((panel) => {
+        const rect = panel.getBoundingClientRect();
+        return rect.right <= window.innerWidth && panel.scrollWidth <= panel.clientWidth + 1;
+      });
+    }, { timeout: 5000 });
+    await page.setViewport({ width: 1360, height: 860 });
 
     // Jump back from Insights into REQ-001 workspace
     await clickReady(page, '[data-testid="insights-jump-req-REQ-001"]');

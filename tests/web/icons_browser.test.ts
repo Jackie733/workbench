@@ -29,7 +29,7 @@ const DESIGN_MD = [
 ].join("\n");
 
 interface BrowserPage {
-  setViewport(vp: { width: number; height: number }): Promise<void>;
+  setViewport(vp: { width: number; height: number; isMobile?: boolean; hasTouch?: boolean }): Promise<void>;
   goto(url: string, opts?: { waitUntil?: string }): Promise<unknown>;
   waitForSelector(sel: string, opts?: { timeout?: number }): Promise<unknown>;
   waitForFunction(
@@ -517,6 +517,12 @@ describe("REQ-001 real browser icon behavior", () => {
           });
         }
       }
+      await page.setViewport({ width: 390, height: 844, isMobile: true, hasTouch: true });
+      expect(await page.evaluate(() => matchMedia("(hover: none)").matches)).toBe(true);
+      await page.waitForFunction(() => {
+        const button = document.querySelector<HTMLElement>(".md-annot-btn:not(.has-count)");
+        return Boolean(button && getComputedStyle(button).opacity === "1");
+      }, { timeout: 5000 });
 
       // Additional opened-state evidence: modal at wide dark, sidebar at narrow light.
       await page.setViewport({ width: 1360, height: 860 });

@@ -355,6 +355,9 @@ describe("Flow Phase 3 real Chromium E2E (WB-21 – WB-24)", () => {
       // 1. REQ-001 stale block -> accept opens accept-override-modal with disabled confirm button until reason typed
       await page.waitForSelector('[data-testid="req-row-REQ-001"]', { timeout: 10_000 });
       await page.click('[data-testid="req-row-REQ-001"]');
+      await page.waitForSelector('[data-testid="acceptance-summary-panel"]', { timeout: 5_000 });
+      expect(await page.evaluate(() => document.querySelector('[data-testid="acceptance-summary-panel"]')?.textContent))
+        .toContain("需复审或填写放行理由");
       await page.waitForSelector('[data-testid="action-accept"]', { timeout: 10_000 });
       await page.click('[data-testid="action-accept"]');
       await page.waitForSelector('[data-testid="accept-override-modal"]', { timeout: 5_000 });

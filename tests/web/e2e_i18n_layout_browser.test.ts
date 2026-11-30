@@ -264,6 +264,32 @@ suite("Web E2E layout, routing picker, and bilingual UI flows", () => {
         () => document.querySelector('[data-testid="right-drawer"]')?.getBoundingClientRect().width ?? -1,
       );
       expect(closedDrawerW).toBe(0);
+      await selectUiOption(page, '[data-testid="ui-language-select"]', "en");
+      await page.setViewport({ width: 390, height: 844 });
+      const assertHeaderFits = async (modal: string) => {
+        await page.waitForFunction((selector: unknown) => {
+          const dialog = document.querySelector(String(selector));
+          const header = dialog?.querySelector<HTMLElement>('[data-slot="dialog-header"]');
+          if (!dialog || !header) return false;
+          const bounds = dialog.getBoundingClientRect();
+          return header.scrollWidth <= header.clientWidth + 1 &&
+            Array.from(header.querySelectorAll("button")).every((button) => {
+              const rect = button.getBoundingClientRect();
+              return rect.left >= bounds.left && rect.right <= bounds.right && rect.right <= innerWidth;
+            });
+        }, { timeout: 5000 }, modal);
+      };
+      await clickReady(page, '[data-testid="open-routing-btn"]');
+      await page.waitForSelector('[data-testid="refresh-harnesses-btn"]', { timeout: 5000 });
+      await assertHeaderFits('[data-testid="routing-modal"]');
+      await page.keyboard.press("Escape");
+      await clickReady(page, '[data-testid="toggle-sidebar-btn"]');
+      await clickReady(page, '[data-testid="new-req-btn"]');
+      await page.waitForSelector('[data-testid="new-req-mode-import"]', { timeout: 5000 });
+      await assertHeaderFits('[data-testid="new-req-modal"]');
+      await clickReady(page, '[data-testid="new-req-mode-import"]');
+      await assertHeaderFits('[data-testid="new-req-modal"]');
+      await page.keyboard.press("Escape");
       expect(pageErrors).toEqual([]);
     } finally {
       await page.close();

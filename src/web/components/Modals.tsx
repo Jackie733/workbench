@@ -695,6 +695,7 @@ export function Modals() {
             </DialogTitle>
             <SegmentedControl
               size="sm"
+              className="min-w-0 max-w-full"
               aria-label={t(language, "newReq.modeAria")}
               render={
                 <RadioGroupPrimitive
@@ -715,11 +716,13 @@ export function Modals() {
               }
             >
               <SegmentedControlItem
+                className="h-auto min-h-7 min-w-0 shrink whitespace-normal py-1 text-start"
                 render={<RadioPrimitive.Root value="create" data-testid="new-req-mode-create" />}
               >
                 <Icon icon={Pencil} size={14} /> {t(language, "newReq.modeCreate")}
               </SegmentedControlItem>
               <SegmentedControlItem
+                className="h-auto min-h-7 min-w-0 shrink whitespace-normal py-1 text-start"
                 render={<RadioPrimitive.Root value="import_issue" data-testid="new-req-mode-import" />}
               >
                 <Icon icon={Link2} size={14} /> {t(language, isGiteeProject ? "newReq.modeImportGitee" : "newReq.modeImport")}
@@ -1900,7 +1903,7 @@ export function Modals() {
         </DialogPanel>
         <DialogFooter>
           <Button variant="ghost" type="button" onClick={close}>
-            <Icon icon={ArrowLeft} size={14} /> {t(language, "acceptOverride.back")}
+            <Icon icon={ordinary ? X : ArrowLeft} size={14} /> {t(language, ordinary ? "common.cancel" : "acceptOverride.back")}
           </Button>
           <AsyncButton
             variant="default"

@@ -196,6 +196,8 @@ describe.skipIf(!HAS_BROWSER)("Real browser review triage, fix dispatch, overrid
       const bannerClass = await page.evaluate(() => document.querySelector('[data-testid="action-banner"]')?.className ?? "");
       expect(bannerClass).toContain("danger");
       await page.waitForSelector('[data-testid="review-findings-list"]', { timeout: 5000 });
+      expect(await page.evaluate(() => document.querySelector('[data-testid="acceptance-summary-panel"]')?.textContent))
+        .toContain("需复审或填写放行理由");
       const fixBtnLabel = await page.evaluate(() => document.querySelector('[data-testid="review-fix-btn"]')?.textContent ?? "");
       expect(fixBtnLabel).toContain("按选中的 1 项修复");
 
@@ -667,7 +669,10 @@ describe.skipIf(!HAS_BROWSER)("Real browser review triage, fix dispatch, overrid
       await page.waitForSelector('[data-testid="acceptance-manual-checks-card-toggle-AC-2"]', { timeout: 5_000 });
       expect(
         await page.evaluate(
-          () => !document.querySelector('[data-testid="action-accept"]:not(:disabled)'),
+          () => {
+            const button = document.querySelector<HTMLButtonElement>('[data-testid="acceptance-summary-accept-btn"]');
+            return Boolean(button && button.disabled && button.getBoundingClientRect().height > 0);
+          },
         ),
       ).toBe(true);
       expect(
@@ -694,7 +699,7 @@ describe.skipIf(!HAS_BROWSER)("Real browser review triage, fix dispatch, overrid
       // 6. F-1：在验证页签就地勾选最后一项人工核验，验收总览不消失且验收按钮即时解锁。
       await clickReady(page, '[data-testid="acceptance-manual-checks-card-toggle-AC-2"]');
       await page.waitForFunction(
-        () => Boolean(document.querySelector('[data-testid="action-accept"]:not(:disabled)')),
+        () => Boolean(document.querySelector('[data-testid="acceptance-summary-accept-btn"]:not(:disabled)')),
         { timeout: 5_000 },
       );
       expect(
@@ -702,6 +707,13 @@ describe.skipIf(!HAS_BROWSER)("Real browser review triage, fix dispatch, overrid
       ).toBe(true);
       expect(getRequirement(repo, "REQ-001").state.manualChecks?.find((c) => c.criterionId === "AC-2")?.checked).toBe(true);
       expect(await page.evaluate(() => Boolean(document.querySelector('[data-testid="acceptance-manual-pending-hint"]')))).toBe(false);
+      await clickReady(page, '[data-testid="acceptance-summary-accept-btn"]');
+      await page.waitForSelector('[data-testid="accept-modal"]', { timeout: 5_000 });
+      const footerText = await page.evaluate(
+        () => document.querySelector('[data-testid="accept-modal"] [data-slot="dialog-footer"]')?.textContent ?? "",
+      );
+      expect(footerText).toContain("取消");
+      expect(footerText).not.toContain("审查意见");
 
       expect(pageErrors).toEqual([]);
     } finally {

@@ -307,9 +307,10 @@ export function RoutingSettingsModal({
             <Icon icon={Settings} size={20} />
             <span>{t(language, "routing.title")}</span>
           </DialogTitle>
-          <div className="flex items-center gap-2">
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
             <SegmentedControl
               size="sm"
+              className="min-w-0 max-w-full"
               aria-label={t(language, "routing.scopeAria")}
               render={
                 <RadioGroupPrimitive
@@ -324,11 +325,13 @@ export function RoutingSettingsModal({
               }
             >
               <SegmentedControlItem
+                className="h-auto min-h-7 min-w-0 shrink whitespace-normal py-1 text-start"
                 render={<RadioPrimitive.Root value="routing" data-testid="settings-tab-routing" />}
               >
                 <Icon icon={Settings} size={14} /> {t(language, "routing.tab.routing")}
               </SegmentedControlItem>
               <SegmentedControlItem
+                className="h-auto min-h-7 min-w-0 shrink whitespace-normal py-1 text-start"
                 render={<RadioPrimitive.Root value="project" data-testid="settings-tab-project" />}
               >
                 <Icon icon={Folder} size={14} /> {t(language, "routing.project")}

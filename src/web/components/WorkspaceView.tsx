@@ -571,6 +571,7 @@ function AcceptanceSummaryPanel({
 }) {
   const language = useUiStore((st) => st.language);
   const activeProjectId = useUiStore((st) => st.activeProjectId);
+  const busy = useUiStore((st) => st.busy);
   const { data: diffData } = useDiffQuery(activeProjectId, d.state.id, true, false);
   const s = d.state;
   const cov = d.validity.coverage;
@@ -590,8 +591,10 @@ function AcceptanceSummaryPanel({
   const showScreenshots = Boolean(s.uiRelated || (latestShotBatch && latestShotBatch.shots.length > 0));
   const manualItems = cov.items.filter((item) => isManualChecklistCriterion(item.criterion));
   const manualPending = d.validity.manualCheckPending ?? null;
-  const readyForAcceptance = d.validity.acceptanceGate.ok && !manualPending;
-  const hasDanger = tamperingSignals.length > 0 || (rev && revState === "current" && rev.verdict === "block");
+  const blockingReview = rev?.verdict === "block" && (revState === "current" || revState === "stale");
+  const reviewNeedsAttention = revState === "stale" || (revState === "current" && rev?.verdict !== "pass");
+  const hasDanger = tamperingSignals.length > 0 || blockingReview;
+  const readyForAcceptance = d.validity.acceptanceGate.ok && !manualPending && !reviewNeedsAttention && !hasDanger;
   const gateToneClass = hasDanger ? "is-danger" : readyForAcceptance ? "is-ready" : "is-warn";
   const manualPendingHint = manualPending
     ? t(language, "accept.manualChecksPendingHint", {
@@ -636,12 +639,24 @@ function AcceptanceSummaryPanel({
           <Icon icon={ShieldCheck} size={14} className="text-foreground shrink-0" />
           <h3 className="m-0 text-[13.5px] font-semibold tracking-tight">{t(language, "accept.panelTitle")}</h3>
           <Badge variant={hasDanger ? "error" : readyForAcceptance ? "success" : "warning"} size="sm">
-            {t(language, readyForAcceptance ? "accept.ready" : "accept.needsReview")}
+            {t(language, blockingReview ? "accept.overrideRequired" : readyForAcceptance ? "accept.ready" : "accept.needsReview")}
           </Badge>
         </div>
-        <Button size="xs" variant="ghost" type="button" onClick={onOpenDiff} data-testid="acceptance-view-diff-btn">
-          <Icon icon={FileDiff} size={14} /> {t(language, "accept.viewDiffBtn")}
-        </Button>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Button size="xs" variant="ghost" type="button" onClick={onOpenDiff} data-testid="acceptance-view-diff-btn">
+            <Icon icon={FileDiff} size={14} /> {t(language, "accept.viewDiffBtn")}
+          </Button>
+          <AsyncButton
+            size="xs"
+            type="button"
+            data-testid="acceptance-summary-accept-btn"
+            disabled={busy || runLocked || !d.validity.acceptanceGate.ok || Boolean(manualPending)}
+            aria-describedby={manualPendingHint ? "acceptance-manual-pending-hint" : undefined}
+            onAction={() => handleBannerAction(d, "accept")}
+          >
+            <Icon icon={Check} size={14} /> {t(language, "accept.exitAccept")}
+          </AsyncButton>
+        </div>
       </div>
 
       <div className="acceptance-metrics">
@@ -767,6 +782,7 @@ function AcceptanceSummaryPanel({
       {manualPendingHint && (
         <div
           className="acceptance-subband flex items-center gap-1.5 py-2 text-xs text-warning-foreground bg-warning/5"
+          id="acceptance-manual-pending-hint"
           data-testid="acceptance-manual-pending-hint"
         >
           <Icon icon={AlertTriangle} size={14} className="shrink-0" />

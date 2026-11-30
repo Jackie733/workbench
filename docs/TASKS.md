@@ -452,3 +452,10 @@
 - **执行记录（WB-24 已完成，2026-11-26）**：
   - 更新 `src/core/engine.ts`、`src/hub/handoff.ts`、`src/hub/ledger.ts`、`src/server/project_api.ts`、`src/web/`，新增 `scripts/tuning-report.ts`，并同步收口 `docs/DESIGN.md` 与 `docs/DOMAIN_CONTRACT.md`：实现 `.workbench/playbook.md` 原子去重追加（16KB 上限、不污染源码与 Git 快照、后续非审查交接简报即时生效）、打回/验收/审查 `block` 一键记住交互、以及按轨道（`plan_first` / `fast_track` / `bug`）和 Harness 的调优遥测报表（实测对本仓库输出 23 条需求、39 已知 / 111 未知 Token 遥测统计）。
   - 实测 `bun run typecheck`（0 errors）、全仓库 66 个测试文件（含 `tests/hub/flow_phase3.test.ts`、`tests/web/flow_phase3_browser.test.ts`、`tests/web/i18n.test.ts`、`tests/web/icons.test.tsx`、`tests/web/icons_bundle.test.ts`、`tests/web/e2e_browser.test.ts`、`tests/web/e2e_i18n_layout_browser.test.ts`）与 `docs/*.md` 全量相对链接校验 100% 通过。
+
+## UI 截图审查修正（2026-11-29）
+
+- 验收摘要区分验证通过与审查风险：当前或过期的阻塞审查显示「需复审或填写放行理由」，不改变 core 门禁与人工放行流程。
+- 人工核验期间保留可见、禁用的验收入口，标明剩余项；完成核验后在同一位置启用。普通验收弹窗使用「取消」，风险放行仍返回处理审查意见。
+- 窄屏设置和导入弹窗允许标签换行；洞察图表在桌面缩至手机宽度后重新适配；无悬停设备默认显示批注与项目操作入口。
+- 回归场景见 `tests/web/{review_flow,flow_phase3,e2e_i18n_layout,run_observability,icons}_browser.test.ts`；外部 CLI 与提供方使用既有隔离测试夹具。
