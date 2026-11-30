@@ -453,7 +453,7 @@ describe.skipIf(!HAS_BROWSER)("Real browser review triage, fix dispatch, overrid
       await clickReady(page, '[data-testid="req-row-REQ-001"]');
       await page.waitForSelector('[data-testid="action-banner"]', { timeout: 5000 });
       await page.waitForFunction(
-        () => (document.querySelector('[data-testid="ws-stage-badge"]')?.textContent ?? "").includes("已完成"),
+        () => (document.querySelector('[data-testid="ws-stage-badge"]')?.textContent ?? "").includes("已验收"),
         { timeout: 5000 },
       );
       await clickReady(page, '[data-testid="sandbox-status-btn"]');

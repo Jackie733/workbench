@@ -683,6 +683,11 @@ export const api = {
       method: "POST",
       body: JSON.stringify(input),
     }),
+  reconcileRequirementDelivery: (id: string, input: { expectedRevision?: number } = {}) =>
+    requestJson<{ detail: RequirementDetail }>(
+      withProjectParam(`/api/requirements/${encodeURIComponent(id)}/delivery/reconcile`),
+      { method: "POST", body: JSON.stringify(input) },
+    ),
   discardSandbox: (id: string) =>
     requestJson<{ discarded: boolean; branch: string | null; detail: RequirementDetail }>(
       withProjectParam(`/api/requirements/${encodeURIComponent(id)}/sandbox`),

@@ -11,6 +11,7 @@ import {
   runBusy,
   syncSandboxBaseAction,
 } from "../queries.ts";
+import { completionLabel } from "../state.ts";
 import { useUiStore } from "../stores/uiStore.ts";
 import { CALLOUT_TONE_ICONS, Icon } from "./Icon.tsx";
 import { AsyncButton } from "./ui/async-button.tsx";
@@ -27,10 +28,11 @@ export function WorkspaceSandbox({ d, sandbox, drift, running }: {
   const language = useUiStore((s) => s.language);
   const busy = useUiStore((s) => s.busy);
   const showToastKey = useUiStore((s) => s.showToastKey);
-  const { id, stage, designHash, github } = d.state;
+  const { id, stage, designHash } = d.state;
   const cancelled = stage === "cancelled";
+  const wrappingUp = stage === "done" && d.completion?.status === "pending_wrapup";
   const setupFailed = sandbox.setupStatus === "failed";
-  const activeDrift = !cancelled && !(stage === "done" && github?.pr?.state === "merged") && drift && (
+  const activeDrift = !cancelled && !wrappingUp && drift && (
     drift.behindCount > 0 || drift.conflictFiles.length > 0 || Boolean(drift.siblingConflicts?.length)
   ) ? drift : null;
   const hasTrueConflict = Boolean(activeDrift?.conflictFiles.length);
@@ -44,18 +46,20 @@ export function WorkspaceSandbox({ d, sandbox, drift, running }: {
   const separator = language === "en" ? ", " : "、";
   const sandboxLabel = t(language, "ws.sandboxStatus.label");
   const danger = setupFailed || hasTrueConflict || hasSiblingTrueConflict;
-  const warning = cancelled || Boolean(activeDrift);
+  const warning = cancelled || wrappingUp || Boolean(activeDrift);
   const statusLabel = setupFailed
     ? t(language, "ws.sandboxStatus.setupFailed")
     : hasTrueConflict || hasSiblingTrueConflict
       ? t(language, "ws.sandboxStatus.conflict")
       : cancelled
         ? t(language, "ws.sandboxStatus.retained")
-        : activeDrift && activeDrift.behindCount > 0
-          ? t(language, "ws.sandboxStatus.behind", { count: activeDrift.behindCount })
-          : activeDrift
-            ? t(language, "ws.sandboxStatus.overlap")
-            : sandboxLabel;
+        : wrappingUp
+          ? completionLabel(d.completion, language)
+          : activeDrift && activeDrift.behindCount > 0
+            ? t(language, "ws.sandboxStatus.behind", { count: activeDrift.behindCount })
+            : activeDrift
+              ? t(language, "ws.sandboxStatus.overlap")
+              : sandboxLabel;
 
   async function handleSetup(action: "retry" | "ignore") {
     if (guardRequirementRunLock(id)) return;

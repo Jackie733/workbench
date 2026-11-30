@@ -292,7 +292,7 @@ suite("REQ-008 同步 PR 不打断已打开弹窗", () => {
       expect(await page.evaluate(() => Number(localStorage.getItem("__req008Loads")))).toBe(2);
 
       // 重载后应用正常渲染，PR 合并状态已由渐进数据链落地。
-      await page.click('[data-action="set-scope"][data-value="done"]');
+      await page.click('[data-action="set-scope"][data-value="all"]');
       await page.waitForSelector(`[data-testid="req-row-${req1}"]`, { timeout: 10_000 });
       await page.click(`[data-testid="req-row-${req1}"]`);
       await page.waitForSelector('[data-testid="more-menu-btn"]', { timeout: 10_000 });

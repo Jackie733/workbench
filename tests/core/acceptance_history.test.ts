@@ -378,7 +378,8 @@ describe("REQ-003 acceptance snapshot preservation and history fidelity", () => 
     await runVerification(repo, "REQ-001", { command: "echo ok", criterionIds: ["AC-1"] });
     const done = await acceptRequirement(repo, "REQ-001", { currentCodeSnapshotHash: editedSnap!.fingerprint });
     expect(done.state.stage).toBe("done");
-    const summaryList = listRequirements(repo, { scope: "done", currentCodeSnapshotHash: baseSnap!.fingerprint });
+    expect(listRequirements(repo, { scope: "done" })).toEqual([]);
+    const summaryList = listRequirements(repo, { scope: "active", currentCodeSnapshotHash: baseSnap!.fingerprint });
     expect(summaryList[0]?.requiredPassed).toBe(1);
     expect(summaryList[0]?.requiredTotal).toBe(1);
     void MAX_ACCEPTANCE_SNAPSHOT_BYTES;

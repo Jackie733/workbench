@@ -763,7 +763,7 @@ export async function viewGitHubPr(
       "--repo",
       repo,
       "--json",
-      "number,url,title,state,mergedAt,baseRefName,headRefName",
+      "number,url,title,state,mergedAt,mergeCommit,baseRefName,headRefName",
     ],
     { cwd: base },
   );
@@ -780,6 +780,7 @@ export async function viewGitHubPr(
     title?: string;
     state?: string;
     mergedAt?: string | null;
+    mergeCommit?: { oid?: string } | null;
     baseRefName?: string;
     headRefName?: string;
   };
@@ -807,6 +808,8 @@ export async function viewGitHubPr(
     baseBranch: String(parsed.baseRefName ?? "main"),
     state,
     mergedAt,
+    mergeCommit: typeof parsed.mergeCommit?.oid === "string" && /^[0-9a-f]{40,64}$/i.test(parsed.mergeCommit.oid)
+      ? parsed.mergeCommit.oid : null,
     lastSyncedAt: Date.now(),
   };
 }

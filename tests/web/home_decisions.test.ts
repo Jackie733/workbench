@@ -1,6 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import type { RequirementSummary } from "../../src/core/types.ts";
 import {
+  completionLabel,
+  filterRequirementsByScope,
+  progressDetail,
   findActiveRequirementRun,
   groupHubProjects,
   isManualChecklistCriterion,
@@ -119,7 +122,7 @@ function proj(id: string, extra: Partial<SortableProjectLike> = {}): SortablePro
 describe("IDE 默认需求选中、项目排序与分类", () => {
   test("pickDefaultRequirementId 按阻塞待拍板 -> 普通待拍板 -> 活跃需求 -> 首个需求选择", () => {
     expect(pickDefaultRequirementId([], [], "proj-a")).toBeNull();
-    const doneItem = summary("REQ-001", { stage: "done", needsDecision: false });
+    const doneItem = summary("REQ-001", { stage: "done", completion: { status: "complete", reason: null }, needsDecision: false });
     const activeItem = summary("REQ-002", { stage: "coding", needsDecision: false, updatedAt: 5 });
     const pendingItem = summary("REQ-003", { stage: "planning", needsDecision: true, updatedAt: 10 });
     const blockedItem = summary("REQ-004", {
@@ -190,7 +193,7 @@ describe("IDE 默认需求选中、项目排序与分类", () => {
       decisionReasonKey: "core.decision.reviewBlock",
       updatedAt: 100,
     });
-    const req4 = summary("REQ-004", { stage: "done", needsDecision: false, updatedAt: 600 });
+    const req4 = summary("REQ-004", { stage: "done", completion: { status: "complete", reason: null }, needsDecision: false, updatedAt: 600 });
 
     const activeRes = orderUnifiedRequirements({
       allItems: [req4, req1, req2, req3],
@@ -243,6 +246,41 @@ describe("IDE 默认需求选中、项目排序与分类", () => {
     expect(res.items.map((i) => i.id)).toEqual(["REQ-012", "REQ-010", "REQ-011"]);
     expect(Array.from(res.pendingIdSet).sort()).toEqual(["REQ-010", "REQ-012"]);
     expect(res.pendingDecisions.map((i) => i.id)).toEqual(["REQ-012", "REQ-010"]);
+  });
+});
+
+describe("accepted requirement completion in the queue", () => {
+  test("only verified completion enters done; accepted delivery, wrap-up and legacy unknown remain active", () => {
+    const items = [
+      summary("pending", { stage: "done", needsDecision: false, completion: { status: "pending_delivery", reason: null } }),
+      summary("wrapup", { stage: "done", needsDecision: false, completion: { status: "pending_wrapup", reason: "cleanup pending" } }),
+      summary("legacy", { stage: "done", needsDecision: false }),
+      summary("complete", { stage: "done", needsDecision: false, completion: { status: "complete", reason: null } }),
+      summary("cancelled", { stage: "cancelled", needsDecision: false }),
+    ];
+    expect(filterRequirementsByScope(items, "active").map((item) => item.id)).toEqual(["pending", "wrapup", "legacy"]);
+    expect(filterRequirementsByScope(items, "done").map((item) => item.id)).toEqual(["complete"]);
+    expect(filterRequirementsByScope(items, "cancelled").map((item) => item.id)).toEqual(["cancelled"]);
+    expect(filterRequirementsByScope(items, "all")).toEqual(items);
+    expect(pickDefaultRequirementId([items[3]!, items[1]!], [], "proj-a")).toBe("wrapup");
+    expect(progressDetail(items[0]!, "en")).toContain("pending delivery");
+    expect(progressDetail(items[1]!, "en")).toContain("pending wrap-up");
+    expect(progressDetail(items[2]!, "en")).toContain("unverified");
+    expect(completionLabel(undefined, "zh-CN")).toContain("待核实");
+  });
+
+  test("sandbox queue retains wrap-up records omitted from merge order and missing-path records omitted from live sandboxes", () => {
+    const wrapup = summary("wrapup", { stage: "done", needsDecision: false, completion: { status: "pending_wrapup", reason: null } });
+    const missingPath = summary("missing-path", { stage: "done", needsDecision: false, completion: { status: "pending_wrapup", reason: null } });
+    const queue = orderUnifiedRequirements({
+      allItems: [wrapup, missingPath],
+      scope: "sandboxes",
+      runs: [],
+      projectId: "proj-a",
+      mergeOrder: { ordered: [{ requirementId: "missing-path" }] },
+      activeSandboxes: [{ requirementId: "wrapup" }],
+    });
+    expect(queue.items.map((item) => item.id)).toEqual(["missing-path", "wrapup"]);
   });
 });
 

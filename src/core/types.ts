@@ -438,6 +438,25 @@ export interface DeliveryRecord {
   note?: string;
 }
 
+export type CompletionStatus = "not_accepted" | "pending_delivery" | "pending_wrapup" | "complete" | "unknown";
+
+export interface RequirementCompletion {
+  status: CompletionStatus;
+  reason: string | null;
+}
+
+/** Verified target landing and resumable wrap-up, bound to one human acceptance. */
+export interface DeliverySettlement {
+  acceptedAt: number;
+  mode: "local" | "local_merge" | "pr" | null;
+  targetBranch: string | null;
+  landedCommit: string | null;
+  landedAt: number | null;
+  mainSync: "pending" | "complete" | "not_required";
+  sandboxCleanup: "pending" | "complete" | "not_required";
+  reason: string | null;
+}
+
 export interface DeliveryCandidateFile {
   path: string;
   status: string;
@@ -604,6 +623,8 @@ export interface RequirementGitHubPrLink {
   baseBranch: string;
   state: "open" | "merged" | "closed";
   mergedAt?: number | null;
+  /** Provider-confirmed commit produced by merging the PR into its base branch. */
+  mergeCommit?: string | null;
   lastSyncedAt: number;
 }
 
@@ -1065,6 +1086,7 @@ export interface RequirementState {
   approval: ApprovalRecord | null;
   acceptance: AcceptanceRecord | null;
   delivery?: DeliveryRecord | null;
+  deliverySettlement?: DeliverySettlement | null;
   baseline: BaselineSnapshot | null;
   verifications: VerificationRecord[];
   timeline: TimelineEvent[];
@@ -1271,6 +1293,7 @@ export interface RequirementSummary {
   parentId?: string;
   title: string;
   stage: Stage;
+  completion?: RequirementCompletion;
   track: Track;
   /** Requirement kind: feature (default for legacy items) or bug (WB-21 / FLOW §1B). */
   kind?: RequirementKind;
@@ -1294,6 +1317,7 @@ export interface RequirementSummary {
 
 export interface RequirementDetail {
   state: RequirementState;
+  completion?: RequirementCompletion;
   specMarkdown: string;
   designMarkdown: string;
   handoffMarkdown: string;

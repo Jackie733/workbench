@@ -348,7 +348,7 @@ suite("WB-05 & WB-06 real Chromium E2E flows", () => {
       await clickReady(page, '[data-testid="action-run_all_verifications"]');
       await clickReady(page, '[data-testid="action-accept"]');
       await clickReady(page, '[data-testid="acceptance-exit-accept-btn"]');
-      await page.waitForFunction(() => Boolean(document.querySelector('[data-testid="ws-stage-badge"]')?.textContent?.includes("已完成")), { timeout: 5000 });
+      await page.waitForFunction(() => Boolean(document.querySelector('[data-testid="ws-stage-badge"]')?.textContent?.includes("已验收")), { timeout: 5000 });
 
       // Timeline tab shows full human history
       await page.click('[data-testid="tab-timeline"]');
@@ -411,7 +411,7 @@ suite("WB-05 & WB-06 real Chromium E2E flows", () => {
       await clickReady(page, '[data-testid="action-run_all_verifications"]');
       await clickReady(page, '[data-testid="action-accept"]');
       await clickReady(page, '[data-testid="acceptance-exit-accept-btn"]');
-      await page.waitForFunction(() => Boolean(document.querySelector('[data-testid="ws-stage-badge"]')?.textContent?.includes("已完成")), { timeout: 5000 });
+      await page.waitForFunction(() => Boolean(document.querySelector('[data-testid="ws-stage-badge"]')?.textContent?.includes("已验收")), { timeout: 5000 });
 
       expect(pageErrors).toEqual([]);
     } finally {

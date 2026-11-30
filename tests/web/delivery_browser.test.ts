@@ -11,6 +11,8 @@ import {
   linkRequirementGitHubIssue,
   propose,
   recordRequirementGitHubSync,
+  reopenRequirement,
+  updateProjectConfig,
 } from "../../src/core/engine.ts";
 import { createOrReuseWorktree } from "../../src/core/worktree.ts";
 import { observeGitSnapshot } from "../../src/core/git.ts";
@@ -38,6 +40,7 @@ interface BrowserPage {
   type(sel: string, text: string): Promise<void>;
   keyboard: { press(key: string): Promise<void> };
   evaluate<T>(fn: (...args: any[]) => T, ...args: any[]): Promise<T>;
+  screenshot(options: { path: string; fullPage?: boolean }): Promise<unknown>;
   close(): Promise<void>;
 }
 
@@ -145,13 +148,21 @@ describe("post-acceptance delivery wrap-up UI", () => {
     try {
       await page.setViewport({ width: 1360, height: 860 });
       await page.goto(server.url, { waitUntil: "networkidle2" });
-      await page.waitForSelector('[data-action="set-scope"][data-value="done"]', { timeout: 5000 });
-      await page.click('[data-action="set-scope"][data-value="done"]');
+      await page.waitForSelector('[data-action="set-scope"][data-value="active"]', { timeout: 5000 });
+      await page.click('[data-action="set-scope"][data-value="active"]');
       await page.waitForSelector('[data-testid="req-row-REQ-001"]', { timeout: 5000 });
+      expect(await page.evaluate(() => ({
+        active: document.querySelector('[data-testid="scope-count-active"]')?.textContent?.trim(),
+        done: document.querySelector('[data-testid="scope-count-done"]')?.textContent?.trim(),
+      }))).toEqual({ active: "1", done: "0" });
       await page.click('[data-testid="req-row-REQ-001"]');
 
       await page.waitForSelector('[data-testid="open-deliver-btn"]', { timeout: 15000 });
       await page.waitForSelector('[data-testid="delivery-pending-hint"]', { timeout: 5000 });
+      expect(await page.evaluate(() => document.querySelector('[data-testid="ws-stage-badge"]')?.textContent)).toContain("已验收");
+      expect(await page.evaluate(() => document.querySelector('[data-testid="ws-completion-badge"]')?.textContent)).toContain("待交付");
+      expect(await page.evaluate(() => document.querySelector('[data-testid="stage-step-delivered"]')?.classList.contains("active"))).toBe(true);
+      await page.screenshot({ path: "/tmp/workbench-completion-pending-delivery.png", fullPage: true });
 
       await page.click('[data-testid="open-deliver-btn"]');
       await page.waitForSelector('[data-testid="deliver-modal"]', { timeout: 5000 });
@@ -195,6 +206,14 @@ describe("post-acceptance delivery wrap-up UI", () => {
       );
       expect(summaryText).toContain("已交付提交");
       expect(summaryText).toContain("1 个文件");
+      await page.waitForFunction(() => document.querySelector('[data-testid="ws-completion-badge"]')?.textContent?.trim() === "已完成", { timeout: 5000 });
+      expect(await page.evaluate(() => document.querySelector('[data-testid="stage-step-delivered"]')?.classList.contains("done"))).toBe(true);
+      await page.click('[data-action="set-scope"][data-value="done"]');
+      await page.waitForSelector('[data-testid="req-row-REQ-001"]', { timeout: 5000 });
+      expect(await page.evaluate(() => ({
+        active: document.querySelector('[data-testid="scope-count-active"]')?.textContent?.trim(),
+        done: document.querySelector('[data-testid="scope-count-done"]')?.textContent?.trim(),
+      }))).toEqual({ active: "0", done: "1" });
 
       // Confirm only app.ts was committed and scratch.ts remains untracked
       const committed = execFileSync("git", ["show", "--name-only", "--format=", "HEAD"], {
@@ -204,6 +223,47 @@ describe("post-acceptance delivery wrap-up UI", () => {
       expect(committed).toBe("app.ts");
       const status = execFileSync("git", ["status", "--short"], { cwd: repo, encoding: "utf8" }).trim();
       expect(status).toBe("?? scratch.ts");
+    } finally {
+      await page.close();
+    }
+  }, { timeout: 30_000 });
+
+  test("legacy accepted completion remains unverified until explicit offline delivery reconciliation", async () => {
+    makeTempHub();
+    const repo = makeGitRepo();
+    await initProject(repo, { name: "LegacyDelivery", privacyMode: "local" });
+    await createRequirement(repo, {
+      goal: "Verify previously landed delivery",
+      criteria: [{ id: "AC-1", description: "passes", required: true, command: "echo ok" }],
+    });
+    await propose(repo, "REQ-001", { designMarkdown: "# Design", actor: "agent" });
+    await approveDesign(repo, "REQ-001", { baseline: await observeGitSnapshot(repo) });
+    fs.writeFileSync(path.join(repo, "app.ts"), "export const v = 3;\n");
+    await runVerification(repo, "REQ-001", { command: "echo ok", criterionIds: ["AC-1"] });
+    const snapshot = await observeGitSnapshot(repo);
+    const accepted = await acceptRequirement(repo, "REQ-001", { currentCodeSnapshotHash: snapshot!.fingerprint });
+    execFileSync("git", ["add", "app.ts"], { cwd: repo });
+    execFileSync("git", ["commit", "-m", "feat(req-001): previous delivery"], { cwd: repo, stdio: "ignore" });
+    const legacyState = { ...accepted.state };
+    delete legacyState.deliverySettlement;
+    fs.writeFileSync(path.join(repo, ".workbench/items/REQ-001/state.json"), JSON.stringify(legacyState));
+    const server = await startWorkbenchServer({ root: repo, port: 0, writeDiscovery: false });
+    servers.push(server);
+    expect(HAS_BROWSER).toBe(true);
+    const page = await browser!.newPage();
+    try {
+      await page.setViewport({ width: 1360, height: 860 });
+      await page.goto(server.url, { waitUntil: "networkidle2" });
+      await page.waitForSelector('[data-testid="req-row-REQ-001"]', { timeout: 5000 });
+      expect(await page.evaluate(() => document.querySelector('[data-testid="req-completion-REQ-001"]')?.textContent)).toContain("待核实");
+      await page.click('[data-testid="req-row-REQ-001"]');
+      await page.waitForSelector('[data-testid="sync-wrapup-btn"]', { timeout: 5000 });
+      expect(await page.evaluate(() => document.querySelector('[data-testid="sync-wrapup-btn"]')?.textContent)).toContain("核实交付");
+      expect(await page.evaluate(() => document.querySelector('[data-testid="stage-step-delivered"]')?.classList.contains("done"))).toBe(false);
+      await page.click('[data-testid="sync-wrapup-btn"]');
+      await page.waitForFunction(() => document.querySelector('[data-testid="ws-completion-badge"]')?.textContent?.trim() === "已完成", { timeout: 5000 });
+      await page.click('[data-action="set-scope"][data-value="done"]');
+      await page.waitForSelector('[data-testid="req-row-REQ-001"]', { timeout: 5000 });
     } finally {
       await page.close();
     }
@@ -274,8 +334,8 @@ describe("post-acceptance delivery wrap-up UI", () => {
       await selectUiOption(page, '[data-testid="ui-language-select"]', "en");
       await page.waitForFunction(() => document.documentElement.lang === "en", { timeout: 10_000 });
 
-      await page.waitForSelector('[data-action="set-scope"][data-value="done"]', { timeout: 10_000 });
-      await page.click('[data-action="set-scope"][data-value="done"]');
+      await page.waitForSelector('[data-action="set-scope"][data-value="active"]', { timeout: 10_000 });
+      await page.click('[data-action="set-scope"][data-value="active"]');
       await page.waitForSelector('[data-testid="req-row-REQ-001"]', { timeout: 10_000 });
       await page.click('[data-testid="req-row-REQ-001"]');
 
@@ -463,8 +523,8 @@ describe("post-acceptance delivery wrap-up UI", () => {
       // 2. Manual "Sync current status to issue #12" failure on REQ-001 -> localized comment error toast.
       await page.waitForSelector('[data-testid="back-home-btn"]', { timeout: 10_000 });
       await page.click('[data-testid="back-home-btn"]');
-      await page.waitForSelector('[data-action="set-scope"][data-value="done"]', { timeout: 10_000 });
-      await page.click('[data-action="set-scope"][data-value="done"]');
+      await page.waitForSelector('[data-action="set-scope"][data-value="active"]', { timeout: 10_000 });
+      await page.click('[data-action="set-scope"][data-value="active"]');
       await page.waitForSelector('[data-testid="req-row-REQ-001"]', { timeout: 10_000 });
       await page.click('[data-testid="req-row-REQ-001"]');
       await page.waitForSelector('[data-testid="more-menu-btn"]', { timeout: 10_000 });
@@ -512,6 +572,8 @@ describe("post-acceptance delivery wrap-up UI", () => {
             .find((txt) => txt.includes("Created PR #42")) ?? "",
       );
       expect(/[\u4e00-\u9fff]/.test(deliverWarnToast)).toBe(false);
+      await page.waitForFunction(() => (document.querySelector('[data-testid="ws-completion-badge"]')?.textContent ?? "").includes("pending delivery"), { timeout: 5000 });
+      expect(await page.evaluate(() => document.querySelector('[data-testid="stage-step-delivered"]')?.classList.contains("active"))).toBe(true);
     } finally {
       await page.close();
     }
@@ -668,7 +730,8 @@ describe("post-acceptance delivery wrap-up UI", () => {
     await approveDesign(repo, "REQ-001", { baseline: base });
     await runVerification(repo, "REQ-001", { command: "echo ok", criterionIds: ["AC-1"] });
     await acceptRequirement(repo, "REQ-001", { currentCodeSnapshotHash: base!.fingerprint });
-    await createOrReuseWorktree(repo, "REQ-001");
+    const sandbox = await createOrReuseWorktree(repo, "REQ-001");
+    fs.writeFileSync(path.join(sandbox.worktreePath, "undelivered.txt"), "keep this local sandbox work\n");
     await linkRequirementGitHubIssue(repo, "REQ-001", {
       repo: "acme/workbench",
       issue: { number: 70, url: "https://github.com/acme/workbench/issues/70", title: "Linked", state: "open", lastSyncedAt: Date.now() },
@@ -707,6 +770,7 @@ describe("post-acceptance delivery wrap-up UI", () => {
               title: "REQ-001 PR",
               state: "MERGED",
               mergedAt: new Date().toISOString(),
+              mergeCommit: { oid: execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).trim() },
               baseRefName: "main",
               headRefName: "rsi/REQ-001",
             }),
@@ -726,7 +790,7 @@ describe("post-acceptance delivery wrap-up UI", () => {
       await page.setViewport({ width: 1360, height: 860 });
       await page.goto(server.url, { waitUntil: "networkidle2" });
       await selectUiOption(page, '[data-testid="ui-language-select"]', "zh-CN");
-      await page.click('[data-action="set-scope"][data-value="done"]');
+      await page.click('[data-action="set-scope"][data-value="active"]');
       await page.waitForSelector('[data-testid="req-row-REQ-001"]', { timeout: 10_000 });
       await page.click('[data-testid="req-row-REQ-001"]');
       await page.waitForSelector('[data-testid="more-menu-btn"]', { timeout: 10_000 });
@@ -764,6 +828,87 @@ describe("post-acceptance delivery wrap-up UI", () => {
             .find((txt) => txt.includes("PR #77 merged")) ?? "",
       );
       expect(/[\u4e00-\u9fff]/.test(mergeSkipToast)).toBe(false);
+      await page.waitForFunction(() => (document.querySelector('[data-testid="ws-completion-badge"]')?.textContent ?? "").includes("pending wrap-up"), { timeout: 10_000 });
+      await page.waitForSelector('[data-testid="sync-wrapup-btn"]', { timeout: 5000 });
+      await page.keyboard.press("Escape");
+      await page.waitForSelector('[data-testid="sandbox-toolbar"]', { timeout: 5000 });
+      await page.click('[data-testid="scope-sandboxes-btn"]');
+      await page.waitForSelector('[data-testid="req-sandbox-strip-REQ-001"]', { timeout: 5000 });
+      expect(await page.evaluate(() => document.querySelector('[data-testid="req-sandbox-strip-REQ-001"]')?.textContent)).toContain("pending wrap-up");
+      expect(await page.evaluate(() => document.querySelector('[data-testid="merge-order-rank-REQ-001"]'))).toBeNull();
+      expect(fs.readFileSync(path.join(sandbox.worktreePath, "undelivered.txt"), "utf8")).toBe("keep this local sandbox work\n");
+      await page.screenshot({ path: "/tmp/workbench-completion-pending-wrapup.png", fullPage: true });
+    } finally {
+      await page.close();
+    }
+  }, { timeout: 30_000 });
+
+  test("a merged PR from a previous acceptance cannot block delivery after re-acceptance", async () => {
+    makeTempHub();
+    const repo = makeGitRepo();
+    execFileSync("git", ["branch", "-M", "main"], { cwd: repo, stdio: "ignore" });
+    await initProject(repo, { name: "ReAcceptedDelivery", privacyMode: "local" });
+    await updateProjectConfig(repo, {
+      github: { repo: "acme/workbench", defaultBaseBranch: "main" },
+    });
+    await createRequirement(repo, {
+      goal: "Deliver new accepted work after an old merged PR",
+      criteria: [{ id: "AC-1", description: "passes", required: true, command: "echo ok" }],
+    });
+    await propose(repo, "REQ-001", { designMarkdown: "# Design", actor: "agent" });
+    const base = await observeGitSnapshot(repo);
+    await approveDesign(repo, "REQ-001", { baseline: base });
+    await runVerification(repo, "REQ-001", { command: "echo ok", criterionIds: ["AC-1"] });
+    await acceptRequirement(repo, "REQ-001", { currentCodeSnapshotHash: base!.fingerprint });
+    await linkRequirementGitHubIssue(repo, "REQ-001", {
+      repo: "acme/workbench",
+      issue: { number: 70, url: "https://github.com/acme/workbench/issues/70", title: "Linked", state: "open", lastSyncedAt: Date.now() },
+    });
+    await recordRequirementGitHubSync(repo, "REQ-001", {
+      prPatch: {
+        number: 77,
+        url: "https://github.com/acme/workbench/pull/77",
+        title: "REQ-001 old PR",
+        headBranch: "rsi/REQ-001",
+        baseBranch: "main",
+        state: "merged",
+        mergedAt: Date.now(),
+        lastSyncedAt: Date.now(),
+      },
+      eventKind: "github_pr_synced",
+      summary: "Old PR merged",
+    });
+    const sandbox = await createOrReuseWorktree(repo, "REQ-001");
+    await reopenRequirement(repo, "REQ-001", { reason: "new accepted work", preserveApproval: true });
+    fs.writeFileSync(path.join(sandbox.worktreePath, "new-feature.ts"), "export const delivered = true;\n");
+    execFileSync("git", ["add", "new-feature.ts"], { cwd: sandbox.worktreePath, stdio: "ignore" });
+    execFileSync("git", ["commit", "-m", "new accepted work"], { cwd: sandbox.worktreePath, stdio: "ignore" });
+    await runVerification(repo, "REQ-001", { command: "echo ok", criterionIds: ["AC-1"] });
+    await acceptRequirement(repo, "REQ-001", {
+      currentCodeSnapshotHash: (await observeGitSnapshot(sandbox.worktreePath))!.fingerprint,
+    });
+
+    const server = await startWorkbenchServer({ root: repo, port: 0, writeDiscovery: false });
+    servers.push(server);
+    const page = await browser!.newPage();
+    try {
+      await page.setViewport({ width: 1360, height: 860 });
+      await page.goto(server.url, { waitUntil: "networkidle2" });
+      await page.click('[data-action="set-scope"][data-value="active"]');
+      await page.waitForSelector('[data-testid="req-row-REQ-001"]', { timeout: 10_000 });
+      await page.click('[data-testid="req-row-REQ-001"]');
+      await page.waitForFunction(
+        () => Boolean(document.querySelector('[data-testid="merge-local-btn"]') ??
+          document.querySelector('[data-testid="open-deliver-btn"]')),
+        { timeout: 10_000 },
+      );
+      expect(
+        await page.evaluate(() => document.querySelector('[data-testid="ws-completion-badge"]')?.textContent ?? ""),
+      ).toContain("待交付");
+      expect(
+        await page.evaluate(() => document.querySelector('[data-testid="ws-completion-badge"]')?.textContent ?? ""),
+      ).not.toContain("待收尾");
+      await page.screenshot({ path: "/tmp/workbench-completion-reaccepted.png", fullPage: true });
     } finally {
       await page.close();
     }

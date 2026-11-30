@@ -50,6 +50,7 @@ import {
   type DecisionItem,
   type DecisionOption,
   type DeliveryRecord,
+  type DeliverySettlement,
   type DesignReviewReport,
   type DiffEvidenceStatus,
   type DiffFilesScope,
@@ -671,6 +672,37 @@ function validateDelivery(raw: unknown): DeliveryRecord | null | undefined {
     throw new WorkbenchError("corrupt_record", "delivery 记录损坏");
   }
   return raw as unknown as DeliveryRecord;
+}
+
+export function validateDeliverySettlement(raw: unknown): DeliverySettlement | null | undefined {
+  if (raw === undefined || raw === null) return raw;
+  if (!isRecord(raw)) throw new WorkbenchError("corrupt_record", "deliverySettlement 字段无效");
+  assertSafeExtensionKeys(raw, "deliverySettlement");
+  const steps = ["pending", "complete", "not_required"];
+  let validTarget = raw.targetBranch === null;
+  if (typeof raw.targetBranch === "string") {
+    try {
+      validateGitBranchName(raw.targetBranch);
+      validTarget = true;
+    } catch {
+      validTarget = false;
+    }
+  }
+  if (
+    !isSafeInt(raw.acceptedAt, 0) ||
+    (raw.mode !== null && !["local", "local_merge", "pr"].includes(raw.mode as string)) ||
+    !validTarget ||
+    (raw.landedCommit !== null && (typeof raw.landedCommit !== "string" || !/^[0-9a-f]{40,64}$/i.test(raw.landedCommit))) ||
+    (raw.landedAt !== null && !isSafeInt(raw.landedAt, 0)) ||
+    ((raw.landedAt === null) !== (raw.landedCommit === null)) ||
+    (raw.landedCommit !== null && (raw.mode === null || raw.targetBranch === null)) ||
+    !steps.includes(raw.mainSync as string) ||
+    !steps.includes(raw.sandboxCleanup as string) ||
+    (raw.reason !== null && !isSafeText(raw.reason, MAX_REASON_CHARS, true))
+  ) {
+    throw new WorkbenchError("corrupt_record", "deliverySettlement 记录损坏");
+  }
+  return raw as unknown as DeliverySettlement;
 }
 
 function validateBaseline(raw: unknown): BaselineSnapshot | null {
@@ -1341,6 +1373,8 @@ function validateRequirementGitHubPr(raw: unknown): RequirementGitHubPrLink | nu
     !isSafeText(raw.baseBranch, 256) ||
     (raw.state !== "open" && raw.state !== "merged" && raw.state !== "closed") ||
     (raw.mergedAt !== undefined && raw.mergedAt !== null && !isSafeInt(raw.mergedAt, 0)) ||
+    (raw.mergeCommit !== undefined && raw.mergeCommit !== null &&
+      (typeof raw.mergeCommit !== "string" || !/^[0-9a-f]{40,64}$/i.test(raw.mergeCommit))) ||
     !isSafeInt(raw.lastSyncedAt, 0)
   ) {
     throw new WorkbenchError("corrupt_record", "github.pr 记录损坏");
@@ -1415,6 +1449,7 @@ export function validateRequirementState(raw: unknown, expectedId?: string): Req
   validateApproval(raw.approval);
   validateAcceptance(raw.acceptance);
   validateDelivery(raw.delivery);
+  validateDeliverySettlement(raw.deliverySettlement);
   validateBaseline(raw.baseline);
   validateReviewReport(raw.reviewReport);
   validateDesignReviewReport(raw.designReviewReport);

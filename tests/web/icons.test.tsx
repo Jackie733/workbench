@@ -377,7 +377,7 @@ describe("exhaustive status icon maps", () => {
   test("status metadata carries text labels and no legacy symbols", () => {
     const stateSource = read("src/web/state.ts");
     expect(stateSource).not.toContain("symbol:");
-    for (const label of ["规划中", "研发中", "已完成", "已取消", "通过", "失败", "需重跑", "未验证", "证据不可用"]) {
+    for (const label of ["规划中", "研发中", "已验收", "已取消", "通过", "失败", "需重跑", "未验证", "证据不可用"]) {
       expect(stateSource).toContain(label);
     }
   });

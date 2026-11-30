@@ -334,8 +334,8 @@ describe("Flow Phase 2 real Chromium E2E (WB-18, WB-19, WB-20)", () => {
       await acceptRequirement(repo, "REQ-001", { currentCodeSnapshotHash: snap1!.fingerprint });
 
       await page.goto(server.url, { waitUntil: "networkidle2" });
-      await page.waitForSelector('[data-action="set-scope"][data-value="done"]', { timeout: 10_000 });
-      await page.click('[data-action="set-scope"][data-value="done"]');
+      await page.waitForSelector('[data-action="set-scope"][data-value="active"]', { timeout: 10_000 });
+      await page.click('[data-action="set-scope"][data-value="active"]');
       await page.waitForSelector('[data-testid="req-row-REQ-001"]', { timeout: 10_000 });
       await page.click('[data-testid="req-row-REQ-001"]');
 

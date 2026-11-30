@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { completionProgress, deriveRequirementCompletion } from "./completion.ts";
 import type {
   AcceptanceArtifactStatus,
   AcceptanceGate,
@@ -1121,23 +1122,21 @@ export function deriveActionBanner(
       };
     }
 
-    case "done":
+    case "done": {
+      const completion = deriveRequirementCompletion(state);
+      const progress = completionProgress(completion);
       return {
         needsDecision: false,
         decisionReason: null,
         banner: {
-          headline: state.delivery
-            ? `已验收并完成交付（提交 ${state.delivery.shortHash} · ${state.delivery.files.length} 个文件）`
-            : "已验收完成",
-          headlineKey: state.delivery ? "core.banner.done.delivered" : "core.banner.done",
-          ...(state.delivery
-            ? { headlineParams: { hash: state.delivery.shortHash, count: state.delivery.files.length } }
-            : {}),
-          tone: "success",
+          headline: progress.text,
+          headlineKey: progress.key,
+          tone: completion.status === "complete" ? "success" : "info",
           primaryAction: null,
           secondaryActions: [{ id: "reopen", label: "重新打开", labelKey: "core.action.reopen" }],
         },
       };
+    }
 
     case "cancelled":
       return {

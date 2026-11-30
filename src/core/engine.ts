@@ -4,6 +4,7 @@ import * as fs from "node:fs";
 import { extractMessageRef, WorkbenchError, type StructuredMessageRef } from "./errors.ts";
 import { atomicWriteFile, atomicWriteJson, canonicalRoot, resolveSafePath, withProjectWriteLock } from "./fs.ts";
 import {
+  resolveDefaultBaseBranch,
   commitFilesInGit,
   computeSelectedFilesContentTreeFingerprint,
   countCommitsBetween,
@@ -44,7 +45,8 @@ import {
 } from "./attachments.ts";
 import { withCodeRootLock } from "./code_lock.ts";
 import { normalizeOutputLanguage } from "./language.ts";
-import { getSandboxForRequirement, matchesAcceptedOrCleanSyncSnapshot, resolveCodeRoot } from "./sandbox.ts";
+import { getSandboxForRequirement, matchesAcceptedOrCleanSyncSnapshot, readSandboxes, resolveCodeRoot, sandboxKey } from "./sandbox.ts";
+import { completionProgress, deriveRequirementCompletion, matchesRequirementScope, pendingDeliverySettlement } from "./completion.ts";
 import {
   createRequirementFiles,
   isProjectInitialized,
@@ -87,6 +89,7 @@ import {
   type DeliveryCandidateFile,
   type DeliveryPreview,
   type DeliveryRecord,
+  type DeliverySettlement,
   type DesignReviewReport,
   type DiscussionEntry,
   type GitObservation,
@@ -147,6 +150,7 @@ import {
   validateProjectRoutingConfig,
   validateScreenshotBatch,
   validateVerificationRecord,
+  validateDeliverySettlement,
 } from "./validate.ts";
 import {
   BASELINE_SCOPE_NOTE,
@@ -188,6 +192,7 @@ function appendTimeline(timeline: TimelineEvent[], event: TimelineEvent): Timeli
 function toDetail(bundle: RequirementBundle, currentCodeSnapshotHash: string | null): RequirementDetail {
   return {
     state: bundle.state,
+    completion: deriveRequirementCompletion(bundle.state),
     specMarkdown: bundle.specMarkdown,
     designMarkdown: bundle.designMarkdown,
     handoffMarkdown: bundle.handoffMarkdown,
@@ -238,7 +243,7 @@ function buildProgressText(
       };
     }
     case "done":
-      return { text: "已完成", key: "progress.done" };
+      return completionProgress(deriveRequirementCompletion(state));
     case "cancelled":
       return { text: "已取消", key: "progress.cancelled" };
   }
@@ -264,6 +269,7 @@ function toSummary(bundle: RequirementBundle, currentCodeSnapshotHash: string | 
     ...(state.parentId ? { parentId: state.parentId } : {}),
     title: state.title,
     stage: state.stage,
+    completion: deriveRequirementCompletion(state),
     track: state.track,
     kind: state.kind ?? "feature",
     tier: state.tier,
@@ -486,12 +492,8 @@ export function listRequirements(
       continue;
     }
     const stage = bundle.state.stage;
-    const scopeOk =
-      scope === "all" ||
-      (scope === "active" && stage !== "done" && stage !== "cancelled") ||
-      (scope === "done" && stage === "done") ||
-      (scope === "cancelled" && stage === "cancelled");
-    if (!scopeOk) continue;
+    const completion = deriveRequirementCompletion(bundle.state);
+    if (!matchesRequirementScope({ stage, completion }, scope)) continue;
     if (options.stage && stage !== options.stage) continue;
     const effectiveSnapshot = options.codeSnapshotsById?.has(id)
       ? (options.codeSnapshotsById.get(id) ?? null)
@@ -2584,6 +2586,7 @@ export async function acceptRequirement(
           ...(overrideReason ? { overrideReason } : {}),
           ...(reviewDisposition ? { reviewDisposition } : {}),
         },
+        deliverySettlement: pendingDeliverySettlement(now),
         timeline: appendTimeline(
           state.timeline,
           makeEvent(
@@ -2675,6 +2678,103 @@ export async function recordLocalDelivery(
     };
   });
   return toDetail(bundle, input.currentCodeSnapshotHash ?? null);
+}
+
+/** Records verified landing / wrap-up evidence without changing human acceptance. */
+export async function recordDeliverySettlement(
+  root: string,
+  id: string,
+  input: {
+    settlement: DeliverySettlement;
+    expectedRevision?: number;
+    currentCodeSnapshotHash?: string | null;
+  },
+): Promise<RequirementDetail> {
+  const settlement = validateDeliverySettlement(input.settlement)!;
+  const bundle = await mutateRequirement(root, id, input.expectedRevision, (current, now) => {
+    const { state } = current;
+    if (state.stage !== "done" || !state.acceptance) {
+      throw new WorkbenchError("invalid_transition", "仅已验收的需求可记录交付收尾");
+    }
+    if (settlement.acceptedAt !== state.acceptance.acceptedAt) {
+      throw new WorkbenchError("revision_conflict", "交付证据不属于当前验收记录");
+    }
+    const previous = state.deliverySettlement;
+    const unchanged = previous && Object.keys(settlement).every(
+      (key) => previous[key as keyof DeliverySettlement] === settlement[key as keyof DeliverySettlement],
+    );
+    if (unchanged) return { state };
+    const progress = completionProgress(deriveRequirementCompletion({ ...state, deliverySettlement: settlement }));
+    return {
+      state: {
+        ...state,
+        deliverySettlement: settlement,
+        timeline: appendTimeline(state.timeline, makeEvent(now, "delivered", "system", progress.text, settlement.reason ?? undefined)),
+      },
+    };
+  });
+  return toDetail(bundle, input.currentCodeSnapshotHash ?? null);
+}
+
+/** Explicit, offline reconciliation of legacy local deliveries; lack of evidence never means success. */
+export async function reconcileRequirementDelivery(
+  root: string,
+  id: string,
+  input: { expectedRevision?: number } = {},
+): Promise<RequirementDetail> {
+  const base = canonicalRoot(root);
+  return withCodeRootLock(base, "write", { kind: "deliver", requirementId: id }, async () => {
+    const current = getRequirement(base, id);
+    const { state } = current;
+    if (input.expectedRevision !== undefined && input.expectedRevision !== state.revision) {
+      throw new WorkbenchError("revision_conflict", "需求已更新，请刷新后再核实");
+    }
+    if (state.stage !== "done" || !state.acceptance) {
+      throw new WorkbenchError("invalid_transition", "仅已验收的需求可核实交付");
+    }
+    if (state.github?.pr || readSandboxes()[sandboxKey(base, id)]) {
+      throw new WorkbenchError("invalid_transition", "请使用 PR 状态同步或沙箱交付收尾核实");
+    }
+    const project = readProject(base);
+    const configuredTarget = project.github?.defaultBaseBranch ?? project.gitee?.defaultBaseBranch;
+    const target = configuredTarget ?? await resolveDefaultBaseBranch(base, "origin", { allowCurrentBranch: false });
+    if (!target) {
+      throw new WorkbenchError("acceptance_gate_failed", "无法确认交付目标，请配置目标主分支");
+    }
+    validateGitBranchName(target);
+    let commit: string;
+    try {
+      const targetRef = `refs/heads/${target}`;
+      const targetHead = execFileSync("git", ["-C", base, "rev-parse", "--verify", `${targetRef}^{commit}`], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+      commit = execFileSync("git", ["-C", base, "rev-parse", "--verify", `${state.delivery?.commitHash ?? targetHead}^{commit}`], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+      execFileSync("git", ["-C", base, "merge-base", "--is-ancestor", commit, targetHead], { stdio: "ignore" });
+      const fingerprint = await computeSelectedFilesContentTreeFingerprint(base, [], commit);
+      if (!fingerprint || fingerprint !== state.acceptance.codeSnapshotHash) {
+        throw new Error("Content tree differs from acceptance");
+      }
+      const acceptedPaths = current.acceptanceSnapshot?.git.files.map((file) => file.path) ?? [];
+      if (acceptedPaths.length > 0) {
+        execFileSync("git", ["-C", base, "--literal-pathspecs", "diff", "--quiet", commit, targetHead, "--", ...acceptedPaths], { stdio: "ignore" });
+      } else if (await computeSelectedFilesContentTreeFingerprint(base, [], targetHead) !== state.acceptance.codeSnapshotHash) {
+        throw new Error("Target no longer contains the accepted content");
+      }
+    } catch {
+      throw new WorkbenchError("acceptance_gate_failed", "未能确认已验收内容落地到目标主干，保留待核实状态");
+    }
+    return recordDeliverySettlement(base, id, {
+      expectedRevision: state.revision,
+      settlement: {
+        acceptedAt: state.acceptance.acceptedAt,
+        mode: "local",
+        targetBranch: target,
+        landedCommit: commit,
+        landedAt: Date.now(),
+        mainSync: "not_required",
+        sandboxCleanup: "not_required",
+        reason: null,
+      },
+    });
+  });
 }
 
 function normalizeDeliveryFiles(files: string[]): string[] {
@@ -2825,13 +2925,16 @@ export async function getRequirementDeliveryPreview(
     if (candidates.length === 0 && effectiveAheadCount === 0) {
       reason = "隔离沙箱中暂无可提交或待推送的变更";
     } else {
-      canMergeLocal = true;
+      const localTarget = projectMeta.github?.defaultBaseBranch ?? projectMeta.gitee?.defaultBaseBranch ??
+        await resolveDefaultBaseBranch(base, "origin", { allowCurrentBranch: false });
+      canMergeLocal = Boolean(localTarget);
       if (!remoteReady) {
-        reason =
-          remoteReason ??
-          (remoteProvider === "gitee"
-            ? "Gitee 环境未就绪，可使用「一键合入本地主干」本地合并"
-            : "GitHub 环境未就绪，可使用「一键合入本地主干」本地合并");
+        reason = !canMergeLocal
+          ? "无法确认交付目标，请配置目标主分支"
+          : remoteReason ??
+            (remoteProvider === "gitee"
+              ? "Gitee 环境未就绪，可使用「一键合入本地主干」本地合并"
+              : "GitHub 环境未就绪，可使用「一键合入本地主干」本地合并");
       } else {
         canCreatePr = true;
       }
@@ -2976,6 +3079,9 @@ export async function deliverRequirement(
         if (state.stage !== "done") {
           throw new WorkbenchError("invalid_transition", `仅已验收完成的需求才能执行交付提交（当前：${state.stage}）`);
         }
+        if (!state.acceptance) {
+          throw new WorkbenchError("acceptance_gate_failed", "缺少验收内容指纹，无法确认交付内容");
+        }
         if (getSandboxForRequirement(base, id)) {
           throw new WorkbenchError("invalid_transition", "改动仍在隔离沙箱中，请勾选提交 GitHub PR 或先应用沙箱改动到主干");
         }
@@ -2993,7 +3099,7 @@ export async function deliverRequirement(
         }
 
         // WB-20 / FLOW §4.2: verify selected delivery tree matches accepted snapshot before reusing acceptance.
-        if (state.acceptance && current.acceptanceSnapshot && current.acceptanceSnapshot.git.files.length > 0) {
+        if (current.acceptanceSnapshot && current.acceptanceSnapshot.git.files.length > 0) {
           const acceptedFiles = current.acceptanceSnapshot.git.files.map((f) => f.path).sort();
           const selectedSorted = [...files].sort();
           const scopeChanged =
@@ -3013,17 +3119,30 @@ export async function deliverRequirement(
               { requiresReverify: true },
             );
           }
-          const selectedTreeFp = await computeSelectedFilesContentTreeFingerprint(base, files);
-          if (selectedTreeFp && selectedTreeFp !== state.acceptance.codeSnapshotHash) {
-            throw new WorkbenchError(
-              "acceptance_gate_failed",
-              "待交付文件内容树在验收后已发生变化，请重新验证受影响条件后再交付",
-              { requiresReverify: true },
-            );
-          }
+        }
+        const selectedTreeFp = await computeSelectedFilesContentTreeFingerprint(base, files);
+        if (!selectedTreeFp || selectedTreeFp !== state.acceptance.codeSnapshotHash) {
+          throw new WorkbenchError(
+            "acceptance_gate_failed",
+            "无法确认待交付内容与验收指纹一致，请重新验证受影响条件后再交付",
+            { requiresReverify: true },
+          );
         }
 
+        const project = readProject(base);
+        const configuredTarget = project.github?.defaultBaseBranch ?? project.gitee?.defaultBaseBranch;
+        const targetBranch = configuredTarget ?? await resolveDefaultBaseBranch(base, "origin", { allowCurrentBranch: false });
         const committed = await commitFilesInGit(base, files, commitMessage);
+        let verifiedLanding = false;
+        if (targetBranch && committed.branch === targetBranch &&
+            await computeSelectedFilesContentTreeFingerprint(base, [], committed.commitHash) === state.acceptance.codeSnapshotHash) {
+          try {
+            execFileSync("git", ["-C", base, "merge-base", "--is-ancestor", committed.commitHash, `refs/heads/${targetBranch}`], { stdio: "ignore" });
+            verifiedLanding = true;
+          } catch {
+            // Preserve the commit record without claiming an unverified target landing.
+          }
+        }
         const delivery: DeliveryRecord = {
           deliveredAt: now,
           commitHash: committed.commitHash,
@@ -3040,6 +3159,16 @@ export async function deliverRequirement(
           state: {
             ...state,
             delivery,
+            deliverySettlement: state.acceptance ? {
+              ...pendingDeliverySettlement(state.acceptance.acceptedAt),
+              mode: "local",
+              targetBranch,
+              reason: verifiedLanding ? null : targetBranch ? "提交尚未确认落入目标主分支" : "无法确认交付目标，请配置目标主分支",
+              ...(verifiedLanding ? {
+                landedCommit: committed.commitHash,
+                landedAt: now,
+              } : {}),
+            } : null,
             timeline: appendTimeline(
               state.timeline,
               makeEvent(
@@ -3420,6 +3549,13 @@ export async function deliverRequirement(
       state: {
         ...state,
         delivery,
+        deliverySettlement: state.acceptance ? {
+          ...pendingDeliverySettlement(state.acceptance.acceptedAt),
+          mode: "pr",
+          targetBranch: baseBranch,
+          mainSync: "pending",
+          sandboxCleanup: sandbox ? "pending" : "not_required",
+        } : null,
         github: nextGithub,
         timeline,
       },
@@ -3613,6 +3749,7 @@ export async function reopenRequirement(
         approval: canKeepApproval ? state.approval : null,
         acceptance: null,
         delivery: null,
+        deliverySettlement: null,
         cancelReason: null,
         needsHuman: null,
         timeline: appendTimeline(
@@ -4230,7 +4367,7 @@ export async function syncRequirementBaseline(
       state: {
         ...state,
         stage: nextStage,
-        ...(reopenDone ? { acceptance: null, delivery: null } : {}),
+        ...(reopenDone ? { acceptance: null, delivery: null, deliverySettlement: null } : {}),
         baseline: {
           head: input.baselineHead,
           fingerprint: input.baselineFingerprint,

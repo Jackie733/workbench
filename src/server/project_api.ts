@@ -28,6 +28,7 @@ import {
   listRequirements,
   pruneProjectTraces,
   readProjectPlaybook,
+  reconcileRequirementDelivery,
   recordRequirementGitHubSync,
   removeRequirementAttachment,
   reopenRequirement,
@@ -65,7 +66,6 @@ import {
   listGiteeMyIssues,
   parseGiteeRepoFromRemoteUrl,
   viewGiteeIssue,
-  viewGiteePr,
   type GiteeApiDeps,
   type GiteeIssueFilter,
   type GiteeIssueItem,
@@ -79,7 +79,6 @@ import {
   parseGitHubRepoFromRemoteUrl,
   setGitHubIssueState,
   viewGitHubIssue,
-  viewGitHubPr,
   type GitHubCommandDeps,
 } from "../core/github.ts";
 import { normalizeOutputLanguage, resolveEffectiveOutputLanguage } from "../core/language.ts";
@@ -634,7 +633,7 @@ export function createProjectApiHandler(deps: ProjectApiDeps) {
       const fetchRemote = url.searchParams.get("fetch") === "1";
       const mergeOrder = await recommendSandboxMergeOrder(base, { fetchRemote }).catch(() => null);
       const sandboxes = await Promise.all(
-        listProjectSandboxes(base).map(async (sb) => {
+        listProjectSandboxes(base, { includeMissing: true }).map(async (sb) => {
           const drift = await inspectSandboxDrift(base, sb.requirementId, {
             includeSiblings: true,
             fetchRemote: false,
@@ -649,7 +648,8 @@ export function createProjectApiHandler(deps: ProjectApiDeps) {
             ...sb,
             stage: detail?.state.stage ?? null,
             title: detail?.state.title ?? sb.requirementId,
-            canApply: Boolean(detail && detail.state.stage === "done" && detail.state.acceptance !== null),
+            canApply: Boolean(detail && detail.state.stage === "done" && detail.state.acceptance !== null &&
+              getSandboxForRequirement(base, sb.requirementId)),
             github: detail?.state.github ?? null,
             ...(drift ? { drift } : {}),
           };
@@ -2178,68 +2178,30 @@ export function createProjectApiHandler(deps: ProjectApiDeps) {
 
       if (method === "POST" && sub === "github/pr-sync") {
         const body = await readBody(req);
-        const hasSandbox = Boolean(getSandboxForRequirement(base, id));
-        if (hasSandbox) {
-          const synced = await syncSandboxPrAndCleanup(
-            base,
-            id,
-            { forceCleanup: body.forceCleanup === true },
-            deps.githubDeps,
-          );
-          const reloadRes = synced.cleanedSandbox && synced.touchesWeb ? await deps.reloadWebBundle() : { reloaded: false };
-          deps.broadcastUi({ type: "hub.updated", reason: "sandbox.pr_synced", root: base, id, at: Date.now() });
-          deps.broadcastUi({ type: "workbench.updated", reason: "github.pr_synced", root: base, id, at: Date.now() });
-          return jsonResponse({
-            ...synced,
-            webReloaded: reloadRes.reloaded,
-            restartRecommended: synced.cleanedSandbox && synced.touchesBackend,
-          });
-        }
-        const snapshot = await observeGitSnapshot(base);
-        const current = getRequirement(base, id, { currentCodeSnapshotHash: snapshot?.fingerprint ?? null });
-        if (!current.state.github?.repo || !current.state.github?.pr) {
-          throw new WorkbenchError("not_found", `需求 ${id} 尚未绑定 PR`, {
-            messageKey: "github.errPrNotLinked",
-            messageParams: { id },
-          });
-        }
-        const isGiteePr =
-          current.state.github.provider === "gitee" || /gitee\.com/i.test(current.state.github.pr.url);
-        if (isGiteePr) {
-          const token = resolveGiteeToken();
-          if (!token) {
-            throw new WorkbenchError("invalid_input", "尚未配置 Gitee 私人令牌 (Access Token)", {
-              messageKey: "gitee.errTokenMissing",
-            });
-          }
-          const latestPr = await viewGiteePr(
-            { repo: current.state.github.repo, prNumber: current.state.github.pr.number, token },
-            deps.giteeDeps,
-          );
-          const updated = await recordRequirementGitHubSync(base, id, {
-            prPatch: latestPr,
-            eventKind: "github_pr_synced",
-            summary: `同步 Gitee PR !${latestPr.number} 状态：${latestPr.state}`,
-            detail: latestPr.url,
-            currentCodeSnapshotHash: snapshot?.fingerprint ?? null,
-          });
-          deps.broadcastUi({ type: "workbench.updated", reason: "github.pr_synced", root: base, id, at: Date.now() });
-          return jsonResponse({ detail: updated, pr: latestPr, cleanedSandbox: false, mainUpdated: false, mainSyncReason: null });
-        }
-        const latestPr = await viewGitHubPr(
-          { root: base, repo: current.state.github.repo, prNumber: current.state.github.pr.number },
-          deps.githubDeps,
+        const synced = await syncSandboxPrAndCleanup(
+          base, id, { forceCleanup: body.forceCleanup === true },
+          { ...deps.githubDeps, giteeDeps: deps.giteeDeps, giteeToken: resolveGiteeToken() },
         );
-        const updated = await recordRequirementGitHubSync(base, id, {
-          prPatch: latestPr,
-          ...(latestPr.state === "merged" && current.state.github.issue ? { issuePatch: { state: "closed" } } : {}),
-          eventKind: "github_pr_synced",
-          summary: `同步 GitHub PR #${latestPr.number} 状态：${latestPr.state}`,
-          detail: latestPr.url,
-          currentCodeSnapshotHash: snapshot?.fingerprint ?? null,
-        });
+        const reloadRes = (synced.mainUpdated || synced.cleanedSandbox) && synced.touchesWeb
+          ? await deps.reloadWebBundle() : { reloaded: false };
+        deps.broadcastUi({ type: "hub.updated", reason: "sandbox.pr_synced", root: base, id, at: Date.now() });
         deps.broadcastUi({ type: "workbench.updated", reason: "github.pr_synced", root: base, id, at: Date.now() });
-        return jsonResponse({ detail: updated, pr: latestPr, cleanedSandbox: false, mainUpdated: false, mainSyncReason: null });
+        return jsonResponse({
+          ...synced, webReloaded: reloadRes.reloaded,
+          restartRecommended: (synced.mainUpdated || synced.cleanedSandbox) && synced.touchesBackend,
+        });
+      }
+
+      if (method === "POST" && sub === "delivery/reconcile") {
+        const body = await readBody(req);
+        if (getSandboxForRequirement(base, id)) {
+          throw new WorkbenchError("invalid_transition", "需求仍有活跃沙箱，请使用合入主干操作确认交付并重试收尾");
+        }
+        const detail = await reconcileRequirementDelivery(base, id, {
+          expectedRevision: typeof body.expectedRevision === "number" ? body.expectedRevision : undefined,
+        });
+        deps.broadcastUi({ type: "workbench.updated", reason: "delivery.reconciled", root: base, id, at: Date.now() });
+        return jsonResponse({ detail });
       }
 
       if (method === "POST" && sub === "cancel") {

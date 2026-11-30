@@ -44,6 +44,7 @@ import {
   XCircle,
   Zap,
 } from "lucide-react";
+import { matchesRequirementScope } from "../../core/completion.ts";
 import type {
   AgentRunRecord,
   BannerAction,
@@ -100,6 +101,7 @@ import {
 import { parseUnifiedDiff, renderDiffLinesHtml, renderSimpleLineDiff } from "../render.ts";
 import {
   collectModelOptions,
+  completionLabel,
   COVERAGE_META,
   defaultActionForRequirement,
   describeEvidenceContext,
@@ -156,7 +158,7 @@ function mapTone(tone: string) {
 function StageStepper({ d, running }: { d: RequirementDetail; running: boolean }) {
   const language = useUiStore((s) => s.language);
   const stage = d.state.stage;
-  const delivered = Boolean(d.state.delivery);
+  const delivered = d.completion?.status === "complete";
   const steps = [
     { key: "planning", label: STAGE_META.planning.labels[language] },
     { key: "coding", label: STAGE_META.coding.labels[language] },
@@ -166,7 +168,7 @@ function StageStepper({ d, running }: { d: RequirementDetail; running: boolean }
   const order: Record<Stage, number> = {
     planning: 0,
     coding: 1,
-    done: delivered ? 3 : 3,
+    done: 3,
     cancelled: 0,
   };
   const idx = order[stage];
@@ -191,7 +193,7 @@ function StageStepper({ d, running }: { d: RequirementDetail; running: boolean }
         return (
           <div key={st.key} style={{ display: "contents" }}>
             {i > 0 && <div className="step-line" />}
-            <div className={`step-item ${cls}`}>
+            <div className={`step-item ${cls}`} data-testid={`stage-step-${st.key}`}>
               <span className="step-dot" />
               <span>{st.label}</span>
             </div>
@@ -2205,7 +2207,7 @@ function SpecDesignTab({
           <div className="doc-section-head">
             <h3>
               {t(language, "spec.subReqsTitle", {
-                done: d.subRequirements.filter((c) => c.stage === "done").length,
+                done: d.subRequirements.filter((child) => matchesRequirementScope(child, "done")).length,
                 total: d.subRequirements.length,
               })}
             </h3>
@@ -3416,15 +3418,18 @@ export function WorkspaceView() {
     if (res) {
       await invalidateAllWorkbenchQueries();
       if (res.pr.state === "merged") {
-        if (!res.cleanedSandbox) {
-          showToastKey("toast.prMerged", { num: res.pr.number });
-        } else if (res.mainUpdated) {
-          showToastKey("toast.prMergedMain", { num: res.pr.number });
-        } else if (res.mainSyncReason) {
+        if (res.detail.completion?.status !== "complete" && res.mainSyncReason) {
           showToastKey("toast.prMergedReason", {
             num: res.pr.number,
+            status: { key: res.detail.completion?.status === "pending_wrapup"
+              ? "progress.pendingWrapup"
+              : res.detail.completion?.status === "pending_delivery" ? "progress.pendingDelivery" : "progress.completionUnknown" },
             reason: resolveWarningParam(res.mainSyncReason, res.mainSyncReasonRef),
           });
+        } else if (res.detail.completion?.status !== "complete") {
+          showToast(completionLabel(res.detail.completion, language));
+        } else if (res.mainUpdated) {
+          showToastKey("toast.prMergedMain", { num: res.pr.number });
         } else {
           showToastKey("toast.prMergedClean", { num: res.pr.number });
         }
@@ -3447,6 +3452,33 @@ export function WorkspaceView() {
   const activeAskRun = findActiveAskRun(Object.values(activeRuns), s.id, runScope) ?? null;
   const pendingAnnotationsCount = getPendingRefineAnnotations(s.discussions).length;
   const runningThis = Boolean(activeRun);
+  const completionStatus = d.completion?.status ?? (s.stage === "done" ? "unknown" : "not_accepted");
+  const pendingWrapup = completionStatus === "pending_wrapup";
+  const currentSettlement = s.deliverySettlement?.acceptedAt === s.acceptance?.acceptedAt ? s.deliverySettlement : null;
+  const mergedPr = s.github?.pr?.state === "merged" &&
+    Boolean(currentSettlement?.mode === "pr" && currentSettlement.landedCommit) &&
+    (pendingWrapup || completionStatus === "complete");
+  const canRetryLocalWrapup = (pendingWrapup || completionStatus === "unknown") &&
+    currentSettlement?.mode === "local_merge" && Boolean(currentSettlement.landedCommit);
+  const canReconcileDelivery = !s.github?.pr && !reqData?.sandbox && !deliveryPreview?.sandboxActive &&
+    currentSettlement?.mode !== "local_merge";
+  const canSyncCompletion = s.stage === "done" && completionStatus !== "complete" &&
+    Boolean(canRetryLocalWrapup || s.github?.pr || canReconcileDelivery);
+  const syncCompletion = async () => {
+    if (s.github?.pr && !canRetryLocalWrapup) return syncPrStatus();
+    if (guardRequirementRunLock(s.id)) return;
+    const res = await runBusy(async () => {
+      if (canRetryLocalWrapup) {
+        const result = await api.mergeSandboxLocal(s.id, { expectedRevision: s.revision });
+        notifyCascadeSyncResults(result.cascadeResults);
+        return result.detail;
+      }
+      if (canReconcileDelivery) {
+        return (await api.reconcileRequirementDelivery(s.id, { expectedRevision: s.revision })).detail;
+      }
+    });
+    if (res) await invalidateAllWorkbenchQueries();
+  };
   const canRunModel = s.stage !== "done" && s.stage !== "cancelled" && modelOptions.length > 0;
   const canReview = modelOptions.length > 0 && s.stage === "coding";
 
@@ -3533,7 +3565,7 @@ export function WorkspaceView() {
       testId: "delivery-pending-hint",
       text: t(language, "ws.deliveryPending", { count: deliveryPreview.candidates.length }),
     };
-  } else if (s.stage === "done" && deliveryPreview?.sandboxActive && !s.github?.pr) {
+  } else if (s.stage === "done" && deliveryPreview?.sandboxActive && s.github?.pr?.state !== "open" && !mergedPr) {
     stageContext = {
       testId: "delivery-sandbox-hint",
       text: t(language, deliveryPreview.canCreatePr ? "ws.deliverySandboxPrPlatform" : "ws.deliverySandboxNoPrPlatform", {
@@ -3543,10 +3575,10 @@ export function WorkspaceView() {
     };
   }
 
-  const canDeliver = s.stage === "done" && Boolean(deliveryPreview?.canCommit || deliveryPreview?.canCreatePr);
-  const canMerge = s.stage === "done" && Boolean(reqData?.sandbox && deliveryPreview?.canMergeLocal);
+  const canDeliver = s.stage === "done" && !pendingWrapup && !mergedPr && Boolean(deliveryPreview?.canCommit || deliveryPreview?.canCreatePr);
+  const canMerge = s.stage === "done" && !pendingWrapup && !mergedPr && Boolean(reqData?.sandbox && deliveryPreview?.canMergeLocal);
   const canSyncPr = s.stage === "done" && Boolean(s.github?.pr);
-  const canApplySandbox = s.stage === "done" && Boolean(reqData?.sandbox);
+  const canApplySandbox = s.stage === "done" && !pendingWrapup && !mergedPr && Boolean(reqData?.sandbox);
   const deliveryOptions = (canDeliver && canMerge) || canSyncPr || canApplySandbox;
   const detailsLabel = t(language, !runningThis && deliveryOptions ? "ws.deliveryOptions" : "ws.actionDetails");
   const mergeLocalButton = canMerge && !runningThis && (
@@ -3575,6 +3607,11 @@ export function WorkspaceView() {
               <Icon icon={STAGE_ICONS[s.stage]} size={14} />
               {stageMeta.labels[language]}
             </Badge>
+            {s.stage === "done" && (
+              <Badge size="sm" variant={completionStatus === "complete" ? "success" : "warning"} data-testid="ws-completion-badge" title={d.completion?.reason ?? undefined}>
+                {completionLabel(d.completion, language)}
+              </Badge>
+            )}
             {derivedPill && (
               <Badge size="sm" className="ws-derived-badge" variant={derivedPill.tone} data-testid="ws-derived-status-badge">
                 {derivedPill.label}
@@ -3862,6 +3899,11 @@ export function WorkspaceView() {
               <div className="ws-inline-actions">
                 {banner.primaryAction && renderBannerAction(banner.primaryAction, "default")}
                 {pairedAction && renderBannerAction(pairedAction, "outline")}
+                {canSyncCompletion && (
+                  <AsyncButton size="sm" type="button" data-testid="sync-wrapup-btn" disabled={busy} onAction={syncCompletion}>
+                    <Icon icon={RefreshCw} size={14} /> <span className="truncate">{t(language, !s.github?.pr && !canRetryLocalWrapup ? "ws.verifyDelivery" : pendingWrapup || canRetryLocalWrapup ? "ws.wrapupSync" : "ws.syncPr")}</span>
+                  </AsyncButton>
+                )}
                 {canDeliver && (
                   <Button
                     size="sm"
@@ -3874,7 +3916,7 @@ export function WorkspaceView() {
                     <Icon icon={reqData?.sandbox && deliveryPreview?.canCreatePr ? GitPullRequest : GitCommit} size={14} />
                     <span className="truncate">
                       {reqData?.sandbox && deliveryPreview?.canCreatePr
-                        ? s.github?.pr
+                        ? s.github?.pr?.state === "open"
                           ? t(language, "ws.deliverPrAppend")
                           : t(language, "ws.deliverPrCreatePlatform", { platform: prPlatformLabel })
                         : t(language, s.delivery ? "ws.deliverMore" : "ws.deliverStart")}
@@ -3929,6 +3971,12 @@ export function WorkspaceView() {
               {runningThis && <p>{t(language, "ws.runLockHint")}</p>}
               {s.lastFeedback && <p className="whitespace-pre-wrap"><strong>{t(language, "ws.lastFeedback")}</strong> {s.lastFeedback}</p>}
               {stageContext && <p>{stageContext.text}</p>}
+              {s.stage === "done" && (
+                <p data-testid="completion-details">
+                  {completionLabel(d.completion, language)}
+                  {d.completion?.reason ? ` · ${d.completion.reason}` : completionStatus === "unknown" ? ` · ${t(language, "ws.completionUnknownHint")}` : ""}
+                </p>
+              )}
               {runResult && !runningThis && <p>{runResult}{recentRun?.errorSummary ? ` · ${recentRun.errorSummary}` : ""}</p>}
               {!runningThis && (otherActions.length > 0 || deliveryOptions) && (
                 <div className="ws-popup-actions">

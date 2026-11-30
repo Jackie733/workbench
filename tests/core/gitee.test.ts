@@ -66,6 +66,7 @@ function createMockGiteeFetch() {
       head: { ref: string };
       base: { ref: string };
       merged_at: string | null;
+      merge_commit_sha?: string | null;
     }
   >();
   let nextPrNumber = 12;
@@ -385,12 +386,14 @@ describe("Gitee V5 integration", () => {
 
     prs.get(12)!.state = "merged";
     prs.get(12)!.merged_at = "2026-11-18T10:00:00+08:00";
+    prs.get(12)!.merge_commit_sha = "b".repeat(40);
     const viewed = await viewGiteePr(
       { repo: "openstring/deepmdt-frontend-pc", prNumber: 12, token: "valid-gitee-token" },
       deps,
     );
     expect(viewed.state).toBe("merged");
     expect(viewed.mergedAt).toBeGreaterThan(0);
+    expect(viewed.mergeCommit).toBe("b".repeat(40));
   });
 
   test("deliverRequirement({ createPr: true }) pushes feature branch to Gitee, links #I8ENT2 in PR body, and never comments/updates issue", async () => {

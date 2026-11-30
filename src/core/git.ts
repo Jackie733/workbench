@@ -695,14 +695,17 @@ export async function commitFilesInGit(
 
 /**
  * Computes the exact content-tree fingerprint (same SHA-256 of Git tree OID used by `observeGitSnapshot`)
- * that would result from committing ONLY `files` on top of current `HEAD` (WB-20 / FLOW §4.2).
+ * that would result from committing ONLY `files` on top of `headRef` (default `HEAD`).
+ * With no files, fingerprints the recorded commit without including live workspace changes.
  */
 export async function computeSelectedFilesContentTreeFingerprint(
   root: string,
   files: string[],
+  headRef = "HEAD",
 ): Promise<string | null> {
   const base = canonicalRoot(root);
-  const headRes = await execGit(base, ["rev-parse", "--verify", "HEAD"]);
+  const headRes = await execGit(base, ["rev-parse", "--verify", "--end-of-options", `${headRef}^{commit}`]);
+  if (headRes.code !== 0 && headRef !== "HEAD") return null;
   const headOid = headRes.code === 0 ? headRes.stdout.toString("utf8").trim() : "";
   const gitRoot = await resolveGitToplevel(base);
   const relBase = base !== gitRoot ? path.relative(gitRoot, base).split(path.sep).join("/") : "";
@@ -901,7 +904,11 @@ export async function getGitRemoteUrl(root: string, remote = "origin"): Promise<
 }
 
 /** Resolves the repository's default base branch from origin/HEAD or common branch names. */
-export async function resolveDefaultBaseBranch(root: string, remote = "origin"): Promise<string | null> {
+export async function resolveDefaultBaseBranch(
+  root: string,
+  remote = "origin",
+  options: { allowCurrentBranch?: boolean } = {},
+): Promise<string | null> {
   const base = canonicalRoot(root);
   try {
     const sym = await execGit(base, ["symbolic-ref", `refs/remotes/${remote}/HEAD`]);
@@ -921,6 +928,7 @@ export async function resolveDefaultBaseBranch(root: string, remote = "origin"):
       const localRef = await execGit(base, ["rev-parse", "--verify", `refs/heads/${candidate}`]);
       if (localRef.code === 0) return candidate;
     }
+    if (options.allowCurrentBranch === false) return null;
     const cur = await execGit(base, ["rev-parse", "--abbrev-ref", "HEAD"]);
     if (cur.code === 0) {
       const name = cur.stdout.toString("utf8").trim();

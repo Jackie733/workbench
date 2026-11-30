@@ -622,6 +622,7 @@ describe("Flow Phase 2 (WB-17 – WB-20)", () => {
     expect(fs.readFileSync(path.join(repo, "health.ts"), "utf8")).toBe("export const ok = true;\n");
     expect(getSandboxForRequirement(repo, "REQ-001")).toBeNull();
     expect(getRequirement(repo, "REQ-001").state.delivery?.commitHash).toBe(mergedDelivery.commitHash);
+    expect(getRequirement(repo, "REQ-001").completion?.status).toBe("complete");
 
     // Multi-sandbox linkage: clean REQ-002 auto fast-forwarded, dirty REQ-003 reported as drifted & untouched
     const cascade = mergeRes.body.cascadeResults as Array<{ requirementId: string; status: string }>;
@@ -729,6 +730,9 @@ describe("Flow Phase 2 (WB-17 – WB-20)", () => {
     execFileSync("git", ["push", "origin", "main"], { cwd: repo, stdio: "ignore" });
     const cleanup = await syncSandboxPrAndCleanup(repo, "REQ-004", {}, mockGhDeps);
     expect(cleanup.cleanedSandbox).toBe(true);
+    expect(cleanup.mainUpdated).toBe(false);
+    expect(cleanup.mainSyncReason).toBeNull();
+    expect(cleanup.detail.completion?.status).toBe("complete");
     expect(getSandboxForRequirement(repo, "REQ-004")).toBeNull();
   }, 30_000);
 

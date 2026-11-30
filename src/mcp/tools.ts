@@ -27,7 +27,7 @@ export const WORKBENCH_TOOL_DEFINITIONS: McpToolDefinition[] = [
   {
     name: "wb_list",
     description:
-      "List requirements in the current workbench project with stage, track, task progress, and real-time verification coverage.",
+      "List requirements with stage, core-derived end-to-end completion, task progress, and verification coverage. Stage done means accepted; scope done includes only fully completed delivery and wrap-up.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -251,6 +251,7 @@ export async function executeWorkbenchTool(
         title: detail.state.title,
         originalGoal: detail.state.originalGoal ?? detail.specMarkdown,
         stage: detail.state.stage,
+        completion: detail.completion,
         track: detail.state.track,
         tier: detail.state.tier,
         revision: detail.state.revision,

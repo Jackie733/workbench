@@ -203,8 +203,8 @@ describe("REQ-003 AC-6: Web, API, CLI, and MCP historical evidence agreement", (
     try {
       await page.setViewport({ width: 1360, height: 860 });
       await page.goto(server.url, { waitUntil: "networkidle2" });
-      await page.waitForSelector('[data-action="set-scope"][data-value="done"]', { timeout: 5000 });
-      await page.click('[data-action="set-scope"][data-value="done"]');
+      await page.waitForSelector('[data-action="set-scope"][data-value="active"]', { timeout: 5000 });
+      await page.click('[data-action="set-scope"][data-value="active"]');
 
       // Open REQ-001 (frozen snapshot)
       await page.waitForSelector('[data-testid="req-row-REQ-001"]', { timeout: 5000 });
@@ -232,8 +232,8 @@ describe("REQ-003 AC-6: Web, API, CLI, and MCP historical evidence agreement", (
 
       // Open REQ-002 (legacy unavailable diff)
       await page.click('[data-testid="back-home-btn"]');
-      await page.waitForSelector('[data-action="set-scope"][data-value="done"]', { timeout: 5000 });
-      await page.click('[data-action="set-scope"][data-value="done"]');
+      await page.waitForSelector('[data-action="set-scope"][data-value="active"]', { timeout: 5000 });
+      await page.click('[data-action="set-scope"][data-value="active"]');
       await page.waitForSelector('[data-testid="req-row-REQ-002"]', { timeout: 5000 });
       await page.click('[data-testid="req-row-REQ-002"]');
       await page.waitForSelector('[data-testid="tab-diff"]', { timeout: 5000 });
@@ -328,8 +328,8 @@ describe("REQ-003 AC-6: Web, API, CLI, and MCP historical evidence agreement", (
       await selectUiOption(page, '[data-testid="ui-language-select"]', "en");
       await page.waitForFunction(() => document.documentElement.lang === "en", { timeout: 10_000 });
       await page.click('[data-testid="back-home-btn"]');
-      await page.waitForSelector('[data-action="set-scope"][data-value="done"]', { timeout: 10_000 });
-      await page.click('[data-action="set-scope"][data-value="done"]');
+      await page.waitForSelector('[data-action="set-scope"][data-value="active"]', { timeout: 10_000 });
+      await page.click('[data-action="set-scope"][data-value="active"]');
       await page.waitForSelector('[data-testid="req-row-REQ-002"]', { timeout: 10_000 });
       await page.click('[data-testid="req-row-REQ-002"]');
       await page.waitForSelector('[data-testid="tab-diff"]', { timeout: 10_000 });
@@ -376,8 +376,8 @@ describe("REQ-003 AC-6: Web, API, CLI, and MCP historical evidence agreement", (
       await selectUiOption(page, '[data-testid="ui-language-select"]', "en");
       await page.waitForFunction(() => document.documentElement.lang === "en", { timeout: 10_000 });
       await page.click('[data-testid="back-home-btn"]');
-      await page.waitForSelector('[data-action="set-scope"][data-value="done"]', { timeout: 10_000 });
-      await page.click('[data-action="set-scope"][data-value="done"]');
+      await page.waitForSelector('[data-action="set-scope"][data-value="active"]', { timeout: 10_000 });
+      await page.click('[data-action="set-scope"][data-value="active"]');
 
       // Missing snapshot artifact in EN then ZH
       await page.waitForSelector(`[data-testid="req-row-${reqMissing.state.id}"]`, { timeout: 10_000 });
@@ -409,8 +409,8 @@ describe("REQ-003 AC-6: Web, API, CLI, and MCP historical evidence agreement", (
       await selectUiOption(page, '[data-testid="ui-language-select"]', "en");
       await page.waitForFunction(() => document.documentElement.lang === "en", { timeout: 10_000 });
       await page.click('[data-testid="back-home-btn"]');
-      await page.waitForSelector('[data-action="set-scope"][data-value="done"]', { timeout: 10_000 });
-      await page.click('[data-action="set-scope"][data-value="done"]');
+      await page.waitForSelector('[data-action="set-scope"][data-value="active"]', { timeout: 10_000 });
+      await page.click('[data-action="set-scope"][data-value="active"]');
       await page.waitForSelector(`[data-testid="req-row-${reqCorrupt.state.id}"]`, { timeout: 10_000 });
       await page.click(`[data-testid="req-row-${reqCorrupt.state.id}"]`);
       await page.waitForSelector('[data-testid="tab-diff"]', { timeout: 10_000 });

@@ -336,6 +336,7 @@ interface RawGiteePr {
   title?: string;
   state?: string;
   merged_at?: string | null;
+  merge_commit_sha?: string | null;
   head?: { ref?: string } | string;
   base?: { ref?: string } | string;
 }
@@ -758,6 +759,8 @@ function mapRawGiteePr(raw: RawGiteePr, repo: string, fallbackHead: string, fall
     baseBranch,
     state,
     mergedAt,
+    mergeCommit: typeof raw.merge_commit_sha === "string" && /^[0-9a-f]{40,64}$/i.test(raw.merge_commit_sha)
+      ? raw.merge_commit_sha : null,
     lastSyncedAt: Date.now(),
   };
 }

@@ -1,8 +1,11 @@
 import type { GiteeIssueFilter } from "../core/gitee.ts";
+import { matchesRequirementScope } from "../core/completion.ts";
 import type {
   AgentAction,
   AgentRunRecord,
   AttachmentMeta,
+  CompletionStatus,
+  RequirementCompletion,
   Criterion,
   CriterionCoverageState,
   DiscussionEntry,
@@ -155,7 +158,7 @@ export interface StatusMeta {
 export const STAGE_META: Record<Stage, StatusMeta> = {
   planning: { labels: { "zh-CN": "规划中", en: "Planning" }, tone: "info" },
   coding: { labels: { "zh-CN": "研发中", en: "Coding" }, tone: "warning" },
-  done: { labels: { "zh-CN": "已完成", en: "Done" }, tone: "success" },
+  done: { labels: { "zh-CN": "已验收", en: "Accepted" }, tone: "success" },
   cancelled: { labels: { "zh-CN": "已取消", en: "Cancelled" }, tone: "neutral" },
 };
 
@@ -368,16 +371,7 @@ export function filterRequirementsByScope(
   items: readonly RequirementSummary[],
   scope: Exclude<Scope, "decisions" | "sandboxes">,
 ): RequirementSummary[] {
-  switch (scope) {
-    case "all":
-      return [...items];
-    case "active":
-      return items.filter((i) => i.stage !== "done" && i.stage !== "cancelled");
-    case "done":
-      return items.filter((i) => i.stage === "done");
-    case "cancelled":
-      return items.filter((i) => i.stage === "cancelled");
-  }
+  return items.filter((item) => matchesRequirementScope(item, scope));
 }
 
 export interface UnifiedRequirementListOptions {
@@ -621,7 +615,7 @@ export function pickDefaultRequirementId(
     return a.updatedAt - b.updatedAt;
   });
   if (pending.length > 0) return pending[0]!.id;
-  const active = items.find((i) => i.stage !== "done" && i.stage !== "cancelled");
+  const active = items.find((item) => matchesRequirementScope(item, "active"));
   if (active) return active.id;
   return items[0]!.id;
 }
@@ -730,6 +724,19 @@ export function groupHubProjects<T extends SortableProjectLike>(
   return sections;
 }
 
+const COMPLETION_LABEL_KEYS: Record<CompletionStatus, MessageKey> = {
+  not_accepted: "stage.awaiting_acceptance",
+  pending_delivery: "progress.pendingDelivery",
+  pending_wrapup: "progress.pendingWrapup",
+  complete: "progress.done",
+  unknown: "progress.completionUnknown",
+};
+
+/** Present core completion; missing legacy fixture data is never proof of completion. */
+export function completionLabel(completion: RequirementCompletion | undefined, language: UiLanguage = "zh-CN"): string {
+  return t(language, COMPLETION_LABEL_KEYS[completion?.status ?? "unknown"]);
+}
+
 /** 去除与阶段徽章重复的进度文本，仅保留增量信息。 */
 export function progressDetail(item: RequirementSummary, language: UiLanguage = "zh-CN"): string {
   switch (item.stage) {
@@ -742,6 +749,7 @@ export function progressDetail(item: RequirementSummary, language: UiLanguage = 
         ? t(language, "progress.verify", { passed: item.requiredPassed, total: item.requiredTotal })
         : "";
     case "done":
+      return completionLabel(item.completion, language);
     case "cancelled":
       return "";
   }

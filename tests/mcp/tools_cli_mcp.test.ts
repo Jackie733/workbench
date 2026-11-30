@@ -3,8 +3,10 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { approveDesign, createRequirement, initProject } from "../../src/core/engine.ts";
+import { acceptRequirement, approveDesign, createRequirement, initProject, propose, recordDeliverySettlement } from "../../src/core/engine.ts";
 import { handleMcpMessage } from "../../src/mcp/server.ts";
+import { observeGitSnapshot } from "../../src/core/git.ts";
+import { runVerification } from "../../src/core/runner.ts";
 
 const tempDirs: string[] = [];
 const CLI_ENTRY = path.resolve(import.meta.dir, "../../src/cli/index.ts");
@@ -39,6 +41,57 @@ afterEach(() => {
 });
 
 describe("WB-03 MCP Server and wb CLI", () => {
+  test("CLI and MCP preserve accepted stage while exposing core completion and completed-only scope", async () => {
+    const root = initGitRepo();
+    await initProject(root);
+    await createRequirement(root, {
+      goal: "Expose end-to-end completion",
+      criteria: [{ id: "AC-1", description: "passes", required: true, command: "echo ok" }],
+    });
+    await propose(root, "REQ-001", { designMarkdown: "# Design", actor: "agent" });
+    const snapshot = await observeGitSnapshot(root);
+    await approveDesign(root, "REQ-001", { baseline: snapshot });
+    await runVerification(root, "REQ-001", { command: "echo ok", criterionIds: ["AC-1"] });
+    const accepted = await acceptRequirement(root, "REQ-001", { currentCodeSnapshotHash: snapshot!.fingerprint });
+    const call = async (name: string, args: Record<string, unknown>) => {
+      const response = await handleMcpMessage(root, {
+        jsonrpc: "2.0", id: 10, method: "tools/call", params: { name, arguments: args },
+      });
+      const result = response?.result as { isError?: boolean; content: Array<{ text: string }> };
+      expect(result.isError).not.toBe(true);
+      return JSON.parse(result.content[0]!.text);
+    };
+    const pending = await call("wb_list", { scope: "active" });
+    expect(pending.items[0].stage).toBe("done");
+    expect(pending.items[0].completion.status).toBe("pending_delivery");
+    expect(pending.items[0].progressText).not.toBe("已完成");
+    expect((await call("wb_get", { id: "REQ-001" })).completion.status).toBe("pending_delivery");
+    expect((await call("wb_list", { scope: "done" })).total).toBe(0);
+    const cliPending = runCliSubprocess(root, ["list", "--scope", "active"]);
+    expect(cliPending.status).toBe(0);
+    expect(JSON.parse(cliPending.stdout).items[0].completion.status).toBe("pending_delivery");
+
+    await recordDeliverySettlement(root, "REQ-001", {
+      settlement: {
+        acceptedAt: accepted.state.acceptance!.acceptedAt,
+        mode: "local",
+        targetBranch: execFileSync("git", ["branch", "--show-current"], { cwd: root, encoding: "utf8" }).trim(),
+        landedCommit: execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim(),
+        landedAt: Date.now(),
+        mainSync: "not_required",
+        sandboxCleanup: "not_required",
+        reason: null,
+      },
+    });
+    const completed = await call("wb_list", { scope: "done" });
+    expect(completed.items[0].stage).toBe("done");
+    expect(completed.items[0].completion.status).toBe("complete");
+    expect((await call("wb_get", { id: "REQ-001" })).completion.status).toBe("complete");
+    const cliDone = runCliSubprocess(root, ["list", "--scope", "done"]);
+    expect(cliDone.status).toBe(0);
+    expect(JSON.parse(cliDone.stdout).items[0].completion.status).toBe("complete");
+  });
+
   test("exposes strictly 5 orthogonal tools and rejects unauthorized approve/accept or passed spoofing", async () => {
     const root = initGitRepo();
     await initProject(root);

@@ -833,13 +833,6 @@ describe("status and error messages", () => {
     expect(formatGitFileStatusLabel("zh-CN", "MT")).toBe("类型变更");
     expect(formatGitFileStatusLabel("en", "MT")).toBe("Type changed");
 
-    const ffBranchSkip = resolveWarningParam("主仓库当前位于分支 feat/x（非 main），已保留主仓库现状", {
-      key: "git.ff.branchMismatch",
-      params: { current: "feat/x", target: "main" },
-    });
-    expect(t("en", "toast.prMergedReason", { num: 42, reason: ffBranchSkip })).toBe(
-      "PR #42 merged, sandbox cleaned (Main repository is currently on branch feat/x (not main); kept main repository as is)",
-    );
     expect(formatPrStateLabel("zh-CN", "open")).toBe("开启");
     expect(formatPrStateLabel("en", "open")).toBe("open");
     expect(t("zh-CN", "toast.prStatus", { num: 42, state: prStateRef("merged") })).toBe("PR #42 当前状态：已合并");

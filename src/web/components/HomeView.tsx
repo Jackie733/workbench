@@ -343,6 +343,7 @@ export function HomeView() {
     mergeEntryMap.set(entry.requirementId, { entry, rank: idx + 1 });
   });
   const sandboxMap = new Map(activeSandboxes.map((s) => [s.requirementId, s]));
+  const sandboxCount = new Set([...sandboxMap.keys(), ...mergeEntryMap.keys()]).size;
   const hasSandboxConflict = (mergeOrder?.ordered ?? []).some(
     (entry) => entry.reason === "main_conflict" || entry.reason === "sibling_conflict",
   );
@@ -441,7 +442,7 @@ export function HomeView() {
           ))}
         </SegmentedControl>
 
-        {activeSandboxes.length > 0 && mergeOrder && mergeOrder.ordered.length > 0 && (
+        {sandboxCount > 0 && (
           <div className="sb-sandbox-toolbar" data-testid="sandbox-toolbar">
             <Button
               type="button"
@@ -454,7 +455,7 @@ export function HomeView() {
               onClick={() => setScope(scope === "sandboxes" ? "active" : "sandboxes")}
             >
               <Icon icon={GitBranch} size={14} />
-              <span className="truncate">{t(language, "home.scope.sandboxes", { count: mergeOrder.ordered.length })}</span>
+              <span className="truncate">{t(language, "home.scope.sandboxes", { count: sandboxCount })}</span>
               {hasSandboxConflict && <span className="sb-sandbox-alert-dot" aria-hidden="true" />}
             </Button>
             <AsyncButton
@@ -549,7 +550,9 @@ export function HomeView() {
                 const isBlockingDecision = isPendingDecision && isBlockingDecisionRequirement(item);
                 const mergeInfo = mergeEntryMap.get(item.id);
                 const sbItem = sandboxMap.get(item.id);
-                const canAutoSync = Boolean(sbItem?.drift?.canAutoSync);
+                const wrappingUp = item.completion?.status === "pending_wrapup" ||
+                  (item.stage === "done" && item.github?.pr?.state === "merged");
+                const canAutoSync = !wrappingUp && Boolean(sbItem?.drift?.canAutoSync);
                 const reasonKey = mergeInfo ? (`home.orderReason.${mergeInfo.entry.reason}` as const) : null;
                 const reasonTone = mergeInfo
                   ? mergeInfo.entry.reason === "main_conflict"
@@ -648,20 +651,26 @@ export function HomeView() {
                             </span>
                           </span>
                         )}
-                        {detail && <span className="truncate">{detail}</span>}
+                        {detail && <span className="truncate" data-testid={`req-completion-${item.id}`} title={item.completion?.reason ?? undefined}>{detail}</span>}
                       </div>
-                      {mergeInfo && reasonKey && reasonTone && (
+                      {(mergeInfo || sbItem) && (
                         <div className="req-sandbox-strip" data-testid={`req-sandbox-strip-${item.id}`}>
                           <div className="req-sandbox-badges">
-                            <Badge variant="secondary" data-testid={`merge-order-rank-${item.id}`}>
-                              #{mergeInfo.rank}
-                            </Badge>
-                            <Badge variant={reasonTone}>{t(language, reasonKey)}</Badge>
-                            {mergeInfo.entry.behindCount > 0 && (
-                              <Badge variant={mergeInfo.entry.conflictFiles.length > 0 ? "error" : "warning"}>
-                                -{mergeInfo.entry.behindCount}
-                              </Badge>
-                            )}
+                            {wrappingUp ? (
+                              <Badge variant="warning">{progressDetail(item, language)}</Badge>
+                            ) : mergeInfo && reasonKey && reasonTone ? (
+                              <>
+                                <Badge variant="secondary" data-testid={`merge-order-rank-${item.id}`}>
+                                  #{mergeInfo.rank}
+                                </Badge>
+                                <Badge variant={reasonTone}>{t(language, reasonKey)}</Badge>
+                                {mergeInfo.entry.behindCount > 0 && (
+                                  <Badge variant={mergeInfo.entry.conflictFiles.length > 0 ? "error" : "warning"}>
+                                    -{mergeInfo.entry.behindCount}
+                                  </Badge>
+                                )}
+                              </>
+                            ) : null}
                           </div>
                           {canAutoSync && (
                             <AsyncButton

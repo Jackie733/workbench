@@ -10,22 +10,26 @@ import {
   getRequirement,
   prepareRequirementForConflictSync,
   recordLocalDelivery,
+  recordDeliverySettlement,
   recordRequirementGitHubSync,
   syncRequirementBaseline,
 } from "./engine.ts";
 import { WorkbenchError, type StructuredMessageRef } from "./errors.ts";
 import { atomicWriteBuffer, atomicWriteFile, canonicalRoot, readBoundedText, resolveSafePath } from "./fs.ts";
 import {
+  computeSelectedFilesContentTreeFingerprint,
   captureWorkingTreeTreeOid,
   fetchAndFastForwardBranch,
   fetchRemoteBranch,
   getGitRemoteUrl,
   inspectMergeTreeConflict,
   observeGitSnapshot,
+  resolveDefaultBaseBranch,
   resolveGitCommitEnv,
   resolveTargetMainRef,
   squashBranchCommitsToSingleCommit,
 } from "./git.ts";
+import { viewGiteePr, type GiteeApiDeps } from "./gitee.ts";
 import { viewGitHubPr, type GitHubCommandDeps } from "./github.ts";
 import {
   getSandboxForRequirement,
@@ -42,6 +46,7 @@ import {
   MAX_EVIDENCE_BYTES,
   WORKBENCH_DIR,
   type CascadeSyncItemResult,
+  type DeliverySettlement,
   type MergeOrderEntry,
   type MergeOrderRecommendation,
   type ProjectMetadata,
@@ -1324,7 +1329,7 @@ export async function recommendSandboxMergeOrder(
   const mainHead = targetMain?.oid ?? "";
   const baseBranch = targetMain?.baseBranch ?? configuredBase ?? "main";
 
-  const sandboxes = listProjectSandboxes(base);
+  const sandboxes = Object.values(readSandboxes()).filter((sb) => sb.projectRoot === base);
   interface Candidate {
     sb: SandboxRecord;
     detail: RequirementDetail;
@@ -1338,7 +1343,11 @@ export async function recommendSandboxMergeOrder(
     try {
       const detail = getRequirement(base, sb.requirementId);
       if (detail.state.stage === "cancelled") continue;
-      if (detail.state.stage === "done" && detail.state.github?.pr?.state === "merged") continue;
+      if (detail.completion?.status === "complete") continue;
+      if (detail.state.stage === "done" &&
+          (detail.state.github?.pr?.state === "merged" || detail.state.deliverySettlement?.landedCommit)) {
+        continue;
+      }
       const drift = await inspectSandboxDrift(base, sb.requirementId, { includeSiblings: false, fetchRemote: false });
       if (!drift) continue;
       const wt = canonicalRoot(sb.worktreePath);
@@ -1391,7 +1400,7 @@ export async function recommendSandboxMergeOrder(
 
   const stageRank = (s: string) => (s === "done" ? 0 : s === "coding" ? 1 : 2);
 
-  const entries: MergeOrderEntry[] = candidates.map((c) => {
+  const entries = candidates.map<MergeOrderEntry>((c) => {
     const conflictsWith = Array.from(pairConflicts.get(c.sb.requirementId) ?? []).sort();
     const autoWith = Array.from(pairAutoMerge.get(c.sb.requirementId) ?? []).sort();
     const reason: MergeOrderEntry["reason"] =
@@ -1672,8 +1681,20 @@ export async function applySandboxToMain(
     fs.rmSync(item.dest, { force: true });
   }
 
-  cleanupSandboxWorktree(base, reqId, sandbox);
-  const cascadeResults = await cascadeSyncProjectSandboxes(base, reqId, { cleanOnly: true });
+  // Copying files is not a landed Git delivery. Retain the only durable copy until
+  // a committed target landing can be verified by the normal delivery flow.
+  const project = getProjectStatus(base).project;
+  const configuredTarget = (project?.github?.defaultBaseBranch ?? project?.gitee?.defaultBaseBranch)?.trim();
+  await recordDeliverySettlement(base, reqId, {
+    settlement: {
+      acceptedAt: detail.state.acceptance.acceptedAt, mode: "local_merge",
+      targetBranch: configuredTarget || await resolveDefaultBaseBranch(base, "origin", { allowCurrentBranch: false }),
+      landedCommit: null, landedAt: null,
+      mainSync: "pending", sandboxCleanup: "pending",
+      reason: "沙箱文件已复制到主目录，但尚未提交到主干；已保留沙箱",
+    },
+  });
+  const cascadeResults: CascadeSyncItemResult[] = [];
 
   const allTouched = [...appliedFiles, ...deleted];
   const touchesWeb = allTouched.some((f) => f.startsWith("src/web/"));
@@ -1683,29 +1704,155 @@ export async function applySandboxToMain(
   return { appliedFiles, deletedFiles: deleted, touchesWeb, touchesBackend, cascadeResults };
 }
 
-function cleanupSandboxWorktree(base: string, reqId: string, sandbox: SandboxRecord): void {
-  const wt = fs.existsSync(sandbox.worktreePath) ? canonicalRoot(sandbox.worktreePath) : sandbox.worktreePath;
+function registeredSandbox(base: string, reqId: string): SandboxRecord | null {
+  return readSandboxes()[sandboxKey(base, reqId)] ?? null;
+}
+
+function withSandboxDeliveryLocks<T>(
+  base: string, sandbox: SandboxRecord | null, kind: string, reqId: string, run: () => Promise<T>,
+): Promise<T> {
+  const wt = sandbox && fs.existsSync(sandbox.worktreePath) ? canonicalRoot(sandbox.worktreePath) : null;
+  const roots = wt && wt !== base ? [base, wt].sort() : [base];
+  return withCodeRootLock(roots[0]!, "write", { kind, requirementId: reqId }, () =>
+    roots[1] ? withCodeRootLock(roots[1], "write", { kind, requirementId: reqId }, run) : run(),
+  );
+}
+
+function resolveCommit(base: string, ref: string): string | null {
   try {
-    execFileSync("git", ["-C", base, "worktree", "remove", "--force", wt], { stdio: "ignore" });
+    const oid = execFileSync("git", ["-C", base, "rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`], {
+      encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+    return /^[0-9a-f]{40,64}$/i.test(oid) ? oid : null;
   } catch {
-    fs.rmSync(wt, { recursive: true, force: true });
+    return null;
+  }
+}
+
+/** Require the accepted state of each changed business path, including deletions
+ * and modes. Unrelated target paths may advance independently. Git 2.38 supports
+ * these diffs; no newer merge-tree --merge-base option is needed. */
+function businessDeltaIsDelivered(base: string, source: string, baseRef: string | null | undefined, landedCommit: string): boolean {
+  if (!baseRef || !/^[0-9a-f]{40,64}$/i.test(baseRef)) return false;
+  try {
+    const changed = splitNullStrings(execFileSync("git", [
+      "-C", base, "diff", "--name-only", "--no-renames", "-z", baseRef, source, "--", ".",
+      ":(exclude).workbench", ":(exclude).omp/workbench", ":(exclude)node_modules",
+    ], { stdio: ["ignore", "pipe", "ignore"] }));
+    return treesMatchAtPaths(base, source, landedCommit, changed);
+  } catch {
+    return false;
+  }
+}
+
+function treesMatchAtPaths(base: string, source: string, landed: string, paths: string[]): boolean {
+  for (let i = 0; i < paths.length; i += 100) {
     try {
-      execFileSync("git", ["-C", base, "worktree", "prune"], { stdio: "ignore" });
+      execFileSync("git", [
+        "-C", base, "diff", "--quiet", source, landed, "--",
+        ...paths.slice(i, i + 100).map((file) => `:(literal)${file}`),
+      ], { stdio: "ignore" });
     } catch {
-      // Ignore prune errors.
+      return false;
     }
   }
-  try {
-    execFileSync("git", ["-C", base, "branch", "-D", sandbox.branch], { stdio: "ignore" });
-  } catch {
-    // Ignore branch cleanup errors.
-  }
+  return true;
+}
 
+/** Capture actual files, not the sandbox index, without staging or committing
+ * user work. Unlike drift's best-effort snapshot, failures must reject cleanup. */
+function captureBusinessWorkingTree(wt: string): string {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "wb-delivery-index-"));
+  const env = { ...process.env, GIT_INDEX_FILE: path.join(tmp, "index") };
+  try {
+    execFileSync("git", ["-C", wt, "read-tree", "HEAD"], { env, stdio: "pipe" });
+    execFileSync("git", [
+      "-C", wt, "add", "-A", "--", ".",
+      ":(exclude).workbench", ":(exclude).omp/workbench", ":(exclude)node_modules",
+    ], { env, stdio: "pipe" });
+    return execFileSync("git", ["-C", wt, "write-tree"], { env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+/** Squash merges and applied uncommitted work can land without sandbox ancestry.
+ * Every current dirty business path must also match, including baseline reversions. */
+function sandboxContentIsDelivered(base: string, sandbox: SandboxRecord, landedCommit: string): boolean {
+  const head = resolveCommit(
+    fs.existsSync(sandbox.worktreePath) ? sandbox.worktreePath : base,
+    fs.existsSync(sandbox.worktreePath) ? "HEAD" : `refs/heads/${sandbox.branch}`,
+  );
+  if (!head) return !fs.existsSync(sandbox.worktreePath);
+  const branchHead = resolveCommit(base, `refs/heads/${sandbox.branch}`);
+  if (branchHead && branchHead !== head && !isGitAncestor(base, branchHead, landedCommit)) return false;
+  const dirty = fs.existsSync(sandbox.worktreePath) ? listDirtyPathsExcludingNodeModules(sandbox.worktreePath) : [];
+  if (dirty.length === 0) {
+    return isGitAncestor(base, head, landedCommit) ||
+      businessDeltaIsDelivered(base, head, sandbox.baseHead, landedCommit);
+  }
+  try {
+    const tree = captureBusinessWorkingTree(sandbox.worktreePath);
+    return businessDeltaIsDelivered(base, tree, sandbox.baseHead, landedCommit) &&
+      treesMatchAtPaths(base, tree, landedCommit, dirty);
+  } catch {
+    return false;
+  }
+}
+
+function cleanupSandboxWorktree(
+  base: string, reqId: string, sandbox: SandboxRecord,
+  options: { discard?: boolean; landedCommit?: string | null } = {},
+): void {
+  const exists = fs.existsSync(sandbox.worktreePath);
+  const wt = exists ? canonicalRoot(sandbox.worktreePath) : sandbox.worktreePath;
+  if (!options.discard) {
+    if (exists && hasInProgressMergeOrRebase(wt)) {
+      throw new WorkbenchError("revision_conflict", "沙箱仍有进行中的合并，已保留沙箱");
+    }
+    const landed = options.landedCommit ?? resolveCommit(base, "HEAD");
+    if (!landed || !sandboxContentIsDelivered(base, sandbox, landed)) {
+      throw new WorkbenchError("revision_conflict", "沙箱仍有未确认交付的独有改动，已保留沙箱与分支");
+    }
+  }
+  // --force permits only generated/ignored local files after the business-data
+  // checks above. Never fall back to recursive deletion when Git refuses removal.
+  if (exists) {
+    execFileSync("git", ["-C", base, "worktree", "remove", "--force", wt], { stdio: "pipe" });
+  } else {
+    execFileSync("git", ["-C", base, "worktree", "prune"], { stdio: "pipe" });
+  }
+  if (resolveCommit(base, `refs/heads/${sandbox.branch}`)) {
+    execFileSync("git", ["-C", base, "branch", "-D", "--", sandbox.branch], { stdio: "pipe" });
+  }
   withSandboxLockSync(() => {
     const all = readSandboxes();
     delete all[sandboxKey(base, reqId)];
     writeSandboxes(all);
   });
+}
+
+async function settleSandboxCleanup(
+  base: string, reqId: string, settlement: DeliverySettlement, sandbox: SandboxRecord | null,
+): Promise<{ detail: RequirementDetail; cleanedSandbox: boolean }> {
+  let cleanedSandbox = false;
+  if (settlement.landedCommit && settlement.landedAt) {
+    try {
+      if (sandbox) {
+        cleanupSandboxWorktree(base, reqId, sandbox, { landedCommit: settlement.landedCommit });
+        cleanedSandbox = true;
+      }
+      settlement = { ...settlement, sandboxCleanup: sandbox ? "complete" : "not_required" };
+    } catch (err) {
+      const reason = sanitizeOutput(err instanceof Error ? err.message : String(err), 600).text;
+      settlement = {
+        ...settlement, sandboxCleanup: "pending",
+        reason: [settlement.reason, `沙箱清理失败：${reason}`].filter(Boolean).join("；"),
+      };
+    }
+  }
+  const detail = await recordDeliverySettlement(base, reqId, { settlement });
+  return { detail, cleanedSandbox };
 }
 
 /**
@@ -1717,12 +1864,14 @@ export function inspectSandboxUnsavedWork(
 ): { hasSandbox: boolean; hasUnsavedWork: boolean; aheadCount: number; dirtyFiles: string[]; branch: string | null } {
   assertRequirementId(reqId);
   const base = canonicalRoot(wbRoot);
-  const sandbox = getSandboxForRequirement(base, reqId);
-  if (!sandbox || !fs.existsSync(sandbox.worktreePath)) {
+  const sandbox = registeredSandbox(base, reqId);
+  if (!sandbox) {
     return { hasSandbox: false, hasUnsavedWork: false, aheadCount: 0, dirtyFiles: [], branch: null };
   }
-  const wt = canonicalRoot(sandbox.worktreePath);
-  const dirtyFiles = listDirtyPathsExcludingNodeModules(wt);
+  const exists = fs.existsSync(sandbox.worktreePath);
+  const wt = exists ? canonicalRoot(sandbox.worktreePath) : base;
+  const headRef = exists ? "HEAD" : `refs/heads/${sandbox.branch}`;
+  const dirtyFiles = exists ? listDirtyPathsExcludingNodeModules(wt) : [];
   let aheadCount = 0;
   let aheadUnknown = false;
   if (!sandbox.baseHead) {
@@ -1731,7 +1880,7 @@ export function inspectSandboxUnsavedWork(
     try {
       aheadCount =
         Number(
-          execFileSync("git", ["-C", wt, "rev-list", "--count", `${sandbox.baseHead}..HEAD`], {
+          execFileSync("git", ["-C", wt, "rev-list", "--count", `${sandbox.baseHead}..${headRef}`], {
             encoding: "utf8",
             stdio: ["ignore", "pipe", "ignore"],
           }).trim(),
@@ -1761,7 +1910,7 @@ export function cleanupSandboxOnCancel(
 ): { cleaned: boolean; retained: boolean; aheadCount: number; dirtyFiles: string[]; branch: string | null } {
   assertRequirementId(reqId);
   const base = canonicalRoot(wbRoot);
-  const sandbox = getSandboxForRequirement(base, reqId);
+  const sandbox = registeredSandbox(base, reqId);
   if (!sandbox) {
     return { cleaned: false, retained: false, aheadCount: 0, dirtyFiles: [], branch: null };
   }
@@ -1775,7 +1924,7 @@ export function cleanupSandboxOnCancel(
       branch: info.branch,
     };
   }
-  cleanupSandboxWorktree(base, reqId, sandbox);
+  cleanupSandboxWorktree(base, reqId, sandbox, { discard: options.discard });
   return {
     cleaned: true,
     retained: false,
@@ -1789,11 +1938,22 @@ export function cleanupSandboxOnCancel(
 export function discardSandboxWorktree(wbRoot: string, reqId: string): { discarded: boolean; branch: string | null } {
   assertRequirementId(reqId);
   const base = canonicalRoot(wbRoot);
-  const sandbox = getSandboxForRequirement(base, reqId);
+  const sandbox = registeredSandbox(base, reqId);
   if (!sandbox) return { discarded: false, branch: null };
   const branch = sandbox.branch;
-  cleanupSandboxWorktree(base, reqId, sandbox);
+  cleanupSandboxWorktree(base, reqId, sandbox, { discard: true });
   return { discarded: true, branch };
+}
+
+async function requireLocalDeliveryTarget(base: string): Promise<string> {
+  const project = getProjectStatus(base).project;
+  const targetBranch = (project?.github?.defaultBaseBranch ?? project?.gitee?.defaultBaseBranch)?.trim() ||
+    await resolveDefaultBaseBranch(base, "origin", { allowCurrentBranch: false });
+  const currentBranch = execFileSync("git", ["-C", base, "branch", "--show-current"], { encoding: "utf8" }).trim();
+  if (!targetBranch || currentBranch !== targetBranch || !resolveCommit(base, `refs/heads/${targetBranch}`)) {
+    throw new WorkbenchError("invalid_transition", "无法确认主目录位于目标主干分支，请先配置目标分支并切回该分支，已保留现状");
+  }
+  return currentBranch;
 }
 
 /**
@@ -1818,15 +1978,48 @@ export async function mergeSandboxToMain(
 }> {
   assertRequirementId(reqId);
   const base = canonicalRoot(wbRoot);
-  const sandbox = getSandboxForRequirement(base, reqId);
+  const sandbox = registeredSandbox(base, reqId);
+  const existing = getRequirement(base, reqId);
+  if (options.expectedRevision !== undefined && existing.state.revision !== options.expectedRevision) {
+    throw new WorkbenchError("revision_conflict", `版本冲突：期望 revision=${options.expectedRevision}，实际 revision=${existing.state.revision}`);
+  }
+  if (existing.completion?.status === "complete" && !sandbox && existing.state.delivery) {
+    const files = existing.state.delivery.files;
+    return {
+      detail: existing, delivery: existing.state.delivery, squashedCount: 0,
+      touchesWeb: files.some((f) => f.startsWith("src/web/")),
+      touchesBackend: files.some((f) => /^(src\/(server|hub|core|cli|mcp)\/)/.test(f)),
+      cascadeResults: [],
+    };
+  }
+  const previous = existing.state.deliverySettlement;
+  if (existing.state.stage === "done" && existing.state.acceptance && existing.state.delivery &&
+      previous?.acceptedAt === existing.state.acceptance.acceptedAt &&
+      previous.mode === "local_merge" && previous.landedCommit && previous.landedAt) {
+    return withSandboxDeliveryLocks(base, sandbox, "deliver_merge", reqId, async () => {
+      const branch = await requireLocalDeliveryTarget(base);
+      const synced = branch === previous.targetBranch && isGitAncestor(base, previous.landedCommit!, "HEAD");
+      const settlement: DeliverySettlement = {
+        ...previous, mainSync: synced ? "complete" : "pending",
+        reason: synced ? null : "主目录尚未位于包含交付提交的目标分支，已保留现状",
+      };
+      await recordDeliverySettlement(base, reqId, { settlement });
+      const settled = await settleSandboxCleanup(base, reqId, settlement, sandbox);
+      const files = existing.state.delivery!.files;
+      return {
+        detail: settled.detail, delivery: existing.state.delivery!, squashedCount: 0,
+        touchesWeb: files.some((f) => f.startsWith("src/web/")),
+        touchesBackend: files.some((f) => /^(src\/(server|hub|core|cli|mcp)\/)/.test(f)),
+        cascadeResults: synced ? await cascadeSyncProjectSandboxes(base, reqId, { cleanOnly: true }) : [],
+      };
+    });
+  }
   if (!sandbox || !fs.existsSync(sandbox.worktreePath)) {
     throw new WorkbenchError("not_found", `未找到需求 ${reqId} 的活跃 Worktree 沙箱`);
   }
   const wt = canonicalRoot(sandbox.worktreePath);
 
-  const [firstRoot, secondRoot] = base <= wt ? [base, wt] : [wt, base];
-  return withCodeRootLock(firstRoot, "write", { kind: "deliver_merge", requirementId: reqId }, async () =>
-    withCodeRootLock(secondRoot, "write", { kind: "deliver_merge", requirementId: reqId }, async () => {
+  return withSandboxDeliveryLocks(base, sandbox, "deliver_merge", reqId, async () => {
       const wtSnap = await observeGitSnapshot(wt);
       const detail = getRequirement(base, reqId, { currentCodeSnapshotHash: wtSnap?.fingerprint ?? null });
       if (options.expectedRevision !== undefined && detail.state.revision !== options.expectedRevision) {
@@ -1852,6 +2045,36 @@ export async function mergeSandboxToMain(
           `需求 ${reqId} 的沙箱代码内容树在验收后发生了变更，请重新验证受影响条件并确认后再合入主干`,
           { requiresReverify: true },
         );
+      }
+
+      const currentBranch = await requireLocalDeliveryTarget(base);
+      const landedHead = resolveCommit(base, "HEAD");
+      // Resume a merge/file-copy that landed before its bookkeeping completed.
+      // Squash commits can deliver content without merging the sandbox ancestry.
+      if (landedHead && sandboxContentIsDelivered(base, sandbox, landedHead)) {
+        const files = Array.from(listWorktreeTouchedFiles(wt, sandbox.baseHead || landedHead));
+        const delivery = {
+          deliveredAt: Date.now(), commitHash: landedHead, shortHash: landedHead.slice(0, 7),
+          commitMessage: options.commitMessage?.trim() || buildSuggestedCommitMessage(reqId, detail.state.title, detail.specMarkdown, files),
+          files, branch: currentBranch,
+          ...(options.note?.trim() ? { note: options.note.trim() } : {}),
+        };
+        const delivered = await recordLocalDelivery(base, reqId, {
+          delivery, expectedRevision: options.expectedRevision,
+        });
+        const settlement: DeliverySettlement = {
+          acceptedAt: detail.state.acceptance.acceptedAt, mode: "local_merge",
+          targetBranch: currentBranch, landedCommit: landedHead, landedAt: delivery.deliveredAt,
+          mainSync: "complete", sandboxCleanup: "pending", reason: null,
+        };
+        await recordDeliverySettlement(base, reqId, { settlement, expectedRevision: delivered.state.revision });
+        const settled = await settleSandboxCleanup(base, reqId, settlement, sandbox);
+        return {
+          detail: settled.detail, delivery, squashedCount: 0,
+          touchesWeb: files.some((f) => f.startsWith("src/web/")),
+          touchesBackend: files.some((f) => /^(src\/(server|hub|core|cli|mcp)\/)/.test(f)),
+          cascadeResults: await cascadeSyncProjectSandboxes(base, reqId, { cleanOnly: true }),
+        };
       }
 
       const drift = await inspectSandboxDrift(base, reqId, { includeSiblings: false, fetchRemote: false });
@@ -1968,14 +2191,23 @@ export async function mergeSandboxToMain(
       };
 
       const postSnap = await observeGitSnapshot(base);
-      const updatedDetail = await recordLocalDelivery(base, reqId, {
+      const deliveredDetail = await recordLocalDelivery(base, reqId, {
         delivery,
         expectedRevision: options.expectedRevision,
         currentCodeSnapshotHash: postSnap?.fingerprint ?? null,
       });
 
-      // Safe cleanup ONLY after delivery is confirmed landed on main & recorded!
-      cleanupSandboxWorktree(base, reqId, sandbox);
+      // Persist verified landing BEFORE attempting any destructive cleanup.
+      const settlement: DeliverySettlement = {
+        acceptedAt: detail.state.acceptance.acceptedAt, mode: "local_merge",
+        targetBranch: mainBranch, landedCommit: mainHeadAfter, landedAt: delivery.deliveredAt,
+        mainSync: "complete", sandboxCleanup: "pending", reason: null,
+      };
+      await recordDeliverySettlement(base, reqId, {
+        settlement, expectedRevision: deliveredDetail.state.revision,
+        currentCodeSnapshotHash: postSnap?.fingerprint ?? null,
+      });
+      const { detail: updatedDetail } = await settleSandboxCleanup(base, reqId, settlement, sandbox);
       const cascadeResults = await cascadeSyncProjectSandboxes(base, reqId, { cleanOnly: true });
 
       const touchesWeb = squashed.files.some((f) => f.startsWith("src/web/"));
@@ -1996,20 +2228,22 @@ export async function mergeSandboxToMain(
         touchesBackend,
         cascadeResults,
       };
-    }),
-  );
+  });
 }
 
-/**
- * Checks the linked GitHub PR status for a sandbox requirement.
- * When merged (or force-cleaned after close), safely fast-forwards the clean base branch
- * and cleans up the isolated worktree + branch.
- */
+export type SandboxPrSyncDeps = GitHubCommandDeps & {
+  giteeDeps?: GiteeApiDeps;
+  giteeToken?: string | null;
+  fetchRemoteBranch?: typeof fetchRemoteBranch;
+  fetchAndFastForwardBranch?: typeof fetchAndFastForwardBranch;
+};
+
+/** Provider-aware, resumable PR wrap-up. A closed PR is never landing proof. */
 export async function syncSandboxPrAndCleanup(
   wbRoot: string,
   reqId: string,
   options: { forceCleanup?: boolean } = {},
-  deps?: GitHubCommandDeps,
+  deps?: SandboxPrSyncDeps,
 ): Promise<{
   detail: RequirementDetail;
   pr: NonNullable<NonNullable<RequirementDetail["state"]["github"]>["pr"]>;
@@ -2023,76 +2257,112 @@ export async function syncSandboxPrAndCleanup(
 }> {
   assertRequirementId(reqId);
   const base = canonicalRoot(wbRoot);
-  const current = getRequirement(base, reqId);
-  const repo = current.state.github?.repo;
-  const existingPr = current.state.github?.pr;
-  if (!repo || !existingPr) {
-    throw new WorkbenchError("not_found", `需求 ${reqId} 尚未创建关联的 GitHub PR`);
-  }
-
-  const latestPr = await viewGitHubPr({ root: base, repo, prNumber: existingPr.number }, deps);
-  const isMerged = latestPr.state === "merged";
-  const shouldCleanup = isMerged || (latestPr.state === "closed" && options.forceCleanup === true);
-
-  let mainUpdated = false;
-  let mainSyncReason: string | null = null;
-  let mainSyncReasonRef: StructuredMessageRef | null = null;
-  let cleanedSandbox = false;
-
-  if (isMerged) {
-    const ff = await fetchAndFastForwardBranch(base, latestPr.baseBranch || "main", "origin");
-    mainUpdated = ff.updated;
-    mainSyncReason = ff.reason;
-    mainSyncReasonRef = ff.reasonRef ?? null;
-  }
-
-  const sandbox = getSandboxForRequirement(base, reqId);
-  if (shouldCleanup && sandbox) {
-    cleanupSandboxWorktree(base, reqId, sandbox);
-    cleanedSandbox = true;
-  }
-
-  let cascadeResults: CascadeSyncItemResult[] | undefined;
-  if (isMerged) {
-    await fetchRemoteBranch(base, latestPr.baseBranch || "main", "origin");
-    cascadeResults = await cascadeSyncProjectSandboxes(base, reqId, { cleanOnly: true });
-  }
-
-  const snapAfter = await observeGitSnapshot(cleanedSandbox ? base : (sandbox?.worktreePath ?? base));
-  const detail = await recordRequirementGitHubSync(base, reqId, {
-    prPatch: latestPr,
-    ...(isMerged && current.state.github?.issue ? { issuePatch: { state: "closed" } } : {}),
-    eventKind: "github_pr_synced",
-    summary: isMerged
-      ? `GitHub PR #${latestPr.number} 已合并${cleanedSandbox ? "，已清理隔离沙箱" : ""}`
-      : `同步 GitHub PR #${latestPr.number} 状态：${latestPr.state}`,
-    detail: mainSyncReason ?? latestPr.url,
-    currentCodeSnapshotHash: snapAfter?.fingerprint ?? null,
+  return withSandboxDeliveryLocks(base, registeredSandbox(base, reqId), "deliver_pr_sync", reqId, async () => {
+    const current = getRequirement(base, reqId);
+    const repo = current.state.github?.repo;
+    const existingPr = current.state.github?.pr;
+    if (!repo || !existingPr) throw new WorkbenchError("not_found", `需求 ${reqId} 尚未创建关联的 PR`);
+    const isGitee = current.state.github?.provider === "gitee" || /gitee\.com/i.test(existingPr.url);
+    const token = (deps?.giteeToken ?? deps?.giteeDeps?.token ?? process.env.GITEE_ACCESS_TOKEN ?? "").trim();
+    if (isGitee && !token) throw new WorkbenchError("invalid_input", "尚未配置 Gitee 私人令牌 (Access Token)");
+    const latestPr = isGitee
+      ? await viewGiteePr({ repo, prNumber: existingPr.number, token: token! }, deps?.giteeDeps)
+      : await viewGitHubPr({ root: base, repo, prNumber: existingPr.number }, deps);
+    let detail = await recordRequirementGitHubSync(base, reqId, {
+      prPatch: latestPr,
+      ...(!isGitee && latestPr.state === "merged" && current.state.github?.issue ? { issuePatch: { state: "closed" } } : {}),
+      eventKind: "github_pr_synced",
+      summary: `同步 ${isGitee ? "Gitee" : "GitHub"} PR #${latestPr.number} 状态：${latestPr.state}`,
+      detail: latestPr.url,
+    });
+    const sandbox = registeredSandbox(base, reqId);
+    let cleanedSandbox = false;
+    let mainUpdated = false;
+    let mainSyncReason: string | null = null;
+    let mainSyncReasonRef: StructuredMessageRef | null = null;
+    let cascadeResults: CascadeSyncItemResult[] | undefined;
+    if (latestPr.state === "merged" && current.state.stage === "done" && current.state.acceptance &&
+        !(current.completion?.status === "complete" && !sandbox)) {
+      const targetBranch = latestPr.baseBranch || "main";
+      const previous = current.state.deliverySettlement;
+      let settlement: DeliverySettlement = previous?.acceptedAt === current.state.acceptance.acceptedAt && previous.mode === "pr"
+        ? { ...previous, targetBranch, reason: null }
+        : {
+          acceptedAt: current.state.acceptance.acceptedAt, mode: "pr", targetBranch,
+          landedCommit: null, landedAt: null, mainSync: "pending",
+          sandboxCleanup: sandbox ? "pending" : "not_required", reason: null,
+        };
+      try {
+        // Fetch independently of main's cleanliness: the remote can prove landing
+        // even when the local checkout must be left untouched.
+        const fetched = await (deps?.fetchRemoteBranch ?? fetchRemoteBranch)(base, targetBranch, "origin");
+        const remoteHead = resolveCommit(base, `refs/remotes/origin/${targetBranch}`);
+        if (!fetched.ok || !remoteHead) throw new Error(fetched.error || "无法获取目标分支以确认 PR 交付提交");
+        const mergeCommit = latestPr.mergeCommit && /^[0-9a-f]{40,64}$/i.test(latestPr.mergeCommit)
+          ? resolveCommit(base, latestPr.mergeCommit) : null;
+        const acceptedHash = current.state.acceptance.codeSnapshotHash;
+        const deliveredCommit = current.state.delivery?.prNumber === latestPr.number &&
+            current.state.delivery.deliveredAt >= current.state.acceptance.acceptedAt &&
+            await computeSelectedFilesContentTreeFingerprint(base, [], current.state.delivery.commitHash) === acceptedHash
+          ? resolveCommit(base, current.state.delivery.commitHash) : null;
+        const sandboxSnap = sandbox && fs.existsSync(sandbox.worktreePath)
+          ? await observeGitSnapshot(sandbox.worktreePath) : null;
+        const sandboxAccepted = sandbox && sandboxSnap && matchesAcceptedOrCleanSyncSnapshot(
+          sandboxSnap.fingerprint, acceptedHash, sandbox,
+        ).matched;
+        const sandboxHead = sandboxAccepted && sandboxSnap &&
+            await computeSelectedFilesContentTreeFingerprint(base, [], sandboxSnap.head) === sandboxSnap.fingerprint
+          ? sandboxSnap.head : null;
+        const acceptedBase = readRequirementBundle(base, reqId).acceptanceSnapshot?.git.baselineHead ??
+          current.state.baseline?.head ?? sandbox?.baseHead ?? null;
+        const candidate = mergeCommit && isGitAncestor(base, mergeCommit, remoteHead) ? mergeCommit : remoteHead;
+        const proof = (
+          await computeSelectedFilesContentTreeFingerprint(base, [], candidate) === acceptedHash ||
+          (deliveredCommit && businessDeltaIsDelivered(base, deliveredCommit, acceptedBase, candidate)) ||
+          (sandboxHead && businessDeltaIsDelivered(base, sandboxHead, sandbox?.baseHead ?? acceptedBase, candidate))
+        ) ? candidate : null;
+        if (!settlement.landedCommit && proof) {
+          settlement = { ...settlement, landedCommit: proof, landedAt: latestPr.mergedAt ?? Date.now() };
+        }
+        if (!settlement.landedCommit || !settlement.landedAt) throw new Error("PR 已标记合并，但尚无可验证的目标分支落地提交");
+        await recordDeliverySettlement(base, reqId, { settlement });
+        const beforeHead = resolveCommit(base, "HEAD");
+        const ff = await (deps?.fetchAndFastForwardBranch ?? fetchAndFastForwardBranch)(base, targetBranch, "origin");
+        const afterHead = resolveCommit(base, "HEAD");
+        mainUpdated = ff.updated && beforeHead !== afterHead;
+        const branch = execFileSync("git", ["-C", base, "branch", "--show-current"], { encoding: "utf8" }).trim();
+        const synced = ff.reason === null && branch === targetBranch && !!afterHead &&
+          isGitAncestor(base, remoteHead, afterHead) && isGitAncestor(base, settlement.landedCommit, afterHead);
+        mainSyncReasonRef = synced ? null : ff.reasonRef ?? null;
+        mainSyncReason = synced ? null : ff.reason ?? "主目录尚未同步到目标交付提交";
+        settlement = { ...settlement, mainSync: synced ? "complete" : "pending", reason: synced ? null : mainSyncReason };
+      } catch (err) {
+        mainSyncReason = sanitizeOutput(err instanceof Error ? err.message : String(err), 600).text;
+        settlement = { ...settlement, mainSync: "pending", reason: mainSyncReason };
+      }
+      // Even failed syncs are durable, and cleanup can resume with no directory.
+      await recordDeliverySettlement(base, reqId, { settlement });
+      const settled = await settleSandboxCleanup(base, reqId, settlement, sandbox);
+      detail = settled.detail;
+      cleanedSandbox = settled.cleanedSandbox;
+      if (detail.state.deliverySettlement?.mainSync === "complete") {
+        cascadeResults = await cascadeSyncProjectSandboxes(base, reqId, { cleanOnly: true });
+      }
+    } else if (latestPr.state === "closed" && options.forceCleanup && sandbox) {
+      // This is the existing explicit user discard, not successful delivery.
+      cleanupSandboxWorktree(base, reqId, sandbox, { discard: true });
+      cleanedSandbox = true;
+    }
+    const touchedFiles = current.state.delivery?.files ??
+      readRequirementBundle(base, reqId).acceptanceSnapshot?.git.files.map((f) => f.path) ?? [];
+    const remaining = registeredSandbox(base, reqId);
+    const snapshot = await observeGitSnapshot(remaining && fs.existsSync(remaining.worktreePath) ? remaining.worktreePath : base);
+    detail = getRequirement(base, reqId, { currentCodeSnapshotHash: snapshot?.fingerprint ?? null });
+    return {
+      detail, pr: latestPr, cleanedSandbox, mainUpdated, mainSyncReason, mainSyncReasonRef,
+      touchesWeb: touchedFiles.some((f) => f.startsWith("src/web/")),
+      touchesBackend: touchedFiles.some((f) => /^(src\/(server|hub|core|cli|mcp)\/)/.test(f)),
+      ...(cascadeResults ? { cascadeResults } : {}),
+    };
   });
-
-  const touchedFiles =
-    current.state.delivery?.files ??
-    readRequirementBundle(base, reqId).acceptanceSnapshot?.git.files.map((f) => f.path) ??
-    [];
-  const touchesWeb = touchedFiles.some((f) => f.startsWith("src/web/"));
-  const touchesBackend = touchedFiles.some(
-    (f) =>
-      f.startsWith("src/server/") ||
-      f.startsWith("src/hub/") ||
-      f.startsWith("src/core/") ||
-      f.startsWith("src/cli/") ||
-      f.startsWith("src/mcp/"),
-  );
-
-  return {
-    detail,
-    pr: latestPr,
-    cleanedSandbox,
-    mainUpdated,
-    mainSyncReason,
-    mainSyncReasonRef,
-    touchesWeb,
-    touchesBackend,
-    ...(cascadeResults ? { cascadeResults } : {}),
-  };
 }

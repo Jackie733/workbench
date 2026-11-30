@@ -115,10 +115,10 @@ export function getSandboxForRequirement(projectRoot: string, requirementId: str
   return rec;
 }
 
-export function listProjectSandboxes(projectRoot: string): SandboxRecord[] {
+export function listProjectSandboxes(projectRoot: string, options: { includeMissing?: boolean } = {}): SandboxRecord[] {
   const base = canonicalRoot(projectRoot);
   return Object.values(readSandboxes()).filter(
-    (rec) => rec.projectRoot === base && isValidWorktreeDir(rec.worktreePath),
+    (rec) => rec.projectRoot === base && (options.includeMissing || isValidWorktreeDir(rec.worktreePath)),
   );
 }
 

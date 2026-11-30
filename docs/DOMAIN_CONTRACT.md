@@ -89,6 +89,9 @@ v5 新增在 `state.json` 上的结构（向后兼容旧记录，缺失时默认
   - `pendingDecisions[]` 与 `humanDecisions[]`（通过 `approval.decisionsHash` 绑定批准）：非 Modal 内嵌决策卡片支持预设直批与打包修订双出口，已采纳决策作为最高权威裁决注入编码/修复/审查上下文。
   - `needsHuman` 与 `revisedFromCoding`：自愈或 1 轮审查修复闭环耗尽后派生 `needs_human` 状态并亮红点；`revisePlan` 仅向人类开放（不暴露给 Agent CLI/MCP），执行 `coding → planning`、作废 `approval` 并将当前 `git diff` 写入 `handoff.md`，重新批准时可选保留或重置沙箱至干净 `baseHead`。
 - **内容树快照指纹与 WIP/交付核对（Flow P1/P2 新增）**：代码快照基于 Git 内容树（`sha256("tree:<treeOid>\n")`）剥离 `HEAD` commit hash，沙箱自动 WIP 检查点与历史压缩（squash）只要内容树不变即复用验证与验收结论；交付前校验文件范围与内容树，范围或树变化时阻断直接复用并要求重验；合入本地主干或 PR 合并落地后再清理沙箱，取消含未交付改动时保留沙箱直至人工显式丢弃，并仅自动快进无改动的干净兄弟沙箱（脏沙箱温和标记 `drifted`）。
+- **验收与端到端完成分离**：持久阶段 `done` 仅表示已验收；列表与详情返回核心派生的 `completion: { status, reason }`，状态为 `not_accepted / pending_delivery / pending_wrapup / complete / unknown`。`scope=done` 仅返回 `complete`；`scope=active` 包含已验收但未闭环、待核实的需求，不包含取消项。普通读取不访问远端，也不因沙箱目录消失而推断交付成功。
+- **交付收尾证据**：可选 `deliverySettlement` 保存 `{ acceptedAt, mode, targetBranch, landedCommit, landedAt, mainSync, sandboxCleanup, reason }`。`mode` 为 `local / local_merge / pr / null`；步骤为 `pending / complete / not_required`；证据必须绑定当前验收时间。仅在目标主干落地已确认、适用同步与清理均完成后派生 `complete`。`DeliveryRecord` 本身只证明提交动作；创建 PR、关闭但未合并 PR 均不证明完成。重开时清除收尾证据。旧记录无足够证据时显示待核实，通过显式核实或 PR 同步补齐，不批量重开或伪造历史交付。
+- **交付证据门禁**：缺少验收快照或快照无文件时，仍须核对验收指纹；无法取得指纹时拒绝交付，提交后另核对实际提交内容及目标分支落地。未配置目标时，仅接受远端默认引用或已有 `main` / `master`，不能把任意当前分支推断为交付目标。历史交付核实还须确认已验收文件仍在当前目标树中，不能只检查曾经存在的提交祖先。
 - **轻量项目经验（`.workbench/playbook.md`）与调优验证（Flow P3 新增）**：人类在打回修改、验收备注或解决重要审查 `block` 时勾选「记住这条项目经验」，原子追加单条精炼规则至 `.workbench/playbook.md`（上限 16KB，不碰业务代码与 Git，后续非审查交接简报即时读取生效）；`scripts/tuning-report.ts` 与 `computeTuningReport` 联合 `runs-ledger.jsonl` 与项目状态，按轨道（`plan_first` / `fast_track` / `bug`）及 Harness 输出调用次数、可观测 Token（缺失显式记为未知）、验收耗时与重开率。
 
 ---
@@ -104,6 +107,7 @@ v5 新增在 `state.json` 上的结构（向后兼容旧记录，缺失时默认
 
 ### 3.2 生命周期枚举与双轨规则
 - **持久阶段枚举（4 个清晰状态）**：`planning`、`coding`、`done`、`cancelled`（"待批准"、"验证失败"、"待验收"均由状态派生）。
+- **对外完成语义**：`done` 的阶段标签为“已验收”，不能仅凭该阶段展示“已完成”。PR 已合并但同步或清理失败时仍为“已交付 · 待收尾”；必须保留恢复入口。GitHub/Gitee PR 链接可记录提供方返回的 `mergeCommit`，用于核实目标主干落地。
 - **双轨模式（`track: "plan_first" | "fast_track"`）**：
   - **`plan_first`（标准模式）**：必须存在对应当前 `specHash` 与当前 `design.md` 摘要的人工批准记录（`approval`），方可进入 `coding`。当 `spec.md`、`criteria` 或 `design.md` 发生实质修改时，旧批准自动失效并回退至 `planning`。
   - **`fast_track`（快速通道）**：必须由人类在 UI 显式点击授权后方可从 `planning` 直接进入 `coding`，允许无 `design.md`，但仍须绑定需求目标与必需验收条件。

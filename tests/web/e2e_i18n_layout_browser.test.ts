@@ -1098,7 +1098,7 @@ suite("Web E2E layout, routing picker, and bilingual UI flows", () => {
 
       // 7b. 英文界面打开已固化的验收证据：界面标题本地化，中文历史命令与输出原文保留。
       await selectLang("en");
-      await page.click('[data-action="set-scope"][data-value="done"]');
+      await page.click('[data-action="set-scope"][data-value="active"]');
       await page.waitForSelector('[data-testid="req-row-REQ-002"]', { timeout: 5000 });
       await clickReady(page, '[data-testid="req-row-REQ-002"]');
       await page.waitForSelector('[data-testid="tab-changes"]', { timeout: 5000 });

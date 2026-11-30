@@ -401,8 +401,15 @@ describe("Multi-Worktree collaboration, merge-tree conflict detection, and lifec
 
     // Apply REQ-003 to main and commit, then cascadeSyncProjectSandboxes advances REQ-001 & REQ-002 automatically!
     await applySandboxToMain(repo, "REQ-003");
+    expect(getSandboxForRequirement(repo, "REQ-003")).not.toBeNull();
+    expect(getRequirement(repo, "REQ-003").completion?.status).toBe("pending_delivery");
+    expect(getRequirement(repo, "REQ-003").state.deliverySettlement?.landedCommit).toBeNull();
     execFileSync("git", ["add", "leaf.ts"], { cwd: repo, stdio: "ignore" });
     execFileSync("git", ["commit", "-m", "merge REQ-003 leaf"], { cwd: repo, stdio: "ignore" });
+    // A file copy is not delivery proof; settle only after the target commit exists.
+    const settled = await mergeSandboxToMain(repo, "REQ-003");
+    expect(settled.detail.completion?.status).toBe("complete");
+    expect(getSandboxForRequirement(repo, "REQ-003")).toBeNull();
 
     const cascade = await cascadeSyncProjectSandboxes(repo, "REQ-003");
     expect(cascade.find((c) => c.requirementId === "REQ-001")?.status).toBe("synced");

@@ -327,8 +327,8 @@ describe("Gitee Web UI workflow", () => {
       await acceptRequirement(repo, "REQ-001", { currentCodeSnapshotHash: accSnap!.fingerprint });
 
       await page.goto(server.url, { waitUntil: "networkidle2" });
-      await page.waitForSelector('[data-action="set-scope"][data-value="done"]', { timeout: 10_000 });
-      await page.click('[data-action="set-scope"][data-value="done"]');
+      await page.waitForSelector('[data-action="set-scope"][data-value="active"]', { timeout: 10_000 });
+      await page.click('[data-action="set-scope"][data-value="active"]');
       await page.waitForSelector('[data-testid="req-row-REQ-001"]', { timeout: 10_000 });
       await page.click('[data-testid="req-row-REQ-001"]');
 

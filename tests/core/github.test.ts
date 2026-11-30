@@ -62,6 +62,7 @@ interface MockPrRecord {
   baseBranch: string;
   state: "OPEN" | "MERGED" | "CLOSED";
   mergedAt: string | null;
+  mergeCommit?: { oid: string } | null;
 }
 
 function createMockGhDeps(repoSlug = "Jackie733/workbench-demo") {
@@ -186,6 +187,7 @@ function createMockGhDeps(repoSlug = "Jackie733/workbench-demo") {
             title: pr.title,
             state: pr.state,
             mergedAt: pr.mergedAt,
+            mergeCommit: pr.mergeCommit ?? null,
             baseRefName: pr.baseBranch,
             headRefName: pr.headBranch,
           }),
@@ -324,9 +326,11 @@ describe("GitHub Issue & PR integration", () => {
 
     mock.prs.get(10)!.state = "MERGED";
     mock.prs.get(10)!.mergedAt = "2026-11-17T12:00:00Z";
+    mock.prs.get(10)!.mergeCommit = { oid: "a".repeat(40) };
     const viewedPr = await viewGitHubPr({ root: repo, repo: "Jackie733/demo", prNumber: 10 }, mock.deps);
     expect(viewedPr.state).toBe("merged");
     expect(viewedPr.mergedAt).toBeGreaterThan(0);
+    expect(viewedPr.mergeCommit).toBe("a".repeat(40));
   });
 
   test("deliverRequirement({ createPr: true }) pushes RSI worktree without .workbench/", async () => {
