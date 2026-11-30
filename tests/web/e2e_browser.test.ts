@@ -680,22 +680,14 @@ suite("WB-05 & WB-06 real Chromium E2E flows", () => {
       await clickReady(page, `[data-testid="hub-project-${alphaId}"]`);
       await page.waitForSelector('[data-testid="req-row-REQ-001"]', { timeout: 5000 });
 
-      // 1b. Sidebar project sorting, grouping, pin, and custom category persistence
+      // 1b. Sidebar project sorting and pin persistence
       await clickReady(page, `[data-testid="pin-project-${alphaId}"]`);
       await page.waitForFunction(
         (id: unknown) => Boolean(document.querySelector(`[data-testid="pin-project-${String(id)}"][aria-pressed="true"]:not([aria-busy])`)),
         { timeout: 5000 },
         alphaId,
       );
-      await clickReady(page, `[data-testid="category-project-${alphaId}"]`);
-      await page.waitForSelector(`[data-testid="category-input-${alphaId}"]`, { timeout: 5000 });
-      await page.type(`[data-testid="category-input-${alphaId}"]`, "核心");
-      await clickReady(page, `[data-testid="category-save-${alphaId}"]`);
-      await page.waitForSelector(`[data-testid="project-cat-badge-${alphaId}"]`, { timeout: 5000 });
       await selectUiOption(page, '[data-testid="project-sort-select"]', "name");
-      await selectUiOption(page, '[data-testid="project-group-select"]', "category");
-      await page.waitForSelector('[data-testid="project-group-cat:核心"]', { timeout: 5000 });
-      await selectUiOption(page, '[data-testid="project-group-select"]', "none");
 
       // 1c. Switching between projects does not jump/reorder the sidebar project queue
       const orderBeforeSwitch = await page.evaluate(() =>

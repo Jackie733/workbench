@@ -696,15 +696,11 @@ export async function startWorkbenchServer(options: {
       if (body.pinned !== undefined && typeof body.pinned !== "boolean") {
         throw new WorkbenchError("invalid_input", "pinned 必须是布尔值");
       }
-      if (body.category !== undefined && body.category !== null && typeof body.category !== "string") {
-        throw new WorkbenchError("invalid_input", "category 必须是字符串或 null");
+      if (body.pinned === undefined) {
+        throw new WorkbenchError("invalid_input", "请提供 pinned 字段");
       }
-      if (body.pinned === undefined && body.category === undefined) {
-        throw new WorkbenchError("invalid_input", "请提供 pinned 或 category 字段");
-      }
-      const pinned = body.pinned as boolean | undefined;
-      const category = body.category as string | null | undefined;
-      updateHubProjectMeta(id, { pinned, category });
+      const pinned = body.pinned as boolean;
+      updateHubProjectMeta(id, { pinned });
       broadcastUi({ type: "hub.updated", reason: "project.meta", projectId: id, at: Date.now() });
       return jsonResponse({ ok: true });
     }

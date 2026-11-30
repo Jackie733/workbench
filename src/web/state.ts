@@ -41,7 +41,7 @@ export type MainView = "workspace" | "insights";
 export type WorkspaceTab = "spec" | "diff" | "changes" | "timeline" | "audit";
 export type DrawerTab = "discuss" | "console" | "diff";
 export type ProjectSortMode = "attention" | "recent" | "name" | "added";
-export type ProjectGroupMode = "none" | "node" | "status" | "category";
+export type ProjectGroupMode = "none" | "node" | "status";
 export type DiffViewMode = "split" | "unified";
 
 export interface CriterionDraft {
@@ -637,7 +637,6 @@ export interface SortableProjectLike {
   decisionCount: number;
   runningCount: number;
   pinned?: boolean;
-  category?: string;
 }
 
 export interface ProjectGroupSection<T extends SortableProjectLike> {
@@ -715,45 +714,18 @@ export function groupHubProjects<T extends SortableProjectLike>(
     }
     return sections;
   }
-  if (groupMode === "status") {
-    const active: T[] = [];
-    const idle: T[] = [];
-    for (const p of sorted) {
-      if (p.decisionCount > 0 || p.runningCount > 0 || p.activeCount > 0) active.push(p);
-      else idle.push(p);
-    }
-    const sections: ProjectGroupSection<T>[] = [];
-    if (active.length > 0) {
-      sections.push({ key: "status:active", label: t(language, "sidebar.group.active"), projects: active });
-    }
-    if (idle.length > 0) {
-      sections.push({ key: "status:idle", label: t(language, "sidebar.group.idle"), projects: idle });
-    }
-    return sections;
-  }
-  // groupMode === "category"
-  const byCat = new Map<string, T[]>();
-  const uncategorized: T[] = [];
+  const active: T[] = [];
+  const idle: T[] = [];
   for (const p of sorted) {
-    const cat = p.category?.trim() ?? "";
-    if (!cat) {
-      uncategorized.push(p);
-    } else {
-      const list = byCat.get(cat) ?? [];
-      list.push(p);
-      byCat.set(cat, list);
-    }
+    if (p.decisionCount > 0 || p.runningCount > 0 || p.activeCount > 0) active.push(p);
+    else idle.push(p);
   }
   const sections: ProjectGroupSection<T>[] = [];
-  for (const [cat, list] of Array.from(byCat.entries()).sort((a, b) => a[0].localeCompare(b[0], "zh-CN"))) {
-    sections.push({ key: `cat:${cat}`, label: cat, projects: list });
+  if (active.length > 0) {
+    sections.push({ key: "status:active", label: t(language, "sidebar.group.active"), projects: active });
   }
-  if (uncategorized.length > 0) {
-    sections.push({
-      key: "cat:__none__",
-      label: t(language, "sidebar.group.uncategorized"),
-      projects: uncategorized,
-    });
+  if (idle.length > 0) {
+    sections.push({ key: "status:idle", label: t(language, "sidebar.group.idle"), projects: idle });
   }
   return sections;
 }

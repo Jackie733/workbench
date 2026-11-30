@@ -57,7 +57,7 @@ function initialProjectSort(): ProjectSortMode {
 
 function initialProjectGroup(): ProjectGroupMode {
   const saved = readStorageItem("wb-project-group");
-  if (saved === "none" || saved === "node" || saved === "status" || saved === "category") {
+  if (saved === "none" || saved === "node" || saved === "status") {
     return saved;
   }
   return "none";

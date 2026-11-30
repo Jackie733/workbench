@@ -145,8 +145,8 @@ describe("IDE 默认需求选中、项目排序与分类", () => {
     expect(sortHubProjects([a, b, c], "added").map((p) => p.id)).toEqual(["c", "b", "a"]);
   });
 
-  test("groupHubProjects 支持 none / node / status / category 四种分组", () => {
-    const localActive = proj("p1", { name: "wb", activeCount: 2, category: "核心" });
+  test("groupHubProjects 支持 none / node / status 三种分组", () => {
+    const localActive = proj("p1", { name: "wb", activeCount: 2 });
     const remoteIdle = proj("p2", { name: "app", nodeId: "wsl", nodeName: "WSL2" });
 
     expect(groupHubProjects([localActive, remoteIdle], "none", "attention").map((s) => s.key)).toEqual(["all"]);
@@ -157,10 +157,6 @@ describe("IDE 默认需求选中、项目排序与分类", () => {
     expect(groupHubProjects([localActive, remoteIdle], "status", "attention").map((s) => s.key)).toEqual([
       "status:active",
       "status:idle",
-    ]);
-    expect(groupHubProjects([localActive, remoteIdle], "category", "attention").map((s) => s.key)).toEqual([
-      "cat:核心",
-      "cat:__none__",
     ]);
   });
 

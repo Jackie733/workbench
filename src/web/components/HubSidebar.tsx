@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { Check, ChevronDown, ChevronRight, Folder, Plus, Settings, Star, X } from "lucide-react";
+import { ChevronDown, ChevronRight, Plus, Settings, Star, X } from "lucide-react";
 import { api, type HubProjectSummary, type HubStateResponse } from "../api.ts";
 import { t } from "../i18n.ts";
 import { useCollapsePhase } from "../lib/utils.ts";
@@ -29,7 +29,6 @@ import {
 } from "./ui/alert-dialog.tsx";
 import { Badge } from "./ui/badge.tsx";
 import { Button } from "./ui/button.tsx";
-import { Input } from "./ui/input.tsx";
 import { SimpleSelect } from "./ui/select.tsx";
 
 function computeMaxSidebarWidth(layoutEl: HTMLElement | null): number {
@@ -63,8 +62,6 @@ export function HubSidebar({ layoutRef }: { layoutRef?: RefObject<HTMLDivElement
   const setProjectsCollapsed = useUiStore((s) => s.setProjectsCollapsed);
   const setModal = useUiStore((s) => s.setModal);
 
-  const [editingCatId, setEditingCatId] = useState<string | null>(null);
-  const [catDraft, setCatDraft] = useState("");
   const [pendingPins, setPendingPins] = useState(() => new Map<string, boolean>());
   const [nodeUpdateTarget, setNodeUpdateTarget] = useState<NodeUpdateTarget | null>(null);
   const [nodeUpdateOpen, setNodeUpdateOpen] = useState(false);
@@ -174,10 +171,6 @@ export function HubSidebar({ layoutRef }: { layoutRef?: RefObject<HTMLDivElement
     }
   };
 
-  useEffect(() => {
-    setEditingCatId(null);
-  }, [activeProjectId, projectsCollapsed]);
-
   const { data: hub } = useHubStateQuery();
   const { data: project, isLoading: projectLoading } = useProjectQuery(activeProjectId);
 
@@ -208,26 +201,21 @@ export function HubSidebar({ layoutRef }: { layoutRef?: RefObject<HTMLDivElement
   const updateProjectMeta = useMutation({
     mutationFn: api.updateHubProjectMeta,
     onSuccess: async (_, { projectId, pinned }) => {
-      if (pinned === undefined) return;
       await queryClient.cancelQueries({ queryKey: queryKeys.hubState });
       queryClient.setQueryData<HubStateResponse>(queryKeys.hubState, (hub) => hub && ({
         ...hub,
         projects: hub.projects.map((item) => item.id === projectId ? { ...item, pinned } : item),
       }));
     },
-    onError: (error, { pinned }) => {
-      const ui = useUiStore.getState();
-      if (pinned === undefined) ui.showToastError(error);
-      else ui.showToastKey(pinned ? "sidebar.pinFailed" : "sidebar.unpinFailed", undefined, true);
+    onError: (_, { pinned }) => {
+      useUiStore.getState().showToastKey(pinned ? "sidebar.pinFailed" : "sidebar.unpinFailed", undefined, true);
     },
-    onSettled: (_, __, { projectId, pinned }) => {
-      if (pinned !== undefined) {
-        setPendingPins((previous) => {
-          const next = new Map(previous);
-          next.delete(projectId);
-          return next;
-        });
-      }
+    onSettled: (_, __, { projectId }) => {
+      setPendingPins((previous) => {
+        const next = new Map(previous);
+        next.delete(projectId);
+        return next;
+      });
       void queryClient.invalidateQueries({ queryKey: queryKeys.hubState });
     },
   });
@@ -320,22 +308,10 @@ export function HubSidebar({ layoutRef }: { layoutRef?: RefObject<HTMLDivElement
     recentSnapshotRef.current,
   );
 
-  const openCategoryEditor = (p: HubProjectSummary) => {
-    setEditingCatId((prev) => (prev === p.id ? null : p.id));
-    setCatDraft(p.category ?? "");
-  };
-
-  const commitCategory = (projectId: string) => {
-    const trimmed = catDraft.trim();
-    updateProjectMeta.mutate({ projectId, category: trimmed ? trimmed : null });
-    setEditingCatId(null);
-  };
-
   const renderProjectRow = (p: HubProjectSummary) => {
     const active = p.id === activeProjectId || (activeProjectId === null && p.root === project?.root);
     const isRemote = Boolean(p.nodeId && p.nodeId !== "local");
     const offline = isRemote && p.nodeOnline === false;
-    const editingCat = editingCatId === p.id;
     const pendingPin = pendingPins.get(p.id);
     const pinned = pendingPin ?? Boolean(p.pinned);
     return (
@@ -357,11 +333,6 @@ export function HubSidebar({ layoutRef }: { layoutRef?: RefObject<HTMLDivElement
             <span className="sb-item-name">{p.name}</span>
           </div>
           <div className="sb-item-badges">
-            {projectGroup !== "category" && p.category && (
-              <Badge size="sm" variant="secondary" className="sb-badge" data-testid={`project-cat-badge-${p.id}`}>
-                {p.category}
-              </Badge>
-            )}
             {isRemote && (
               <Badge size="sm" variant="secondary" className="sb-badge" title={t(language, "sidebar.nodeTitle", { node: p.nodeName ?? p.nodeId ?? "" })}>
                 {p.nodeName ?? p.nodeId}
@@ -399,56 +370,8 @@ export function HubSidebar({ layoutRef }: { layoutRef?: RefObject<HTMLDivElement
             >
               <Icon icon={Star} size={14} />
             </Button>
-            <Button
-              type="button"
-              size="icon-xs"
-              variant="ghost"
-              className="sb-meta-btn"
-              data-testid={`category-project-${p.id}`}
-              title={t(language, "sidebar.setCategory")}
-              aria-label={t(language, "sidebar.setCategory")}
-              onClick={(e) => {
-                e.stopPropagation();
-                openCategoryEditor(p);
-              }}
-            >
-              <Icon icon={Folder} size={14} />
-            </Button>
           </div>
         </div>
-        {editingCat && (
-          <div
-            className="sb-cat-editor flex items-center gap-1 pt-1 px-1.5"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <Input
-              size="sm"
-              className="flex-1"
-              data-testid={`category-input-${p.id}`}
-              maxLength={32}
-              autoFocus
-              value={catDraft}
-              placeholder={t(language, "sidebar.categoryPlaceholder")}
-              onChange={(e) => setCatDraft(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") {
-                  e.preventDefault();
-                  commitCategory(p.id);
-                } else if (e.key === "Escape") {
-                  setEditingCatId(null);
-                }
-              }}
-            />
-            <Button
-              type="button"
-              size="icon-xs"
-              data-testid={`category-save-${p.id}`}
-              onClick={() => commitCategory(p.id)}
-            >
-              <Icon icon={Check} size={14} />
-            </Button>
-          </div>
-        )}
       </div>
     );
   };
@@ -583,7 +506,6 @@ export function HubSidebar({ layoutRef }: { layoutRef?: RefObject<HTMLDivElement
                           { value: "none", label: t(language, "sidebar.group.none") },
                           { value: "node", label: t(language, "sidebar.group.node") },
                           { value: "status", label: t(language, "sidebar.group.status") },
-                          { value: "category", label: t(language, "sidebar.group.category") },
                         ]}
                         size="sm"
                         value={projectGroup}

@@ -233,7 +233,7 @@ export const api = {
       `/api/hub/projects/${encodeURIComponent(projectId)}/activate?summary=0`,
       { method: "POST" },
     ),
-  updateHubProjectMeta: (body: { projectId: string; pinned?: boolean; category?: string | null }) =>
+  updateHubProjectMeta: (body: { projectId: string; pinned: boolean }) =>
     requestJson<{ ok: boolean }>("/api/hub/projects/meta", {
       method: "POST",
       body: JSON.stringify(body),

@@ -113,24 +113,22 @@ describe("WB-08 multi-project hub registry and daemon", () => {
     expect(listA.items.map((i) => i.title)).toEqual(["Alpha only task"]);
     expect(listB.items.map((i) => i.title)).toEqual(["Beta only task"]);
 
-    // Persists project pin and custom category via API and registry helper
+    // Persists project pin state via API and registry helper
     const metaResp = await fetch(`${server.url}/api/hub/projects/meta`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ projectId: pA.id, pinned: true, category: "核心项目" }),
+      body: JSON.stringify({ projectId: pA.id, pinned: true }),
     });
     expect(metaResp.status).toBe(200);
     const updatedCfg = readHubConfig();
     const updatedA = updatedCfg.projects.find((p) => p.id === pA.id);
     expect(updatedA?.pinned).toBe(true);
-    expect(updatedA?.category).toBe("核心项目");
 
-    updateHubProjectMeta(pA.id, { pinned: false, category: null });
+    updateHubProjectMeta(pA.id, { pinned: false });
     const clearedA = readHubConfig().projects.find((p) => p.id === pA.id);
     expect(clearedA?.pinned).toBeUndefined();
-    expect(clearedA?.category).toBeUndefined();
 
-    // Rejects invalid metadata payloads and control characters
+    // Rejects metadata payloads without a pin value
     const emptyMetaResp = await fetch(`${server.url}/api/hub/projects/meta`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -138,15 +136,26 @@ describe("WB-08 multi-project hub registry and daemon", () => {
     });
     expect(emptyMetaResp.status).toBe(400);
 
-    const ctrlCatResp = await fetch(`${server.url}/api/hub/projects/meta`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ projectId: pA.id, category: "bad\ncat" }),
-    });
-    expect(ctrlCatResp.status).toBe(400);
-
     removeHubProject(pB.id);
     expect(readHubConfig().projects.length).toBe(1);
+  });
+
+  test("registry drops unknown project metadata while preserving pin state", () => {
+    const hubDir = makeTempHub();
+    const repo = makeGitRepo("registry-metadata");
+    const { config, project } = registerHubProject(repo);
+    const configPath = path.join(hubDir, "hub.json");
+    fs.writeFileSync(configPath, JSON.stringify({
+      ...config,
+      projects: [{ ...project, pinned: true, obsoleteMetadata: "unused" }],
+    }));
+
+    expect(readHubConfig().projects).toEqual([{ ...project, pinned: true }]);
+
+    updateHubProjectMeta(project.id, { pinned: false });
+    const persisted = JSON.parse(fs.readFileSync(configPath, "utf-8"));
+    expect(persisted.projects).toEqual([project]);
+    expect(readHubConfig().projects).toEqual([project]);
   });
 
   test("starts, queries status, and stops background hub daemon cleanly", async () => {
