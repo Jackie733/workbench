@@ -207,7 +207,7 @@ export function ModelPickerMenu({
           placeholder={t(language, "runner.searchPlaceholder")}
           className="text-[12.5px]"
         />
-        <CommandList className="max-h-[310px] overflow-y-auto p-1.5 flex-1">
+        <CommandList className="p-1.5" viewportProps={{ className: "max-h-[310px]" }}>
           {empty && (
             <div data-testid={`${testIdPrefix}-empty`} className="py-6 text-center text-xs text-[var(--muted)]">
               {resolvedEmptyText}

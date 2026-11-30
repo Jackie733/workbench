@@ -27,6 +27,7 @@ import { LiveTimer } from "./Primitives.tsx";
 import { AsyncButton } from "./ui/async-button.tsx";
 import { Badge } from "./ui/badge.tsx";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "./ui/collapsible.tsx";
+import { ScrollArea } from "./ui/scroll-area.tsx";
 
 interface LiveToolStep {
   callId: string;
@@ -198,7 +199,12 @@ export function DiscussStreamCard({
               </CollapsibleTrigger>
 
               <CollapsiblePanel>
-                <div className="flex max-h-[180px] flex-col gap-1 overflow-y-auto border-t border-border/70 px-2.5 py-2">
+                <ScrollArea
+                  className="h-auto border-t border-border/70"
+                  viewportProps={{ className: "max-h-[180px]" }}
+                  contentProps={{ className: "flex flex-col gap-1 px-2.5 py-2" }}
+                  overscrollContain
+                >
                   {derived.tools.map((tool) => (
                     <div
                       key={tool.callId}
@@ -228,7 +234,7 @@ export function DiscussStreamCard({
                       />
                     </div>
                   )}
-                </div>
+                </ScrollArea>
               </CollapsiblePanel>
             </Collapsible>
           )}

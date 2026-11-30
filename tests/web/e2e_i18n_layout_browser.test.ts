@@ -484,7 +484,7 @@ suite("Web E2E layout, routing picker, and bilingual UI flows", () => {
           const root = document.scrollingElement ?? document.documentElement;
           const tabsRect = tabs?.getBoundingClientRect();
           const scrollRect = scroll?.getBoundingClientRect();
-          const tabsStyle = tabs ? getComputedStyle(tabs) : null;
+          const tabsViewport = tabs?.closest('[data-slot="scroll-area-viewport"]');
           const buttons = Array.from(tabs?.querySelectorAll("button") ?? []).map((button) => {
             const rect = button.getBoundingClientRect();
             const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
@@ -507,14 +507,13 @@ suite("Web E2E layout, routing picker, and bilingual UI flows", () => {
             tabsHeight: tabsRect?.height ?? -1,
             tabsTop: tabsRect?.top ?? -1,
             tabsBottom: tabsRect?.bottom ?? -1,
-            tabsOverflowY: tabsStyle?.overflowY ?? "",
-            tabsScrollHeight: tabs?.scrollHeight ?? -1,
-            tabsClientHeight: tabs?.clientHeight ?? -1,
+            tabsScrollHeight: tabsViewport?.scrollHeight ?? -1,
+            tabsClientHeight: tabsViewport?.clientHeight ?? -1,
             scrollTop: scrollRect?.top ?? -1,
             scrollHeight: scroll?.scrollHeight ?? -1,
             scrollClientHeight: scroll?.clientHeight ?? -1,
             mainStageWidth: document.querySelector(".main-stage")!.getBoundingClientRect().width,
-            layoutBounds: [".main-stage > .shell", ".workspace-pinned", '[data-testid="workspace-tabs"]', '[data-testid="workspace-tab-scroll"]'].map((selector) => {
+            layoutBounds: [".main-stage .shell", ".workspace-pinned", '[data-testid="workspace-tabs"]', '[data-testid="workspace-tab-scroll"]'].map((selector) => {
               const rect = document.querySelector(selector)!.getBoundingClientRect();
               return { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom };
             }),
@@ -528,11 +527,8 @@ suite("Web E2E layout, routing picker, and bilingual UI flows", () => {
       expect(before.windowScrollY).toBe(0);
       expect(before.documentScrollHeight).toBeLessThanOrEqual(before.documentClientHeight + 1);
 
-      // Tabs 栏不应出现纵向滚动条：激活页签的下划线指示条会向下溢出 1px，
-      // 需要纵向溢出被隐藏（或指示条不再溢出），否则横向滚动容器会带出纵向滚动条。
-      expect(
-        before.tabsOverflowY === "hidden" || before.tabsScrollHeight <= before.tabsClientHeight,
-      ).toBe(true);
+      // 下划线不能在横向滚动容器内引入额外的纵向滚动条。
+      expect(before.tabsScrollHeight).toBeLessThanOrEqual(before.tabsClientHeight);
 
       // Tabs 栏不能被内容区挤压成细条，五个按钮必须完整位于栏内且仍可点击。
       expect(before.buttons.map((b) => b.text)).toEqual([
@@ -1475,8 +1471,8 @@ suite("Web E2E layout, routing picker, and bilingual UI flows", () => {
       const expectIndependentDiffScroll = async (panel: string) => {
         const layout = await page.evaluate((selector: string) => {
           const root = document.querySelector(selector)!;
-          const files = root.querySelector(".diff-files") as HTMLElement;
-          const code = root.querySelector(".diff-code") as HTMLElement;
+          const files = root.querySelector(".diff-files > [data-slot='scroll-area-viewport']") as HTMLElement;
+          const code = root.querySelector(".diff-code > [data-slot='scroll-area-viewport']") as HTMLElement;
           const controls = [...root.querySelectorAll('[role="radio"], [data-testid$="refresh-diff-btn"]')];
           const top = files.getBoundingClientRect().top;
           code.scrollTop = 100;
@@ -1557,19 +1553,17 @@ suite("Web E2E layout, routing picker, and bilingual UI flows", () => {
       });
       await page.waitForSelector('[data-testid="diff-unified-list"]', { timeout: 5000 });
       const unifiedScroll = await page.evaluate(() => {
-        const list = document.querySelector('[data-testid="diff-unified-list"]') as HTMLElement;
+        const list = document.querySelector('[data-testid="diff-unified-list"]')!.closest('[data-slot="scroll-area-viewport"]') as HTMLElement;
         const head = document.querySelector('[data-testid="diff-viewer-panel"] .diff-frame-head') as HTMLElement;
         list.scrollTop = 240;
         const scrolled = list.scrollTop;
         list.scrollTop = 0;
         return {
           scrolled,
-          overflowY: getComputedStyle(list).overflowY,
           headHeight: head.getBoundingClientRect().height,
         };
       });
       expect(unifiedScroll.scrolled).toBeGreaterThan(0);
-      expect(unifiedScroll.overflowY).toBe("auto");
       expect(unifiedScroll.headHeight).toBeGreaterThanOrEqual(32);
 
       await page.setViewport({ width: 2560, height: 1440 });

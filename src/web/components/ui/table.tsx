@@ -4,6 +4,7 @@ import { mergeProps } from "@base-ui/react/merge-props";
 import { useRender } from "@base-ui/react/use-render";
 import type React from "react";
 import { cn } from "../../lib/utils.ts";
+import { ScrollArea } from "./scroll-area.tsx";
 
 export type TableVariant = "default" | "card";
 
@@ -20,16 +21,18 @@ export function Table({
 }: TableProps): React.ReactElement {
   const defaultProps = {
     children: (
-      <table
-        className={cn(
-          "w-full caption-bottom in-data-[variant=card]:border-separate in-data-[variant=card]:border-spacing-0 text-sm",
-          className,
-        )}
-        data-slot="table"
-        {...props}
-      />
+      <ScrollArea className="h-auto">
+        <table
+          className={cn(
+            "w-full caption-bottom in-data-[variant=card]:border-separate in-data-[variant=card]:border-spacing-0 text-sm",
+            className,
+          )}
+          data-slot="table"
+          {...props}
+        />
+      </ScrollArea>
     ),
-    className: "relative w-full overflow-x-auto",
+    className: "relative w-full min-w-0",
     "data-slot": "table-container",
     "data-variant": variant,
   };

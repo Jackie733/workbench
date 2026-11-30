@@ -30,6 +30,7 @@ import {
 import { Badge } from "./ui/badge.tsx";
 import { Button } from "./ui/button.tsx";
 import { SimpleSelect } from "./ui/select.tsx";
+import { ScrollArea } from "./ui/scroll-area.tsx";
 
 function computeMaxSidebarWidth(layoutEl: HTMLElement | null): number {
   const viewportW = layoutEl?.clientWidth || (typeof window !== "undefined" ? window.innerWidth : 1280);
@@ -514,7 +515,8 @@ export function HubSidebar({ layoutRef }: { layoutRef?: RefObject<HTMLDivElement
                     </div>
                   )}
 
-                  <div className="sb-list sb-project-scroll" data-testid="hub-project-list">
+                  <ScrollArea className="sb-project-scroll h-auto" overscrollContain scrollbarGutter>
+                    <div className="sb-list" data-testid="hub-project-list">
                     {projects.length === 0 ? (
                       <div className="muted xs" style={{ padding: "6px 8px" }}>
                         {t(language, "sidebar.empty")}
@@ -531,7 +533,8 @@ export function HubSidebar({ layoutRef }: { layoutRef?: RefObject<HTMLDivElement
                         </div>
                       ))
                     )}
-                  </div>
+                    </div>
+                  </ScrollArea>
                 </>
               )}
             </div>

@@ -17,6 +17,7 @@ import { copyTextToClipboard } from "../lib/clipboard.ts";
 import { cn } from "../lib/utils.ts";
 import { Icon } from "./Icon.tsx";
 import { Button } from "./ui/button.tsx";
+import { ScrollArea } from "./ui/scroll-area.tsx";
 
 export interface ConsoleMarkdownProps {
   text: string;
@@ -115,9 +116,11 @@ function ConsoleCodeBlock({ code, lang, language }: { code: string; lang: string
           <Icon icon={copied ? Check : Copy} size={14} />
         </Button>
       </div>
-      <pre className="console-msg-code">
-        <code>{code}</code>
-      </pre>
+      <ScrollArea className="console-msg-code-scroll h-auto" overscrollContain>
+        <pre className="console-msg-code">
+          <code>{code}</code>
+        </pre>
+      </ScrollArea>
     </div>
   );
 }
@@ -141,7 +144,9 @@ function createConsoleComponents(language: UiLanguage): Components {
     ),
     table: ({ node: _node, className, ...props }) => (
       <div className="console-msg-table-wrap">
-        <table {...props} className={cn("console-msg-table", className)} />
+        <ScrollArea className="h-auto">
+          <table {...props} className={cn("console-msg-table", className)} />
+        </ScrollArea>
       </div>
     ),
     code: ({ node: _node, className, ...props }) => (

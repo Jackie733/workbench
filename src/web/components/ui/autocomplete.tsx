@@ -228,10 +228,13 @@ export const AutocompleteValue: typeof AutocompletePrimitive.Value =
 
 export function AutocompleteList({
   className,
+  viewportProps,
   ...props
-}: AutocompletePrimitive.List.Props): React.ReactElement {
+}: AutocompletePrimitive.List.Props & {
+  viewportProps?: React.ComponentProps<typeof ScrollArea>["viewportProps"];
+}): React.ReactElement {
   return (
-    <ScrollArea overscrollContain scrollbarGutter scrollFade>
+    <ScrollArea className="h-auto max-h-[inherit] flex-1" viewportProps={viewportProps} overscrollContain scrollbarGutter scrollFade>
       <AutocompletePrimitive.List
         className={cn(
           "not-empty:scroll-py-1 not-empty:p-1 in-data-has-overflow-y:pe-3",

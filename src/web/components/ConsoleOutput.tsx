@@ -38,6 +38,7 @@ import { Alert, AlertDescription } from "./ui/alert.tsx";
 import { Badge } from "./ui/badge.tsx";
 import { Button } from "./ui/button.tsx";
 import { RadioGroupPrimitive, RadioPrimitive } from "./ui/radio-group.tsx";
+import { ScrollArea } from "./ui/scroll-area.tsx";
 import { SegmentedControl, SegmentedControlItem } from "./ui/segmented-control.tsx";
 
 export interface ConsoleOutputProps {
@@ -551,11 +552,13 @@ export function ConsoleOutput({
       )}
 
       <div className="console-shell">
-        <div
-          className="console-log"
-          data-testid="console-log-output"
-          ref={scrollRef}
-          onScroll={handleScroll}
+        <ScrollArea
+          className="console-log h-auto"
+          viewportProps={{
+            "data-testid": "console-log-output",
+            ref: scrollRef,
+            onScroll: handleScroll,
+          }}
         >
           {viewMode === "raw" ? (
             !rawLog ? (
@@ -631,7 +634,9 @@ export function ConsoleOutput({
                                   {t(language, "console.toolInput")}
                                   {tool.inputTruncated && <Badge size="sm" variant="warning">truncated</Badge>}
                                 </div>
-                                <pre className="trace-tool-pre trace-tool-cmd">{smartInput.commandPreview}</pre>
+                                <ScrollArea className="trace-tool-scroll h-auto" overscrollContain>
+                                  <pre className="trace-tool-pre trace-tool-cmd">{smartInput.commandPreview}</pre>
+                                </ScrollArea>
                               </div>
                             )}
                             {smartInput.rawInput && (
@@ -640,7 +645,9 @@ export function ConsoleOutput({
                                   {t(language, "console.toolInput")}
                                   {tool.inputTruncated && <Badge size="sm" variant="warning">truncated</Badge>}
                                 </div>
-                                <pre className="trace-tool-pre">{smartInput.rawInput}</pre>
+                                <ScrollArea className="trace-tool-scroll h-auto" overscrollContain>
+                                  <pre className="trace-tool-pre">{smartInput.rawInput}</pre>
+                                </ScrollArea>
                               </div>
                             )}
                             {tool.outputText && (
@@ -649,9 +656,11 @@ export function ConsoleOutput({
                                   {t(language, "console.toolOutput")}
                                   {tool.outputTruncated && <Badge size="sm" variant="warning">clipped 32KB</Badge>}
                                 </div>
-                                <pre className={`trace-tool-pre ${tool.isError ? "is-error" : ""}`}>
-                                  {tool.outputText}
-                                </pre>
+                                <ScrollArea className="trace-tool-scroll h-auto" overscrollContain>
+                                  <pre className={`trace-tool-pre ${tool.isError ? "is-error" : ""}`}>
+                                    {tool.outputText}
+                                  </pre>
+                                </ScrollArea>
                               </div>
                             )}
                           </div>
@@ -771,9 +780,9 @@ export function ConsoleOutput({
                           </span>
                         </button>
                         {expanded && (
-                          <div className="console-block-body trace-thinking-body">
+                          <ScrollArea className="console-block-body trace-thinking-body h-auto">
                             <ConsoleMarkdown text={ev.text} language={language} variant="thinking" />
-                          </div>
+                          </ScrollArea>
                         )}
                       </div>
                     );
@@ -782,9 +791,9 @@ export function ConsoleOutput({
                   if (ev.type === "assistant.message") {
                     return (
                       <div key={`msg-${ev.seq}`} className="console-block console-block-message">
-                        <div className="console-block-body">
+                        <ScrollArea className="console-block-body h-auto">
                           <ConsoleMarkdown text={ev.text} language={language} />
-                        </div>
+                        </ScrollArea>
                       </div>
                     );
                   }
@@ -837,7 +846,7 @@ export function ConsoleOutput({
                   if (ev.type === "run.error") {
                     return (
                       <div key={`err-${ev.seq}`} className="console-block console-block-error tone-danger">
-                        <div className="console-block-body">{ev.message}</div>
+                        <ScrollArea className="console-block-body h-auto">{ev.message}</ScrollArea>
                       </div>
                     );
                   }
@@ -871,7 +880,7 @@ export function ConsoleOutput({
                             : ev.text;
                         return (
                           <div key={`raw-${ev.seq}`} className="console-block console-block-error tone-danger">
-                            <div className="console-block-body">{shortErr}</div>
+                            <ScrollArea className="console-block-body h-auto">{shortErr}</ScrollArea>
                           </div>
                         );
                       } catch {
@@ -950,13 +959,13 @@ export function ConsoleOutput({
                           <span>{block.title}</span>
                         </div>
                       )}
-                      <div className="console-block-body">
+                      <ScrollArea className="console-block-body h-auto">
                         {block.kind === "message" ? (
                           <ConsoleMarkdown text={block.content} language={language} />
                         ) : (
                           block.content
                         )}
-                      </div>
+                      </ScrollArea>
                     </div>
                   );
                 }
@@ -985,20 +994,20 @@ export function ConsoleOutput({
                       <span className="console-fold-meta">{t(language, "console.lines", { count: block.linesCount })}</span>
                     </button>
                     {expanded && (
-                      <div className="console-block-body" data-testid="console-block-body">
+                      <ScrollArea className="console-block-body h-auto" data-testid="console-block-body">
                         {block.kind === "thinking" ? (
                           <ConsoleMarkdown text={block.content} language={language} variant="thinking" />
                         ) : (
                           block.content
                         )}
-                      </div>
+                      </ScrollArea>
                     )}
                   </div>
                 );
               })}
             </div>
           )}
-        </div>
+        </ScrollArea>
 
         {showJumpBottom && (
           <Button

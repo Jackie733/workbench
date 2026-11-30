@@ -19,6 +19,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, type CSSProperties } from "react";
 import { t } from "../i18n.ts";
 import { useUiStore } from "../stores/uiStore.ts";
+import { ScrollArea } from "./ui/scroll-area.tsx";
 
 Chart.register(
   LineController,
@@ -989,6 +990,7 @@ export function ActivityHeatmap({
               <span key={w} style={{ gridRow: i * 2 + 2 }}>{w}</span>
             ))}
           </div>
+          <ScrollArea className="h-auto min-w-0" scrollbarGutter>
           <div className="heatmap-grid" role="grid" aria-label="84-day activity heatmap">
             {Array.from({ length: pad }, (_, i) => (
               <div key={`pad-${i}`} className="heatmap-cell heatmap-pad" aria-hidden="true" />
@@ -1009,6 +1011,7 @@ export function ActivityHeatmap({
               );
             })}
           </div>
+          </ScrollArea>
         </div>
         <div className="heatmap-legend">
           <span>{t(language, "insights.heatmap.less")}</span>

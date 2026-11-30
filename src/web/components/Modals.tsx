@@ -106,6 +106,7 @@ import { Popover, PopoverPopup, PopoverTrigger } from "./ui/popover.tsx";
 import { Radio, RadioGroup, RadioGroupPrimitive, RadioPrimitive } from "./ui/radio-group.tsx";
 import { SegmentedControl, SegmentedControlItem } from "./ui/segmented-control.tsx";
 import { SimpleSelect } from "./ui/select.tsx";
+import { ScrollArea } from "./ui/scroll-area.tsx";
 import { Textarea } from "./ui/textarea.tsx";
 
 const STANDARD_QUOTA_POOLS = [
@@ -224,7 +225,11 @@ function GiteeFilterSelect(props: {
             onChange={(e) => setQuery(e.target.value)}
           />
         </div>
-        <div className="max-h-64 overflow-y-auto p-1" role="listbox" aria-multiselectable="true">
+        <ScrollArea
+          className="h-auto max-h-64"
+          viewportProps={{ className: "max-h-64 p-1", role: "listbox", "aria-multiselectable": true }}
+          overscrollContain
+        >
           {visibleOptions.map((opt) => {
             const checked = props.selected.includes(opt.value);
             return (
@@ -256,7 +261,7 @@ function GiteeFilterSelect(props: {
           {visibleOptions.length === 0 && (
             <div className="p-4 text-center text-xs text-muted-foreground">{props.emptyLabel}</div>
           )}
-        </div>
+        </ScrollArea>
         <div className="flex items-center justify-between border-t px-2 py-1">
           <Button
             variant="ghost"
@@ -1086,9 +1091,11 @@ export function Modals() {
                     onChange={(e) => patchGiteeFilters({ giteeSearch: e.target.value })}
                   />
 
-                  <div
-                    data-testid="gitee-issue-list"
-                    className="flex max-h-72 flex-col gap-1.5 overflow-y-auto rounded-lg border p-1.5"
+                  <ScrollArea
+                    className="h-auto max-h-72 rounded-lg border"
+                    viewportProps={{ className: "max-h-72", render: <div data-testid="gitee-issue-list" /> }}
+                    contentProps={{ className: "flex flex-col gap-1.5 p-1.5" }}
+                    overscrollContain
                   >
                     {giteeIssuesQuery.isLoading ? (
                       <div className="muted xs p-3 text-center">
@@ -1206,7 +1213,7 @@ export function Modals() {
                         );
                       })
                     )}
-                  </div>
+                  </ScrollArea>
                 </>
               )}
 
@@ -1501,7 +1508,7 @@ export function Modals() {
                     )}
                   </div>
                 </div>
-                <div className="browse-entries">
+                <ScrollArea className="browse-entries h-auto" viewportProps={{ className: "max-h-[210px]" }} overscrollContain>
                   {browse.entries.length === 0 ? (
                     <div className="muted xs p-2.5">
                       {t(language, "addProject.noSubdirs")}
@@ -1519,7 +1526,7 @@ export function Modals() {
                       </div>
                     ))
                   )}
-                </div>
+                </ScrollArea>
               </>
             ) : (
               <div className="muted xs p-3">
@@ -1689,9 +1696,14 @@ export function Modals() {
           <DialogDescription>{t(language, "handoff.desc")}</DialogDescription>
         </DialogHeader>
         <DialogPanel>
-          <div className="handoff-preview-box">
+          <ScrollArea
+            className="handoff-preview-box h-auto"
+            viewportProps={{ className: "max-h-[55vh]" }}
+            contentProps={{ className: "p-3" }}
+            overscrollContain
+          >
             <MarkdownView markdown={m.markdown} />
-          </div>
+          </ScrollArea>
         </DialogPanel>
         <DialogFooter>
           <Button variant="default" type="button" onClick={close}>
@@ -2505,7 +2517,12 @@ export function Modals() {
                   </Button>
                 </div>
               </div>
-              <div className="flex max-h-48 flex-col gap-1.5 overflow-y-auto rounded-lg border p-2">
+              <ScrollArea
+                className="h-auto max-h-48 rounded-lg border"
+                viewportProps={{ className: "max-h-48" }}
+                contentProps={{ className: "flex flex-col gap-1.5 p-2" }}
+                overscrollContain
+              >
                 {candidates.length === 0 ? (
                   <div className="muted xs">{t(language, "deliver.noChanges")}</div>
                 ) : (
@@ -2535,7 +2552,7 @@ export function Modals() {
                     </Label>
                   ))
                 )}
-              </div>
+              </ScrollArea>
             </div>
           )}
 
@@ -2754,7 +2771,12 @@ export function Modals() {
               <Icon icon={Plus} size={14} /> {t(language, "spawn.addItem")}
             </Button>
           </div>
-          <div className="flex max-h-80 flex-col gap-2 overflow-y-auto">
+          <ScrollArea
+            className="h-auto max-h-80"
+            viewportProps={{ className: "max-h-80" }}
+            contentProps={{ className: "flex flex-col gap-2" }}
+            overscrollContain
+          >
             {m.items.map((item, idx) => (
               <div
                 key={idx}
@@ -2806,7 +2828,7 @@ export function Modals() {
                 />
               </div>
             ))}
-          </div>
+          </ScrollArea>
           {runLocked && <RunLockNotice />}
         </DialogPanel>
         <DialogFooter>
@@ -2840,7 +2862,9 @@ export function Modals() {
         </DialogTitle>
       </DialogHeader>
       <DialogPanel>
-        <pre className="evidence-log">{m.text}</pre>
+        <ScrollArea className="h-auto max-h-[260px]" viewportProps={{ className: "max-h-[260px]" }} overscrollContain>
+          <pre className="evidence-log">{m.text}</pre>
+        </ScrollArea>
       </DialogPanel>
       <DialogFooter>
         <Button variant="default" type="button" onClick={close}>

@@ -63,6 +63,7 @@ import { Label } from "./ui/label.tsx";
 import { Radio, RadioGroup, RadioGroupPrimitive, RadioPrimitive } from "./ui/radio-group.tsx";
 import { SegmentedControl, SegmentedControlItem } from "./ui/segmented-control.tsx";
 import { SimpleSelect } from "./ui/select.tsx";
+import { ScrollArea } from "./ui/scroll-area.tsx";
 
 export function RemoteNodeOfflineCard({ project }: { project: HubProjectSummary }) {
   const language = useUiStore((s) => s.language);
@@ -497,12 +498,17 @@ export function HomeView() {
         )}
       </div>
 
-      <div
-        id="home-content"
-        ref={scrollRef}
-        className="sb-req-scroll"
-        onScroll={(e) => {
-          scrollTopRef.current = e.currentTarget.scrollTop;
+      <ScrollArea
+        className="sb-req-scroll-area"
+        overscrollContain
+        scrollbarGutter
+        viewportProps={{
+          id: "home-content",
+          ref: scrollRef,
+          className: "sb-req-scroll",
+          onScroll: (e) => {
+            scrollTopRef.current = e.currentTarget.scrollTop;
+          },
         }}
       >
         <div id="home-body">
@@ -710,7 +716,7 @@ export function HomeView() {
             </div>
           )}
         </div>
-      </div>
+      </ScrollArea>
     </div>
   );
 }

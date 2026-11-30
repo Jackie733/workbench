@@ -5,6 +5,7 @@ import { Icon } from "./Icon.tsx";
 import { AsyncButton } from "./ui/async-button.tsx";
 import { Skeleton } from "./ui/skeleton.tsx";
 import { Spinner } from "./ui/spinner.tsx";
+import { ScrollArea } from "./ui/scroll-area.tsx";
 
 export type WorkspaceLoadingVariant = "detail" | "workspace";
 
@@ -39,6 +40,7 @@ export function WorkspaceLoadingState({
 
   if (isError) {
     return (
+      <ScrollArea className="min-h-0 flex-1" overscrollContain fill>
       <div
         className="workspace-loading workspace-loading-error"
         data-testid="workspace-load-error"
@@ -76,10 +78,12 @@ export function WorkspaceLoadingState({
           </div>
         </div>
       </div>
+      </ScrollArea>
     );
   }
 
   return (
+    <ScrollArea className="min-h-0 flex-1" overscrollContain fill>
     <div
       className="workspace-loading"
       data-testid="workspace-loading"
@@ -169,5 +173,6 @@ export function WorkspaceLoadingState({
         </div>
       </div>
     </div>
+    </ScrollArea>
   );
 }

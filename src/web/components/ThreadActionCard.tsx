@@ -37,6 +37,7 @@ import { Badge } from "./ui/badge.tsx";
 import { Button } from "./ui/button.tsx";
 import { Checkbox } from "./ui/checkbox.tsx";
 import { Input } from "./ui/input.tsx";
+import { ScrollArea } from "./ui/scroll-area.tsx";
 import { SimpleSelect } from "./ui/select.tsx";
 import { Textarea } from "./ui/textarea.tsx";
 
@@ -335,9 +336,9 @@ function ThreadActionCard({
               <div className="font-medium text-foreground">
                 {(payload as CreateRequirementActionPayload).title}
               </div>
-              <div className="thread-action-spec-preview">
+              <ScrollArea className="thread-action-spec-preview h-auto" overscrollContain>
                 {(payload as CreateRequirementActionPayload).spec}
-              </div>
+              </ScrollArea>
             </>
           )}
           {action.kind === "add_annotation" && (
@@ -347,20 +348,20 @@ function ThreadActionCard({
                   {(payload as AddAnnotationActionPayload).anchor}
                 </div>
               )}
-              <div className="thread-action-spec-preview">
+              <ScrollArea className="thread-action-spec-preview h-auto" overscrollContain>
                 {(payload as AddAnnotationActionPayload).message}
-              </div>
+              </ScrollArea>
             </>
           )}
           {action.kind === "update_spec" && (
-            <div className="thread-action-spec-preview">
+            <ScrollArea className="thread-action-spec-preview h-auto" overscrollContain>
               {(payload as UpdateSpecActionPayload).spec}
-            </div>
+            </ScrollArea>
           )}
           {action.kind === "append_playbook" && (
-            <div className="thread-action-spec-preview">
+            <ScrollArea className="thread-action-spec-preview h-auto" overscrollContain>
               {(payload as AppendPlaybookActionPayload).lesson}
-            </div>
+            </ScrollArea>
           )}
         </div>
       ) : (

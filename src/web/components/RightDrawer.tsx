@@ -106,6 +106,7 @@ import {
 import { Input } from "./ui/input.tsx";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "./ui/menu.tsx";
 import { SimpleSelect } from "./ui/select.tsx";
+import { ScrollArea } from "./ui/scroll-area.tsx";
 import { Tabs, TabsList, TabsTab } from "./ui/tabs.tsx";
 import { DiffViewerPanel } from "./WorkspaceView.tsx";
 
@@ -368,7 +369,8 @@ export const RightDrawer = memo(function RightDrawer({ workspaceRef }: { workspa
               value={effectiveDrawerTab}
               onValueChange={(next) => setDrawerTab(next as "discuss" | "console" | "diff")}
             >
-              <TabsList size="sm" variant="underline" className="w-full justify-start">
+              <ScrollArea className="h-auto" scrollbarGutter contentProps={{ className: "pb-px" }}>
+              <TabsList size="sm" variant="underline" className="w-max min-w-full justify-start">
                 <TabsTab
                   value="discuss"
                   className="grow-0"
@@ -408,6 +410,7 @@ export const RightDrawer = memo(function RightDrawer({ workspaceRef }: { workspa
                   </>
                 )}
               </TabsList>
+              </ScrollArea>
             </Tabs>
             <Button
               size="icon-xs"
@@ -424,9 +427,11 @@ export const RightDrawer = memo(function RightDrawer({ workspaceRef }: { workspa
           </div>
 
           {d && effectiveDrawerTab === "diff" && (
-            <div className="drawer-body drawer-diff-body" data-testid="drawer-diff-pane">
-              <DiffViewerPanel d={d} inDrawer />
-            </div>
+            <ScrollArea className="min-h-0 flex-1" overscrollContain fill>
+              <div className="drawer-body drawer-diff-body" data-testid="drawer-diff-pane">
+                <DiffViewerPanel d={d} inDrawer />
+              </div>
+            </ScrollArea>
           )}
           {d && effectiveDrawerTab === "console" && (
             <DrawerConsolePane
@@ -760,6 +765,7 @@ function DrawerDiscussionPane({
                   </div>
                 </div>
                 <CollapsiblePanel>
+                  <ScrollArea className="max-h-36 h-auto" overscrollContain scrollbarGutter>
                   <div className="annot-queue-list">
                     {pendingAnnotations.map((a) => (
                       <div key={a.id} className="annot-chip" data-testid={`pending-annotation-${a.id}`}>
@@ -807,6 +813,7 @@ function DrawerDiscussionPane({
                       </div>
                     ))}
                   </div>
+                  </ScrollArea>
                 </CollapsiblePanel>
               </Collapsible>
             )}

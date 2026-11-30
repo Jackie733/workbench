@@ -138,6 +138,24 @@ suite("WB-05 & WB-06 real Chromium E2E flows", () => {
       });
       const scrolledY = await page.evaluate(() => document.querySelector(".sb-req-scroll")?.scrollTop ?? 0);
       expect(scrolledY).toBeGreaterThan(100);
+      const scrollbar = await page.evaluate(() => {
+        const viewport = document.querySelector(".sb-req-scroll")!;
+        const area = viewport.parentElement!;
+        const thumb = area.querySelector<HTMLElement>('[data-slot="scroll-area-scrollbar"][data-orientation="vertical"] [data-slot="scroll-area-thumb"]')!;
+        const rect = thumb.getBoundingClientRect();
+        const panel = document.querySelector(".sb-req-panel")!.getBoundingClientRect();
+        const x = rect.left + rect.width / 2;
+        const y = rect.top + rect.height / 2;
+        return {
+          width: rect.width,
+          inside: rect.left >= panel.left && rect.right <= panel.right &&
+            rect.top >= panel.top && rect.bottom <= panel.bottom,
+          reachable: thumb.contains(document.elementFromPoint(x, y)),
+        };
+      });
+      expect(scrollbar.width).toBeGreaterThanOrEqual(6);
+      expect(scrollbar.inside).toBe(true);
+      expect(scrollbar.reachable).toBe(true);
       await clickReady(page, '[data-testid="req-row-REQ-005"]');
       await page.waitForSelector('[data-testid="ws-stage-badge"]', { timeout: 5000 });
       await new Promise((r) => setTimeout(r, 80));
@@ -1334,7 +1352,7 @@ suite("WB-05 & WB-06 real Chromium E2E flows", () => {
 
       // 1. 浅色与深色主题下的背景与文本对比适配
       const lightColors = await page.evaluate(() => {
-        const el = document.querySelector('[data-testid="console-log-output"]')!;
+        const el = document.querySelector('[data-testid="console-log-output"]')!.closest(".console-log")!;
         const cs = getComputedStyle(el);
         return {
           theme: document.documentElement.getAttribute("data-theme"),
@@ -1347,7 +1365,7 @@ suite("WB-05 & WB-06 real Chromium E2E flows", () => {
 
       await clickReady(page, '[data-action="toggle-theme"]');
       const darkColors = await page.evaluate(() => {
-        const el = document.querySelector('[data-testid="console-log-output"]')!;
+        const el = document.querySelector('[data-testid="console-log-output"]')!.closest(".console-log")!;
         const cs = getComputedStyle(el);
         return {
           theme: document.documentElement.getAttribute("data-theme"),
@@ -1513,7 +1531,7 @@ suite("WB-05 & WB-06 real Chromium E2E flows", () => {
           const menu = document.querySelector('[data-testid="more-menu"]') as HTMLElement;
           const trigger = document.querySelector('[data-testid="more-menu-btn"]')!.getBoundingClientRect();
           const rect = menu.getBoundingClientRect();
-          const inner = (menu.firstElementChild as HTMLElement | null) ?? menu;
+          const inner = menu.querySelector<HTMLElement>('[data-slot="scroll-area-content"]')!;
           const style = getComputedStyle(inner);
           const contentWidth =
             inner.clientWidth - Number.parseFloat(style.paddingLeft) - Number.parseFloat(style.paddingRight);

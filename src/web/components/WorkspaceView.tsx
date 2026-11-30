@@ -145,6 +145,7 @@ import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "./ui/menu
 import { Popover, PopoverPopup, PopoverTitle, PopoverTrigger } from "./ui/popover.tsx";
 import { RadioGroupPrimitive, RadioPrimitive } from "./ui/radio-group.tsx";
 import { SegmentedControl, SegmentedControlItem } from "./ui/segmented-control.tsx";
+import { ScrollArea } from "./ui/scroll-area.tsx";
 import { Tabs, TabsList, TabsTab } from "./ui/tabs.tsx";
 import { Textarea } from "./ui/textarea.tsx";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "./ui/tooltip.tsx";
@@ -174,6 +175,7 @@ function StageStepper({ d, running }: { d: RequirementDetail; running: boolean }
   const idx = order[stage];
 
   return (
+    <ScrollArea className="h-auto w-auto max-w-full min-w-0 shrink" scrollbarGutter>
     <div className="stepper" data-testid="stage-stepper">
       {steps.map((st, i) => {
         const cls =
@@ -201,6 +203,7 @@ function StageStepper({ d, running }: { d: RequirementDetail; running: boolean }
         );
       })}
     </div>
+    </ScrollArea>
   );
 }
 
@@ -2190,12 +2193,11 @@ function SpecDesignTab({
             />
           </div>
         ) : designComparePrev && designCompareText ? (
-          <div
-            className="diff-code"
-            dangerouslySetInnerHTML={{
+          <ScrollArea className="diff-code h-auto" overscrollContain>
+            <div dangerouslySetInnerHTML={{
               __html: renderSimpleLineDiff(designCompareText.prev, designCompareText.curr),
-            }}
-          />
+            }} />
+          </ScrollArea>
         ) : d.designMarkdown.trim() ? (
           <MarkdownView
             markdown={d.designMarkdown}
@@ -2690,7 +2692,7 @@ function ScreenshotEvidenceSection({ d, runLocked }: { d: RequirementDetail; run
 
 function DiffCode({ lines }: { lines: string[] }) {
   const html = useMemo(() => renderDiffLinesHtml(lines), [lines]);
-  return <div className="diff-code" dangerouslySetInnerHTML={{ __html: html }} />;
+  return <ScrollArea className="diff-code h-auto" overscrollContain><div dangerouslySetInnerHTML={{ __html: html }} /></ScrollArea>;
 }
 
 export function DiffViewerPanel({ d, inDrawer = false }: { d: RequirementDetail; inDrawer?: boolean }) {
@@ -2915,6 +2917,7 @@ export function DiffViewerPanel({ d, inDrawer = false }: { d: RequirementDetail;
             {isDone ? t(language, "changes.emptyDone") : t(language, "changes.emptyLive")}
           </p>
         ) : effectiveMode === "unified" ? (
+          <ScrollArea className="diff-unified-scroll h-auto" overscrollContain>
           <div className="diff-unified-list" data-testid={tid("diff-unified-list")}>
             {parsedFiles.length > 3 && (
               <div className="p-2 border-b bg-muted/20">
@@ -2935,18 +2938,17 @@ export function DiffViewerPanel({ d, inDrawer = false }: { d: RequirementDetail;
             )}
             {parsedFiles.length === 0 ? (
               rawDiffHtml ? (
-                <div
-                  className="diff-code"
-                  dangerouslySetInnerHTML={{ __html: rawDiffHtml }}
-                />
+                <ScrollArea className="diff-code h-auto" overscrollContain>
+                  <div dangerouslySetInnerHTML={{ __html: rawDiffHtml }} />
+                </ScrollArea>
               ) : (
-                <div className="diff-files">
+                <ScrollArea className="diff-files h-auto" overscrollContain>
                   {diffObs.files.map((f) => (
                     <div key={f.path} className="diff-file-btn" style={{ cursor: "default" }}>
                       <span>{f.path}</span>
                     </div>
                   ))}
-                </div>
+                </ScrollArea>
               )
             ) : visibleFiles.length === 0 ? (
               <Alert data-testid={tid("diff-empty-filter")}>
@@ -2975,9 +2977,10 @@ export function DiffViewerPanel({ d, inDrawer = false }: { d: RequirementDetail;
               ))
             )}
           </div>
+          </ScrollArea>
         ) : (
           <div className={`diff-split ${inDrawer ? "in-drawer" : ""}`}>
-            <div className="diff-files">
+            <ScrollArea className="diff-files" overscrollContain>
               {parsedFiles.length > 3 && (
                 <div className="diff-file-search-wrap p-1 border-b">
                   <InputGroup>
@@ -3014,7 +3017,7 @@ export function DiffViewerPanel({ d, inDrawer = false }: { d: RequirementDetail;
                   </button>
                 ))
               )}
-            </div>
+            </ScrollArea>
             {parsedFiles.length > 0 && visibleFiles.length === 0 ? (
               <Alert className="self-start" data-testid={tid("diff-empty-filter")}>
                 <AlertDescription className="flex w-full items-center justify-between gap-2 text-muted-foreground">
@@ -3033,7 +3036,7 @@ export function DiffViewerPanel({ d, inDrawer = false }: { d: RequirementDetail;
             ) : activeDiffFile ? (
               <DiffCode lines={activeDiffFile.lines} />
             ) : (
-              <div className="diff-code" dangerouslySetInnerHTML={{ __html: rawDiffHtml }} />
+              <ScrollArea className="diff-code h-auto" overscrollContain><div dangerouslySetInnerHTML={{ __html: rawDiffHtml }} /></ScrollArea>
             )}
           </div>
         )}
@@ -3227,7 +3230,7 @@ function ChangesVerifyTab({
                     {translateRef(language, latest.staleReasonKey, latest.staleReason ?? "", latest.staleReasonParams)}
                   </div>
                 )}
-                {log !== undefined && <pre className="evidence-log">{log || t(language, "changes.noOutput")}</pre>}
+                {log !== undefined && <ScrollArea className="evidence-log-scroll h-auto" overscrollContain><pre className="evidence-log">{log || t(language, "changes.noOutput")}</pre></ScrollArea>}
               </div>
             );
           })
@@ -4042,11 +4045,12 @@ export function WorkspaceView() {
         value={workspaceTab}
         onValueChange={(next) => setWorkspaceTab(next as typeof workspaceTab)}
       >
+        <ScrollArea className="h-auto" scrollbarGutter contentProps={{ className: "pb-px" }}>
         <TabsList
           variant="underline"
           size="lg"
           data-testid="workspace-tabs"
-          className="workspace-tabs-bar w-full justify-start overflow-x-auto overflow-y-hidden max-sm:flex-wrap"
+          className="workspace-tabs-bar w-max min-w-full justify-start"
         >
           <TabsTab className="grow-0" value="spec" data-testid="tab-spec">
             <Icon icon={FileText} size={14} /> {t(language, "ws.tab.spec")}
@@ -4064,11 +4068,19 @@ export function WorkspaceView() {
             <Icon icon={BarChart3} size={14} /> {t(language, "ws.tab.audit")}
           </TabsTab>
         </TabsList>
+        </ScrollArea>
       </Tabs>
 
-      <div
-        className={`workspace-tab-scroll ${workspaceTab === "diff" ? "is-diff" : ""}`}
-        data-testid="workspace-tab-scroll"
+      <ScrollArea
+        className="workspace-tab-area"
+        overscrollContain
+        scrollbarGutter
+        fill={workspaceTab === "diff"}
+        viewportProps={{
+          className: `workspace-tab-scroll ${workspaceTab === "diff" ? "is-diff" : ""}`,
+          "data-testid": "workspace-tab-scroll",
+        }}
+        contentProps={{ className: workspaceTab === "diff" ? "workspace-diff-content" : undefined }}
       >
         {workspaceTab === "spec" ? (
           <div className="doc-flow">
@@ -4106,7 +4118,7 @@ export function WorkspaceView() {
         ) : (
           <TimelineRunsTab d={d} />
         )}
-      </div>
+      </ScrollArea>
     </div>
   );
 }

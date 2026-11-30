@@ -346,7 +346,6 @@ describe.skipIf(!HAS_BROWSER)("workspace detail loading state browser E2E", () =
         if (!root || !btn) return null;
         const rect = btn.getBoundingClientRect();
         return {
-          overflowY: getComputedStyle(root).overflowY,
           rootOverflowX: root.scrollWidth - root.clientWidth,
           docOverflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
           btnTop: rect.top,
@@ -355,7 +354,6 @@ describe.skipIf(!HAS_BROWSER)("workspace detail loading state browser E2E", () =
         };
       });
       expect(scrollCheck).not.toBeNull();
-      expect(["auto", "scroll"]).toContain(scrollCheck!.overflowY);
       expect(scrollCheck!.rootOverflowX).toBeLessThanOrEqual(1);
       expect(scrollCheck!.docOverflowX).toBeLessThanOrEqual(1);
       expect(scrollCheck!.btnTop).toBeGreaterThanOrEqual(0);

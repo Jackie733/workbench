@@ -11,6 +11,7 @@ import { Alert, AlertDescription } from "./ui/alert.tsx";
 import { Button } from "./ui/button.tsx";
 import { Dialog, DialogPopup, DialogTitle } from "./ui/dialog.tsx";
 import { ModelRunnerBar } from "./ui/ModelRunnerBar.tsx";
+import { ScrollArea } from "./ui/scroll-area.tsx";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SimpleSelect } from "./ui/select.tsx";
 
 export function UiLanguageSelect({ className = "", iconOnly = false }: { className?: string; iconOnly?: boolean }) {
@@ -178,6 +179,16 @@ export function MarkdownView({
           h4: renderHeading("h4"),
           h5: renderHeading("h5"),
           h6: renderHeading("h6"),
+          pre: ({ node: _node, ...props }) => (
+            <ScrollArea className="md-code-scroll h-auto">
+              <pre {...props} />
+            </ScrollArea>
+          ),
+          table: ({ node: _node, ...props }) => (
+            <ScrollArea className="md-table-scroll h-auto">
+              <table {...props} />
+            </ScrollArea>
+          ),
           a: ({ href, children }) =>
             href ? (
               <a href={href} target="_blank" rel="noopener noreferrer">

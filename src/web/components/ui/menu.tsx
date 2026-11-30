@@ -4,6 +4,7 @@ import { Menu as MenuPrimitive } from "@base-ui/react/menu";
 import { ChevronRightIcon } from "lucide-react";
 import type * as React from "react";
 import { cn } from "../../lib/utils.ts";
+import { ScrollArea } from "./scroll-area.tsx";
 
 export const MenuCreateHandle: typeof MenuPrimitive.createHandle =
   MenuPrimitive.createHandle;
@@ -67,9 +68,14 @@ export function MenuPopup({
           data-slot="menu-popup"
           {...props}
         >
-          <div className={cn("max-h-(--available-height) w-full overflow-y-auto p-1 flex flex-col", contentClassName)}>
+          <ScrollArea
+            className="h-auto max-h-(--available-height)"
+            viewportProps={{ className: "max-h-(--available-height)", tabIndex: -1 }}
+            contentProps={{ className: cn("flex flex-col p-1", contentClassName) }}
+            overscrollContain
+          >
             {children}
-          </div>
+          </ScrollArea>
         </MenuPrimitive.Popup>
       </MenuPrimitive.Positioner>
     </MenuPortal>

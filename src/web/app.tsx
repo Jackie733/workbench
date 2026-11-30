@@ -11,6 +11,7 @@ import { Topbar } from "./components/Topbar.tsx";
 import { WorkspaceView } from "./components/WorkspaceView.tsx";
 import { WorkspaceLoadingState } from "./components/WorkspaceLoadingState.tsx";
 import { InsightsView } from "./components/InsightsView.tsx";
+import { ScrollArea } from "./components/ui/scroll-area.tsx";
 import {
   isRequirementNotFoundError,
   queryClient,
@@ -210,6 +211,11 @@ function WorkbenchShell() {
           {showSidebar && <HubSidebar layoutRef={layoutRef} />}
           <div className="hub-workspace" ref={workspaceRef}>
             <div className="main-stage">
+              <ScrollArea
+                className={`shell-scroll ${mainView === "insights" || !projectReady ? "is-page-scroll" : ""}`}
+                overscrollContain
+                fill={mainView !== "insights" && projectReady}
+              >
               <div className={`shell ${shellWide ? "shell-wide" : ""}`}>
                 {mainView === "insights" ? (
                   <InsightsView />
@@ -243,6 +249,7 @@ function WorkbenchShell() {
                   <EmptyRequirementsCard hasHistory={allReqList.items.length > 0} />
                 )}
               </div>
+              </ScrollArea>
             </div>
             {canShowDrawer && <RightDrawer workspaceRef={workspaceRef} />}
           </div>

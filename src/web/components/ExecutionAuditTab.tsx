@@ -67,6 +67,7 @@ import { Alert, AlertDescription } from "./ui/alert.tsx";
 import { Badge } from "./ui/badge.tsx";
 import { Button } from "./ui/button.tsx";
 import { RadioGroupPrimitive, RadioPrimitive } from "./ui/radio-group.tsx";
+import { ScrollArea } from "./ui/scroll-area.tsx";
 import { SegmentedControl, SegmentedControlItem } from "./ui/segmented-control.tsx";
 
 function mapRunToneToBadge(tone: "info" | "success" | "warning" | "danger" | "neutral") {
@@ -1041,7 +1042,7 @@ function RunInspectorSection({
               {filteredFiles.length === 0 ? (
                 <div className="muted xs" style={{ marginTop: 8 }}>{t(language, "audit.fileEmpty")}</div>
               ) : (
-                <div className="audit-file-list">
+                <ScrollArea className="audit-file-list h-auto" overscrollContain>
                   {filteredFiles.map((f) => (
                     <div key={f.path} className="audit-file-row">
                       <span className="audit-file-path">{f.path}</span>
@@ -1064,7 +1065,7 @@ function RunInspectorSection({
                       </span>
                     </div>
                   ))}
-                </div>
+                </ScrollArea>
               )}
             </div>
           </div>
@@ -1092,7 +1093,7 @@ function RunInspectorSection({
             {filteredCommands.length === 0 ? (
               <div className="muted xs" style={{ marginTop: 8 }}>{t(language, "audit.cmdEmpty")}</div>
             ) : (
-              <div className="audit-cmd-list">
+              <ScrollArea className="audit-cmd-list h-auto" overscrollContain>
                 {filteredCommands.map((c) => {
                   const expanded = Boolean(expandedCmdIds[c.id]);
                   return (
@@ -1120,11 +1121,15 @@ function RunInspectorSection({
                           )}
                         </span>
                       </div>
-                      {expanded && c.content && <pre className="audit-cmd-pre">{c.content}</pre>}
+                      {expanded && c.content && (
+                        <ScrollArea className="audit-cmd-scroll h-auto" overscrollContain>
+                          <pre className="audit-cmd-pre">{c.content}</pre>
+                        </ScrollArea>
+                      )}
                     </div>
                   );
                 })}
-              </div>
+              </ScrollArea>
             )}
           </div>
         </div>
@@ -1244,30 +1249,34 @@ function RunInspectorSection({
               </div>
 
               {contextView === "handoff" && (
-                <div className="audit-context-scroll" data-testid="context-handoff-md">
+                <ScrollArea className="audit-context-scroll h-auto" data-testid="context-handoff-md" overscrollContain>
                   <MarkdownView markdown={synthesizedContext.handoffMarkdown} />
-                </div>
+                </ScrollArea>
               )}
               {contextView === "prompt" && (
-                <pre className="audit-context-pre" data-testid="context-full-prompt">
-                  {synthesizedContext.promptText}
-                </pre>
+                <ScrollArea className="audit-context-code-scroll h-auto" overscrollContain>
+                  <pre className="audit-context-pre" data-testid="context-full-prompt">
+                    {synthesizedContext.promptText}
+                  </pre>
+                </ScrollArea>
               )}
               {contextView === "diff" && (
                 <div className="audit-context-diff" data-testid="context-handoff-diff">
                   {!handoffDiffChunks ? (
                     <div className="muted xs">{t(language, "audit.noParentContextDiff")}</div>
                   ) : (
-                    <pre className="audit-diff-pre">
-                      {handoffDiffChunks.map((part, idx) => (
-                        <span
-                          key={idx}
-                          className={part.added ? "diff-add" : part.removed ? "diff-del" : "diff-ctx"}
-                        >
-                          {part.value}
-                        </span>
-                      ))}
-                    </pre>
+                    <ScrollArea className="audit-context-code-scroll h-auto" overscrollContain>
+                      <pre className="audit-diff-pre">
+                        {handoffDiffChunks.map((part, idx) => (
+                          <span
+                            key={idx}
+                            className={part.added ? "diff-add" : part.removed ? "diff-del" : "diff-ctx"}
+                          >
+                            {part.value}
+                          </span>
+                        ))}
+                      </pre>
+                    </ScrollArea>
                   )}
                 </div>
               )}
