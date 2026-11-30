@@ -66,7 +66,7 @@ export function RoutingModelPicker({
                 type="button"
                 variant="outline"
                 size="xs"
-                className="routing-picker-trigger w-[230px] max-w-[280px] min-w-0 shrink justify-between"
+                className="routing-picker-trigger w-full min-w-0 justify-between"
                 data-testid={`${testId}-trigger`}
                 aria-label={t(language, "routing.pickerAriaCurrent", {
                   label: resolvedAriaLabel,
@@ -83,7 +83,7 @@ export function RoutingModelPicker({
         <PopoverPopup
           align="start"
           anchor={anchorRef}
-          className="w-[360px] rounded-xl p-0 overflow-hidden"
+          className="w-[min(360px,calc(100vw-2rem))] overflow-hidden rounded-xl p-0"
           finalFocus={triggerRef}
           positionerClassName="z-[80]"
           sideOffset={6}

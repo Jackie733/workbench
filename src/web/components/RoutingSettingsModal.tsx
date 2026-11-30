@@ -1,4 +1,4 @@
-import { AlertTriangle, Check, Folder, Globe, Info, Settings, Trash2 } from "lucide-react";
+import { AlertTriangle, Check, Folder, GitBranch, Globe, Layers, Plus, RefreshCw, Settings, ShieldCheck, Trash2 } from "lucide-react";
 import { DEFAULT_PROJECT_ROUTING, type GitRemoteProvider, type OutputLanguage } from "../../core/types.ts";
 import {
   ROUTING_ROLES,
@@ -36,7 +36,6 @@ import { useDraftStore } from "../stores/draftStore.ts";
 import { useUiStore } from "../stores/uiStore.ts";
 import { Icon } from "./Icon.tsx";
 import { ModalShell } from "./Primitives.tsx";
-import { Alert, AlertDescription } from "./ui/alert.tsx";
 import { AsyncButton } from "./ui/async-button.tsx";
 import { Badge } from "./ui/badge.tsx";
 import { Button } from "./ui/button.tsx";
@@ -50,6 +49,9 @@ import { SegmentedControl, SegmentedControlItem } from "./ui/segmented-control.t
 import { SimpleSelect } from "./ui/select.tsx";
 
 type RoutingModalData = Extract<ModalState, { kind: "routing" }>;
+
+const sectionCard = "min-w-0 space-y-4 rounded-xl border bg-background p-4 sm:p-5";
+const sectionTitle = "flex items-center gap-2 text-sm font-semibold";
 
 const ROLE_META: Record<RoutingRole, { labelKey: MessageKey; descKey: MessageKey }> = {
   defaultLead: {
@@ -299,14 +301,15 @@ export function RoutingSettingsModal({
       wide
       testId="routing-modal"
       hasExplicitTitle
-      className="[&_[data-slot=dialog-header]]:px-5 [&_[data-slot=dialog-header]]:py-2 [&_[data-slot=dialog-panel]]:px-5 [&_[data-slot=dialog-panel]]:py-2 [&_[data-slot=dialog-footer]]:px-5 [&_[data-slot=dialog-footer]]:py-2"
+      className="sm:max-w-4xl [&_[data-slot=dialog-panel]]:bg-muted/45 [&_[data-slot=dialog-panel]]:p-4 sm:[&_[data-slot=dialog-panel]]:p-5 [&_[data-slot=dialog-footer]]:flex-row [&_[data-slot=dialog-footer]]:justify-end [&_[data-slot=dialog-footer]]:bg-background [&_[data-slot=dialog-footer]]:py-3"
     >
-      <DialogHeader>
-        <div className="flex flex-wrap items-center justify-between gap-2 pe-6">
-          <DialogTitle className="flex items-center gap-2">
-            <span>{t(language, "routing.title")}</span>
+      <DialogHeader className="border-b px-4 pt-4 sm:px-5">
+        <div className="grid min-w-0 gap-3">
+          <DialogTitle className="flex items-center gap-2.5 pe-8">
+            <span className="grid size-8 place-items-center rounded-lg border bg-muted"><Icon icon={Settings} size={16} /></span>
+            {t(language, "routing.title")}
           </DialogTitle>
-          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+          <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
             <SegmentedControl
               size="sm"
               className="min-w-0 max-w-full"
@@ -327,7 +330,7 @@ export function RoutingSettingsModal({
                 className="h-auto min-h-7 min-w-0 shrink whitespace-normal py-1 text-start"
                 render={<RadioPrimitive.Root value="routing" data-testid="settings-tab-routing" />}
               >
-                <Icon icon={Settings} size={14} /> {t(language, "routing.tab.routing")}
+                <Icon icon={Layers} size={14} /> {t(language, "routing.tab.routing")}
               </SegmentedControlItem>
               <SegmentedControlItem
                 className="h-auto min-h-7 min-w-0 shrink whitespace-normal py-1 text-start"
@@ -345,6 +348,7 @@ export function RoutingSettingsModal({
                 disabled={busy}
                 onAction={refreshHarnesses}
               >
+                <Icon icon={RefreshCw} size={14} />
                 {t(language, "routing.refreshHarnesses")}
               </AsyncButton>
             )}
@@ -365,7 +369,7 @@ export function RoutingSettingsModal({
           ) : (
             <>
               <DialogPanel className="space-y-3">
-                <div className="divide-y divide-border" data-testid="routing-roles-list">
+                <div className="grid gap-3" data-testid="routing-roles-list">
                   {ROUTING_ROLES.map((role) => {
                     const rule = cfg[role];
                     const selectedVal = `${rule.primary.harness}::${rule.primary.model}`;
@@ -377,13 +381,13 @@ export function RoutingSettingsModal({
                     });
 
                     return (
-                      <div key={role} className="py-3 first:pt-1 last:pb-1 space-y-2" data-testid={`routing-role-${role}`}>
-                        <div className="flex flex-wrap items-start justify-between gap-2">
-                          <div className="min-w-0 flex-1">
-                            <div className="text-[13px] font-semibold">{t(language, ROLE_META[role].labelKey)}</div>
-                            <div className="xs muted">{t(language, ROLE_META[role].descKey)}</div>
+                      <div key={role} className={`${sectionCard} grid items-start gap-4 space-y-0 md:grid-cols-2`} data-testid={`routing-role-${role}`}>
+                        <div className="grid min-w-0 gap-4">
+                          <div className="space-y-1">
+                            <h3 className="text-sm font-semibold">{t(language, ROLE_META[role].labelKey)}</h3>
+                            <p className="text-xs leading-relaxed text-muted-foreground">{t(language, ROLE_META[role].descKey)}</p>
                           </div>
-                          <div className="flex flex-wrap items-center gap-2">
+                          <div className="grid min-w-0 gap-2 sm:grid-cols-[minmax(0,1fr)_auto]">
                             <RoutingModelPicker
                               testId={`route-select-${role}`}
                               harnesses={harnesses}
@@ -473,9 +477,9 @@ export function RoutingSettingsModal({
                           </div>
                         </div>
 
-                        <div className="border-t pt-2 space-y-1.5">
+                        <div className="min-w-0 space-y-2 border-t pt-3 md:border-s md:border-t-0 md:ps-4 md:pt-0">
                           <div className="flex items-center justify-between gap-2">
-                            <span className="xs muted">{t(language, "routing.fallbacksLabel")}</span>
+                            <span className="text-xs font-medium text-muted-foreground">{t(language, "routing.fallbacksLabel")}</span>
                             <Button
                               size="xs"
                               variant="ghost"
@@ -492,6 +496,7 @@ export function RoutingSettingsModal({
                                 }));
                               }}
                             >
+                              <Icon icon={Plus} size={14} />
                               {t(language, "routing.addFallback")}
                             </Button>
                           </div>
@@ -500,8 +505,8 @@ export function RoutingSettingsModal({
                           ) : (
                             <div className="flex flex-col gap-1.5">
                               {rule.fallbacks.map((fb, idx) => (
-                                <div key={`${role}-fb-${idx}`} className="flex items-center gap-2">
-                                  <span className="xs muted w-5">#{idx + 1}</span>
+                                <div key={`${role}-fb-${idx}`} className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2">
+                                  <span className="grid size-5 place-items-center rounded bg-muted font-mono text-xs text-muted-foreground">{idx + 1}</span>
                                   <RoutingModelPicker
                                     testId={`route-fallback-${role}-${idx}`}
                                     harnesses={harnesses}
@@ -547,8 +552,8 @@ export function RoutingSettingsModal({
                   })}
                 </div>
 
-                <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-2.5">
-                  <div className="flex flex-wrap items-center gap-4">
+                <div className={sectionCard}>
+                  <div className="grid gap-3">
                     <Label className="flex items-center gap-2 text-[13px] font-normal">
                       <Checkbox
                         data-testid="routing-auto-review-checkbox"
@@ -593,15 +598,12 @@ export function RoutingSettingsModal({
       ) : (
         <div data-testid="settings-pane-project" className="contents">
           <DialogPanel className="space-y-3">
-            <div className="space-y-2">
-              <div className="flex items-center gap-1.5 text-[13px] font-semibold">
-                <Icon icon={Globe} size={14} /> {t(language, "routing.global")}
+            <div className={sectionCard}>
+              <div className="space-y-1">
+                <h3 className={sectionTitle}><Icon icon={Globe} size={16} /> {t(language, "routing.global")}</h3>
+                <p className="text-xs leading-relaxed text-muted-foreground">{t(language, "routing.outputLanguageCallout")}</p>
               </div>
-              <Alert variant="info">
-                <Icon icon={Info} size={14} />
-                <AlertDescription>{t(language, "routing.outputLanguageCallout")}</AlertDescription>
-              </Alert>
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:items-end">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 sm:items-end">
                 <div>
                   <Label className="mb-1 block text-xs text-muted-foreground font-normal">
                     {t(language, "routing.hubLangLabel")}
@@ -702,10 +704,10 @@ export function RoutingSettingsModal({
 
             {!noHubProject && project?.initialized && (
               <>
-                <div className="border-t pt-2.5">
-                  <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <strong className="text-[13px]">{t(language, "gitee.providerTitle")}</strong>
+                <div className={sectionCard}>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-3">
+                      <h3 className={sectionTitle}><Icon icon={GitBranch} size={16} /> {t(language, "gitee.providerTitle")}</h3>
                       <SegmentedControl
                         size="sm"
                         aria-label={t(language, "gitee.providerTitle")}
@@ -848,7 +850,7 @@ export function RoutingSettingsModal({
                           />
                         </div>
                       </div>
-                      <div className="flex flex-wrap items-center gap-4">
+                      <div className="mt-4 grid gap-3 border-t pt-3">
                         <Label className="flex items-center gap-2 text-[13px] font-normal">
                           <Checkbox
                             data-testid="project-github-autocreate"
@@ -878,10 +880,10 @@ export function RoutingSettingsModal({
                   )}
                 </div>
 
-                <div className="border-t pt-2.5">
-                  <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
-                    <strong className="text-[13px]">{t(language, "routing.verificationTitle")}</strong>
-                    <Label className="flex items-center gap-1.5 text-xs font-normal">
+                <div className={sectionCard}>
+                  <div className="grid gap-3">
+                    <h3 className={sectionTitle}><Icon icon={ShieldCheck} size={16} /> {t(language, "routing.verificationTitle")}</h3>
+                    <Label className="flex items-start gap-2 text-xs leading-relaxed font-normal">
                       <Checkbox
                         data-testid="project-auto-screenshots"
                         checked={autoScreenshotsValue}
@@ -894,8 +896,8 @@ export function RoutingSettingsModal({
                       <span>{t(language, "routing.autoScreenshotsLabel")}</span>
                     </Label>
                   </div>
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                    <div>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div className="sm:col-span-2">
                       <Label className="mb-1 block text-xs text-muted-foreground font-normal">
                         {t(language, "routing.projectLangLabel", { name: project.project?.name ?? "" })}
                       </Label>
@@ -954,10 +956,10 @@ export function RoutingSettingsModal({
                   </div>
                 </div>
 
-                <div className="border-t pt-2.5">
-                  <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
-                    <strong className="text-[13px]">{t(language, "routing.worktreeTitle")}</strong>
-                    <Label className="flex items-center gap-1.5 text-xs font-normal">
+                <div className={sectionCard}>
+                  <div className="grid gap-3">
+                    <h3 className={sectionTitle}><Icon icon={Folder} size={16} /> {t(language, "routing.worktreeTitle")}</h3>
+                    <Label className="flex items-start gap-2 text-xs leading-relaxed font-normal">
                       <Checkbox
                         data-testid="project-worktree-enabled"
                         checked={worktreeEnabledValue}
