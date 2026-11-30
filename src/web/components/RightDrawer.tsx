@@ -916,10 +916,9 @@ function DrawerDiscussionPane({
                 <ComposerActionGroup align="end">
                   {d && (
                     <AsyncButton
-                      size="xs"
+                      size="sm"
                       type="button"
                       variant="outline"
-                      className="h-7 shrink-0 rounded-lg px-2.5 text-[11.5px]"
                       data-action="run-refine"
                       data-testid="run-refine-btn"
                       disabled={busy || Boolean(activeTaskRunId) || isReadonlyStage}
@@ -934,7 +933,6 @@ function DrawerDiscussionPane({
                     size="icon-sm"
                     type="button"
                     variant="default"
-                    className="size-7 shrink-0 rounded-lg"
                     data-action="run-ask"
                     data-testid="run-ask-btn"
                     aria-label={t(language, "drawer.sendAskAria")}
