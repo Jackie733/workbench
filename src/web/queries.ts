@@ -544,7 +544,7 @@ export function useProjectSandboxesQuery(activeProjectId: string | null, enabled
 }
 
 export function useRequirementsQuery(activeProjectId: string | null, scope: Scope, enabled: boolean) {
-  const fetchScope = scope === "decisions" || scope === "sandboxes" ? "all" : scope;
+  const fetchScope = scope === "decisions" ? "all" : scope;
   return useQuery({
     queryKey: queryKeys.requirements(activeProjectId, fetchScope),
     queryFn: ({ queryKey: [, projectId] }) => api.listRequirements(projectId, fetchScope),

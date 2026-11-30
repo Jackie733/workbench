@@ -151,9 +151,7 @@ describe("REQ-019 P0 关键按钮接入范围", () => {
 
   test("首页、右侧抽屉与路由设置按钮已接入", () => {
     const home = read("src/web/components/HomeView.tsx");
-    for (const testId of ["refresh-sandboxes-remote-btn", "req-sync-sandbox-btn-"]) {
-      expectAsyncAction(home, testId);
-    }
+    expectAsyncAction(home, "req-sync-sandbox-btn-");
 
     const drawer = read("src/web/components/RightDrawer.tsx");
     for (const testId of [

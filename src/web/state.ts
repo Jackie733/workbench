@@ -39,7 +39,7 @@ import {
   type UiLanguage,
 } from "./i18n.ts";
 
-export type Scope = "active" | "decisions" | "sandboxes" | "done" | "cancelled" | "all";
+export type Scope = "active" | "decisions" | "done" | "cancelled" | "all";
 export type MainView = "workspace" | "insights";
 export type WorkspaceTab = "spec" | "diff" | "changes" | "timeline" | "audit";
 export type DrawerTab = "discuss" | "console" | "diff";
@@ -369,7 +369,7 @@ export function formatDateTime(ms: number, language: UiLanguage = "zh-CN"): stri
 
 export function filterRequirementsByScope(
   items: readonly RequirementSummary[],
-  scope: Exclude<Scope, "decisions" | "sandboxes">,
+  scope: Exclude<Scope, "decisions">,
 ): RequirementSummary[] {
   return items.filter((item) => matchesRequirementScope(item, scope));
 }
@@ -379,19 +379,17 @@ export interface UnifiedRequirementListOptions {
   scope: Scope;
   runs: Iterable<RequirementRunLike>;
   projectId: string | null;
-  mergeOrder?: { ordered: ReadonlyArray<{ requirementId: string }> } | null;
-  activeSandboxes?: ReadonlyArray<{ requirementId: string }>;
 }
 
 /**
- * 统一单一需求队列：将待拍板置顶提示、并行沙箱合并顺序与常规列表合为一份去重队列。
+ * 统一需求队列：待拍板需求置顶，阻塞项优先，并保持每条需求只出现一次。
  */
 export function orderUnifiedRequirements(options: UnifiedRequirementListOptions): {
   items: RequirementSummary[];
   pendingDecisions: RequirementSummary[];
   pendingIdSet: Set<string>;
 } {
-  const { allItems, scope, runs, projectId, mergeOrder, activeSandboxes = [] } = options;
+  const { allItems, scope, runs, projectId } = options;
   const activeItems = filterRequirementsByScope(allItems, "active");
   const pendingDecisions = partitionPendingDecisions(activeItems, runs, projectId).humanPending.sort((a, b) => {
     const aBlock = isBlockingDecisionRequirement(a) ? 0 : 1;
@@ -403,22 +401,6 @@ export function orderUnifiedRequirements(options: UnifiedRequirementListOptions)
 
   if (scope === "decisions") {
     return { items: pendingDecisions, pendingDecisions, pendingIdSet };
-  }
-
-  if (scope === "sandboxes") {
-    const rankMap = new Map<string, number>();
-    (mergeOrder?.ordered ?? []).forEach((entry, idx) => rankMap.set(entry.requirementId, idx));
-    const sandboxIds = new Set(activeSandboxes.map((s) => s.requirementId));
-    for (const id of rankMap.keys()) sandboxIds.add(id);
-    const items = allItems
-      .filter((item) => sandboxIds.has(item.id))
-      .sort((a, b) => {
-        const ra = rankMap.get(a.id) ?? Number.MAX_SAFE_INTEGER;
-        const rb = rankMap.get(b.id) ?? Number.MAX_SAFE_INTEGER;
-        if (ra !== rb) return ra - rb;
-        return b.updatedAt - a.updatedAt || b.id.localeCompare(a.id);
-      });
-    return { items, pendingDecisions, pendingIdSet };
   }
 
   if (scope === "active") {

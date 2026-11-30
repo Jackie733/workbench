@@ -188,7 +188,7 @@ function WorkbenchShell() {
     const scopedItems =
       scope === "decisions"
         ? partitionPendingDecisions(filterRequirementsByScope(allItems, "active"), runsList, activeProjectId).humanPending
-        : filterRequirementsByScope(allItems, scope === "sandboxes" ? "active" : scope);
+        : filterRequirementsByScope(allItems, scope);
     const candidates = scope === "active" || scopedItems.length > 0 ? scopedItems : allItems;
     return pickDefaultRequirementId(candidates, runsList, activeProjectId);
   }, [projectReady, selectedId, scope, allReqList, activeRuns, activeProjectId]);

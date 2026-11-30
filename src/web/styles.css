@@ -426,10 +426,6 @@
 .sb-scope-tab { display: inline-flex; align-items: center; justify-content: center; gap: 3px; min-width: 0; }
 .sb-scope-count { font-size: 10.5px; line-height: 1; color: var(--muted); font-variant-numeric: tabular-nums; flex-shrink: 0; }
 .sb-scope-alert-dot { width: 5px; height: 5px; border-radius: 999px; background: var(--warning); flex-shrink: 0; }
-.sb-sandbox-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
-.sb-sandbox-filter-btn { flex: 1 1 auto; min-width: 0; justify-content: flex-start; }
-.sb-sandbox-alert-dot { width: 6px; height: 6px; border-radius: 999px; background: var(--warning); flex-shrink: 0; }
-.sb-sandbox-filter-btn.primary .sb-sandbox-alert-dot { background: #fff; }
 .sb-req-item-body { display: flex; flex-direction: column; gap: 3px; min-width: 0; width: 100%; }
 .sb-req-item-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
 .sb-req-item-id-group { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; min-width: 0; }

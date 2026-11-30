@@ -184,7 +184,7 @@ describe("IDE 默认需求选中、项目排序与分类", () => {
     expect(sortHubProjects(afterOpenA, "recent", recentSnapshot).map((p) => p.id)).toEqual(["b", "c", "a"]);
   });
 
-  test("orderUnifiedRequirements 统一单列表：阻塞/待拍板置顶去重、支持 sandboxes 合并排序", () => {
+  test("orderUnifiedRequirements 统一单列表：阻塞/待拍板置顶去重", () => {
     const req1 = summary("REQ-001", { stage: "coding", needsDecision: false, updatedAt: 500 });
     const req2 = summary("REQ-002", { stage: "planning", needsDecision: true, updatedAt: 200 });
     const req3 = summary("REQ-003", {
@@ -204,16 +204,6 @@ describe("IDE 默认需求选中、项目排序与分类", () => {
     // 每条活跃需求只出现一次，顺序为 阻塞(REQ-003) -> 待拍板(REQ-002) -> 普通活跃(REQ-001)
     expect(activeRes.items.map((i) => i.id)).toEqual(["REQ-003", "REQ-002", "REQ-001"]);
     expect(Array.from(activeRes.pendingIdSet).sort()).toEqual(["REQ-002", "REQ-003"]);
-
-    const sandboxRes = orderUnifiedRequirements({
-      allItems: [req4, req1, req2, req3],
-      scope: "sandboxes",
-      runs: [],
-      projectId: "proj-a",
-      mergeOrder: { ordered: [{ requirementId: "REQ-001" }, { requirementId: "REQ-004" }] },
-      activeSandboxes: [{ requirementId: "REQ-001" }, { requirementId: "REQ-004" }],
-    });
-    expect(sandboxRes.items.map((i) => i.id)).toEqual(["REQ-001", "REQ-004"]);
   });
 
   test("待人工核验需求进入待处理队列，排序位于阻塞项之后、普通活跃项之前", () => {
@@ -267,20 +257,6 @@ describe("accepted requirement completion in the queue", () => {
     expect(progressDetail(items[1]!, "en")).toContain("pending wrap-up");
     expect(progressDetail(items[2]!, "en")).toContain("unverified");
     expect(completionLabel(undefined, "zh-CN")).toContain("待核实");
-  });
-
-  test("sandbox queue retains wrap-up records omitted from merge order and missing-path records omitted from live sandboxes", () => {
-    const wrapup = summary("wrapup", { stage: "done", needsDecision: false, completion: { status: "pending_wrapup", reason: null } });
-    const missingPath = summary("missing-path", { stage: "done", needsDecision: false, completion: { status: "pending_wrapup", reason: null } });
-    const queue = orderUnifiedRequirements({
-      allItems: [wrapup, missingPath],
-      scope: "sandboxes",
-      runs: [],
-      projectId: "proj-a",
-      mergeOrder: { ordered: [{ requirementId: "missing-path" }] },
-      activeSandboxes: [{ requirementId: "wrapup" }],
-    });
-    expect(queue.items.map((item) => item.id)).toEqual(["missing-path", "wrapup"]);
   });
 });
 

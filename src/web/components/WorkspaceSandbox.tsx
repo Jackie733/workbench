@@ -1,13 +1,15 @@
 import { AlertTriangle, GitBranch, RefreshCw, Trash2, Wrench, XCircle } from "lucide-react";
 import type { SandboxRecord } from "../../core/sandbox.ts";
 import type { RequirementDetail, SandboxDriftInfo } from "../../core/types.ts";
-import { api } from "../api.ts";
+import { api, type ProjectSandboxesResponse } from "../api.ts";
 import { t } from "../i18n.ts";
 import {
   dispatchSyncBaseWithAgent,
   guardRequirementRunLock,
   invalidateAllWorkbenchQueries,
   openRequirement,
+  queryClient,
+  queryKeys,
   runBusy,
   syncSandboxBaseAction,
 } from "../queries.ts";
@@ -26,6 +28,7 @@ export function WorkspaceSandbox({ d, sandbox, drift, running }: {
   running: boolean;
 }) {
   const language = useUiStore((s) => s.language);
+  const activeProjectId = useUiStore((s) => s.activeProjectId);
   const busy = useUiStore((s) => s.busy);
   const showToastKey = useUiStore((s) => s.showToastKey);
   const { id, stage, designHash } = d.state;
@@ -98,7 +101,28 @@ export function WorkspaceSandbox({ d, sandbox, drift, running }: {
         <span className="truncate">{statusLabel}</span>
       </PopoverTrigger>
       <PopoverPopup align="end" className="ws-popup-content w-96 max-w-(--available-width)">
-        <PopoverTitle>{sandboxLabel}</PopoverTitle>
+        <div className="flex items-center justify-between gap-2">
+          <PopoverTitle>{sandboxLabel}</PopoverTitle>
+          <AsyncButton
+            size="xs"
+            type="button"
+            variant="ghost"
+            data-testid="refresh-sandboxes-remote-btn"
+            disabled={disabled}
+            onAction={async () => {
+              const fresh = await runBusy(() => api.getProjectSandboxes(activeProjectId, true));
+              if (fresh) {
+                queryClient.setQueryData<ProjectSandboxesResponse>(
+                  queryKeys.projectSandboxes(activeProjectId),
+                  fresh,
+                );
+                await queryClient.invalidateQueries({ queryKey: ["requirement"] });
+              }
+            }}
+          >
+            <Icon icon={RefreshCw} size={14} /> {t(language, "ws.sandboxRefresh")}
+          </AsyncButton>
+        </div>
         {!activeDrift && !cancelled && (
           <PopoverDescription className="mt-1 wrap-anywhere">
             {t(language, "ws.sandboxTitle", { branch: sandbox.branch })}

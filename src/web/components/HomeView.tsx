@@ -7,7 +7,6 @@ import {
   Copy,
   FolderGit2,
   FolderPlus,
-  GitBranch,
   GitPullRequest,
   Info,
   Link2,
@@ -19,7 +18,7 @@ import {
   X,
 } from "lucide-react";
 import type { OutputLanguage } from "../../core/types.ts";
-import { api, type HubProjectSummary, type ProjectSandboxesResponse } from "../api.ts";
+import type { HubProjectSummary } from "../api.ts";
 import { t, translateRef } from "../i18n.ts";
 import { copyTextToClipboard } from "../lib/clipboard.ts";
 import {
@@ -27,9 +26,6 @@ import {
   initProjectSubmit,
   openAddProjectModal,
   openRequirement,
-  queryClient,
-  queryKeys,
-  runBusy,
   syncSandboxBaseAction,
   useHubStateQuery,
   useProjectQuery,
@@ -339,9 +335,7 @@ export function HomeView() {
     scope,
     runs: activeRunList,
     projectId: activeProjectId,
-    mergeOrder,
-    activeSandboxes,
-  }), [allBaseItems, scope, activeRunList, activeProjectId, mergeOrder, activeSandboxes]);
+  }), [allBaseItems, scope, activeRunList, activeProjectId]);
 
   const activeCnt = activeBaseItems.length;
   const decisionCnt = pendingDecisions.length;
@@ -358,10 +352,6 @@ export function HomeView() {
     mergeEntryMap.set(entry.requirementId, { entry, rank: idx + 1 });
   });
   const sandboxMap = new Map(activeSandboxes.map((s) => [s.requirementId, s]));
-  const sandboxCount = new Set([...sandboxMap.keys(), ...mergeEntryMap.keys()]).size;
-  const hasSandboxConflict = (mergeOrder?.ordered ?? []).some(
-    (entry) => entry.reason === "main_conflict" || entry.reason === "sibling_conflict",
-  );
 
   const visible = filteredItems(listSource, query, language);
 
@@ -415,7 +405,7 @@ export function HomeView() {
           render={
             <RadioGroupPrimitive
               aria-label={t(language, "sidebar.requirementsTitle")}
-              value={scope === "sandboxes" ? "" : scope}
+              value={scope}
               onValueChange={(next) => {
                 if (next) setScope(next as Scope);
               }}
@@ -456,46 +446,6 @@ export function HomeView() {
             </SegmentedControlItem>
           ))}
         </SegmentedControl>
-
-        {sandboxCount > 0 && (
-          <div className="sb-sandbox-toolbar" data-testid="sandbox-toolbar">
-            <Button
-              type="button"
-              size="xs"
-              variant={scope === "sandboxes" ? "default" : "outline"}
-              className="sb-sandbox-filter-btn flex-1 shrink min-w-0 justify-start"
-              data-testid="scope-sandboxes-btn"
-              aria-pressed={scope === "sandboxes"}
-              title={t(language, "home.mergeOrderHint")}
-              onClick={() => setScope(scope === "sandboxes" ? "active" : "sandboxes")}
-            >
-              <Icon icon={GitBranch} size={14} />
-              <span className="truncate">{t(language, "home.scope.sandboxes", { count: sandboxCount })}</span>
-              {hasSandboxConflict && <span className="sb-sandbox-alert-dot" aria-hidden="true" />}
-            </Button>
-            <AsyncButton
-              size="icon-xs"
-              type="button"
-              variant="ghost"
-              data-testid="refresh-sandboxes-remote-btn"
-              disabled={busy}
-              title={t(language, "home.sandboxesRefresh")}
-              aria-label={t(language, "home.sandboxesRefresh")}
-              onAction={async () => {
-                const fresh = await runBusy(() => api.getProjectSandboxes(activeProjectId, true));
-                if (fresh) {
-                  queryClient.setQueryData<ProjectSandboxesResponse>(
-                    queryKeys.projectSandboxes(activeProjectId),
-                    fresh,
-                  );
-                  await queryClient.invalidateQueries({ queryKey: ["requirement"] });
-                }
-              }}
-            >
-              <Icon icon={RefreshCw} size={14} />
-            </AsyncButton>
-          </div>
-        )}
       </div>
 
       <ScrollArea
@@ -527,11 +477,9 @@ export function HomeView() {
                   ? t(language, "home.emptyTitle")
                   : scope === "decisions"
                     ? t(language, "home.emptyDecisions")
-                    : scope === "sandboxes"
-                      ? t(language, "home.emptySandboxes")
-                      : scope === "done"
-                        ? t(language, "home.emptyDone")
-                        : t(language, "home.emptyActive")}
+                    : scope === "done"
+                      ? t(language, "home.emptyDone")
+                      : t(language, "home.emptyActive")}
               </p>
               {allBaseItems.length === 0 && (
                 <Button

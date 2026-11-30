@@ -552,8 +552,6 @@ describe("shared brand mark and browser icons", () => {
     expect(badgeSrc).toContain("whitespace-nowrap");
 
     // REQ-015 审查修复：需要内部省略的特殊触发器覆盖默认收缩行为。
-    expect(css).toMatch(rule(".sb-sandbox-filter-btn", /flex:\s*1 1 auto/));
-    expect(css).toMatch(rule(".sb-sandbox-filter-btn", /min-width:\s*0/));
     expect(css).toMatch(rule(".model-runner-trigger", /flex-shrink:\s*1/));
     expect(css).toMatch(rule(".routing-picker-trigger", /flex-shrink:\s*1/));
     expect(css).toMatch(rule(".routing-picker-trigger", /min-width:\s*0/));

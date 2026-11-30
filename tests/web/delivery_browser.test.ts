@@ -831,8 +831,6 @@ describe("post-acceptance delivery wrap-up UI", () => {
       await page.waitForFunction(() => (document.querySelector('[data-testid="ws-completion-badge"]')?.textContent ?? "").includes("pending wrap-up"), { timeout: 10_000 });
       await page.waitForSelector('[data-testid="sync-wrapup-btn"]', { timeout: 5000 });
       await page.keyboard.press("Escape");
-      await page.waitForSelector('[data-testid="sandbox-toolbar"]', { timeout: 5000 });
-      await page.click('[data-testid="scope-sandboxes-btn"]');
       await page.waitForSelector('[data-testid="req-sandbox-strip-REQ-001"]', { timeout: 5000 });
       expect(await page.evaluate(() => document.querySelector('[data-testid="req-sandbox-strip-REQ-001"]')?.textContent)).toContain("pending wrap-up");
       expect(await page.evaluate(() => document.querySelector('[data-testid="merge-order-rank-REQ-001"]'))).toBeNull();

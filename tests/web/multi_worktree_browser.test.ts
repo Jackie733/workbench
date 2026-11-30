@@ -31,6 +31,7 @@ interface BrowserPage {
   type(sel: string, text: string): Promise<void>;
   evaluate<T>(fn: (...args: any[]) => T, ...args: any[]): Promise<T>;
   on(event: string, cb: (...args: any[]) => void): void;
+  screenshot(opts: { path: string; fullPage?: boolean }): Promise<unknown>;
   close(): Promise<void>;
 }
 
@@ -98,7 +99,7 @@ afterAll(async () => {
 });
 
 describe.skipIf(!HAS_BROWSER)("Real browser multi-worktree merge order, sibling radar, done-stage conflict sync, and reopen", () => {
-  test("renders merge order panel, sibling radar, auto-merge sync, done conflict resolution, and preserve-approval reopen", async () => {
+  test("renders inline sandbox status, detail refresh, sibling radar, auto-merge sync, done conflict resolution, and preserve-approval reopen", async () => {
     makeTempHub();
     const repo = makeGitRepo();
     await initProject(repo, { name: "MultiWorktreeWeb", privacyMode: "local" });
@@ -177,42 +178,20 @@ describe.skipIf(!HAS_BROWSER)("Real browser multi-worktree merge order, sibling 
       await page.setViewport({ width: 1360, height: 900 });
       await page.goto(server.url, { waitUntil: "networkidle0" });
 
-      // 1. Unified sidebar exposes Sandbox Merge filter toolbar & inline merge-order strip without duplicating cards
-      await page.waitForSelector('[data-testid="sandbox-toolbar"]', { timeout: 5000 });
-      // REQ-015 审查修复：沙箱筛选按钮需要覆盖基础 .btn 的 flex-shrink: 0，保持可收缩且单行。
-      const sandboxFilterMetrics = await page.evaluate(() => {
-        const button = document.querySelector('[data-testid="scope-sandboxes-btn"]') as HTMLElement | null;
-        const style = button ? getComputedStyle(button) : null;
-        return {
-          flexShrink: style?.flexShrink ?? "",
-          minWidth: style?.minWidth ?? "",
-          height: button?.getBoundingClientRect().height ?? -1,
-          singleLine: button ? button.scrollWidth <= button.clientWidth + 1 : false,
-        };
-      });
-      expect(sandboxFilterMetrics.flexShrink).toBe("1");
-      expect(sandboxFilterMetrics.minWidth).toBe("0px");
-      expect(sandboxFilterMetrics.height).toBeLessThanOrEqual(29);
-      expect(sandboxFilterMetrics.singleLine).toBe(true);
-      expect(await page.evaluate(() => document.querySelectorAll('[data-testid="req-row-REQ-002"]').length)).toBe(1);
-      await clickReady(page, '[data-testid="scope-sandboxes-btn"]');
-      await page.waitForFunction(
-        () =>
-          Array.from(document.querySelectorAll('[data-testid="req-list"] .req-row')).map((el) =>
-            el.getAttribute("data-testid"),
-          ).length === 2,
-        { timeout: 5000 },
-      );
-      const orderedIds = await page.evaluate(() =>
+      // 1. The normal requirement list retains sandbox status without a separate filter toolbar.
+      await page.waitForSelector('[data-testid="req-sandbox-strip-REQ-002"]', { timeout: 5000 });
+      expect(await page.evaluate(() => document.querySelector('[data-testid="sandbox-toolbar"]'))).toBeNull();
+      expect(await page.evaluate(() => document.querySelector('[data-testid="scope-sandboxes-btn"]'))).toBeNull();
+      expect(await page.evaluate(() => document.querySelector('[data-testid="refresh-sandboxes-remote-btn"]'))).toBeNull();
+      const visibleIds = await page.evaluate(() =>
         Array.from(document.querySelectorAll('[data-testid="req-list"] .req-row')).map((el) =>
           el.getAttribute("data-testid"),
-        ),
+        ).sort(),
       );
-      expect(orderedIds).toEqual(["req-row-REQ-002", "req-row-REQ-001"]);
+      expect(visibleIds).toEqual(["req-row-REQ-001", "req-row-REQ-002"]);
       expect(
         await page.evaluate(() => document.querySelector('[data-testid="merge-order-rank-REQ-002"]')?.textContent?.trim()),
       ).toBe("#1");
-      await clickReady(page, '[data-testid="scope-sandboxes-btn"]');
 
       // 2. New Requirement modal exposes Worktree sandbox checkbox & stack selector
       await clickReady(page, '[data-testid="new-req-btn"]');
@@ -267,6 +246,13 @@ describe.skipIf(!HAS_BROWSER)("Real browser multi-worktree merge order, sibling 
       await page.waitForSelector('[data-testid="sandbox-drift-callout"]', { timeout: 5000 });
       await page.waitForSelector('[data-testid="sibling-conflict-radar"]', { timeout: 5000 });
       expect(await tabsTop()).toBe(beforeRadar);
+      await clickReady(page, '[data-testid="refresh-sandboxes-remote-btn"]');
+      await page.waitForFunction(
+        () => !(document.querySelector('[data-testid="refresh-sandboxes-remote-btn"]') as HTMLButtonElement | null)?.disabled,
+        { timeout: 5000 },
+      );
+      expect(await page.evaluate(() => document.querySelector('[data-testid="sandbox-drift-callout"]')?.textContent)).toContain("shared.ts");
+      await page.screenshot({ path: "/tmp/workbench-sandbox-detail.png", fullPage: true });
       await clickReady(page, '[data-testid="sync-sandbox-base-btn"]');
       await page.waitForFunction(
         () => !document.querySelector('[data-testid="sync-sandbox-base-btn"]'),
