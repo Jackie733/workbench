@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { AlertTriangle, KeyRound, Lock } from "lucide-react";
+import { AlertTriangle } from "lucide-react";
 import { api, ApiClientError } from "../api.ts";
 import { describeClientErrorRef, t, type LocalizedError } from "../i18n.ts";
 import { useUiStore } from "../stores/uiStore.ts";
@@ -9,7 +9,7 @@ import { UiLanguageSelect } from "./Primitives.tsx";
 import { Alert, AlertDescription } from "./ui/alert.tsx";
 import { Button } from "./ui/button.tsx";
 import { Card, CardDescription, CardFooter, CardHeader, CardPanel, CardTitle } from "./ui/card.tsx";
-import { InputGroup, InputGroupAddon, InputGroupInput } from "./ui/input-group.tsx";
+import { Input } from "./ui/input.tsx";
 import { Label } from "./ui/label.tsx";
 
 export function LoginView({ onAuthenticated }: { onAuthenticated: () => void }) {
@@ -63,22 +63,17 @@ export function LoginView({ onAuthenticated }: { onAuthenticated: () => void }) 
               <Label className="text-xs text-muted-foreground" htmlFor="login-password">
                 {t(language, "login.passwordLabel")}
               </Label>
-              <InputGroup>
-                <InputGroupAddon>
-                  <Icon icon={Lock} size={16} />
-                </InputGroupAddon>
-                <InputGroupInput
-                  id="login-password"
-                  data-testid="login-password-input"
-                  type="password"
-                  name="password"
-                  autoComplete="current-password"
-                  autoFocus
-                  placeholder={t(language, "login.passwordPlaceholder")}
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                />
-              </InputGroup>
+              <Input
+                id="login-password"
+                data-testid="login-password-input"
+                type="password"
+                name="password"
+                autoComplete="current-password"
+                autoFocus
+                placeholder={t(language, "login.passwordPlaceholder")}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+              />
             </div>
 
             {error && (
@@ -115,7 +110,6 @@ export function LoginView({ onAuthenticated }: { onAuthenticated: () => void }) 
               disabled={!password.trim()}
               loading={busy}
             >
-              <Icon icon={KeyRound} size={16} />
               {busy ? t(language, "login.verifying") : t(language, "login.submit")}
             </Button>
           </CardFooter>

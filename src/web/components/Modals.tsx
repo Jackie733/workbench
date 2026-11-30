@@ -1,42 +1,22 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
-  ArrowLeft,
-  ArrowUp,
   Bug,
-  Check,
   ChevronDown,
-  CircleHelp,
-  ClipboardCheck,
-  Download,
   ExternalLink,
-  FileText,
   Folder,
-  FolderOpen,
-  FolderPlus,
   GitBranch,
   GitCommit,
-  GitFork,
   GitPullRequest,
   Info,
   Laptop,
-  Lightbulb,
   Link2,
-  ListChecks,
   MessageSquare,
   Pencil,
   Plus,
-  RefreshCw,
-  RotateCcw,
-  Save,
-  Search,
-  Send,
   Server,
-  Settings,
   Trash2,
-  Wrench,
   X,
-  XCircle,
   Zap,
 } from "lucide-react";
 import type { GiteeIssueFilter } from "../../core/gitee.ts";
@@ -351,7 +331,6 @@ function ObservabilityPricingModal({ onClose }: { onClose: () => void }) {
     <ModalShell onClose={onClose} wide hasExplicitTitle>
       <DialogHeader>
         <DialogTitle className="flex items-center gap-2">
-          <Icon icon={Settings} size={20} />
           <span>{t(language, "pricing.title")}</span>
         </DialogTitle>
         <DialogDescription>{t(language, "pricing.hint")}</DialogDescription>
@@ -381,7 +360,7 @@ function ObservabilityPricingModal({ onClose }: { onClose: () => void }) {
               disabled={busy}
               onAction={handlePrune}
             >
-              <Icon icon={Trash2} size={14} /> {t(language, "pricing.pruneNow")}
+              {t(language, "pricing.pruneNow")}
             </AsyncButton>
           </div>
         </div>
@@ -436,7 +415,7 @@ function ObservabilityPricingModal({ onClose }: { onClose: () => void }) {
                 ])
               }
             >
-              <Icon icon={Plus} size={14} /> {t(language, "pricing.addModelOverride")}
+              {t(language, "pricing.addModelOverride")}
             </Button>
           </div>
           <div className="flex flex-col gap-1.5">
@@ -505,7 +484,7 @@ function ObservabilityPricingModal({ onClose }: { onClose: () => void }) {
 
       <DialogFooter>
         <Button variant="ghost" type="button" onClick={onClose}>
-          <Icon icon={X} size={14} /> {t(language, "common.cancel")}
+          {t(language, "common.cancel")}
         </Button>
         <AsyncButton
           variant="default"
@@ -514,7 +493,7 @@ function ObservabilityPricingModal({ onClose }: { onClose: () => void }) {
           disabled={busy}
           onAction={handleSave}
         >
-          <Icon icon={Save} size={14} /> {t(language, "pricing.save")}
+          {t(language, "pricing.save")}
         </AsyncButton>
       </DialogFooter>
     </ModalShell>
@@ -700,7 +679,6 @@ export function Modals() {
         <DialogHeader>
           <div className="flex flex-wrap items-center justify-between gap-2 pe-6">
             <DialogTitle className="flex items-center gap-2">
-              <Icon icon={Plus} size={20} />
               <span>{t(language, "newReq.title")}</span>
             </DialogTitle>
             <SegmentedControl
@@ -891,7 +869,7 @@ export function Modals() {
             </DialogPanel>
             <DialogFooter>
               <Button variant="ghost" type="button" onClick={close}>
-                <Icon icon={X} size={14} /> {t(language, "common.cancel")}
+                {t(language, "common.cancel")}
               </Button>
               <AsyncButton
                 variant="outline"
@@ -913,7 +891,6 @@ export function Modals() {
                   )
                 }
               >
-                <Icon icon={Save} size={14} />{" "}
                 {m.reqKind === "bug" ? t(language, "newReq.saveBugOnly") : t(language, "newReq.saveDraft")}
               </AsyncButton>
               <AsyncButton
@@ -937,7 +914,6 @@ export function Modals() {
                   )
                 }
               >
-                <Icon icon={m.reqKind === "bug" ? Bug : Zap} size={14} />{" "}
                 {m.reqKind === "bug" ? t(language, "newReq.createStartBug") : t(language, "newReq.createDispatch")}
               </AsyncButton>
             </DialogFooter>
@@ -963,7 +939,7 @@ export function Modals() {
                         })
                       }
                     >
-                      <Icon icon={Settings} size={14} /> {t(language, "gitee.gotoSettings")}
+                      {t(language, "gitee.gotoSettings")}
                     </Button>
                   </AlertDescription>
                 </Alert>
@@ -1020,7 +996,7 @@ export function Modals() {
                       disabled={giteeIssuesQuery.isFetching}
                       onClick={() => void giteeIssuesQuery.refetch()}
                     >
-                      <Icon icon={RefreshCw} size={14} /> {t(language, "gitee.refresh")}
+                      {t(language, "gitee.refresh")}
                     </Button>
                   </div>
 
@@ -1117,17 +1093,6 @@ export function Modals() {
                             ? t(language, "gitee.enterpriseSuffix", { enterprise: giteeStatus.enterprise })
                             : ""}
                         </div>
-                        {hasGiteeFacetFilters && (
-                          <Button
-                            variant="outline"
-                            size="xs"
-                            type="button"
-                            data-testid="gitee-empty-clear-filters"
-                            onClick={() => patchGiteeFilters({ giteeStatuses: [], giteeProjects: [] })}
-                          >
-                            {t(language, "gitee.clearFilters")}
-                          </Button>
-                        )}
                       </div>
                     ) : (
                       giteeVisibleItems.map((item) => {
@@ -1238,7 +1203,7 @@ export function Modals() {
             </DialogPanel>
             <DialogFooter>
               <Button variant="ghost" type="button" onClick={close}>
-                <Icon icon={X} size={14} /> {t(language, "common.cancel")}
+                {t(language, "common.cancel")}
               </Button>
               <AsyncButton
                 variant="outline"
@@ -1253,7 +1218,7 @@ export function Modals() {
                   })
                 }
               >
-                <Icon icon={Download} size={14} /> {t(language, "gitee.importDraft")}
+                {t(language, "gitee.importDraft")}
               </AsyncButton>
               <AsyncButton
                 variant="default"
@@ -1268,7 +1233,7 @@ export function Modals() {
                   })
                 }
               >
-                <Icon icon={Zap} size={14} /> {t(language, "gitee.importDispatch")}
+                {t(language, "gitee.importDispatch")}
               </AsyncButton>
             </DialogFooter>
           </div>
@@ -1301,7 +1266,7 @@ export function Modals() {
             </DialogPanel>
             <DialogFooter>
               <Button variant="ghost" type="button" onClick={close}>
-                <Icon icon={X} size={14} /> {t(language, "common.cancel")}
+                {t(language, "common.cancel")}
               </Button>
               <AsyncButton
                 variant="outline"
@@ -1310,7 +1275,7 @@ export function Modals() {
                 disabled={busy}
                 onAction={() => submitImportGitHubIssue(m.issueRef ?? "", false)}
               >
-                <Icon icon={Download} size={14} /> {t(language, "newReq.importDraft")}
+                {t(language, "newReq.importDraft")}
               </AsyncButton>
               <AsyncButton
                 variant="default"
@@ -1319,7 +1284,7 @@ export function Modals() {
                 disabled={busy}
                 onAction={() => submitImportGitHubIssue(m.issueRef ?? "", true)}
               >
-                <Icon icon={Zap} size={14} /> {t(language, "newReq.importDispatch")}
+                {t(language, "newReq.importDispatch")}
               </AsyncButton>
             </DialogFooter>
           </>
@@ -1386,7 +1351,6 @@ export function Modals() {
         <DialogHeader>
           <div className="flex flex-wrap items-center justify-between gap-2 pe-6">
             <DialogTitle className="flex items-center gap-2">
-              <Icon icon={FolderPlus} size={20} />
               <span>{t(language, "addProject.title")}</span>
             </DialogTitle>
             <Button
@@ -1398,7 +1362,6 @@ export function Modals() {
                 setModal((prev) => (prev?.kind === "add_project" ? { ...prev, showNodeHelp: !prev.showNodeHelp } : prev))
               }
             >
-              <Icon icon={CircleHelp} size={14} />{" "}
               {m.showNodeHelp ? t(language, "addProject.helpClose") : t(language, "addProject.helpOpen")}
             </Button>
           </div>
@@ -1475,7 +1438,7 @@ export function Modals() {
                 data-testid="browse-go-btn"
                 onClick={() => void browseDir(m.pathInput)}
               >
-                <Icon icon={FolderOpen} size={14} /> {t(language, "addProject.open")}
+                {t(language, "addProject.open")}
               </Button>
             </div>
           </div>
@@ -1503,7 +1466,7 @@ export function Modals() {
                         type="button"
                         onClick={() => void browseDir(browse.parentPath!)}
                       >
-                        <Icon icon={ArrowUp} size={14} /> {t(language, "addProject.parent")}
+                        {t(language, "addProject.parent")}
                       </Button>
                     )}
                   </div>
@@ -1576,7 +1539,7 @@ export function Modals() {
 
         <DialogFooter>
           <Button variant="ghost" type="button" onClick={close}>
-            <Icon icon={X} size={14} /> {t(language, "common.cancel")}
+            {t(language, "common.cancel")}
           </Button>
           <AsyncButton
             variant="default"
@@ -1585,7 +1548,7 @@ export function Modals() {
             disabled={busy}
             onAction={submitAddProject}
           >
-            <Icon icon={Plus} size={14} /> {t(language, "addProject.submit")}
+            {t(language, "addProject.submit")}
           </AsyncButton>
         </DialogFooter>
       </ModalShell>
@@ -1658,7 +1621,7 @@ export function Modals() {
           <span className="xs muted">{t(language, "annotate.shortcutHint")}</span>
           <div className="annotate-dock-actions">
             <Button variant="ghost" size="xs" type="button" data-testid="annotate-cancel-btn" onClick={close}>
-              <Icon icon={X} size={14} /> {t(language, "common.cancel")}
+              {t(language, "common.cancel")}
             </Button>
             <AsyncButton
               variant="outline"
@@ -1668,7 +1631,7 @@ export function Modals() {
               disabled={askRunning}
               onAction={() => (detail ? submitAnnotation(detail.state.id, m.anchor, m.message, "ask") : undefined)}
             >
-              <Icon icon={Lightbulb} size={14} /> {t(language, "annotate.ask")}
+              {t(language, "annotate.ask")}
             </AsyncButton>
             <AsyncButton
               variant="default"
@@ -1677,7 +1640,7 @@ export function Modals() {
               data-testid="annotate-queue-btn"
               onAction={() => (detail ? submitAnnotation(detail.state.id, m.anchor, m.message, "refine") : undefined)}
             >
-              <Icon icon={Pencil} size={14} /> {t(language, "annotate.queue")}
+              {t(language, "annotate.queue")}
             </AsyncButton>
           </div>
         </div>
@@ -1690,7 +1653,6 @@ export function Modals() {
       <ModalShell onClose={close} wide testId="handoff-modal" hasExplicitTitle>
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
-            <Icon icon={FileText} size={20} />
             <span>{t(language, "handoff.title")}</span>
           </DialogTitle>
           <DialogDescription>{t(language, "handoff.desc")}</DialogDescription>
@@ -1705,11 +1667,6 @@ export function Modals() {
             <MarkdownView markdown={m.markdown} />
           </ScrollArea>
         </DialogPanel>
-        <DialogFooter>
-          <Button variant="default" type="button" onClick={close}>
-            <Icon icon={X} size={14} /> {t(language, "common.close")}
-          </Button>
-        </DialogFooter>
       </ModalShell>
     );
   }
@@ -1721,7 +1678,6 @@ export function Modals() {
       <ModalShell onClose={close} testId="feedback-modal" hasExplicitTitle>
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
-            <Icon icon={Pencil} size={20} />
             <span>{isDesignStage ? t(language, "feedback.titleDesign") : t(language, "feedback.titleFix")}</span>
           </DialogTitle>
           <DialogDescription>
@@ -1742,7 +1698,7 @@ export function Modals() {
                   setModal((prev) => (prev?.kind === "feedback" ? { ...prev, feedback: snippet } : prev));
                 }}
               >
-                <Icon icon={ClipboardCheck} size={14} /> {t(language, "feedback.fillReview")}
+                {t(language, "feedback.fillReview")}
               </Button>
             </div>
           )}
@@ -1786,7 +1742,7 @@ export function Modals() {
         </DialogPanel>
         <DialogFooter>
           <Button variant="ghost" type="button" onClick={close}>
-            <Icon icon={X} size={14} /> {t(language, "common.cancel")}
+            {t(language, "common.cancel")}
           </Button>
           <AsyncButton
             variant="default"
@@ -1799,7 +1755,6 @@ export function Modals() {
                 : undefined
             }
           >
-            <Icon icon={Send} size={14} />{" "}
             {isDesignStage ? t(language, "feedback.submitDesign") : t(language, "feedback.submitFix")}
           </AsyncButton>
         </DialogFooter>
@@ -1820,7 +1775,7 @@ export function Modals() {
       <ModalShell onClose={close} testId={ordinary ? "accept-modal" : "accept-override-modal"} hasExplicitTitle>
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
-            <Icon icon={ordinary ? Check : AlertTriangle} size={20} />
+            {!ordinary && <Icon icon={AlertTriangle} size={20} />}
             <span>{title}</span>
           </DialogTitle>
         </DialogHeader>
@@ -1920,7 +1875,7 @@ export function Modals() {
         </DialogPanel>
         <DialogFooter>
           <Button variant="ghost" type="button" onClick={close}>
-            <Icon icon={ordinary ? X : ArrowLeft} size={14} /> {t(language, ordinary ? "common.cancel" : "acceptOverride.back")}
+            {t(language, ordinary ? "common.cancel" : "acceptOverride.back")}
           </Button>
           <AsyncButton
             variant="default"
@@ -1936,7 +1891,7 @@ export function Modals() {
                 : undefined
             }
           >
-            <Icon icon={Check} size={14} /> {t(language, ordinary ? "accept.exitAccept" : "acceptOverride.confirm")}
+            {t(language, ordinary ? "accept.exitAccept" : "acceptOverride.confirm")}
           </AsyncButton>
         </DialogFooter>
       </ModalShell>
@@ -1948,7 +1903,6 @@ export function Modals() {
       <ModalShell onClose={close} testId="revise-plan-modal" hasExplicitTitle>
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
-            <Icon icon={RotateCcw} size={20} />
             <span>{t(language, "revisePlan.title")}</span>
           </DialogTitle>
           <DialogDescription>{t(language, "revisePlan.desc")}</DialogDescription>
@@ -1979,7 +1933,7 @@ export function Modals() {
         </DialogPanel>
         <DialogFooter>
           <Button variant="ghost" type="button" onClick={close}>
-            <Icon icon={X} size={14} /> {t(language, "common.cancel")}
+            {t(language, "common.cancel")}
           </Button>
           <AsyncButton
             variant="default"
@@ -1988,7 +1942,7 @@ export function Modals() {
             disabled={busy || runLocked || !m.reason.trim()}
             onAction={() => (detail ? submitRevisePlan(detail, m.reason, m.dispatchAgent) : undefined)}
           >
-            <Icon icon={Check} size={14} /> {t(language, "revisePlan.confirm")}
+            {t(language, "revisePlan.confirm")}
           </AsyncButton>
         </DialogFooter>
       </ModalShell>
@@ -2006,10 +1960,6 @@ export function Modals() {
       <ModalShell onClose={close} hasExplicitTitle>
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
-            <Icon
-              icon={m.action === "cancel" ? XCircle : RotateCcw}
-              size={20}
-            />
             <span>{title}</span>
           </DialogTitle>
         </DialogHeader>
@@ -2063,7 +2013,7 @@ export function Modals() {
         </DialogPanel>
         <DialogFooter>
           <Button variant="ghost" type="button" onClick={close}>
-            <Icon icon={X} size={14} /> {t(language, "common.cancel")}
+            {t(language, "common.cancel")}
           </Button>
           <AsyncButton
             variant="default"
@@ -2074,7 +2024,7 @@ export function Modals() {
               detail ? submitLifecycle(detail, m.action, m.reason, { preserveApproval: keepApproval }) : undefined
             }
           >
-            <Icon icon={Check} size={14} /> {t(language, "common.confirm")}
+            {t(language, "common.confirm")}
           </AsyncButton>
         </DialogFooter>
       </ModalShell>
@@ -2128,7 +2078,6 @@ export function Modals() {
         <DialogHeader>
           <div className="flex flex-wrap items-center justify-between gap-2 pe-6">
             <DialogTitle className="flex items-center gap-2">
-              <Icon icon={Link2} size={20} />
               <span>{t(language, isGiteeLink ? "gitee.linkTitle" : "linkIssue.title")}</span>
             </DialogTitle>
             {!isGiteeLink && (
@@ -2194,7 +2143,7 @@ export function Modals() {
         </DialogPanel>
         <DialogFooter>
           <Button variant="ghost" type="button" onClick={close}>
-            <Icon icon={X} size={14} /> {t(language, "common.cancel")}
+            {t(language, "common.cancel")}
           </Button>
           <AsyncButton
             variant="default"
@@ -2203,7 +2152,6 @@ export function Modals() {
             disabled={busy || runLocked || remoteReady === false}
             onAction={submitLinkIssue}
           >
-            <Icon icon={Link2} size={14} />{" "}
             {isGiteeLink
               ? t(language, "gitee.linkSubmit")
               : m.mode === "create"
@@ -2348,7 +2296,6 @@ export function Modals() {
         <DialogHeader>
           <div className="flex flex-wrap items-center justify-between gap-2 pe-6">
             <DialogTitle className="flex items-center gap-2">
-              <Icon icon={createPr ? GitPullRequest : GitCommit} size={20} />
               <span>
                 {isLocalMerge
                   ? t(language, "deliver.titleLocalMerge")
@@ -2473,7 +2420,7 @@ export function Modals() {
                       disabled={busy}
                       onAction={() => syncSandboxBaseAction(detail.state.id)}
                     >
-                      <Icon icon={RefreshCw} size={14} /> {t(language, "deliver.driftSyncBtn")}
+                      {t(language, "deliver.driftSyncBtn")}
                     </AsyncButton>
                   ) : (
                     <AsyncButton
@@ -2487,7 +2434,7 @@ export function Modals() {
                         closeSubmitted();
                       }}
                     >
-                      <Icon icon={Wrench} size={14} /> {t(language, "deliver.driftResolveBtn")}
+                      {t(language, "deliver.driftResolveBtn")}
                     </AsyncButton>
                   )}
                 </AlertDescription>
@@ -2506,14 +2453,14 @@ export function Modals() {
                 <div className="flex gap-1.5">
                   {candidates.some((c) => c.inAcceptedSnapshot) && (
                     <Button variant="outline" size="xs" type="button" onClick={() => selectPreset("accepted")}>
-                      <Icon icon={Check} size={14} /> {t(language, "deliver.selectAccepted")}
+                      {t(language, "deliver.selectAccepted")}
                     </Button>
                   )}
                   <Button variant="outline" size="xs" type="button" onClick={() => selectPreset("all")}>
-                    <Icon icon={ListChecks} size={14} /> {t(language, "deliver.selectAll")}
+                    {t(language, "deliver.selectAll")}
                   </Button>
                   <Button variant="outline" size="xs" type="button" onClick={() => selectPreset("none")}>
-                    <Icon icon={X} size={14} /> {t(language, "deliver.clear")}
+                    {t(language, "deliver.clear")}
                   </Button>
                 </div>
               </div>
@@ -2686,7 +2633,7 @@ export function Modals() {
 
         <DialogFooter>
           <Button variant="ghost" type="button" onClick={close}>
-            <Icon icon={X} size={14} /> {t(language, "common.cancel")}
+            {t(language, "common.cancel")}
           </Button>
           <AsyncButton
             variant="default"
@@ -2695,7 +2642,6 @@ export function Modals() {
             disabled={busy || runLocked || treeMismatch || (!isLocalMerge && !canSubmitExistingCommits && m.selectedFiles.length === 0)}
             onAction={submitDeliver}
           >
-            <Icon icon={createPr ? GitPullRequest : GitCommit} size={14} />{" "}
             {isLocalMerge
               ? t(language, "deliver.submitLocalMerge")
               : createPr
@@ -2731,7 +2677,6 @@ export function Modals() {
       <ModalShell onClose={close} wide testId="spawn-children-modal" hasExplicitTitle>
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
-            <Icon icon={GitFork} size={20} />
             <span>{t(language, "spawn.title")}</span>
           </DialogTitle>
           <DialogDescription>{t(language, "spawn.desc")}</DialogDescription>
@@ -2768,7 +2713,7 @@ export function Modals() {
                 )
               }
             >
-              <Icon icon={Plus} size={14} /> {t(language, "spawn.addItem")}
+              {t(language, "spawn.addItem")}
             </Button>
           </div>
           <ScrollArea
@@ -2833,7 +2778,7 @@ export function Modals() {
         </DialogPanel>
         <DialogFooter>
           <Button variant="ghost" type="button" onClick={close}>
-            <Icon icon={X} size={14} /> {t(language, "common.cancel")}
+            {t(language, "common.cancel")}
           </Button>
           <AsyncButton
             variant="default"
@@ -2842,7 +2787,7 @@ export function Modals() {
             disabled={busy || runLocked || validItems.length === 0}
             onAction={submitSpawn}
           >
-            <Icon icon={GitFork} size={14} /> {t(language, "spawn.submit", { count: validItems.length })}
+            {t(language, "spawn.submit", { count: validItems.length })}
           </AsyncButton>
         </DialogFooter>
       </ModalShell>
@@ -2857,7 +2802,6 @@ export function Modals() {
     <ModalShell onClose={close} hasExplicitTitle>
       <DialogHeader>
         <DialogTitle className="flex items-center gap-2">
-          <Icon icon={Bug} size={20} />
           <span>{t(language, "debug.title")}</span>
         </DialogTitle>
       </DialogHeader>
@@ -2866,11 +2810,6 @@ export function Modals() {
           <pre className="evidence-log">{m.text}</pre>
         </ScrollArea>
       </DialogPanel>
-      <DialogFooter>
-        <Button variant="default" type="button" onClick={close}>
-          <Icon icon={X} size={14} /> {t(language, "common.close")}
-        </Button>
-      </DialogFooter>
     </ModalShell>
   );
 }

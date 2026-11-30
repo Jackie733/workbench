@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ImagePlus, Loader2, Paperclip, X } from "lucide-react";
+import { ImagePlus, Loader2, X } from "lucide-react";
 import {
   MAX_ATTACHMENT_BYTES,
   MAX_ATTACHMENTS_PER_ITEM,
@@ -201,12 +201,21 @@ export function AttachmentPicker({ value, onChange, disabled, scope = "project" 
           </span>
         ) : (
           <span className="attachment-dropzone-hint">
-            <Icon icon={Paperclip} size={14} />
             <span>{t(language, "attachment.hint")}</span>
-            <span className="xs muted">{t(language, "attachment.hintDetail")}</span>
+            <span className="xs muted">
+              {t(language, "attachment.limits", {
+                size: formatSize(MAX_ATTACHMENT_BYTES),
+                count: MAX_ATTACHMENTS_PER_ITEM,
+                total: formatSize(MAX_ATTACHMENT_TOTAL_BYTES),
+              })}
+            </span>
           </span>
         )}
       </div>
+      <details className="mt-1.5 text-xs text-muted-foreground">
+        <summary className="w-fit cursor-pointer">{t(language, "attachment.formats")}</summary>
+        <p className="mt-1">{t(language, "attachment.hintDetail")}</p>
+      </details>
 
       {error && (
         <Alert variant="error" className="mt-1.5 text-xs" data-testid="attachment-error">

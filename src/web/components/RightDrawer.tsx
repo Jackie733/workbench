@@ -13,22 +13,14 @@ import {
 import {
   AlertTriangle,
   ArrowUp,
-  BookmarkPlus,
   Check,
   ChevronDown,
   ChevronRight,
-  Copy,
   FileDiff,
-  FileText,
   Loader2,
-  MapPin,
   MessageSquare,
   MoreHorizontal,
-  Pencil,
-  Plus,
-  RotateCcw,
   Sparkles,
-  Square,
   Terminal,
   Trash2,
   X,
@@ -556,9 +548,7 @@ function DrawerDiscussionPane({
   const isImplOrAccept = stage === "coding";
   const isReadonlyStage = stage === "done" || stage === "cancelled";
 
-  const showComposerHeader = Boolean(
-    d || activeAnchor || activeTaskRunId || activeStreamRunId,
-  );
+  const showComposerHeader = Boolean(d || activeAnchor || activeTaskRunId);
 
   const threadSelectOptions = useMemo(() => {
     const opts = threads.map((thr) => {
@@ -689,7 +679,7 @@ function DrawerDiscussionPane({
                 title={t(language, "drawer.newThread")}
                 onClick={() => startNewProjectThread()}
               >
-                <Icon icon={Plus} size={14} /> {t(language, "drawer.newThread")}
+                {t(language, "drawer.newThread")}
               </Button>
               {thread && !renaming && !confirmingDelete && (
                 <Menu>
@@ -716,7 +706,7 @@ function DrawerDiscussionPane({
                       }}
                       render={<button type="button" data-testid="thread-rename-btn" />}
                     >
-                      <Icon icon={Pencil} size={14} /> {t(language, "drawer.renameThread")}
+                      {t(language, "drawer.renameThread")}
                     </MenuItem>
                     <MenuItem
                       nativeButton
@@ -727,7 +717,7 @@ function DrawerDiscussionPane({
                       }}
                       render={<button type="button" data-testid="thread-delete-btn" />}
                     >
-                      <Icon icon={Trash2} size={14} /> {t(language, "drawer.deleteThread")}
+                      {t(language, "drawer.deleteThread")}
                     </MenuItem>
                   </MenuPopup>
                 </Menu>
@@ -756,7 +746,6 @@ function DrawerDiscussionPane({
                         disabled={busy || Boolean(activeTaskRunId)}
                         onAction={() => runRefineFromDrawer(d.state.id, { annotationsOnly: true })}
                       >
-                        <Icon icon={Pencil} size={14} />{" "}
                         {t(language, isImplOrAccept ? "drawer.pendingSubmitCode" : "drawer.pendingSubmit", {
                           count: pendingAnnotations.length,
                         })}
@@ -778,7 +767,6 @@ function DrawerDiscussionPane({
                               title={t(language, "drawer.jumpToAnchor", { anchor: a.anchor })}
                               onClick={() => triggerAnchorHighlight(a.anchor!)}
                             >
-                              <Icon icon={MapPin} size={14} />
                               <span>{a.anchor}</span>
                             </button>
                           )}
@@ -858,7 +846,6 @@ function DrawerDiscussionPane({
                         title={t(language, "drawer.jumpToAnchor", { anchor: activeAnchor })}
                         onClick={() => triggerAnchorHighlight(activeAnchor)}
                       >
-                        <Icon icon={MapPin} size={14} />
                         <span>{activeAnchor}</span>
                       </button>
                       <Button
@@ -878,11 +865,6 @@ function DrawerDiscussionPane({
                   {activeTaskRunId && (
                     <div className="text-[11px] leading-snug text-muted-foreground" data-testid="drawer-run-lock-hint">
                       {t(language, "drawer.refineLockHint")}
-                    </div>
-                  )}
-                  {activeStreamRunId && (
-                    <div className="text-[11px] leading-snug text-muted-foreground" data-testid="drawer-ask-lock-hint">
-                      {t(language, "drawer.askLockHint")}
                     </div>
                   )}
                 </ComposerHeader>
@@ -925,7 +907,6 @@ function DrawerDiscussionPane({
                       title={t(language, isImplOrAccept ? "drawer.refineCodeBtnTitle" : "drawer.refineBtnTitle")}
                       onAction={() => runRefineFromDrawer(d.state.id)}
                     >
-                      <Icon icon={Pencil} size={14} />{" "}
                       {t(language, isImplOrAccept ? "drawer.refineCodeShort" : "drawer.refineShort")}
                     </AsyncButton>
                   )}
@@ -1020,7 +1001,6 @@ function DrawerDiscussionPane({
                               title={t(language, "drawer.jumpToAnchor", { anchor: item.anchor })}
                               onClick={() => void handleJumpAnchor(item.anchor!, item.focusedReqId)}
                             >
-                              <Icon icon={MapPin} size={14} />
                               <span>{item.anchor}</span>
                             </button>
                           )}
@@ -1073,7 +1053,6 @@ function DrawerDiscussionPane({
                           data-testid="copy-discussion-btn"
                           onClick={() => void handleCopyReply(item.id, item.message)}
                         >
-                          <Icon icon={isCopied ? Check : Copy} size={14} />{" "}
                           {t(language, isCopied ? "drawer.copied" : "drawer.copyReply")}
                         </Button>
                         {d && !isReadonlyStage && (
@@ -1093,7 +1072,7 @@ function DrawerDiscussionPane({
                                 })
                               }
                             >
-                              <Icon icon={BookmarkPlus} size={14} /> {t(language, "drawer.toAnnotation")}
+                              {t(language, "drawer.toAnnotation")}
                             </Button>
                             <AsyncButton
                               size="xs"
@@ -1104,7 +1083,6 @@ function DrawerDiscussionPane({
                               disabled={Boolean(activeTaskRunId)}
                               onAction={() => adoptDiscussion(d.state.id, item.id, item.message)}
                             >
-                              <Icon icon={Check} size={14} />{" "}
                               {t(language, isImplOrAccept ? "drawer.adoptFix" : "drawer.adopt")}
                             </AsyncButton>
                           </>
@@ -1145,7 +1123,6 @@ function DrawerDiscussionPane({
                       title={t(language, "drawer.jumpToAnchor", { anchor: item.anchor })}
                       onClick={() => void handleJumpAnchor(item.anchor!, item.focusedReqId)}
                     >
-                      <Icon icon={MapPin} size={14} />
                       <span>{item.anchor}</span>
                     </button>
                   )}
@@ -1224,7 +1201,7 @@ function DrawerDiscussionPane({
                         })
                       }
                     >
-                      <Icon icon={RotateCcw} size={14} /> {t(language, "drawer.retryAsk")}
+                      {t(language, "drawer.retryAsk")}
                     </AsyncButton>
                   </div>
                 )}
@@ -1352,7 +1329,7 @@ function DrawerConsolePane({
           data-testid="view-handoff-btn"
           onClick={() => void openHandoff(reqId)}
         >
-          <Icon icon={FileText} size={14} /> {t(language, "drawer.handoff")}
+          {t(language, "drawer.handoff")}
         </Button>
         {runs.length > 0 && (
           <SimpleSelect
@@ -1433,7 +1410,7 @@ function DrawerConsolePane({
                   data-testid="cancel-run-btn"
                   onAction={() => cancelRun(reqId, currentRun.id)}
                 >
-                  <Icon icon={Square} size={14} /> {t(language, "drawer.stop")}
+                  {t(language, "drawer.stop")}
                 </AsyncButton>
               ) : currentRun.status === "failed" || currentRun.rateLimited ? (
                 <AsyncButton
@@ -1443,7 +1420,7 @@ function DrawerConsolePane({
                   data-testid="retry-fallback-btn"
                   onAction={() => triggerActiveRun(reqId, currentRun.action, { useFallback: true })}
                 >
-                  <Icon icon={RotateCcw} size={14} /> {t(language, "drawer.retryFallback")}
+                  {t(language, "drawer.retryFallback")}
                 </AsyncButton>
               ) : null}
             </div>

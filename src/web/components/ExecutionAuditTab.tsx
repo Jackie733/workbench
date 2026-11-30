@@ -769,7 +769,7 @@ function RunInspectorSection({
             data-testid="inspector-open-drawer-btn"
             onClick={() => void openRunConsole(reqId, inspectedRun.id)}
           >
-            <Icon icon={Terminal} size={14} /> {t(language, "timeline.viewOutput")}
+            {t(language, "timeline.viewOutput")}
           </Button>
         </div>
       </div>
@@ -1347,7 +1347,7 @@ function TimelineRunsTabInner({
           <div className="doc-section-head">
             <h3>{t(language, "timeline.runs")}</h3>
             <Button size="xs" variant="ghost" type="button" onClick={() => void openHandoff(d.state.id)}>
-              <Icon icon={FileText} size={14} /> {t(language, "timeline.viewHandoff")}
+              {t(language, "timeline.viewHandoff")}
             </Button>
           </div>
           {runs.map((r) => (
@@ -1408,7 +1408,7 @@ function TimelineRunsTabInner({
                   data-testid={`view-run-output-btn-${r.id}`}
                   onClick={() => void openRunConsole(d.state.id, r.id)}
                 >
-                  <Icon icon={Terminal} size={14} /> {t(language, "timeline.viewOutput")}
+                  {t(language, "timeline.viewOutput")}
                 </Button>
               </div>
             </div>
@@ -1600,7 +1600,7 @@ function ExecutionAuditTabInner({
         <div className="doc-section-head">
           <h3>{t(language, "audit.runsTableTitle")}</h3>
           <Button size="xs" variant="ghost" type="button" onClick={() => void openHandoff(d.state.id)}>
-            <Icon icon={FileText} size={14} /> {t(language, "timeline.viewHandoff")}
+            {t(language, "timeline.viewHandoff")}
           </Button>
         </div>
         {runs.map((r) => {
@@ -1682,15 +1682,17 @@ function ExecutionAuditTabInner({
                     {t(language, "audit.inspectDetails")}
                   </Button>
                 )}
-                <Button
-                  size="xs"
-                  variant="ghost"
-                  type="button"
-                  data-testid={`audit-view-output-btn-${r.id}`}
-                  onClick={() => void openRunConsole(d.state.id, r.id)}
-                >
-                  <Icon icon={Terminal} size={14} /> {t(language, "timeline.viewOutput")}
-                </Button>
+                {!(hasQueryClient && selected) && (
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    type="button"
+                    data-testid={`audit-view-output-btn-${r.id}`}
+                    onClick={() => void openRunConsole(d.state.id, r.id)}
+                  >
+                    {t(language, "timeline.viewOutput")}
+                  </Button>
+                )}
               </div>
             </div>
           );

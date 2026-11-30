@@ -1,4 +1,4 @@
-import { AlertTriangle, GitBranch, RefreshCw, Trash2, Wrench, XCircle } from "lucide-react";
+import { AlertTriangle, GitBranch, XCircle } from "lucide-react";
 import type { SandboxRecord } from "../../core/sandbox.ts";
 import type { RequirementDetail, SandboxDriftInfo } from "../../core/types.ts";
 import { api, type ProjectSandboxesResponse } from "../api.ts";
@@ -120,7 +120,7 @@ export function WorkspaceSandbox({ d, sandbox, drift, running }: {
               }
             }}
           >
-            <Icon icon={RefreshCw} size={14} /> {t(language, "ws.sandboxRefresh")}
+            {t(language, "ws.sandboxRefresh")}
           </AsyncButton>
         </div>
         {!activeDrift && !cancelled && (
@@ -142,7 +142,7 @@ export function WorkspaceSandbox({ d, sandbox, drift, running }: {
                 disabled={disabled}
                 onAction={() => handleSetup("retry")}
               >
-                <Icon icon={RefreshCw} size={14} /> {t(language, "sandbox.setupFailed.retryBtn")}
+                {t(language, "sandbox.setupFailed.retryBtn")}
               </AsyncButton>
               <AsyncButton
                 size="xs"
@@ -232,7 +232,7 @@ export function WorkspaceSandbox({ d, sandbox, drift, running }: {
                     disabled={disabled}
                     onAction={() => syncSandboxBaseAction(id)}
                   >
-                    <Icon icon={RefreshCw} size={14} /> {t(language, isAutoMergeable ? "ws.sandboxDrift.syncAutoMerge" : "ws.sandboxDrift.sync")}
+                    {t(language, isAutoMergeable ? "ws.sandboxDrift.syncAutoMerge" : "ws.sandboxDrift.sync")}
                   </AsyncButton>
                 )}
                 {canAgentResolve && (
@@ -243,7 +243,7 @@ export function WorkspaceSandbox({ d, sandbox, drift, running }: {
                     disabled={disabled}
                     onAction={() => dispatchSyncBaseWithAgent(d, activeDrift)}
                   >
-                    <Icon icon={Wrench} size={14} /> {t(language, stage === "planning"
+                    {t(language, stage === "planning"
                       ? "ws.sandboxDrift.approveAndSyncWithAgent"
                       : "ws.sandboxDrift.syncWithAgent")}
                   </AsyncButton>
@@ -265,7 +265,7 @@ export function WorkspaceSandbox({ d, sandbox, drift, running }: {
                 disabled={disabled}
                 onAction={discardSandbox}
               >
-                <Icon icon={Trash2} size={14} /> {t(language, "ws.discardSandboxBtn")}
+                {t(language, "ws.discardSandboxBtn")}
               </AsyncButton>
             </div>
           </section>

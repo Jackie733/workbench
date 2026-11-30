@@ -1,15 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
-  ArrowUpRight,
   BookOpen,
   Check,
   FileEdit,
   FilePlus2,
   MessageSquarePlus,
-  Pencil,
   Sparkles,
-  X,
 } from "lucide-react";
 import type {
   AddAnnotationActionPayload,
@@ -156,7 +153,6 @@ export function ThreadActionList({
               disabled={busy || checkedCreates.length === 0}
               onAction={() => runBatch(false)}
             >
-              <Icon icon={Check} size={14} />{" "}
               {t(language, "threadAction.batchApply", { count: checkedCreates.length })}
             </AsyncButton>
             <AsyncButton
@@ -253,7 +249,7 @@ function ThreadActionCard({
               data-testid="thread-action-jump-req"
               onClick={() => void openRequirement(reqId)}
             >
-              {t(language, "threadAction.jumpReq")} <Icon icon={ArrowUpRight} size={14} />
+              {t(language, "threadAction.jumpReq")}
             </Button>
           )}
         </div>
@@ -320,7 +316,6 @@ function ThreadActionCard({
           data-testid="thread-action-edit-btn"
           onClick={() => setEditing((v) => !v)}
         >
-          <Icon icon={Pencil} size={14} />{" "}
           {t(language, editing ? "threadAction.cancelEdit" : "threadAction.edit")}
         </Button>
       </div>
@@ -502,7 +497,6 @@ function ThreadActionCard({
           disabled={busy}
           onAction={() => handleApply({ confirmInvalidateApproval: likelyApprovedOrCoding })}
         >
-          <Icon icon={Check} size={14} />{" "}
           {action.kind === "create_requirement"
             ? t(language, "threadAction.applyCreate")
             : action.kind === "add_annotation"
@@ -550,7 +544,7 @@ function ThreadActionCard({
           disabled={busy}
           onAction={() => dismissThreadActionAction(threadId, action.id, messageId)}
         >
-          <Icon icon={X} size={14} /> {t(language, "threadAction.dismiss")}
+          {t(language, "threadAction.dismiss")}
         </AsyncButton>
       </div>
     </div>

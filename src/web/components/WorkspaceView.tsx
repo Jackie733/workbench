@@ -1,47 +1,24 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
-  ArrowUp,
   BarChart3,
   Bug,
   Check,
   CheckCircle2,
-  ChevronLeft,
-  ChevronRight,
   Columns2,
   Ellipsis,
-  Eye,
-  EyeOff,
   FileDiff,
-  FileEdit,
   FileText,
   GitBranch,
-  GitCommit,
-  GitFork,
-  GitMerge,
-  GitPullRequest,
   History,
-  Link2,
   Lock,
   MessageSquare,
   PanelRightClose,
   PanelRightOpen,
-  Pencil,
-  Play,
-  Plus,
   RefreshCw,
-  RotateCcw,
-  Save,
   Search,
   ShieldCheck,
-  Square,
   Terminal,
-  Trash2,
-  Undo2,
-  Upload,
-  Wrench,
-  X,
-  XCircle,
   Zap,
 } from "lucide-react";
 import { matchesRequirementScope } from "../../core/completion.ts";
@@ -349,7 +326,7 @@ function LiveAgentRows({ run, headline }: { run: AgentRunRecord; headline: strin
             data-testid="workspace-stop-run-btn"
             onClick={() => selectedId && void cancelRun(selectedId, run.id)}
           >
-            <Icon icon={Square} size={14} /> {t(language, "live.stop")}
+            {t(language, "live.stop")}
           </Button>
         </div>
       </div>
@@ -518,7 +495,6 @@ function ManualChecksChecklistCard({
                     }
                   }}
                 >
-                  <Icon icon={Check} size={14} />{" "}
                   {passed ? t(language, "spec.manualVerified") : t(language, "spec.manualMarkVerified")}
                 </AsyncButton>
               )}
@@ -649,7 +625,7 @@ function AcceptanceSummaryPanel({
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
           <Button size="xs" variant="ghost" type="button" onClick={onOpenDiff} data-testid="acceptance-view-diff-btn">
-            <Icon icon={FileDiff} size={14} /> {t(language, "accept.viewDiffBtn")}
+            {t(language, "accept.viewDiffBtn")}
           </Button>
           <AsyncButton
             size="xs"
@@ -659,7 +635,7 @@ function AcceptanceSummaryPanel({
             aria-describedby={manualPendingHint ? "acceptance-manual-pending-hint" : undefined}
             onAction={() => handleBannerAction(d, "accept")}
           >
-            <Icon icon={Check} size={14} /> {t(language, "accept.exitAccept")}
+            {t(language, "accept.exitAccept")}
           </AsyncButton>
         </div>
       </div>
@@ -1045,7 +1021,7 @@ function InlineDecisionCard({
             onMouseDown={(e) => e.preventDefault()}
             onAction={handleSubmitAndRevise}
           >
-            <Icon icon={Undo2} size={14} /> {t(language, "decisions.submitRevise")}
+            {t(language, "decisions.submitRevise")}
           </AsyncButton>
           <AsyncButton
             size="sm"
@@ -1056,7 +1032,7 @@ function InlineDecisionCard({
             onMouseDown={(e) => e.preventDefault()}
             onAction={() => confirmApproval(t(language, "decisions.directApprove"), handleDirectApprove)}
           >
-            <Icon icon={Check} size={14} /> {t(language, "decisions.directApprove")}
+            {t(language, "decisions.directApprove")}
           </AsyncButton>
         </div>
       </div>
@@ -1123,7 +1099,6 @@ function SpecReviewCard({
                   })
                 }
               >
-                <Icon icon={Wrench} size={14} />{" "}
                 {isReviewCurrent
                   ? findings.length > 0 && selectedFindingIds.length > 0
                     ? t(language, "review.fixSelected", { count: selectedFindingIds.length })
@@ -1138,7 +1113,7 @@ function SpecReviewCard({
                 disabled={busy || runLocked}
                 onAction={() => handleBannerAction(d, "request_changes")}
               >
-                <Icon icon={Undo2} size={14} /> {t(language, "core.action.sendBack")}
+                {t(language, "core.action.sendBack")}
               </AsyncButton>
               {isReviewCurrent && validity.acceptanceGate.ok && (
                 <AsyncButton
@@ -1149,7 +1124,6 @@ function SpecReviewCard({
                   disabled={busy || runLocked}
                   onAction={() => handleBannerAction(d, "accept")}
                 >
-                  <Icon icon={Check} size={14} />{" "}
                   {review.verdict === "block"
                     ? t(language, "core.action.ignoreBlockAccept")
                     : t(language, "core.action.acceptRisk")}
@@ -1165,7 +1139,7 @@ function SpecReviewCard({
             disabled={busy || runLocked}
             onAction={() => triggerActiveRun(s.id, "review")}
           >
-            <Icon icon={Search} size={14} /> {t(language, "review.rerun")}
+            {t(language, "review.rerun")}
           </AsyncButton>
           <AsyncButton
             size="xs"
@@ -1175,7 +1149,7 @@ function SpecReviewCard({
             disabled={busy || runLocked}
             onAction={() => triggerActiveRun(s.id, "review", { forceFreshSession: true })}
           >
-            <Icon icon={Search} size={14} /> {t(language, "review.freshRerun")}
+            {t(language, "review.freshRerun")}
           </AsyncButton>
           <Button
             size="xs"
@@ -1187,7 +1161,7 @@ function SpecReviewCard({
               setDrawerTab("diff");
             }}
           >
-            <Icon icon={PanelRightOpen} size={14} /> {t(language, "changes.dockToDrawer")}
+            {t(language, "changes.dockToDrawer")}
           </Button>
         </div>
       </div>
@@ -1257,7 +1231,7 @@ function SpecReviewCard({
             disabled={busy}
             onAction={() => rememberProjectLesson(review.summary, "review_block", s.id)}
           >
-            <Icon icon={Save} size={14} /> {t(language, "playbook.rememberReviewBtn")}
+            {t(language, "playbook.rememberReviewBtn")}
           </AsyncButton>
         </div>
       )}
@@ -1557,7 +1531,7 @@ function SpecDesignTab({
               }, 60);
             }}
           >
-            <Icon icon={MessageSquare} size={14} /> {t(language, "selection.askAi")}
+            {t(language, "selection.askAi")}
           </button>
           <span className="selection-quick-sep" aria-hidden="true" />
           <button
@@ -1571,7 +1545,7 @@ function SpecDesignTab({
               window.getSelection()?.removeAllRanges();
             }}
           >
-            <Icon icon={Pencil} size={14} /> {t(language, "selection.addAnnotation")}
+            {t(language, "selection.addAnnotation")}
           </button>
         </div>
       )}
@@ -1637,7 +1611,7 @@ function SpecDesignTab({
                   disabled={busy || runLocked}
                   onAction={() => reviseFromDesignReview(d)}
                 >
-                  <Icon icon={Undo2} size={14} /> {t(language, "designReview.reviseBtn")}
+                  {t(language, "designReview.reviseBtn")}
                 </AsyncButton>
               )}
               <AsyncButton
@@ -1648,7 +1622,7 @@ function SpecDesignTab({
                 disabled={busy || runLocked}
                 onAction={() => dispatchDesignReview(s.id)}
               >
-                <Icon icon={Search} size={14} /> {t(language, "designReview.triggerBtn")}
+                {t(language, "designReview.triggerBtn")}
               </AsyncButton>
             </div>
           </div>
@@ -1734,7 +1708,7 @@ function SpecDesignTab({
                 data-action="start-edit-spec"
                 onClick={() => cancelEditSpec()}
               >
-                <Icon icon={X} size={14} /> {t(language, "common.cancel")}
+                {t(language, "common.cancel")}
               </Button>
               <AsyncButton
                 size="xs"
@@ -1743,7 +1717,7 @@ function SpecDesignTab({
                 disabled={busy || runLocked}
                 onAction={saveSpec}
               >
-                <Icon icon={Save} size={14} /> {t(language, "spec.save")}
+                {t(language, "spec.save")}
               </AsyncButton>
             </div>
           ) : (
@@ -1771,7 +1745,7 @@ function SpecDesignTab({
                   );
                 }}
               >
-                <Icon icon={Pencil} size={14} /> {t(language, "spec.edit")}
+                {t(language, "spec.edit")}
               </Button>
             )
           )}
@@ -1805,7 +1779,7 @@ function SpecDesignTab({
                     ])
                   }
                 >
-                  <Icon icon={Plus} size={14} /> {t(language, "spec.addCriterion")}
+                  {t(language, "spec.addCriterion")}
                 </Button>
               </div>
               {specDraftCriteria.map((c, idx) => (
@@ -1890,7 +1864,7 @@ function SpecDesignTab({
                     type="button"
                     onClick={() => setSpecDraftCriteria((prev) => prev.filter((_, i) => i !== idx))}
                   >
-                    <Icon icon={Trash2} size={14} /> {t(language, "common.delete")}
+                    {t(language, "common.delete")}
                   </Button>
                 </div>
               ))}
@@ -2062,7 +2036,6 @@ function SpecDesignTab({
                         }
                       }}
                     >
-                      <Icon icon={Check} size={14} />{" "}
                       {item.state === "passed"
                         ? t(language, "spec.manualVerified")
                         : t(language, "spec.manualMarkVerified")}
@@ -2090,7 +2063,7 @@ function SpecDesignTab({
                         })
                       }
                     >
-                      <Icon icon={Play} size={14} /> {t(language, "spec.run")}
+                      {t(language, "spec.run")}
                     </AsyncButton>
                   )}
                 </div>
@@ -2124,7 +2097,7 @@ function SpecDesignTab({
                   })
                 }
               >
-                <Icon icon={GitFork} size={14} /> {t(language, "spec.spawnBtn")}
+                {t(language, "spec.spawnBtn")}
               </Button>
             )}
             {historyVers.length > 1 && (
@@ -2136,8 +2109,8 @@ function SpecDesignTab({
                 onClick={() => void toggleDesignDiff()}
               >
                 {designComparePrev
-                  ? <><Icon icon={X} size={14} /> {t(language, "spec.closeCompare")}</>
-                  : <><Icon icon={FileDiff} size={14} /> {t(language, "spec.compare", { prev: activeVer - 1, curr: activeVer })}</>}
+                  ? t(language, "spec.closeCompare")
+                  : t(language, "spec.compare", { prev: activeVer - 1, curr: activeVer })}
               </Button>
             )}
             {editingDesign ? (
@@ -2149,7 +2122,7 @@ function SpecDesignTab({
                   data-action="add-criterion"
                   onClick={() => cancelEditDesign()}
                 >
-                  <Icon icon={X} size={14} /> {t(language, "common.cancel")}
+                  {t(language, "common.cancel")}
                 </Button>
                 <AsyncButton
                   size="xs"
@@ -2158,7 +2131,7 @@ function SpecDesignTab({
                   disabled={busy || runLocked}
                   onAction={saveDesign}
                 >
-                  <Icon icon={Save} size={14} /> {t(language, "spec.saveDesign")}
+                  {t(language, "spec.saveDesign")}
                 </AsyncButton>
               </>
             ) : (
@@ -2175,7 +2148,7 @@ function SpecDesignTab({
                     startEditDesign(d.designMarkdown);
                   }}
                 >
-                  <Icon icon={Pencil} size={14} /> {t(language, "spec.editDesign")}
+                  {t(language, "spec.editDesign")}
                 </Button>
               )
             )}
@@ -2449,7 +2422,7 @@ function ScreenshotEvidenceSection({ d, runLocked }: { d: RequirementDetail; run
               disabled={uploading || runLocked}
               onClick={() => uploadInputRef.current?.click()}
             >
-              <Icon icon={Upload} size={14} /> {uploading ? t(language, "shot.uploading") : t(language, "shot.upload")}
+              {uploading ? t(language, "shot.uploading") : t(language, "shot.upload")}
             </Button>
             <AsyncButton
               size="xs"
@@ -2460,7 +2433,6 @@ function ScreenshotEvidenceSection({ d, runLocked }: { d: RequirementDetail; run
               title={t(language, "shot.matrixHint")}
               onAction={recapture}
             >
-              <Icon icon={RefreshCw} size={14} />{" "}
               {capturing ? t(language, "shot.matrixCapturing") : t(language, "shot.matrixCapture")}
             </AsyncButton>
           </div>
@@ -2621,7 +2593,7 @@ function ScreenshotEvidenceSection({ d, runLocked }: { d: RequirementDetail; run
                   )
                 }
               >
-                <Icon icon={ChevronLeft} size={14} /> {t(language, "shot.prev")}
+                {t(language, "shot.prev")}
               </Button>
               <img
                 className="screenshot-lightbox-image"
@@ -2640,7 +2612,7 @@ function ScreenshotEvidenceSection({ d, runLocked }: { d: RequirementDetail; run
                   )
                 }
               >
-                {t(language, "shot.next")} <Icon icon={ChevronRight} size={14} />
+                {t(language, "shot.next")}
               </Button>
             </div>
             <div className="mt-3 space-y-1.5 text-xs" data-testid="screenshot-lightbox-meta">
@@ -2679,11 +2651,6 @@ function ScreenshotEvidenceSection({ d, runLocked }: { d: RequirementDetail; run
               )}
             </div>
           </DialogPanel>
-          <DialogFooter>
-            <Button variant="ghost" type="button" onClick={() => setLightbox(null)}>
-              <Icon icon={X} size={14} /> {t(language, "common.closeEsc")}
-            </Button>
-          </DialogFooter>
         </ModalShell>
       )}
     </section>
@@ -2833,7 +2800,6 @@ export function DiffViewerPanel({ d, inDrawer = false }: { d: RequirementDetail;
                 }
               }}
             >
-              <Icon icon={PanelRightOpen} size={14} />{" "}
               {inDrawer ? t(language, "changes.openInMain") : t(language, "changes.dockToDrawer")}
             </Button>
             {!isDone && (
@@ -2961,7 +2927,7 @@ export function DiffViewerPanel({ d, inDrawer = false }: { d: RequirementDetail;
                     data-testid={tid("diff-clear-filter-btn")}
                     onClick={() => setDiffFileQuery("")}
                   >
-                    <Icon icon={X} size={14} /> {t(language, "changes.clearFilter")}
+                    {t(language, "changes.clearFilter")}
                   </Button>
                 </AlertDescription>
               </Alert>
@@ -3029,7 +2995,7 @@ export function DiffViewerPanel({ d, inDrawer = false }: { d: RequirementDetail;
                     data-testid={tid("diff-clear-filter-btn")}
                     onClick={() => setDiffFileQuery("")}
                   >
-                    <Icon icon={X} size={14} /> {t(language, "changes.clearFilter")}
+                    {t(language, "changes.clearFilter")}
                   </Button>
                 </AlertDescription>
               </Alert>
@@ -3130,7 +3096,7 @@ function ChangesVerifyTab({
                   disabled={busy || runLocked}
                   onAction={() => dispatchFixFromReview(d)}
                 >
-                  <Icon icon={Wrench} size={14} /> {t(language, "core.action.fixPerReview")}
+                  {t(language, "core.action.fixPerReview")}
                 </AsyncButton>
               )}
               <Button
@@ -3140,7 +3106,7 @@ function ChangesVerifyTab({
                 disabled={busy}
                 onClick={() => setWorkspaceTab("spec")}
               >
-                <Icon icon={FileText} size={14} /> {t(language, "review.viewFull")}
+                {t(language, "review.viewFull")}
               </Button>
             </div>
           </AlertDescription>
@@ -3158,7 +3124,7 @@ function ChangesVerifyTab({
               disabled={busy || runLocked}
               onAction={() => handleBannerAction(d, "run_all_verifications")}
             >
-              <Icon icon={Play} size={14} /> {t(language, "changes.runAll")}
+              {t(language, "changes.runAll")}
             </AsyncButton>
           )}
         </div>
@@ -3195,11 +3161,7 @@ function ChangesVerifyTab({
                       data-action="toggle-log"
                       onClick={() => void toggleVerificationLog(s.id, latest.record.id)}
                     >
-                      {log !== undefined ? (
-                        <><Icon icon={EyeOff} size={14} /> {t(language, "changes.hideLog")}</>
-                      ) : (
-                        <><Icon icon={Eye} size={14} /> {t(language, "changes.viewOutput")}</>
-                      )}
+                      {t(language, log !== undefined ? "changes.hideLog" : "changes.viewOutput")}
                     </Button>
                     {!isTerminal && (
                       <AsyncButton
@@ -3220,7 +3182,7 @@ function ChangesVerifyTab({
                           })
                         }
                       >
-                        <Icon icon={RefreshCw} size={14} /> {t(language, "changes.rerun")}
+                        {t(language, "changes.rerun")}
                       </AsyncButton>
                     )}
                   </div>
@@ -3259,7 +3221,7 @@ function ChangesVerifyTab({
               disabled={busy || runLocked}
               onAction={runManualVerify}
             >
-              <Icon icon={Play} size={14} /> {t(language, "changes.runVerify")}
+              {t(language, "changes.runVerify")}
             </AsyncButton>
           </div>
         )}
@@ -3290,15 +3252,6 @@ function ChangesVerifyTab({
           <div className="flex gap-1.5 flex-wrap">
             <Button
               size="xs"
-              variant="outline"
-              type="button"
-              data-testid="open-diff-tab-btn"
-              onClick={() => setWorkspaceTab("diff")}
-            >
-              <Icon icon={FileDiff} size={14} /> {t(language, "changes.openDiffTab")}
-            </Button>
-            <Button
-              size="xs"
               variant="ghost"
               type="button"
               data-testid="verify-dock-diff-btn"
@@ -3307,7 +3260,7 @@ function ChangesVerifyTab({
                 setDrawerTab("diff");
               }}
             >
-              <Icon icon={PanelRightOpen} size={14} /> {t(language, "changes.dockToDrawer")}
+              {t(language, "changes.dockToDrawer")}
             </Button>
           </div>
         </div>
@@ -3554,7 +3507,6 @@ export function WorkspaceView() {
           return run(false);
         }}
       >
-        <Icon icon={BANNER_ACTION_ICONS[action.id]} size={14} />
         <span className="truncate">{label}</span>
       </AsyncButton>
     );
@@ -3598,7 +3550,7 @@ export function WorkspaceView() {
       if (canDeliver) setActionDetailsOpen(false);
       openDeliverModal(false, "local_merge");
     }}>
-      <Icon icon={GitMerge} size={14} /> <span className="truncate">{t(language, "ws.mergeLocalBtn")}</span>
+      <span className="truncate">{t(language, "ws.mergeLocalBtn")}</span>
     </Button>
   );
 
@@ -3686,7 +3638,7 @@ export function WorkspaceView() {
                 }}
                 render={<button type="button" data-testid="menu-edit-req-btn" />}
               >
-                <Icon icon={Pencil} size={14} /> {t(language, "ws.menu.editReq")}
+                {t(language, "ws.menu.editReq")}
               </MenuItem>
               <MenuItem
                 disabled={runningThis}
@@ -3694,14 +3646,14 @@ export function WorkspaceView() {
                 onClick={() => startEditDesign(d.designMarkdown)}
                 render={<button type="button" data-testid="menu-edit-design-btn" />}
               >
-                <Icon icon={FileEdit} size={14} /> {t(language, "ws.menu.editDesign")}
+                {t(language, "ws.menu.editDesign")}
               </MenuItem>
               <MenuItem
                 nativeButton
                 onClick={() => void openHandoff(s.id)}
                 render={<button type="button" />}
               >
-                <Icon icon={FileText} size={14} /> {t(language, "ws.menu.handoff")}
+                {t(language, "ws.menu.handoff")}
               </MenuItem>
               {!reqData?.sandbox &&
                 project?.git?.isGitRepo &&
@@ -3723,7 +3675,7 @@ export function WorkspaceView() {
                     }}
                     render={<button type="button" data-testid="menu-enable-sandbox-btn" />}
                   >
-                    <Icon icon={GitBranch} size={14} /> {t(language, "ws.menu.enableSandbox")}
+                    {t(language, "ws.menu.enableSandbox")}
                   </MenuItem>
                 )}
               {!s.github?.issue ? (
@@ -3741,7 +3693,7 @@ export function WorkspaceView() {
                   }}
                   render={<button type="button" data-testid="menu-link-issue-btn" />}
                 >
-                  <Icon icon={Link2} size={14} /> {t(language, isGiteeProject ? "ws.menu.linkGitee" : "ws.menu.linkIssue")}
+                  {t(language, isGiteeProject ? "ws.menu.linkGitee" : "ws.menu.linkIssue")}
                 </MenuItem>
               ) : s.github.provider !== "gitee" ? (
                 <MenuItem
@@ -3757,7 +3709,7 @@ export function WorkspaceView() {
                   }}
                   render={<button type="button" data-testid="menu-sync-issue-btn" />}
                 >
-                  <Icon icon={RefreshCw} size={14} /> {t(language, "ws.menu.syncIssue", { number: s.github.issue.number })}
+                  {t(language, "ws.menu.syncIssue", { number: s.github.issue.number })}
                 </MenuItem>
               ) : null}
               {s.stage === "planning" && (
@@ -3769,7 +3721,7 @@ export function WorkspaceView() {
                   }}
                   render={<button type="button" data-testid="menu-fast-track-btn" />}
                 >
-                  <Icon icon={Zap} size={14} /> {t(language, "ws.menu.fastTrack")}
+                  {t(language, "ws.menu.fastTrack")}
                 </MenuItem>
               )}
               {s.stage === "coding" && (
@@ -3781,7 +3733,7 @@ export function WorkspaceView() {
                   }}
                   render={<button type="button" data-testid="menu-revise-plan-btn" />}
                 >
-                  <Icon icon={Undo2} size={14} /> {t(language, "ws.menu.revisePlan")}
+                  {t(language, "ws.menu.revisePlan")}
                 </MenuItem>
               )}
               {s.stage !== "done" && s.stage !== "cancelled" && (
@@ -3796,7 +3748,7 @@ export function WorkspaceView() {
                     }}
                     render={<button type="button" data-testid="menu-cancel-btn" />}
                   >
-                    <Icon icon={XCircle} size={14} /> {t(language, "ws.menu.cancel")}
+                    {t(language, "ws.menu.cancel")}
                   </MenuItem>
                 </>
               )}
@@ -3814,7 +3766,7 @@ export function WorkspaceView() {
                   }}
                   render={<button type="button" data-testid="menu-reopen-btn" />}
                 >
-                  <Icon icon={RotateCcw} size={14} /> {t(language, "ws.menu.reopen")}
+                  {t(language, "ws.menu.reopen")}
                 </MenuItem>
               )}
               <MenuSeparator />
@@ -3841,22 +3793,22 @@ export function WorkspaceView() {
                 }}
                 render={<button type="button" />}
               >
-                <Icon icon={Bug} size={14} /> {t(language, "ws.menu.debug")}
+                {t(language, "ws.menu.debug")}
               </MenuItem>
               <MenuSeparator />
               {s.parentId && (
                 <MenuItem nativeButton onClick={() => void openRequirement(s.parentId!)} render={<button type="button" data-testid="ws-parent-link" />}>
-                  <Icon icon={ArrowUp} size={14} /> {t(language, "ws.parentLink", { id: s.parentId })}
+                  {t(language, "ws.parentLink", { id: s.parentId })}
                 </MenuItem>
               )}
               {s.github?.issue && (
                 <MenuItem render={<a href={s.github.issue.url} target="_blank" rel="noreferrer" data-testid="ws-github-issue-link" title={s.github.issue.title} />}>
-                  <Icon icon={Link2} size={14} /> Issue #{s.github.issue.number}
+                  Issue #{s.github.issue.number}
                 </MenuItem>
               )}
               {s.github?.pr && (
                 <MenuItem render={<a href={s.github.pr.url} target="_blank" rel="noreferrer" data-testid="ws-github-pr-link" title={s.github.pr.title} />}>
-                  <Icon icon={GitPullRequest} size={14} /> PR #{s.github.pr.number} · {formatPrStateLabel(language, s.github.pr.state)}
+                  PR #{s.github.pr.number} · {formatPrStateLabel(language, s.github.pr.state)}
                 </MenuItem>
               )}
               <MenuItem
@@ -3913,7 +3865,7 @@ export function WorkspaceView() {
                 {pairedAction && renderBannerAction(pairedAction, "outline")}
                 {canSyncCompletion && (
                   <AsyncButton size="sm" type="button" data-testid="sync-wrapup-btn" disabled={busy} onAction={syncCompletion}>
-                    <Icon icon={RefreshCw} size={14} /> <span className="truncate">{t(language, !s.github?.pr && !canRetryLocalWrapup ? "ws.verifyDelivery" : pendingWrapup || canRetryLocalWrapup ? "ws.wrapupSync" : "ws.syncPr")}</span>
+                    <span className="truncate">{t(language, !s.github?.pr && !canRetryLocalWrapup ? "ws.verifyDelivery" : pendingWrapup || canRetryLocalWrapup ? "ws.wrapupSync" : "ws.syncPr")}</span>
                   </AsyncButton>
                 )}
                 {canDeliver && (
@@ -3925,7 +3877,6 @@ export function WorkspaceView() {
                     disabled={busy}
                     onClick={() => openDeliverModal(Boolean(reqData?.sandbox && deliveryPreview?.canCreatePr))}
                   >
-                    <Icon icon={reqData?.sandbox && deliveryPreview?.canCreatePr ? GitPullRequest : GitCommit} size={14} />
                     <span className="truncate">
                       {reqData?.sandbox && deliveryPreview?.canCreatePr
                         ? s.github?.pr?.state === "open"
@@ -3996,7 +3947,7 @@ export function WorkspaceView() {
                   {canDeliver && mergeLocalButton}
                   {canSyncPr && (
                     <AsyncButton size="sm" variant="outline" type="button" data-testid="sync-pr-btn" disabled={busy} onAction={syncPrStatus}>
-                      <Icon icon={RefreshCw} size={14} /> <span className="truncate">{t(language, reqData?.sandbox ? "ws.syncPrCleanup" : "ws.syncPr")}</span>
+                      <span className="truncate">{t(language, reqData?.sandbox ? "ws.syncPrCleanup" : "ws.syncPr")}</span>
                     </AsyncButton>
                   )}
                   {canApplySandbox && (
@@ -4019,7 +3970,7 @@ export function WorkspaceView() {
                         }
                       }}
                     >
-                      <Icon icon={GitMerge} size={14} /> <span className="truncate">{t(language, deliveryPreview?.canCreatePr ? "ws.applySandboxLocal" : "ws.applySandbox")}</span>
+                      <span className="truncate">{t(language, deliveryPreview?.canCreatePr ? "ws.applySandboxLocal" : "ws.applySandbox")}</span>
                     </AsyncButton>
                   )}
                 </div>

@@ -132,7 +132,6 @@ describe.skipIf(!HAS_BROWSER)("REQ-027 项目切换加载态浏览器验证", ()
       expect(loading.listActionRows).toBe(0);
       expect(loading.workspaceBusy).toBe("true");
       expect(loading.loadingCardText).toContain("正在加载工作台…");
-      expect(loading.mainStageText).toContain("正在准备工作区、需求列表与项目状态");
       expect(loading.oldRequirementVisible).toBe(false);
       expect(loading.docOverflowX).toBeLessThanOrEqual(1);
 

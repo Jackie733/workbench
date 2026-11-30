@@ -966,6 +966,16 @@ suite("WB-05 & WB-06 real Chromium E2E flows", () => {
       // 新建需求：上传截图并保存草稿，详情页展示缩略图
       await clickReady(page, '[data-testid="new-req-btn"]');
       await page.waitForSelector('[data-testid="new-req-goal"]', { timeout: 5000 });
+      const formatHint = await page.evaluate(() => {
+        const details = document.querySelector('[data-testid="new-req-modal"] [data-testid="attachment-picker"] details') as HTMLDetailsElement | null;
+        return { open: details?.open, visible: details?.querySelector("p")?.checkVisibility() ?? false };
+      });
+      expect(formatHint).toEqual({ open: false, visible: false });
+      await clickReady(page, '[data-testid="new-req-modal"] [data-testid="attachment-picker"] summary');
+      expect(await page.evaluate(() => {
+        const details = document.querySelector('[data-testid="new-req-modal"] [data-testid="attachment-picker"] details') as HTMLDetailsElement | null;
+        return details?.open && details.querySelector("p")?.checkVisibility();
+      })).toBe(true);
       await page.type('[data-testid="new-req-goal"]', "E2E 附件需求：验证详情页缩略图");
       await injectFile('[data-testid="new-req-modal"]', "需求截图.png");
       await page.waitForSelector('[data-testid="attachment-pending-list"]', { timeout: 5000 });

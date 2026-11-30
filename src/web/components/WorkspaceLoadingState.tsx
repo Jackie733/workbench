@@ -1,5 +1,5 @@
 import type React from "react";
-import { AlertTriangle, RefreshCw } from "lucide-react";
+import { AlertTriangle } from "lucide-react";
 import { t, type UiLanguage } from "../i18n.ts";
 import { Icon } from "./Icon.tsx";
 import { AsyncButton } from "./ui/async-button.tsx";
@@ -71,7 +71,6 @@ export function WorkspaceLoadingState({
                 className="ws-loading-retry-btn"
                 onAction={onRetry}
               >
-                <Icon icon={RefreshCw} size={14} />
                 <span>{t(language, "ws.loadRetry")}</span>
               </AsyncButton>
             ) : null}
@@ -156,19 +155,13 @@ export function WorkspaceLoadingState({
               />
             </div>
             <p className="ws-loading-title">{t(language, isWorkspaceBoot ? "app.loading" : "ws.loading")}</p>
-            <div className="ws-loading-meta">
-              {showRequirementId ? (
+            {showRequirementId && (
+              <div className="ws-loading-meta">
                 <span className="req-id ws-loading-req-id" data-testid="workspace-loading-id">
                   {selectedId}
                 </span>
-              ) : null}
-              <span className="ws-loading-hint">
-                {t(language, isWorkspaceBoot ? "app.loadingHint" : "ws.loadingHint")}
-              </span>
-            </div>
-            <div className="ws-loading-bar" aria-hidden="true">
-              <span className="ws-loading-bar-thumb" />
-            </div>
+              </div>
+            )}
           </div>
         </div>
       </div>

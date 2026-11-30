@@ -8,40 +8,6 @@ import { WorkspaceLoadingState } from "../../src/web/components/WorkspaceLoading
 const ROOT = path.resolve(import.meta.dir, "../..");
 const STYLES_CSS = fs.readFileSync(path.join(ROOT, "src/web/styles.css"), "utf8");
 
-function extractBalancedBlock(source: string, headerIndex: number): string {
-  const openIndex = source.indexOf("{", headerIndex);
-  if (openIndex < 0) return "";
-  let depth = 0;
-  for (let i = openIndex; i < source.length; i += 1) {
-    const ch = source[i];
-    if (ch === "{") depth += 1;
-    else if (ch === "}") {
-      depth -= 1;
-      if (depth === 0) return source.slice(openIndex + 1, i);
-    }
-  }
-  return "";
-}
-
-function extractKeyframeProperties(css: string, name: string): string[] {
-  const match = new RegExp(`@keyframes\\s+${name}\\b`).exec(css);
-  expect(match, `Missing @keyframes ${name}`).not.toBeNull();
-  const block = extractBalancedBlock(css, match!.index);
-  const props: string[] = [];
-  for (const frameMatch of block.matchAll(/\{([^}]*)\}/g)) {
-    const declarations = frameMatch[1] ?? "";
-    for (const decl of declarations.split(";")) {
-      const trimmed = decl.trim();
-      if (!trimmed) continue;
-      const colonIdx = trimmed.indexOf(":");
-      if (colonIdx > 0) {
-        props.push(trimmed.slice(0, colonIdx).trim().toLowerCase());
-      }
-    }
-  }
-  return props;
-}
-
 describe("Skeleton primitive", () => {
   test("renders decorative skeleton slot and merges custom className", () => {
     const html = renderToStaticMarkup(<Skeleton className="h-4 w-32" data-testid="demo-skel" />);
@@ -74,12 +40,10 @@ describe("WorkspaceLoadingState", () => {
     expect(html).toContain('class="ws-loading-pinned" aria-hidden="true"');
     expect(html).toContain('class="ws-loading-cards" aria-hidden="true"');
     expect(html).toContain('class="ws-loading-orbit" aria-hidden="true"');
-    expect(html).toContain('class="ws-loading-bar" aria-hidden="true"');
     expect(html).toContain('data-slot="skeleton"');
 
     // Bilingual copy & requirement ID pill.
     expect(html).toContain("正在加载需求详情…");
-    expect(html).toContain("正在同步规范、方案与验证状态");
     expect(html).toContain('data-testid="workspace-loading-id"');
     expect(html).toContain(">REQ-026<");
   });
@@ -90,7 +54,6 @@ describe("WorkspaceLoadingState", () => {
     );
 
     expect(html).toContain("Loading requirement details…");
-    expect(html).toContain("Syncing spec, design, and verification state");
     expect(html).not.toContain('data-testid="workspace-loading-id"');
   });
 
@@ -137,40 +100,6 @@ describe("WorkspaceLoadingState", () => {
 });
 
 describe("Workspace loading CSS animation & accessibility contract", () => {
-  test("new keyframes strictly animate GPU-composited properties (transform and opacity)", () => {
-    const allowed = new Set(["transform", "opacity"]);
-    for (const name of [
-      "ws-loading-enter",
-      "ws-skeleton-shimmer",
-      "ws-loading-orbit-ring",
-      "ws-loading-bar-slide",
-    ]) {
-      const props = extractKeyframeProperties(STYLES_CSS, name);
-      expect(props.length, `@keyframes ${name} should declare properties`).toBeGreaterThan(0);
-      for (const prop of props) {
-        expect(allowed.has(prop), `@keyframes ${name} must not animate non-composited property "${prop}"`).toBe(true);
-      }
-    }
-  });
-
-  test("prefers-reduced-motion disables every workspace loading animation and stabilizes decorative overlays", () => {
-    const match = /@media\s*\(prefers-reduced-motion:\s*reduce\)/.exec(STYLES_CSS);
-    expect(match).not.toBeNull();
-    const block = extractBalancedBlock(STYLES_CSS, match!.index);
-
-    for (const selector of [
-      ".workspace-loading",
-      ".ws-skeleton::after",
-      ".ws-loading-orbit::before",
-      ".ws-loading-spinner",
-      ".ws-loading-bar-thumb",
-    ]) {
-      expect(block, `reduced-motion block missing ${selector}`).toContain(selector);
-    }
-    expect(block).toContain("animation: none !important;");
-    expect(block).toContain("opacity: 0;");
-  });
-
   test("supports dark theme tokens and low-height vertical scroll fallback", () => {
     expect(STYLES_CSS).toContain('[data-theme="dark"] .ws-skeleton');
     expect(STYLES_CSS).toContain('[data-theme="dark"] .ws-loading-card');

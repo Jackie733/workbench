@@ -1,5 +1,5 @@
 import React, { useMemo, useRef, useState } from "react";
-import { ChevronsUpDown, Cpu, Gauge } from "lucide-react";
+import { ChevronsUpDown, Gauge } from "lucide-react";
 import type { AgentAction, RequirementTier } from "../../../core/types.ts";
 import type { ReasoningEffort } from "../../../hub/types.ts";
 import { t } from "../../i18n.ts";
@@ -152,7 +152,6 @@ export function ModelRunnerBar({
                 data-testid={`${testId}-trigger`}
                 title={t(language, "runner.current", { model: currentDisplay })}
               >
-                <Icon icon={Cpu} size={14} className="shrink-0 opacity-70" />
                 <span className={cn("truncate min-w-0 font-mono", compact ? "text-[11px]" : "text-[11.5px]")}>
                   {compact ? compactDisplay : currentDisplay}
                 </span>

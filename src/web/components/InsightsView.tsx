@@ -1,14 +1,9 @@
 import {
   Activity,
   AlertTriangle,
-  ArrowLeft,
-  BarChart3,
   CheckCircle2,
   Clock,
   Cpu,
-  Download,
-  RotateCcw,
-  Settings,
   Wrench,
 } from "lucide-react";
 import { useMemo, useState } from "react";
@@ -65,7 +60,6 @@ const ACTION_COLORS: Record<AgentAction, string> = {
 export function InsightsView() {
   const language = useUiStore((s) => s.language);
   const busy = useUiStore((s) => s.busy);
-  const setMainView = useUiStore((s) => s.setMainView);
   const setModal = useUiStore((s) => s.setModal);
   const showToastKey = useUiStore((s) => s.showToastKey);
 
@@ -197,11 +191,8 @@ export function InsightsView() {
       <div className="insights-header">
         <div>
           <h1 className="insights-title">
-            <Icon icon={BarChart3} size={20} /> {t(language, "insights.title")}
+            {t(language, "insights.title")}
           </h1>
-          <p className="muted xs" style={{ margin: "2px 0 0" }}>
-            {t(language, "insights.subtitle")}
-          </p>
         </div>
         <div className="flex flex-wrap gap-2">
           <Button
@@ -211,7 +202,7 @@ export function InsightsView() {
             data-testid="insights-pricing-btn"
             onClick={() => setModal({ kind: "observability_pricing" })}
           >
-            <Icon icon={Settings} size={14} /> {t(language, "insights.configPricing")}
+            {t(language, "insights.configPricing")}
           </Button>
           <Button
             type="button"
@@ -221,16 +212,7 @@ export function InsightsView() {
             disabled={!insights}
             onClick={handleExportJson}
           >
-            <Icon icon={Download} size={14} /> {t(language, "insights.exportJson")}
-          </Button>
-          <Button
-            type="button"
-            size="xs"
-            variant="ghost"
-            data-testid="insights-back-btn"
-            onClick={() => setMainView("workspace")}
-          >
-            <Icon icon={ArrowLeft} size={14} /> {t(language, "insights.backWorkspace")}
+            {t(language, "insights.exportJson")}
           </Button>
         </div>
       </div>
@@ -580,7 +562,7 @@ export function InsightsView() {
                             }
                           }}
                         >
-                          <Icon icon={RotateCcw} size={14} /> {t(language, "insights.clearCooldown")}
+                          {t(language, "insights.clearCooldown")}
                         </Button>
                       ) : (
                         <Badge size="sm" variant="success">{t(language, "insights.healthy")}</Badge>

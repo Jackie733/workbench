@@ -7,7 +7,6 @@ import {
   Loader2,
   Search,
   Sparkles,
-  Square,
 } from "lucide-react";
 import type { AgentRunRecord, RunTraceEvent } from "../../core/types.ts";
 import { t, type UiLanguage } from "../i18n.ts";
@@ -166,7 +165,7 @@ export function DiscussStreamCard({
           data-testid="stop-ask-btn"
           onAction={onStop}
         >
-          <Icon icon={Square} size={14} /> {t(language, "drawer.stopAsk")}
+          {t(language, "drawer.stopAsk")}
         </AsyncButton>
       </ChatMessageHeader>
 

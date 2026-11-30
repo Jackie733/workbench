@@ -380,14 +380,12 @@ describe.skipIf(!HAS_BROWSER)("workspace detail loading state browser E2E", () =
       const motion = await page.evaluate(() => {
         const root = document.querySelector('[data-testid="workspace-loading"]') as HTMLElement | null;
         const spinner = document.querySelector(".ws-loading-spinner") as HTMLElement | null;
-        const barThumb = document.querySelector(".ws-loading-bar-thumb") as HTMLElement | null;
         const skel = document.querySelector(".ws-skeleton") as HTMLElement | null;
         const orbit = document.querySelector(".ws-loading-orbit") as HTMLElement | null;
-        if (!root || !spinner || !barThumb || !skel || !orbit) return null;
+        if (!root || !spinner || !skel || !orbit) return null;
         return {
           rootAnim: getComputedStyle(root).animationName,
           spinnerAnim: getComputedStyle(spinner).animationName,
-          barThumbAnim: getComputedStyle(barThumb).animationName,
           skelAfterAnim: getComputedStyle(skel, "::after").animationName,
           skelAfterOpacity: getComputedStyle(skel, "::after").opacity,
           orbitBeforeAnim: getComputedStyle(orbit, "::before").animationName,
@@ -398,7 +396,6 @@ describe.skipIf(!HAS_BROWSER)("workspace detail loading state browser E2E", () =
       expect(motion).not.toBeNull();
       expect(motion!.rootAnim).toBe("none");
       expect(motion!.spinnerAnim).toBe("none");
-      expect(motion!.barThumbAnim).toBe("none");
       expect(motion!.skelAfterAnim).toBe("none");
       expect(motion!.skelAfterOpacity).toBe("0");
       expect(motion!.orbitBeforeAnim).toBe("none");

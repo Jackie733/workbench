@@ -298,6 +298,20 @@ describe("Gitee Web UI workflow", () => {
         { timeout: 10_000 },
       );
       await page.click('[data-testid="gitee-project-filter"]');
+      await page.click('[data-testid="gitee-status-filter"]');
+      await page.waitForSelector('[data-testid="gitee-status-filter-option"]', { timeout: 10_000 });
+      await page.click('[data-testid="gitee-status-filter-option"][data-value="已验收"]');
+      await page.click('[data-testid="gitee-status-filter"]');
+      await page.waitForFunction(
+        () => !document.querySelector('[data-testid="gitee-issue-list"] [data-testid^="gitee-issue-item-"]'),
+        { timeout: 10_000 },
+      );
+      expect(await page.evaluate(() => {
+        const pane = document.querySelector('[data-testid="gitee-import-pane"]');
+        const clearLabel = pane?.querySelector('[data-testid="gitee-clear-filters"]')?.textContent?.trim();
+        return Array.from(pane?.querySelectorAll("button") ?? [])
+          .filter((button) => button.textContent?.trim() === clearLabel).length;
+      })).toBe(1);
       await page.click('[data-testid="gitee-clear-filters"]');
       await page.waitForSelector('[data-testid="gitee-issue-item-I8WEB2"]', { timeout: 10_000 });
 

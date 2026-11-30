@@ -9,7 +9,7 @@ import {
   type ReactElement,
   type ReactNode,
 } from "react";
-import { Check, Copy, FileText } from "lucide-react";
+import { Check, Copy } from "lucide-react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { t, type UiLanguage } from "../i18n.ts";
@@ -162,7 +162,6 @@ function createConsoleComponents(language: UiLanguage): Components {
         const fsPath = href.replace(/^file:\/\//i, "");
         return (
           <span className="console-file-ref" title={fsPath}>
-            <Icon icon={FileText} size={14} />
             <span>{children}</span>
           </span>
         );

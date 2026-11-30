@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { ChevronDown, ChevronRight, Plus, Settings, Star, X } from "lucide-react";
+import { ChevronDown, ChevronRight, Star, X } from "lucide-react";
 import { api, type HubProjectSummary, type HubStateResponse } from "../api.ts";
 import { t } from "../i18n.ts";
 import { useCollapsePhase } from "../lib/utils.ts";
@@ -438,7 +438,7 @@ export function HubSidebar({ layoutRef }: { layoutRef?: RefObject<HTMLDivElement
                   title={t(language, "sidebar.addTitle")}
                   onClick={() => void openAddProjectModal(activeNodeId)}
                 >
-                  <Icon icon={Plus} size={14} /> {t(language, "sidebar.add")}
+                  {t(language, "sidebar.add")}
                 </Button>
               </div>
 
@@ -619,30 +619,10 @@ export function HubSidebar({ layoutRef }: { layoutRef?: RefObject<HTMLDivElement
                     })
                   }
                 >
-                  <Icon icon={Settings} size={14} /> {t(language, "sidebar.configure")}
+                  {t(language, "sidebar.configure")}
                 </Button>
               </div>
-              <div
-                className="sb-preset-pill"
-                role="button"
-                tabIndex={0}
-                onClick={() =>
-                  setModal({
-                    kind: "routing",
-                    tab: "routing",
-                    draft: null,
-                  })
-                }
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    setModal({
-                      kind: "routing",
-                      tab: "routing",
-                      draft: null,
-                    });
-                  }
-                }}
-              >
+              <div className="sb-preset-pill">
                 <div className="flex min-w-0 items-center gap-1.5">
                   <span className="status-dot info" aria-hidden="true" />
                   <span className="truncate font-mono text-[11.5px] font-medium text-foreground max-w-[145px]">

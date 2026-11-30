@@ -1,4 +1,4 @@
-import { AlertTriangle, Check, Folder, Globe, Info, Plus, RefreshCw, Save, Settings, Trash2, X } from "lucide-react";
+import { AlertTriangle, Check, Folder, Globe, Info, Settings, Trash2 } from "lucide-react";
 import { DEFAULT_PROJECT_ROUTING, type GitRemoteProvider, type OutputLanguage } from "../../core/types.ts";
 import {
   ROUTING_ROLES,
@@ -304,7 +304,6 @@ export function RoutingSettingsModal({
       <DialogHeader>
         <div className="flex flex-wrap items-center justify-between gap-2 pe-6">
           <DialogTitle className="flex items-center gap-2">
-            <Icon icon={Settings} size={20} />
             <span>{t(language, "routing.title")}</span>
           </DialogTitle>
           <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
@@ -346,7 +345,7 @@ export function RoutingSettingsModal({
                 disabled={busy}
                 onAction={refreshHarnesses}
               >
-                <Icon icon={RefreshCw} size={14} /> {t(language, "routing.refreshHarnesses")}
+                {t(language, "routing.refreshHarnesses")}
               </AsyncButton>
             )}
           </div>
@@ -362,11 +361,6 @@ export function RoutingSettingsModal({
                   {t(language, "routing.uninitializedHint")}
                 </div>
               </DialogPanel>
-              <DialogFooter>
-                <Button variant="ghost" type="button" onClick={onClose}>
-                  <Icon icon={X} size={14} /> {t(language, "common.close")}
-                </Button>
-              </DialogFooter>
             </>
           ) : (
             <>
@@ -498,7 +492,7 @@ export function RoutingSettingsModal({
                                 }));
                               }}
                             >
-                              <Icon icon={Plus} size={14} /> {t(language, "routing.addFallback")}
+                              {t(language, "routing.addFallback")}
                             </Button>
                           </div>
                           {rule.fallbacks.length === 0 ? (
@@ -581,7 +575,7 @@ export function RoutingSettingsModal({
 
               <DialogFooter>
                 <Button variant="ghost" type="button" onClick={onClose}>
-                  <Icon icon={X} size={14} /> {t(language, "common.cancel")}
+                  {t(language, "common.cancel")}
                 </Button>
                 <AsyncButton
                   variant="default"
@@ -590,7 +584,7 @@ export function RoutingSettingsModal({
                   disabled={busy}
                   onAction={saveRouting}
                 >
-                  <Icon icon={Save} size={14} /> {t(language, "routing.saveProject")}
+                  {t(language, "routing.saveProject")}
                 </AsyncButton>
               </DialogFooter>
             </>
@@ -698,7 +692,7 @@ export function RoutingSettingsModal({
                           )
                         }
                       >
-                        <Icon icon={X} size={14} /> {t(language, "gitee.tokenClear")}
+                        {t(language, "gitee.tokenClear")}
                       </Button>
                     )}
                   </div>
@@ -1017,7 +1011,7 @@ export function RoutingSettingsModal({
 
           <DialogFooter>
             <Button variant="ghost" type="button" onClick={onClose}>
-              <Icon icon={X} size={14} /> {t(language, "common.cancel")}
+              {t(language, "common.cancel")}
             </Button>
             <AsyncButton
               variant="default"
@@ -1026,7 +1020,7 @@ export function RoutingSettingsModal({
               disabled={busy}
               onAction={saveSettings}
             >
-              <Icon icon={Save} size={14} /> {t(language, "routing.saveProject")}
+              {t(language, "routing.saveProject")}
             </AsyncButton>
           </DialogFooter>
         </div>

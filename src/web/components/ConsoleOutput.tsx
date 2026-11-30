@@ -2,11 +2,9 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowDown,
-  Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
-  Copy,
   FileEdit,
   FileText,
   GitBranch,
@@ -499,7 +497,7 @@ export function ConsoleOutput({
               data-testid="trace-toggle-tools-btn"
               onClick={toggleAllTraceCards}
             >
-              <Icon icon={Wrench} size={14} /> {t(language, "console.toggleTools")}
+              {t(language, "console.toggleTools")}
             </Button>
           )}
           {viewMode === "structured" && !hasStructuredTrace && secondaryBlocks.length > 0 && (
@@ -522,7 +520,6 @@ export function ConsoleOutput({
             disabled={!rawLog && !hasStructuredTrace}
             onClick={() => void handleCopy()}
           >
-            <Icon icon={copied ? Check : Copy} size={14} />
             {t(language, copied ? "console.copied" : "console.copy")}
           </Button>
         </div>

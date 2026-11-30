@@ -1,21 +1,14 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   Bug,
-  Check,
   CircleAlert,
   Clock,
-  Copy,
-  FolderGit2,
   FolderPlus,
   GitPullRequest,
   Info,
   Link2,
-  MessageSquare,
-  Plus,
-  RefreshCw,
   Search,
   WifiOff,
-  X,
 } from "lucide-react";
 import type { OutputLanguage } from "../../core/types.ts";
 import type { HubProjectSummary } from "../api.ts";
@@ -45,7 +38,7 @@ import {
 } from "../state.ts";
 import { useStreamStore } from "../stores/streamStore.ts";
 import { useUiStore } from "../stores/uiStore.ts";
-import { Icon, STAGE_ICONS } from "./Icon.tsx";
+import { Icon } from "./Icon.tsx";
 import { RequirementListLoadingState } from "./RequirementListLoadingState.tsx";
 import { Alert, AlertDescription } from "./ui/alert.tsx";
 import { AsyncButton } from "./ui/async-button.tsx";
@@ -100,7 +93,7 @@ export function RemoteNodeOfflineCard({ project }: { project: HubProjectSummary 
                   showToastKey(copied ? "fallback.copied" : "remote.copyFailed", undefined, !copied);
                 }}
               >
-                <Icon icon={Copy} size={14} /> {t(language, "common.copy")}
+                {t(language, "common.copy")}
               </AsyncButton>
             </div>
           </AlertDescription>
@@ -118,7 +111,7 @@ export function RemoteNodeOfflineCard({ project }: { project: HubProjectSummary 
             }
           }}
         >
-          <Icon icon={RefreshCw} size={14} /> {t(language, "remote.refresh")}
+          {t(language, "remote.refresh")}
         </AsyncButton>
       </CardFooter>
     </Card>
@@ -143,7 +136,7 @@ export function EmptyHubCard() {
             data-testid="empty-hub-add-btn"
             onClick={() => void openAddProjectModal()}
           >
-            <Icon icon={Plus} size={16} /> {t(language, "hub.addLocal")}
+            {t(language, "hub.addLocal")}
           </Button>
         </EmptyContent>
       </Empty>
@@ -171,7 +164,7 @@ export function EmptyRequirementsCard({ hasHistory }: { hasHistory: boolean }) {
             data-testid="empty-new-req-btn"
             onClick={() => setModal({ kind: "new_req", goal: "" })}
           >
-            <Icon icon={Plus} size={14} /> {t(language, hasHistory ? "home.newRequirement" : "home.emptyNew")}
+            {t(language, hasHistory ? "home.newRequirement" : "home.emptyNew")}
           </Button>
           <Button
             type="button"
@@ -182,7 +175,7 @@ export function EmptyRequirementsCard({ hasHistory }: { hasHistory: boolean }) {
               setDrawerTab("discuss");
             }}
           >
-            <Icon icon={MessageSquare} size={14} /> {t(language, "drawer.newThread")}
+            {t(language, "drawer.newThread")}
           </Button>
           {hasHistory && (
             <Button
@@ -221,7 +214,6 @@ export function InitCard() {
     <Card className="mx-auto my-8 max-w-xl rounded-xl shadow-xs" data-testid="init-card">
       <CardHeader>
         <CardTitle className="flex items-center gap-2">
-          <Icon icon={FolderGit2} size={20} />
           <span>{t(language, "init.title")}</span>
         </CardTitle>
         <CardDescription>
@@ -297,7 +289,7 @@ export function InitCard() {
           loading={busy}
           onClick={() => void initProjectSubmit()}
         >
-          <Icon icon={Check} size={14} /> {t(language, "init.submit")}
+          {t(language, "init.submit")}
         </Button>
       </CardFooter>
     </Card>
@@ -379,7 +371,7 @@ export function HomeView() {
             data-testid="new-req-btn"
             onClick={() => setModal({ kind: "new_req", goal: "" })}
           >
-            <Icon icon={Plus} size={14} /> {t(language, "home.newRequirement")}
+            {t(language, "home.newRequirement")}
           </Button>
         </div>
 
@@ -481,16 +473,6 @@ export function HomeView() {
                       ? t(language, "home.emptyDone")
                       : t(language, "home.emptyActive")}
               </p>
-              {allBaseItems.length === 0 && (
-                <Button
-                  size="xs"
-                  type="button"
-                  data-action="open-new-req"
-                  onClick={() => setModal({ kind: "new_req", goal: "" })}
-                >
-                  <Icon icon={Plus} size={14} /> {t(language, "home.emptyNew")}
-                </Button>
-              )}
             </div>
           ) : visible.length === 0 ? (
             <div className="sb-empty-box py-6 px-3 text-center" data-testid="sb-empty-search">
@@ -504,7 +486,7 @@ export function HomeView() {
                 data-action="clear-search"
                 onClick={() => setQuery("")}
               >
-                <Icon icon={X} size={14} /> {t(language, "home.clearSearch")}
+                {t(language, "home.clearSearch")}
               </Button>
             </div>
           ) : (
@@ -591,7 +573,6 @@ export function HomeView() {
                       <div className="req-sub">
                         <span className="inline-flex items-center gap-1 text-foreground/80">
                           <span className={`status-dot ${stageDotTone}`} aria-hidden="true" />
-                          <Icon icon={STAGE_ICONS[item.stage]} size={14} className="text-muted-foreground" />
                           <span>{meta.labels[language]}</span>
                         </span>
                         {item.github?.issue && (
@@ -652,7 +633,7 @@ export function HomeView() {
                                 return syncSandboxBaseAction(item.id);
                               }}
                             >
-                              <Icon icon={RefreshCw} size={14} /> {t(language, "ws.sandboxDrift.sync")}
+                              {t(language, "ws.sandboxDrift.sync")}
                             </AsyncButton>
                           )}
                         </div>

@@ -214,7 +214,6 @@ describe("REQ-001 real browser icon behavior", () => {
             };
           });
         return {
-          count: svgs.length,
           badHidden: svgs.filter(
             (svg) => svg.getAttribute("aria-hidden") !== "true" || svg.getAttribute("focusable") !== "false",
           ).length,
@@ -223,7 +222,6 @@ describe("REQ-001 real browser icon behavior", () => {
         };
       });
 
-      expect(svgReport.count).toBeGreaterThan(15);
       expect(svgReport.badHidden).toBe(0);
       expect(svgReport.optionsWithSvg).toBe(0);
       expect(svgReport.iconOnly.length).toBeGreaterThan(0);
@@ -574,24 +572,19 @@ describe("REQ-010 icon coverage across home and workspace", () => {
       });
       await page.waitForSelector('[data-testid="req-row-REQ-001"]', { timeout: 10_000 });
 
-      // Sidebar requirement nav: search affordance and new-req button.
-      expect(
-        await page.evaluate(() => document.querySelectorAll('[data-testid="new-req-btn"] svg.ui-icon').length),
-      ).toBe(1);
       expect(
         await page.evaluate(() => document.querySelectorAll('[data-slot="input-group"] svg.ui-icon').length),
       ).toBe(1);
       expect(await page.evaluate(() => Boolean(document.querySelector('[data-slot="input-group"] #search-input')))).toBe(true);
 
-      // Home: requirement row stage badge carries exactly one icon; optional Issue/PR badges must too.
+      // Home: status badges keep their readable labels.
       const rowIcons = await page.evaluate(() =>
         Array.from(document.querySelectorAll('[data-testid="req-row-REQ-001"] [data-slot="badge"]')).map((badge) => ({
           text: (badge.textContent ?? "").trim(),
-          icons: badge.querySelectorAll("svg.ui-icon").length,
         })),
       );
       expect(rowIcons.length).toBeGreaterThan(0);
-      expect(rowIcons.every((badge) => badge.icons === 1)).toBe(true);
+      expect(rowIcons.every((badge) => badge.text.length > 0)).toBe(true);
       const inlineDecisionIcons = await page.evaluate(() =>
         Array.from(document.querySelectorAll('[data-testid^="req-decision-badge-"]')).map((badge) =>
           badge.querySelectorAll("svg.ui-icon").length,
@@ -617,27 +610,17 @@ describe("REQ-010 icon coverage across home and workspace", () => {
       );
       expect(tabIcons).toEqual([1, 1, 1, 1, 1]);
 
-      // Spec tab: edit affordances carry icons.
-      expect(
-        await page.evaluate(() => document.querySelectorAll('[data-action="start-edit-spec"] svg.ui-icon').length),
-      ).toBeGreaterThan(0);
-      expect(
-        await page.evaluate(() => document.querySelectorAll('[data-testid="start-edit-design-btn"] svg.ui-icon').length),
-      ).toBe(1);
-
-      // More menu: every item has a 14px icon, stays content-sized, and keeps single-line alignment.
+      // More menu stays content-sized and keeps single-line alignment.
       await page.click('[data-testid="more-menu-btn"]');
       await page.waitForSelector('[data-testid="more-menu"]', { timeout: 5000 });
       const menuReport = await page.evaluate(() => {
         const menu = document.querySelector('[data-testid="more-menu"]') as HTMLElement;
         const buttons = Array.from(menu.querySelectorAll('[role="menuitem"]')).map((button) => {
           const rect = button.getBoundingClientRect();
-          const icon = button.querySelector("svg.ui-icon") as SVGElement | null;
           return {
             text: (button.textContent ?? "").trim(),
-            icons: button.querySelectorAll("svg.ui-icon").length,
             height: rect.height,
-            singleLine: rect.height <= 44 && (icon?.getBoundingClientRect().height ?? 0) > 0,
+            singleLine: rect.height <= 44,
             display: getComputedStyle(button).display,
             width: rect.width,
           };
@@ -655,9 +638,8 @@ describe("REQ-010 icon coverage across home and workspace", () => {
       expect(menuReport.buttons.length).toBeGreaterThan(4);
       for (const button of menuReport.buttons) {
         expect(button.text, "menu item keeps its visible text").not.toBe("");
-        expect(button.icons, `menu item ${button.text} must carry one icon`).toBe(1);
         expect(button.display).toBe("flex");
-        expect(button.singleLine, `menu item ${button.text} must keep its icon inline`).toBe(true);
+        expect(button.singleLine, `menu item ${button.text} must stay on one line`).toBe(true);
       }
       // Content-sized menu: not stretched to the viewport and fully inside it.
       expect(menuReport.width).toBeLessThan(menuReport.viewport * 0.5);
@@ -666,20 +648,9 @@ describe("REQ-010 icon coverage across home and workspace", () => {
       await page.keyboard.press("Escape");
       await page.waitForFunction(() => !document.querySelector('[data-testid="more-menu"]'), { timeout: 5000 });
 
-      // Changes tab: run-all/rerun/evidence badges are iconified without changing their text.
+      // Changes tab keeps readable evidence status badges.
       await page.click('[data-testid="tab-changes"]');
       await page.waitForSelector('[data-testid="manual-verify-btn"]', { timeout: 5000 });
-      expect(
-        await page.evaluate(() => {
-          const button = Array.from(document.querySelectorAll("button")).find(
-            (candidate) => candidate.textContent?.trim() === "运行全部验证",
-          );
-          return button?.querySelectorAll("svg.ui-icon").length ?? 0;
-        }),
-      ).toBe(1);
-      expect(
-        await page.evaluate(() => document.querySelectorAll('[data-testid="manual-verify-btn"] svg.ui-icon').length),
-      ).toBe(1);
       const evidenceBadgeIcons = await page.evaluate(() =>
         Array.from(document.querySelectorAll('[data-testid^="ev-"] [data-slot="badge"]')).map(
           (badge) => badge.querySelectorAll("svg.ui-icon").length,

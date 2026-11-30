@@ -35,7 +35,6 @@ describe("REQ-027 工作区加载变体", () => {
     expect(html).toContain('data-testid="workspace-loading"');
     expect(html).toContain('data-testid="workspace-loading-card"');
     expect(html).toContain("正在加载工作台…");
-    expect(html).toContain("正在准备工作区、需求列表与项目状态");
     expect(html).not.toContain('data-testid="workspace-loading-id"');
     expect(html).not.toContain('data-testid="workspace-load-error"');
 
@@ -52,19 +51,17 @@ describe("REQ-027 工作区加载变体", () => {
     );
 
     expect(html).toContain("Loading workspace…");
-    expect(html).toContain("Preparing workspace, requirements, and project state");
     expect(html).toContain('class="ws-loading-pinned" aria-hidden="true"');
     expect(html).toContain('class="ws-loading-cards" aria-hidden="true"');
     expect(html).not.toContain('data-testid="workspace-loading-id"');
   });
 
-  test("默认 detail 变体仍保留既有标题、提示与需求 ID", () => {
+  test("默认 detail 变体显示需求详情标题与需求 ID", () => {
     const html = renderToStaticMarkup(
       <WorkspaceLoadingState selectedId="REQ-026" language="zh-CN" />,
     );
 
     expect(html).toContain("正在加载需求详情…");
-    expect(html).toContain("正在同步规范、方案与验证状态");
     expect(html).toContain('data-testid="workspace-loading-id"');
     expect(html).toContain(">REQ-026<");
   });

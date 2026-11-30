@@ -1,4 +1,4 @@
-import { ChevronLeft, ChevronRight, Download, FileText, Trash2, X } from "lucide-react";
+import { ChevronLeft, ChevronRight, Download, FileText, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { AttachmentMeta } from "../../core/types.ts";
 import { t } from "../i18n.ts";
@@ -6,7 +6,7 @@ import { useUiStore } from "../stores/uiStore.ts";
 import { Icon } from "./Icon.tsx";
 import { ModalShell } from "./Primitives.tsx";
 import { Button } from "./ui/button.tsx";
-import { DialogDescription, DialogFooter, DialogHeader, DialogPanel, DialogTitle } from "./ui/dialog.tsx";
+import { DialogDescription, DialogHeader, DialogPanel, DialogTitle } from "./ui/dialog.tsx";
 
 function formatSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -181,11 +181,6 @@ export function AttachmentGallery({ attachments, urlFor, onDelete, emptyText }: 
               )}
             </div>
           </DialogPanel>
-          <DialogFooter>
-            <Button variant="ghost" type="button" onClick={() => setPreviewId(null)}>
-              <Icon icon={X} size={14} /> {t(language, "common.closeEsc")}
-            </Button>
-          </DialogFooter>
         </ModalShell>
       )}
     </div>

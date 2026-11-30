@@ -196,9 +196,7 @@ suite("图片附件当前页灯箱（Chromium）", () => {
         const body = document.querySelector(".attachment-lightbox-body");
         const prev = document.querySelector('[data-testid="attachment-lightbox-prev"]');
         const next = document.querySelector('[data-testid="attachment-lightbox-next"]');
-        const close = Array.from(document.querySelectorAll('[data-testid="attachment-lightbox"] button')).find((btn) =>
-          (btn.textContent ?? "").includes("关闭"),
-        );
+        const close = popup?.querySelector('button[aria-label="Close"]') ?? null;
         const rect = (el: Element | null) => {
           if (!el) return null;
           const r = el.getBoundingClientRect();
@@ -232,7 +230,7 @@ suite("图片附件当前页灯箱（Chromium）", () => {
       );
       expect((await lightboxText(page)).counter).toContain("第 2/2 张");
 
-      // 三种关闭入口：关闭按钮、点击遮罩区域。
+      // 右上角关闭按钮与点击遮罩均能退出预览。
       await clickReady(page, '[data-testid="attachment-lightbox"] button[aria-label="Close"]');
       await page.waitForFunction(() => !document.querySelector('[data-testid="attachment-lightbox"]'), {
         timeout: 5000,
