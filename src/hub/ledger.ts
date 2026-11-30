@@ -1,13 +1,16 @@
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 import { getRequirement, listRequirements } from "../core/engine.ts";
-import { atomicWriteFile, canonicalRoot, resolveSafePath, withFileLockSync } from "../core/fs.ts";
+import { getProjectThread, getThreadRunDetail, listProjectThreads } from "../core/threads.ts";
+import { canonicalRoot, resolveSafePath, withFileLockSync } from "../core/fs.ts";
 import {
   WORKBENCH_DIR,
   type AgentAction,
   type AgentRunRecord,
   type RunBillingMode,
+  type ProjectThread,
+  type RequirementSummary,
+  type ThreadSummary,
   type RunCostSource,
   type RunDispatchReason,
   type RunHandoffMode,
@@ -16,8 +19,41 @@ import {
 import { enrichAgentRunRecord, formatQuotaPoolLabel } from "./pricing.ts";
 import { readHubConfig, resolveHubDir } from "./registry.ts";
 
-const LEDGER_MAX_BYTES = 16 * 1024 * 1024;
-const LEDGER_KEEP_ENTRIES = 20_000;
+export interface MetricsCoverage {
+  usageRuns: number;
+  estimatedUsageRuns: number;
+  unknownUsageSourceRuns: number;
+  costRuns: number;
+  estimatedCostRuns: number;
+  toolRuns: number;
+  cacheRuns: number;
+  toolErrorRuns: number;
+  compactionRuns: number;
+}
+
+function emptyCoverage(): MetricsCoverage {
+  return { usageRuns: 0, estimatedUsageRuns: 0, unknownUsageSourceRuns: 0, costRuns: 0, estimatedCostRuns: 0, toolRuns: 0, cacheRuns: 0, toolErrorRuns: 0, compactionRuns: 0 };
+}
+
+function hasKnownCost(entry: RunLedgerEntry): boolean {
+  return entry.costSource === "reported" || entry.costSource === "estimated" || entry.costSource === "free";
+}
+
+function addCoverage(coverage: MetricsCoverage, entry: RunLedgerEntry): void {
+  if (entry.usage) coverage.usageRuns++;
+  if (entry.usage && entry.usageSource === "estimated") coverage.estimatedUsageRuns++;
+  if (entry.usage && !entry.usageSource) coverage.unknownUsageSourceRuns++;
+  if (hasKnownCost(entry)) coverage.costRuns++;
+  if (entry.costSource === "estimated") coverage.estimatedCostRuns++;
+  if (typeof entry.toolCallsCount === "number") coverage.toolRuns++;
+  if (entry.usage && entry.usageSource === "reported" && entry.usage.inputTokens > 0) coverage.cacheRuns++;
+  if (typeof entry.toolErrorCount === "number") coverage.toolErrorRuns++;
+  if (typeof entry.compactionCount === "number") coverage.compactionRuns++;
+}
+
+function runKey(entry: Pick<RunLedgerEntry, "nodeId" | "runId">): string {
+  return JSON.stringify([entry.nodeId ?? "local", entry.runId]);
+}
 
 export interface RunLedgerEntry {
   schemaVersion: 1;
@@ -48,13 +84,14 @@ export interface RunLedgerEntry {
   toolDurationMs?: number;
   ttftMs?: number;
   usage?: RunTokenUsage;
+  usageSource?: AgentRunRecord["usageSource"];
   apiCostUsd: number;
   equivalentCostUsd: number;
   costSource: RunCostSource;
-  turnsCount: number;
-  toolCallsCount: number;
-  toolErrorCount: number;
-  compactionCount: number;
+  turnsCount?: number;
+  toolCallsCount?: number;
+  toolErrorCount?: number;
+  compactionCount?: number;
   peakContextTokens?: number;
   contextWindow?: number;
   handoffTruncated?: boolean;
@@ -79,7 +116,7 @@ export interface InsightsQueryFilter {
 export interface InsightsDiagnostic {
   id: string;
   severity: "info" | "warning" | "danger";
-  kind: "fix_churn" | "low_cache" | "handoff_truncated" | "rate_limited" | "tool_bottleneck";
+  kind: "fix_churn" | "low_cache" | "handoff_truncated" | "rate_limited";
   titleKey: string;
   detailKey: string;
   params: Record<string, string | number>;
@@ -91,6 +128,7 @@ export interface InsightsDiagnostic {
 
 export interface InsightsResponse {
   generatedAt: number;
+  period: { from: number | null; to: number; timeZone: string };
   filter: {
     days: number;
     projectId?: string;
@@ -102,6 +140,7 @@ export interface InsightsResponse {
     status?: AgentRunRecord["status"];
   };
   kpi: {
+    coverage: MetricsCoverage;
     totalRuns: number;
     succeededRuns: number;
     failedRuns: number;
@@ -118,7 +157,7 @@ export interface InsightsResponse {
     cacheWriteTokens: number;
     outputTokens: number;
     reasoningTokens: number;
-    cacheHitRate: number;
+    cacheHitRate: number | null;
     apiCostUsd: number;
     equivalentCostUsd: number;
     totalToolCalls: number;
@@ -130,16 +169,18 @@ export interface InsightsResponse {
   };
   dailySeries: Array<{
     date: string;
+    coverage: MetricsCoverage;
     runs: number;
     tokens: number;
     apiCostUsd: number;
     equivalentCostUsd: number;
     durationMs: number;
-    byAction: Record<string, { runs: number; tokens: number; equivalentCostUsd: number }>;
-    byQuotaPool: Record<string, { runs: number; tokens: number; equivalentCostUsd: number }>;
+    byAction: Record<string, { coverage: MetricsCoverage; runs: number; tokens: number; equivalentCostUsd: number }>;
+    byQuotaPool: Record<string, { coverage: MetricsCoverage; runs: number; tokens: number; equivalentCostUsd: number }>;
   }>;
   heatmap: Array<{
     date: string;
+    coverage: MetricsCoverage;
     runs: number;
     tokens: number;
     equivalentCostUsd: number;
@@ -147,6 +188,7 @@ export interface InsightsResponse {
   }>;
   byAction: Array<{
     action: AgentAction;
+    coverage: MetricsCoverage;
     runs: number;
     succeeded: number;
     tokens: number;
@@ -156,19 +198,21 @@ export interface InsightsResponse {
   }>;
   byQuotaPool: Array<{
     quotaPool: string;
+    coverage: MetricsCoverage;
     label: string;
     billingMode: RunBillingMode;
     runs: number;
     succeeded: number;
     tokens: number;
     cacheReadTokens: number;
-    cacheHitRate: number;
+    cacheHitRate: number | null;
     apiCostUsd: number;
     equivalentCostUsd: number;
     durationMs: number;
   }>;
   byHarness: Array<{
     harness: string;
+    coverage: MetricsCoverage;
     runs: number;
     succeeded: number;
     tokens: number;
@@ -178,6 +222,7 @@ export interface InsightsResponse {
   }>;
   byModel: Array<{
     harness: string;
+    coverage: MetricsCoverage;
     model: string;
     quotaPool: string;
     billingMode: RunBillingMode;
@@ -190,7 +235,7 @@ export interface InsightsResponse {
     degradedRuns: number;
     avgDurationMs: number;
     avgTokens: number;
-    cacheHitRate: number;
+    cacheHitRate: number | null;
     avgEquivalentCostUsd: number;
     totalEquivalentCostUsd: number;
     totalApiCostUsd: number;
@@ -198,6 +243,7 @@ export interface InsightsResponse {
   }>;
   topRequirements: Array<{
     projectId: string;
+    coverage: MetricsCoverage;
     projectName: string;
     projectRoot: string;
     nodeId: string;
@@ -206,7 +252,7 @@ export interface InsightsResponse {
     runs: number;
     fixRuns: number;
     tokens: number;
-    cacheHitRate: number;
+    cacheHitRate: number | null;
     apiCostUsd: number;
     equivalentCostUsd: number;
     durationMs: number;
@@ -231,32 +277,53 @@ function runLedgerLockPath(): string {
   return path.join(path.dirname(runLedgerFilePath()), ".ledger.lock");
 }
 
-export function appendRunLedger(entry: RunLedgerEntry): void {
-  const filePath = runLedgerFilePath();
-  withFileLockSync(runLedgerLockPath(), () => {
-    fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
-    fs.appendFileSync(filePath, `${JSON.stringify(entry)}\n`, "utf8");
-    try {
-      const stat = fs.statSync(filePath);
-      if (stat.size > LEDGER_MAX_BYTES) {
-        const raw = fs.readFileSync(filePath, "utf8");
-        const lines = raw
-          .split(/\r?\n/)
-          .map((l) => l.trim())
-          .filter(Boolean);
-        const kept = lines.slice(-LEDGER_KEEP_ENTRIES).join("\n");
-        atomicWriteFile(filePath, kept ? `${kept}\n` : "", 0o600);
-      }
-    } catch {
-      // Best-effort compaction.
-    }
-  });
+// Keep an index only while the file identity is unchanged, including writes by other processes.
+let appendIndex: { filePath: string; signature: string; payloads: Map<string, string> } | undefined;
+
+function ledgerSignature(stat: fs.Stats): string {
+  return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
 }
 
-function isTempPath(targetPath: string): boolean {
-  const norm = targetPath.replace(/\\/g, "/");
-  const tmpBase = os.tmpdir().replace(/\\/g, "/").replace(/\/+$/, "");
-  return norm.startsWith("/tmp/") || norm === "/tmp" || (tmpBase.length > 1 && norm.startsWith(`${tmpBase}/`));
+export function appendRunLedger(entry: RunLedgerEntry): void {
+  const filePath = runLedgerFilePath();
+  const payload = JSON.stringify(entry);
+  withFileLockSync(runLedgerLockPath(), () => {
+    fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
+    const fd = fs.openSync(filePath, "a+", 0o600);
+    try {
+      const signature = ledgerSignature(fs.fstatSync(fd));
+      if (!appendIndex || appendIndex.filePath !== filePath || appendIndex.signature !== signature) {
+        const payloads = new Map<string, string>();
+        for (const line of fs.readFileSync(fd, "utf8").split(/\r?\n/)) {
+          try {
+            const stored = JSON.parse(line) as RunLedgerEntry;
+            if (stored && typeof stored.runId === "string") payloads.set(runKey(stored), JSON.stringify(stored));
+          } catch {
+            // A malformed historical line must not discard the remaining history.
+          }
+        }
+        appendIndex = { filePath, signature, payloads };
+      }
+      const key = runKey(entry);
+      if (appendIndex.payloads.get(key) !== payload) {
+        const size = fs.fstatSync(fd).size;
+        const lastByte = Buffer.allocUnsafe(1);
+        const needsNewline = size > 0 && fs.readSync(fd, lastByte, 0, 1, size - 1) === 1 && lastByte[0] !== 10;
+        fs.writeFileSync(fd, `${needsNewline ? "\n" : ""}${payload}\n`, "utf8");
+      }
+      fs.fsyncSync(fd);
+      const directoryFd = fs.openSync(path.dirname(filePath), "r");
+      try {
+        fs.fsyncSync(directoryFd);
+      } finally {
+        fs.closeSync(directoryFd);
+      }
+      appendIndex.payloads.set(key, payload);
+      appendIndex.signature = ledgerSignature(fs.fstatSync(fd));
+    } finally {
+      fs.closeSync(fd);
+    }
+  });
 }
 
 export function readRunLedger(filter: InsightsQueryFilter = {}): RunLedgerEntry[] {
@@ -270,11 +337,9 @@ export function readRunLedger(filter: InsightsQueryFilter = {}): RunLedgerEntry[
   }
   const now = filter.now ?? Date.now();
   const days = typeof filter.days === "number" && Number.isFinite(filter.days) && filter.days > 0 ? Math.floor(filter.days) : 0;
-  const minTs = days > 0 ? now - days * 86_400_000 : 0;
-  const ignoreTempEntries = !isTempPath(resolveHubDir());
+  const minTs = days > 0 ? localDayStart(now, days - 1) : null;
 
   const byRunId = new Map<string, RunLedgerEntry>();
-  let droppedTempCount = 0;
   for (const line of raw.split(/\r?\n/)) {
     const trimmed = line.trim();
     if (!trimmed) continue;
@@ -283,33 +348,16 @@ export function readRunLedger(filter: InsightsQueryFilter = {}): RunLedgerEntry[
       if (!obj || typeof obj !== "object" || typeof obj.runId !== "string" || typeof obj.startedAt !== "number") {
         continue;
       }
-      if (ignoreTempEntries && obj.projectRoot && isTempPath(obj.projectRoot)) {
-        droppedTempCount++;
-        continue;
-      }
-      byRunId.set(obj.runId, obj);
+      const key = runKey(obj);
+      byRunId.set(key, obj);
     } catch {
       // Skip malformed line safely.
     }
   }
 
-  // Prune stray temporary test entries if reading the production Hub ledger.
-  if (droppedTempCount > 0) {
-    try {
-      withFileLockSync(runLedgerLockPath(), () => {
-        const kept = Array.from(byRunId.values())
-          .map((e) => JSON.stringify(e))
-          .join("\n");
-        atomicWriteFile(filePath, kept ? `${kept}\n` : "", 0o600);
-      });
-    } catch {
-      // Non-fatal cleanup.
-    }
-  }
-
   return Array.from(byRunId.values())
     .filter((e) => {
-      if (minTs > 0 && e.startedAt < minTs) return false;
+      if (e.status === "running" || e.startedAt > now || (minTs !== null && e.startedAt < minTs)) return false;
       if (filter.projectId && e.projectId !== filter.projectId) return false;
       if (filter.nodeId && e.nodeId !== filter.nodeId) return false;
       if (filter.quotaPool && e.quotaPool !== filter.quotaPool) return false;
@@ -330,10 +378,129 @@ function localDayKey(ts: number): string {
   return `${y}-${m}-${day}`;
 }
 
+function localDayStart(now: number, daysAgo = 0): number {
+  const day = new Date(now);
+  day.setDate(day.getDate() - daysAgo);
+  day.setHours(0, 0, 0, 0);
+  return day.getTime();
+}
+
 function percentile(sortedAsc: number[], p: number): number {
   if (sortedAsc.length === 0) return 0;
-  const idx = Math.min(sortedAsc.length - 1, Math.max(0, Math.floor((sortedAsc.length - 1) * p)));
+  const idx = Math.min(sortedAsc.length - 1, Math.max(0, Math.ceil(sortedAsc.length * p) - 1));
   return sortedAsc[idx]!;
+}
+
+/** Recover ended runs from authoritative project state without mutating it. Callback failures propagate. */
+export function scanProjectRunLedgerEntries(
+  projects: Array<{ id?: string; name?: string; root: string }>,
+  nodeId: string,
+  onEntry: (entry: RunLedgerEntry) => void,
+): void {
+  const observability = readHubConfig().observability;
+  for (const project of projects) {
+    const emitRun = (run: AgentRunRecord, requirementId: string, requirementTitle: string, rawLog?: string, threadId?: string) => {
+      if (run.status === "running") return;
+      const enriched = enrichAgentRunRecord(run, rawLog, { observability });
+      onEntry({
+        schemaVersion: 1,
+        runId: enriched.id,
+        ...(project.id ? { projectId: project.id } : {}),
+        ...(project.name ? { projectName: project.name } : {}),
+        projectRoot: project.root,
+        nodeId,
+        requirementId,
+        requirementTitle,
+        ...(threadId || enriched.threadId ? { threadId: threadId || enriched.threadId } : {}),
+        action: enriched.action,
+        harness: enriched.harness,
+        model: enriched.model,
+        ...(enriched.effectiveModel ? { effectiveModel: enriched.effectiveModel } : {}),
+        ...(enriched.modelFallback ? { modelFallback: true } : {}),
+        ...(enriched.reasoningEffort ? { reasoningEffort: enriched.reasoningEffort } : {}),
+        quotaPool: enriched.quotaPool ?? enriched.harness,
+        billingMode: enriched.billingMode ?? "subscription",
+        status: enriched.status,
+        ...(enriched.dispatchReason ? { dispatchReason: enriched.dispatchReason } : {}),
+        ...(enriched.handoffMode ? { handoffMode: enriched.handoffMode } : {}),
+        startedAt: enriched.startedAt,
+        endedAt: enriched.endedAt ?? enriched.startedAt + enriched.durationMs,
+        durationMs: enriched.durationMs,
+        ...(typeof enriched.llmDurationMs === "number" ? { llmDurationMs: enriched.llmDurationMs } : {}),
+        ...(typeof enriched.toolDurationMs === "number" ? { toolDurationMs: enriched.toolDurationMs } : {}),
+        ...(typeof enriched.ttftMs === "number" ? { ttftMs: enriched.ttftMs } : {}),
+        ...(enriched.usage ? { usage: enriched.usage } : {}),
+        ...(enriched.usageSource ? { usageSource: enriched.usageSource } : {}),
+        apiCostUsd: enriched.cost?.apiCostUsd ?? 0,
+        equivalentCostUsd: enriched.cost?.equivalentCostUsd ?? 0,
+        costSource: enriched.cost?.costSource ?? "unknown",
+        ...(typeof enriched.turnsCount === "number" ? { turnsCount: enriched.turnsCount } : {}),
+        ...(typeof enriched.toolCallsCount === "number" ? { toolCallsCount: enriched.toolCallsCount } : {}),
+        ...(typeof enriched.toolErrorCount === "number" ? { toolErrorCount: enriched.toolErrorCount } : {}),
+        ...(typeof enriched.compactionCount === "number" ? { compactionCount: enriched.compactionCount } : {}),
+        ...(typeof enriched.peakContextTokens === "number" ? { peakContextTokens: enriched.peakContextTokens } : {}),
+        ...(typeof enriched.contextWindow === "number" ? { contextWindow: enriched.contextWindow } : {}),
+        ...(enriched.rateLimited ? { rateLimited: true } : {}),
+        ...(typeof enriched.specChanged === "boolean" ? { specChanged: enriched.specChanged } : {}),
+        ...(typeof enriched.codeChanged === "boolean" ? { codeChanged: enriched.codeChanged } : {}),
+      });
+    };
+    let requirements: RequirementSummary[] = [];
+    try {
+      requirements = listRequirements(project.root, { scope: "all" });
+    } catch {
+      // A missing project does not prevent recovery from the others.
+    }
+    const requirementTitles = new Map(requirements.map((summary) => [summary.id, summary.title]));
+    for (const summary of requirements) {
+      let runs: AgentRunRecord[];
+      try {
+        runs = getRequirement(project.root, summary.id).state.agentRuns ?? [];
+      } catch {
+        continue;
+      }
+      for (const run of runs) {
+        if (run.status === "running") continue;
+        let rawLog: string | undefined;
+        if (!run.usage) {
+          try {
+            const logPath = resolveSafePath(project.root, `${WORKBENCH_DIR}/items/${summary.id}/runs/run-${path.basename(run.id)}.log`);
+            if (fs.existsSync(logPath)) rawLog = fs.readFileSync(logPath, "utf8");
+          } catch {
+            // Keep the run even when its telemetry has been pruned.
+          }
+        }
+        emitRun(run, summary.id, summary.title, rawLog);
+      }
+    }
+    let threads: ThreadSummary[] = [];
+    try {
+      threads = listProjectThreads(project.root, { includeArchived: true });
+    } catch {
+      // Legacy projects may not have thread storage.
+    }
+    for (const summary of threads) {
+      let thread: ProjectThread;
+      try {
+        thread = getProjectThread(project.root, summary.id);
+      } catch {
+        continue;
+      }
+      for (const run of thread.agentRuns) {
+        if (run.status === "running") continue;
+        const requirementId = thread.messages.find((message) => message.runId === run.id && message.focusedReqId)?.focusedReqId ?? "";
+        let rawLog: string | undefined;
+        if (!run.usage) {
+          try {
+            rawLog = getThreadRunDetail(project.root, thread.id, run.id).log;
+          } catch {
+            // Keep metadata-only thread runs as well.
+          }
+        }
+        emitRun(run, requirementId, requirementTitles.get(requirementId) ?? requirementId, rawLog, thread.id);
+      }
+    }
+  }
 }
 
 export function queryHubInsights(
@@ -349,85 +516,24 @@ export function queryHubInsights(
   const projectsList = options.projects ?? hubCfg.projects;
   const allEntries = readRunLedger({ now });
 
-  // Backfill historical runs from local registered projects if absent in the ledger.
-  const seenRunIds = new Set(allEntries.map((e) => e.runId));
-  for (const p of projectsList) {
-    if (p.nodeId && p.nodeId !== "local") continue;
-    if (!p.root || !fs.existsSync(path.join(p.root, WORKBENCH_DIR, "items"))) continue;
-    try {
-      const summaries = listRequirements(p.root);
-      for (const summary of summaries) {
-        const detail = getRequirement(p.root, summary.id);
-        for (const run of detail.state.agentRuns ?? []) {
-          if (seenRunIds.has(run.id) || run.status === "running") continue;
-          let rawLog: string | undefined;
-          if (!run.usage) {
-            try {
-              const lp = resolveSafePath(p.root, `${WORKBENCH_DIR}/items/${summary.id}/runs/run-${path.basename(run.id)}.log`);
-              if (fs.existsSync(lp)) rawLog = fs.readFileSync(lp, "utf8");
-            } catch {
-              // ignore unreadable log
-            }
-          }
-          const enriched = enrichAgentRunRecord(run, rawLog, { observability: hubCfg.observability });
-          if (!enriched.usage && enriched.durationMs <= 0) continue;
-          seenRunIds.add(enriched.id);
-          allEntries.push({
-            schemaVersion: 1,
-            runId: enriched.id,
-            projectId: p.id,
-            projectName: p.name,
-            projectRoot: p.root,
-            nodeId: "local",
-            nodeName: "本机",
-            requirementId: summary.id,
-            requirementTitle: summary.title,
-            action: enriched.action,
-            harness: enriched.harness,
-            model: enriched.model,
-            ...(enriched.effectiveModel ? { effectiveModel: enriched.effectiveModel } : {}),
-            ...(enriched.modelFallback ? { modelFallback: true } : {}),
-            ...(enriched.reasoningEffort ? { reasoningEffort: enriched.reasoningEffort } : {}),
-            quotaPool: enriched.quotaPool ?? enriched.harness,
-            billingMode: enriched.billingMode ?? "subscription",
-            status: enriched.status,
-            ...(enriched.dispatchReason ? { dispatchReason: enriched.dispatchReason } : {}),
-            ...(enriched.handoffMode ? { handoffMode: enriched.handoffMode } : {}),
-            startedAt: enriched.startedAt,
-            endedAt: enriched.endedAt ?? enriched.startedAt + enriched.durationMs,
-            durationMs: enriched.durationMs,
-            ...(typeof enriched.llmDurationMs === "number" ? { llmDurationMs: enriched.llmDurationMs } : {}),
-            ...(typeof enriched.toolDurationMs === "number" ? { toolDurationMs: enriched.toolDurationMs } : {}),
-            ...(enriched.usage ? { usage: enriched.usage } : {}),
-            apiCostUsd: enriched.cost?.apiCostUsd ?? 0,
-            equivalentCostUsd: enriched.cost?.equivalentCostUsd ?? 0,
-            costSource: enriched.cost?.costSource ?? "unknown",
-            turnsCount: enriched.turnsCount ?? 0,
-            toolCallsCount: enriched.toolCallsCount ?? 0,
-            toolErrorCount: enriched.toolErrorCount ?? 0,
-            compactionCount: enriched.compactionCount ?? 0,
-            ...(enriched.rateLimited ? { rateLimited: true } : {}),
-            ...(typeof enriched.contextWindow === "number" ? { contextWindow: enriched.contextWindow } : {}),
-          });
-        }
-      }
-    } catch {
-      // Ignore inaccessible local project during insights rollup.
-    }
-  }
+  const seenRunIds = new Set(allEntries.map(runKey));
+  scanProjectRunLedgerEntries(projectsList.filter((project) => !project.nodeId || project.nodeId === "local"), "local", (entry) => {
+    const key = runKey(entry);
+    if (seenRunIds.has(key)) return;
+    seenRunIds.add(key);
+    allEntries.push(entry);
+  });
   const projectMap = new Map<string, string>();
   const projectByRootAndNode = new Map<string, { id: string; name: string }>();
-  const projectByRoot = new Map<string, { id: string; name: string }>();
   const nodeMap = new Map<string, string>();
   const poolSet = new Set<string>();
   const harnessSet = new Set<string>();
   for (const p of projectsList) {
     projectMap.set(p.id, p.name);
     projectByRootAndNode.set(`${p.nodeId ?? "local"}::${p.root}`, { id: p.id, name: p.name });
-    if (!projectByRoot.has(p.root)) projectByRoot.set(p.root, { id: p.id, name: p.name });
   }
   const resolveProjectMeta = (e: RunLedgerEntry) => {
-    const matched = projectByRootAndNode.get(`${e.nodeId}::${e.projectRoot}`) ?? projectByRoot.get(e.projectRoot);
+    const matched = projectByRootAndNode.get(`${e.nodeId ?? "local"}::${e.projectRoot}`);
     return {
       projectId: e.projectId ?? matched?.id,
       projectName: e.projectName ?? matched?.name ?? (e.projectId ? projectMap.get(e.projectId) : undefined),
@@ -443,8 +549,8 @@ export function queryHubInsights(
     if (e.harness) harnessSet.add(e.harness);
   }
 
-  const entries = allEntries.filter((e) => {
-    if (days > 0 && e.startedAt < now - days * 86_400_000) return false;
+  const matchesMetadata = (e: RunLedgerEntry): boolean => {
+    if (e.status === "running" || e.startedAt > now) return false;
     if (filter.projectId && resolveProjectMeta(e).projectId !== filter.projectId) return false;
     if (filter.nodeId && e.nodeId !== filter.nodeId) return false;
     if (filter.quotaPool && e.quotaPool !== filter.quotaPool) return false;
@@ -453,7 +559,9 @@ export function queryHubInsights(
     if (filter.billingMode && e.billingMode !== filter.billingMode) return false;
     if (filter.status && e.status !== filter.status) return false;
     return true;
-  });
+  };
+  const from = days > 0 ? localDayStart(now, days - 1) : null;
+  const entries = allEntries.filter((e) => matchesMetadata(e) && (from === null || e.startedAt >= from));
 
   // KPI aggregation
   let succeededRuns = 0;
@@ -462,6 +570,9 @@ export function queryHubInsights(
   let totalDurationMs = 0;
   const durations: number[] = [];
   let inputTokens = 0;
+  const coverage = emptyCoverage();
+  let cacheInputTokens = 0;
+  let reportedCacheReadTokens = 0;
   let uncachedInputTokens = 0;
   let cacheReadTokens = 0;
   let cacheWriteTokens = 0;
@@ -478,10 +589,11 @@ export function queryHubInsights(
   let degradedRuns = 0;
   let handoffTruncatedCount = 0;
 
-  const actionAcc = new Map<AgentAction, { runs: number; succeeded: number; tokens: number; apiCostUsd: number; equivalentCostUsd: number; durationMs: number }>();
-  const poolAcc = new Map<string, { quotaPool: string; billingMode: RunBillingMode; runs: number; succeeded: number; tokens: number; cacheReadTokens: number; inputTokens: number; apiCostUsd: number; equivalentCostUsd: number; durationMs: number }>();
-  const harnessAcc = new Map<string, { runs: number; succeeded: number; tokens: number; apiCostUsd: number; equivalentCostUsd: number; durationMs: number }>();
+  const actionAcc = new Map<AgentAction, { coverage: MetricsCoverage; runs: number; succeeded: number; tokens: number; apiCostUsd: number; equivalentCostUsd: number; durationMs: number }>();
+  const poolAcc = new Map<string, { coverage: MetricsCoverage; quotaPool: string; billingMode: RunBillingMode; runs: number; succeeded: number; tokens: number; cacheReadTokens: number; inputTokens: number; apiCostUsd: number; equivalentCostUsd: number; durationMs: number }>();
+  const harnessAcc = new Map<string, { coverage: MetricsCoverage; runs: number; succeeded: number; tokens: number; apiCostUsd: number; equivalentCostUsd: number; durationMs: number }>();
   const modelAcc = new Map<string, {
+    coverage: MetricsCoverage;
     harness: string;
     model: string;
     quotaPool: string;
@@ -501,6 +613,7 @@ export function queryHubInsights(
     equivalentCostUsd: number;
   }>();
   const reqAcc = new Map<string, {
+    coverage: MetricsCoverage;
     projectId: string;
     projectName: string;
     projectRoot: string;
@@ -518,8 +631,6 @@ export function queryHubInsights(
     toolCalls: number;
     lastRunAt: number;
     byAction: Record<string, number>;
-    handoffTruncatedRuns: number;
-    toolDurationMs: number;
   }>();
 
   const dailyMap = new Map<string, InsightsResponse["dailySeries"][number]>();
@@ -528,6 +639,7 @@ export function queryHubInsights(
     if (!cur) {
       cur = {
         date,
+        coverage: emptyCoverage(),
         runs: 0,
         tokens: 0,
         apiCostUsd: 0,
@@ -542,11 +654,14 @@ export function queryHubInsights(
   };
   if (days > 0) {
     for (let d = days - 1; d >= 0; d--) {
-      ensureDay(localDayKey(now - d * 86_400_000));
+      ensureDay(localDayKey(localDayStart(now, d)));
     }
   }
 
   for (const e of entries) {
+    addCoverage(coverage, e);
+    const apiCost = hasKnownCost(e) ? e.apiCostUsd || 0 : 0;
+    const equivalentCost = hasKnownCost(e) ? e.equivalentCostUsd || 0 : 0;
     if (e.status === "succeeded") succeededRuns++;
     else if (e.status === "failed") failedRuns++;
     else if (e.status === "cancelled") cancelledRuns++;
@@ -559,6 +674,10 @@ export function queryHubInsights(
     const tok = u?.totalTokens ?? 0;
     const inTok = u?.inputTokens ?? 0;
     const cRead = u?.cacheReadTokens ?? 0;
+    const cacheIn = e.usageSource === "reported" ? inTok : 0;
+    const reportedRead = e.usageSource === "reported" ? cRead : 0;
+    cacheInputTokens += cacheIn;
+    reportedCacheReadTokens += reportedRead;
     inputTokens += inTok;
     uncachedInputTokens += u?.uncachedInputTokens ?? 0;
     cacheReadTokens += cRead;
@@ -566,8 +685,8 @@ export function queryHubInsights(
     outputTokens += u?.outputTokens ?? 0;
     reasoningTokens += u?.reasoningTokens ?? 0;
     totalTokens += tok;
-    apiCostUsd += e.apiCostUsd || 0;
-    equivalentCostUsd += e.equivalentCostUsd || 0;
+    apiCostUsd += apiCost;
+    equivalentCostUsd += equivalentCost;
     totalToolCalls += e.toolCallsCount || 0;
     totalToolErrors += e.toolErrorCount || 0;
     totalCompactions += e.compactionCount || 0;
@@ -579,34 +698,42 @@ export function queryHubInsights(
     // Daily
     const dayKey = localDayKey(e.startedAt);
     const day = ensureDay(dayKey);
+    addCoverage(day.coverage, e);
     day.runs += 1;
     day.tokens += tok;
-    day.apiCostUsd += e.apiCostUsd || 0;
-    day.equivalentCostUsd += e.equivalentCostUsd || 0;
+    day.apiCostUsd += apiCost;
+    day.equivalentCostUsd += equivalentCost;
     day.durationMs += dur;
     day.byAction[e.action] = {
+      coverage: day.byAction[e.action]?.coverage ?? emptyCoverage(),
       runs: (day.byAction[e.action]?.runs ?? 0) + 1,
       tokens: (day.byAction[e.action]?.tokens ?? 0) + tok,
-      equivalentCostUsd: (day.byAction[e.action]?.equivalentCostUsd ?? 0) + (e.equivalentCostUsd || 0),
+      equivalentCostUsd: (day.byAction[e.action]?.equivalentCostUsd ?? 0) + equivalentCost,
     };
+    addCoverage(day.byAction[e.action]!.coverage, e);
     day.byQuotaPool[e.quotaPool] = {
+      coverage: day.byQuotaPool[e.quotaPool]?.coverage ?? emptyCoverage(),
       runs: (day.byQuotaPool[e.quotaPool]?.runs ?? 0) + 1,
       tokens: (day.byQuotaPool[e.quotaPool]?.tokens ?? 0) + tok,
-      equivalentCostUsd: (day.byQuotaPool[e.quotaPool]?.equivalentCostUsd ?? 0) + (e.equivalentCostUsd || 0),
+      equivalentCostUsd: (day.byQuotaPool[e.quotaPool]?.equivalentCostUsd ?? 0) + equivalentCost,
     };
+    addCoverage(day.byQuotaPool[e.quotaPool]!.coverage, e);
 
     // By action
-    const aPrev = actionAcc.get(e.action) ?? { runs: 0, succeeded: 0, tokens: 0, apiCostUsd: 0, equivalentCostUsd: 0, durationMs: 0 };
+    const aPrev = actionAcc.get(e.action) ?? { coverage: emptyCoverage(), runs: 0, succeeded: 0, tokens: 0, apiCostUsd: 0, equivalentCostUsd: 0, durationMs: 0 };
+    addCoverage(aPrev.coverage, e);
     aPrev.runs += 1;
     if (e.status === "succeeded") aPrev.succeeded += 1;
     aPrev.tokens += tok;
-    aPrev.apiCostUsd += e.apiCostUsd || 0;
-    aPrev.equivalentCostUsd += e.equivalentCostUsd || 0;
+    aPrev.apiCostUsd += apiCost;
+    aPrev.equivalentCostUsd += equivalentCost;
     aPrev.durationMs += dur;
     actionAcc.set(e.action, aPrev);
 
     // By quotaPool
-    const pPrev = poolAcc.get(e.quotaPool) ?? {
+    const pKey = JSON.stringify([e.quotaPool, e.billingMode]);
+    const pPrev = poolAcc.get(pKey) ?? {
+      coverage: emptyCoverage(),
       quotaPool: e.quotaPool,
       billingMode: e.billingMode,
       runs: 0,
@@ -618,31 +745,35 @@ export function queryHubInsights(
       equivalentCostUsd: 0,
       durationMs: 0,
     };
+    addCoverage(pPrev.coverage, e);
     pPrev.runs += 1;
     if (e.status === "succeeded") pPrev.succeeded += 1;
     pPrev.tokens += tok;
-    pPrev.cacheReadTokens += cRead;
-    pPrev.inputTokens += inTok;
-    pPrev.apiCostUsd += e.apiCostUsd || 0;
-    pPrev.equivalentCostUsd += e.equivalentCostUsd || 0;
+    pPrev.cacheReadTokens += reportedRead;
+    pPrev.inputTokens += cacheIn;
+    pPrev.apiCostUsd += apiCost;
+    pPrev.equivalentCostUsd += equivalentCost;
     pPrev.durationMs += dur;
-    poolAcc.set(e.quotaPool, pPrev);
+    poolAcc.set(pKey, pPrev);
 
     // By harness
-    const hPrev = harnessAcc.get(e.harness) ?? { runs: 0, succeeded: 0, tokens: 0, apiCostUsd: 0, equivalentCostUsd: 0, durationMs: 0 };
+    const hPrev = harnessAcc.get(e.harness) ?? { coverage: emptyCoverage(), runs: 0, succeeded: 0, tokens: 0, apiCostUsd: 0, equivalentCostUsd: 0, durationMs: 0 };
+    addCoverage(hPrev.coverage, e);
     hPrev.runs += 1;
     if (e.status === "succeeded") hPrev.succeeded += 1;
     hPrev.tokens += tok;
-    hPrev.apiCostUsd += e.apiCostUsd || 0;
-    hPrev.equivalentCostUsd += e.equivalentCostUsd || 0;
+    hPrev.apiCostUsd += apiCost;
+    hPrev.equivalentCostUsd += equivalentCost;
     hPrev.durationMs += dur;
     harnessAcc.set(e.harness, hPrev);
 
-    // By model + action
-    const mKey = `${e.harness}::${e.model}::${e.action}`;
+    // Attribute the outcome and telemetry to the model that actually ran.
+    const model = e.effectiveModel || e.model;
+    const mKey = JSON.stringify([e.harness, model, e.action, e.quotaPool, e.billingMode]);
     const mPrev = modelAcc.get(mKey) ?? {
+      coverage: emptyCoverage(),
       harness: e.harness,
-      model: e.model,
+      model,
       quotaPool: e.quotaPool,
       billingMode: e.billingMode,
       action: e.action,
@@ -659,25 +790,28 @@ export function queryHubInsights(
       apiCostUsd: 0,
       equivalentCostUsd: 0,
     };
+    addCoverage(mPrev.coverage, e);
     mPrev.runs += 1;
-    if (e.status === "succeeded" && !e.modelFallback) mPrev.succeededRuns += 1;
+    if (e.status === "succeeded") mPrev.succeededRuns += 1;
     if (e.status === "failed") mPrev.failedRuns += 1;
     if (e.timedOut) mPrev.timedOutRuns += 1;
     if (e.rateLimited) mPrev.rateLimitedRuns += 1;
     if (e.modelFallback) mPrev.degradedRuns += 1;
     mPrev.durationMs += dur;
     mPrev.tokens += tok;
-    mPrev.inputTokens += inTok;
-    mPrev.cacheReadTokens += cRead;
-    mPrev.apiCostUsd += e.apiCostUsd || 0;
-    mPrev.equivalentCostUsd += e.equivalentCostUsd || 0;
+    mPrev.inputTokens += cacheIn;
+    mPrev.cacheReadTokens += reportedRead;
+    mPrev.apiCostUsd += apiCost;
+    mPrev.equivalentCostUsd += equivalentCost;
     modelAcc.set(mKey, mPrev);
 
     // By requirement
+    if (!e.requirementId || (e.threadId && e.requirementId === e.threadId)) continue;
     const meta = resolveProjectMeta(e);
     const projId = meta.projectId ?? e.projectRoot;
-    const rKey = `${projId}::${e.requirementId}`;
+    const rKey = JSON.stringify([e.nodeId, projId, e.requirementId]);
     const rPrev = reqAcc.get(rKey) ?? {
+      coverage: emptyCoverage(),
       projectId: projId,
       projectName: meta.projectName ?? path.basename(e.projectRoot),
       projectRoot: e.projectRoot,
@@ -695,23 +829,20 @@ export function queryHubInsights(
       toolCalls: 0,
       lastRunAt: 0,
       byAction: {},
-      handoffTruncatedRuns: 0,
-      toolDurationMs: 0,
     };
+    addCoverage(rPrev.coverage, e);
     rPrev.runs += 1;
     if (e.action === "fix") rPrev.fixRuns += 1;
     if (e.requirementTitle) rPrev.requirementTitle = e.requirementTitle;
     rPrev.tokens += tok;
-    rPrev.inputTokens += inTok;
-    rPrev.cacheReadTokens += cRead;
-    rPrev.apiCostUsd += e.apiCostUsd || 0;
-    rPrev.equivalentCostUsd += e.equivalentCostUsd || 0;
+    rPrev.inputTokens += cacheIn;
+    rPrev.cacheReadTokens += reportedRead;
+    rPrev.apiCostUsd += apiCost;
+    rPrev.equivalentCostUsd += equivalentCost;
     rPrev.durationMs += dur;
     rPrev.toolCalls += e.toolCallsCount || 0;
     rPrev.lastRunAt = Math.max(rPrev.lastRunAt, e.startedAt);
     rPrev.byAction[e.action] = (rPrev.byAction[e.action] ?? 0) + 1;
-    if (e.handoffTruncated) rPrev.handoffTruncatedRuns += 1;
-    rPrev.toolDurationMs += e.toolDurationMs || 0;
     reqAcc.set(rKey, rPrev);
   }
 
@@ -719,29 +850,21 @@ export function queryHubInsights(
   const totalRuns = entries.length;
   const cooldowns = options.cooldowns ?? {};
 
-  // Build 84-day activity heatmap across matching project/node/pool/harness/action filters (ignoring 7d window so heatmap stays rich).
-  const heatEntries = allEntries.filter((e) => {
-    if (e.startedAt < now - 84 * 86_400_000) return false;
-    if (filter.projectId && e.projectId !== filter.projectId) return false;
-    if (filter.nodeId && e.nodeId !== filter.nodeId) return false;
-    if (filter.quotaPool && e.quotaPool !== filter.quotaPool) return false;
-    if (filter.harness && e.harness !== filter.harness) return false;
-    if (filter.action && e.action !== filter.action) return false;
-    if (filter.billingMode && e.billingMode !== filter.billingMode) return false;
-    if (filter.status && e.status !== filter.status) return false;
-    return true;
-  });
-  const heatMap = new Map<string, { runs: number; tokens: number; equivalentCostUsd: number }>();
+  // The heatmap shares all metadata filters, but uses 84 local calendar days.
+  const heatFrom = localDayStart(now, 83);
+  const heatEntries = allEntries.filter((e) => matchesMetadata(e) && e.startedAt >= heatFrom);
+  const heatMap = new Map<string, { coverage: MetricsCoverage; runs: number; tokens: number; equivalentCostUsd: number }>();
   for (let d = 83; d >= 0; d--) {
-    heatMap.set(localDayKey(now - d * 86_400_000), { runs: 0, tokens: 0, equivalentCostUsd: 0 });
+    heatMap.set(localDayKey(localDayStart(now, d)), { coverage: emptyCoverage(), runs: 0, tokens: 0, equivalentCostUsd: 0 });
   }
   for (const e of heatEntries) {
     const k = localDayKey(e.startedAt);
     const cell = heatMap.get(k);
     if (!cell) continue;
+    addCoverage(cell.coverage, e);
     cell.runs += 1;
     cell.tokens += e.usage?.totalTokens ?? 0;
-    cell.equivalentCostUsd += e.equivalentCostUsd || 0;
+    cell.equivalentCostUsd += hasKnownCost(e) ? e.equivalentCostUsd || 0 : 0;
   }
   const maxHeatRuns = Math.max(1, ...Array.from(heatMap.values()).map((c) => c.runs));
   const heatmap = Array.from(heatMap.entries()).map(([date, cell]) => {
@@ -751,8 +874,9 @@ export function queryHubInsights(
     return { date, ...cell, level };
   });
 
-  const topRequirements = Array.from(reqAcc.values())
+  const requirements = Array.from(reqAcc.values())
     .map((r) => ({
+      coverage: r.coverage,
       projectId: r.projectId,
       projectName: r.projectName,
       projectRoot: r.projectRoot,
@@ -762,7 +886,7 @@ export function queryHubInsights(
       runs: r.runs,
       fixRuns: r.fixRuns,
       tokens: r.tokens,
-      cacheHitRate: r.inputTokens > 0 ? r.cacheReadTokens / r.inputTokens : 0,
+      cacheHitRate: r.inputTokens > 0 ? r.cacheReadTokens / r.inputTokens : null,
       apiCostUsd: r.apiCostUsd,
       equivalentCostUsd: r.equivalentCostUsd,
       durationMs: r.durationMs,
@@ -770,12 +894,12 @@ export function queryHubInsights(
       lastRunAt: r.lastRunAt,
       byAction: r.byAction,
     }))
-    .sort((a, b) => b.equivalentCostUsd - a.equivalentCostUsd || b.tokens - a.tokens || b.runs - a.runs)
-    .slice(0, 20);
+    .sort((a, b) => b.equivalentCostUsd - a.equivalentCostUsd || b.tokens - a.tokens || b.runs - a.runs);
+  const topRequirements = requirements.slice(0, 20);
 
   // Rule-based diagnostic suggestions
   const diagnostics: InsightsDiagnostic[] = [];
-  for (const r of topRequirements) {
+  for (const r of requirements) {
     if (r.fixRuns >= 3) {
       diagnostics.push({
         id: `diag-fix-${r.projectId}-${r.requirementId}`,
@@ -789,15 +913,15 @@ export function queryHubInsights(
       });
     }
   }
-  const cacheHitRate = inputTokens > 0 ? cacheReadTokens / inputTokens : 0;
-  if (totalRuns >= 4 && inputTokens > 20_000 && cacheHitRate < 0.25) {
+  const cacheHitRate = cacheInputTokens > 0 ? reportedCacheReadTokens / cacheInputTokens : null;
+  if (coverage.cacheRuns >= 4 && cacheInputTokens > 20_000 && cacheHitRate !== null && cacheHitRate < 0.25) {
     diagnostics.push({
       id: "diag-low-cache",
       severity: "info",
       kind: "low_cache",
       titleKey: "insights.diag.lowCacheTitle",
       detailKey: "insights.diag.lowCacheDetail",
-      params: { rate: Math.round(cacheHitRate * 100) },
+      params: { rate: Math.round(cacheHitRate * 100), runs: coverage.cacheRuns },
     });
   }
   if (totalRuns >= 3 && handoffTruncatedCount / totalRuns >= 0.25) {
@@ -813,7 +937,7 @@ export function queryHubInsights(
   for (const m of modelAcc.values()) {
     if (m.rateLimitedRuns >= 2) {
       diagnostics.push({
-        id: `diag-rl-${m.harness}-${m.model}-${m.action}`,
+        id: `diag-rl-${JSON.stringify([m.harness, m.model, m.action, m.quotaPool, m.billingMode])}`,
         severity: "danger",
         kind: "rate_limited",
         titleKey: "insights.diag.rateLimitedTitle",
@@ -824,20 +948,10 @@ export function queryHubInsights(
       });
     }
   }
-  const totalToolDuration = entries.reduce((acc, e) => acc + (e.toolDurationMs ?? 0), 0);
-  if (totalDurationMs > 60_000 && totalToolDuration / totalDurationMs > 0.65) {
-    diagnostics.push({
-      id: "diag-tool-bottleneck",
-      severity: "info",
-      kind: "tool_bottleneck",
-      titleKey: "insights.diag.toolBottleneckTitle",
-      detailKey: "insights.diag.toolBottleneckDetail",
-      params: { pct: Math.round((totalToolDuration / totalDurationMs) * 100) },
-    });
-  }
 
   return {
     generatedAt: now,
+    period: { from, to: now, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone },
     filter: {
       days,
       ...(filter.projectId ? { projectId: filter.projectId } : {}),
@@ -849,6 +963,7 @@ export function queryHubInsights(
       ...(filter.status ? { status: filter.status } : {}),
     },
     kpi: {
+      coverage,
       totalRuns,
       succeededRuns,
       failedRuns,
@@ -881,13 +996,14 @@ export function queryHubInsights(
     byQuotaPool: Array.from(poolAcc.values())
       .map((p) => ({
         quotaPool: p.quotaPool,
+        coverage: p.coverage,
         label: formatQuotaPoolLabel(p.quotaPool),
         billingMode: p.billingMode,
         runs: p.runs,
         succeeded: p.succeeded,
         tokens: p.tokens,
         cacheReadTokens: p.cacheReadTokens,
-        cacheHitRate: p.inputTokens > 0 ? p.cacheReadTokens / p.inputTokens : 0,
+        cacheHitRate: p.inputTokens > 0 ? p.cacheReadTokens / p.inputTokens : null,
         apiCostUsd: p.apiCostUsd,
         equivalentCostUsd: p.equivalentCostUsd,
         durationMs: p.durationMs,
@@ -901,6 +1017,7 @@ export function queryHubInsights(
         const until = cooldowns[`${m.harness}::${m.model}`];
         return {
           harness: m.harness,
+          coverage: m.coverage,
           model: m.model,
           quotaPool: m.quotaPool,
           billingMode: m.billingMode,
@@ -912,9 +1029,9 @@ export function queryHubInsights(
           rateLimitedRuns: m.rateLimitedRuns,
           degradedRuns: m.degradedRuns,
           avgDurationMs: m.runs > 0 ? Math.round(m.durationMs / m.runs) : 0,
-          avgTokens: m.runs > 0 ? Math.round(m.tokens / m.runs) : 0,
-          cacheHitRate: m.inputTokens > 0 ? m.cacheReadTokens / m.inputTokens : 0,
-          avgEquivalentCostUsd: m.runs > 0 ? m.equivalentCostUsd / m.runs : 0,
+          avgTokens: m.coverage.usageRuns > 0 ? Math.round(m.tokens / m.coverage.usageRuns) : 0,
+          cacheHitRate: m.inputTokens > 0 ? m.cacheReadTokens / m.inputTokens : null,
+          avgEquivalentCostUsd: m.coverage.costRuns > 0 ? m.equivalentCostUsd / m.coverage.costRuns : 0,
           totalEquivalentCostUsd: m.equivalentCostUsd,
           totalApiCostUsd: m.apiCostUsd,
           coolingUntil: typeof until === "number" && until > now ? until : null,

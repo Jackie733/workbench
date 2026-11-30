@@ -87,8 +87,8 @@ describe("quota pool attribution, dual pricing & global insights ledger", () => 
     const obs = readHubConfig().observability;
     expect(obs?.traceRetentionDays).toBe(45);
 
-    const subPool = resolveQuotaPool("codex", "gpt-5.4", { billingOverrides: obs?.billingOverrides });
-    const subSpec = resolveModelSpec("codex", "gpt-5.4", [], obs);
+    const subPool = resolveQuotaPool("codex", "gpt-6.1-sol", { billingOverrides: obs?.billingOverrides });
+    const subSpec = resolveModelSpec("codex", "gpt-6.1-sol", [], obs);
     const subCost = computeRunCost(
       {
         inputTokens: 100_000,
@@ -148,6 +148,7 @@ describe("quota pool attribution, dual pricing & global insights ledger", () => 
         reasoningTokens: 0,
         totalTokens: 11_000,
       },
+      usageSource: "reported",
       apiCostUsd: 0,
       equivalentCostUsd: 0.25,
       costSource: "estimated",
@@ -159,7 +160,7 @@ describe("quota pool attribution, dual pricing & global insights ledger", () => 
       ...patch,
     });
 
-    // 4 fix churn runs + rate limits + tool bottleneck + low cache + handoff truncation
+    // Fix churn, rate limits, low cache and handoff truncation.
     appendRunLedger(baseEntry(1, { action: "fix", durationMs: 30_000, toolDurationMs: 25_000, rateLimited: true }));
     appendRunLedger(baseEntry(2, { action: "fix", durationMs: 40_000, toolDurationMs: 30_000, rateLimited: true }));
     appendRunLedger(baseEntry(3, { action: "fix", durationMs: 50_000, toolDurationMs: 40_000 }));
@@ -204,13 +205,13 @@ describe("quota pool attribution, dual pricing & global insights ledger", () => 
     expect(diagKinds).toContain("low_cache");
     expect(diagKinds).toContain("handoff_truncated");
     expect(diagKinds).toContain("rate_limited");
-    expect(diagKinds).toContain("tool_bottleneck");
+    expect(diagKinds).not.toContain("tool_bottleneck");
 
     const filteredPool = queryHubInsights({ days: 7, quotaPool: "opencode-go" }, { cooldowns: {} });
     expect(filteredPool.kpi.totalRuns).toBe(3);
   });
 
-  test("infers token usage and cost from legacy codex and opencode raw logs", () => {
+  test("infers only reported totals or structured usage from legacy logs", () => {
     const codexLog = [
       "$ codex exec --model gpt-6.1-sol",
       "Some work happened",
@@ -220,6 +221,9 @@ describe("quota pool attribution, dual pricing & global insights ledger", () => 
     const codexInferred = inferRunMetricsFromRawLog(codexLog);
     expect(codexInferred.usage?.totalTokens).toBe(69615);
     expect(codexInferred.estimated).toBe(true);
+    expect(codexInferred.usageSource).toBe("estimated");
+    expect(codexInferred.toolCallsCount).toBeUndefined();
+    expect(codexInferred.toolErrorCount).toBeUndefined();
 
     const enrichedCodex = enrichAgentRunRecord(
       {
@@ -239,6 +243,7 @@ describe("quota pool attribution, dual pricing & global insights ledger", () => 
     expect(enrichedCodex.quotaPool).toBe("openai-codex");
     expect(enrichedCodex.billingMode).toBe("subscription");
     expect(enrichedCodex.usage?.totalTokens).toBe(69615);
+    expect(enrichedCodex.usageSource).toBe("estimated");
     expect(enrichedCodex.cost?.equivalentCostUsd).toBeGreaterThan(0);
 
     const opencodeLog = [
@@ -266,8 +271,9 @@ describe("quota pool attribution, dual pricing & global insights ledger", () => 
     expect(enrichedOpencode.quotaPool).toBe("opencode-go");
     expect(enrichedOpencode.toolCallsCount).toBe(2);
     expect(enrichedOpencode.turnsCount).toBe(3);
-    expect(enrichedOpencode.usage?.totalTokens).toBeGreaterThan(0);
-    expect(enrichedOpencode.cost?.equivalentCostUsd).toBeGreaterThan(0);
+    expect(enrichedOpencode.usage).toBeUndefined();
+    expect(enrichedOpencode.cost).toBeUndefined();
+    expect(inferRunMetricsFromRawLog("plain output without a reported total")).toEqual({});
 
     const agyLog = [
       "$ /home/tsien/.local/bin/agy -p --output-format stream-json (model=gemini-4-neon-medium)",
@@ -309,6 +315,7 @@ describe("quota pool attribution, dual pricing & global insights ledger", () => 
     expect(agyInferred.toolCallsCount).toBe(1);
     expect(agyInferred.toolErrorCount).toBe(0);
     expect(agyInferred.estimated).toBe(false);
+    expect(agyInferred.usageSource).toBe("reported");
     expect(agyInferred.usage).toEqual({
       inputTokens: 2000,
       uncachedInputTokens: 1200,

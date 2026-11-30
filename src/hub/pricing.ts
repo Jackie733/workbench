@@ -13,7 +13,7 @@ export interface ResolvedModelPriceSpec {
   output: number;      // USD per 1M output/reasoning tokens
   cacheRead: number;   // USD per 1M cached input read tokens
   cacheWrite: number;  // USD per 1M cache creation/write tokens
-  contextWindow: number;
+  contextWindow?: number;
   source: "override" | "catalog" | "builtin" | "fallback";
 }
 
@@ -183,6 +183,12 @@ export function resolveModelSpec(
   const { quotaPool, billingMode } = resolveQuotaPool(safeHarness, safeModel, {
     billingOverrides: observability?.billingOverrides,
   });
+  const hInfo = harnessesCatalog.find((h) => h.id === safeHarness);
+  const mInfo =
+    hInfo?.models.find((m) => m.id === safeModel) ??
+    hInfo?.models.find((m) => m.effortVariants && Object.values(m.effortVariants).includes(safeModel));
+
+  const builtin = BUILTIN_MODEL_PRICING.find((r) => r.match.test(safeModel));
   const override = findPricingOverride(safeHarness, safeModel, quotaPool, observability?.pricingOverrides);
   if (override) {
     return {
@@ -190,17 +196,10 @@ export function resolveModelSpec(
       output: override.output,
       cacheRead: override.cacheRead ?? Number((override.input * 0.1).toFixed(4)),
       cacheWrite: override.cacheWrite ?? Number((override.input * 1.25).toFixed(4)),
-      contextWindow: override.contextWindow ?? 200_000,
+      contextWindow: override.contextWindow ?? mInfo?.contextWindow ?? builtin?.contextWindow,
       source: "override",
     };
   }
-
-  const hInfo = harnessesCatalog.find((h) => h.id === safeHarness);
-  const mInfo =
-    hInfo?.models.find((m) => m.id === safeModel) ??
-    hInfo?.models.find((m) => m.effortVariants && Object.values(m.effortVariants).includes(safeModel));
-
-  const builtin = BUILTIN_MODEL_PRICING.find((r) => r.match.test(safeModel));
 
   if (mInfo?.cost && (mInfo.cost.input > 0 || mInfo.cost.output > 0)) {
     return {
@@ -208,7 +207,7 @@ export function resolveModelSpec(
       output: mInfo.cost.output,
       cacheRead: mInfo.cost.cacheRead ?? Number((mInfo.cost.input * 0.1).toFixed(4)),
       cacheWrite: mInfo.cost.cacheWrite ?? Number((mInfo.cost.input * 1.25).toFixed(4)),
-      contextWindow: mInfo.contextWindow ?? builtin?.contextWindow ?? 200_000,
+      contextWindow: mInfo.contextWindow ?? builtin?.contextWindow,
       source: "catalog",
     };
   }
@@ -219,7 +218,7 @@ export function resolveModelSpec(
       output: 0,
       cacheRead: 0,
       cacheWrite: 0,
-      contextWindow: mInfo?.contextWindow ?? builtin?.contextWindow ?? 128_000,
+      contextWindow: mInfo?.contextWindow ?? builtin?.contextWindow,
       source: "builtin",
     };
   }
@@ -236,11 +235,11 @@ export function resolveModelSpec(
   }
 
   return {
-    input: 0.5,
-    output: 2.0,
-    cacheRead: 0.05,
-    cacheWrite: 0.625,
-    contextWindow: mInfo?.contextWindow ?? 200_000,
+    input: 0,
+    output: 0,
+    cacheRead: 0,
+    cacheWrite: 0,
+    contextWindow: mInfo?.contextWindow,
     source: "fallback",
   };
 }
@@ -263,11 +262,11 @@ export function computeRunCost(
     };
   }
 
-  const hasReported = typeof reportedCostUsd === "number" && Number.isFinite(reportedCostUsd) && reportedCostUsd > 0;
+  const hasReported = typeof reportedCostUsd === "number" && Number.isFinite(reportedCostUsd) && reportedCostUsd >= 0;
   let rawCost = hasReported ? reportedCostUsd! : 0;
   let costSource: RunCostSummary["costSource"] = hasReported ? "reported" : "unknown";
 
-  if (!hasReported && usage && usage.totalTokens > 0) {
+  if (!hasReported && spec.source !== "fallback" && usage) {
     const uncachedIn = Math.max(0, usage.uncachedInputTokens);
     const cacheRead = Math.max(0, usage.cacheReadTokens);
     const cacheWrite = Math.max(0, usage.cacheWriteTokens);
@@ -278,7 +277,7 @@ export function computeRunCost(
         cacheWrite * spec.cacheWrite +
         outAll * spec.output) /
       1_000_000;
-    costSource = spec.source === "fallback" && usage.totalTokens === 0 ? "unknown" : "estimated";
+    costSource = "estimated";
   }
 
   const rounded = Math.round(rawCost * 1_000_000) / 1_000_000;
@@ -313,6 +312,7 @@ export function estimateTokens(text: string): number {
 
 export interface InferredLogMetrics {
   usage?: RunTokenUsage;
+  usageSource?: AgentRunRecord["usageSource"];
   turnsCount?: number;
   toolCallsCount?: number;
   toolErrorCount?: number;
@@ -389,7 +389,7 @@ export function inferRunMetricsFromRawLog(rawLog: string): InferredLogMetrics {
     const usage = agyResultUsage ?? fallbackUsage;
     if (usage || agyAgentTurns > 0 || agyToolCalls > 0) {
       return {
-        ...(usage ? { usage } : {}),
+        ...(usage ? { usage, usageSource: agyResultUsage ? "reported" as const : "estimated" as const } : {}),
         turnsCount: Math.max(agyAgentTurns, 1),
         toolCallsCount: agyToolCalls,
         toolErrorCount: agyToolErrors,
@@ -409,7 +409,6 @@ export function inferRunMetricsFromRawLog(rawLog: string): InferredLogMetrics {
   let thinkingCount = 0;
   let toolCallsCount = 0;
   let toolErrorCount = 0;
-  let assistantTextChars = 0;
   let inWorkbenchHeader = true;
   let seenLauncherCmd = false;
 
@@ -467,9 +466,6 @@ export function inferRunMetricsFromRawLog(rawLog: string): InferredLogMetrics {
       toolErrorCount++;
     }
 
-    if (!inWorkbenchHeader) {
-      assistantTextChars += trimmed.length;
-    }
     if (trimmed.startsWith("> ") || trimmed.startsWith("assistant:")) {
       inWorkbenchHeader = false;
     }
@@ -482,9 +478,7 @@ export function inferRunMetricsFromRawLog(rawLog: string): InferredLogMetrics {
         ? thinkingCount
         : toolCallsCount > 0
           ? Math.min(toolCallsCount + 1, 200)
-          : assistantTextChars > 0
-            ? 1
-            : 0;
+          : 0;
 
   if (codexReportedTotal > 0) {
     const inputTokens = Math.round(codexReportedTotal * 0.82);
@@ -499,38 +493,21 @@ export function inferRunMetricsFromRawLog(rawLog: string): InferredLogMetrics {
         reasoningTokens: 0,
         totalTokens: codexReportedTotal,
       },
+      usageSource: "estimated",
       turnsCount: Math.max(turnsCount, 1),
-      toolCallsCount,
-      toolErrorCount,
+      ...(toolCallsCount > 0 ? { toolCallsCount } : {}),
+      ...(toolErrorCount > 0 ? { toolErrorCount } : {}),
       estimated: true,
     };
   }
 
-  // Filter out header-only logs with no model activity yet.
-  const bodyLines = lines.filter((l) => l.trim() && !l.trim().startsWith("[workbench:"));
-  if (bodyLines.length === 0) return {};
-
-  const bodyText = bodyLines.join("\n");
-  const bodyTokens = Math.max(1, estimateTokens(bodyText));
-  const estimatedOutput = Math.max(1, Math.round(bodyTokens * 0.28));
-  const estimatedInput = Math.max(bodyTokens - estimatedOutput, toolCallsCount * 350, 1);
-  const totalTokens = estimatedInput + estimatedOutput;
-  if (totalTokens <= 0) return {};
-
+  // Plain text without a reported total or structured usage is not token telemetry.
+  if (turnsCount === 0 && toolCallsCount === 0) return {};
   return {
-    usage: {
-      inputTokens: estimatedInput,
-      uncachedInputTokens: estimatedInput,
-      cacheReadTokens: 0,
-      cacheWriteTokens: 0,
-      outputTokens: estimatedOutput,
-      reasoningTokens: 0,
-      totalTokens,
-    },
-    turnsCount: Math.max(turnsCount, 1),
-    toolCallsCount,
-    toolErrorCount,
-    estimated: true,
+    ...(turnsCount > 0 ? { turnsCount } : {}),
+    ...(toolCallsCount > 0 ? { toolCallsCount } : {}),
+    ...(toolErrorCount > 0 ? { toolErrorCount } : {}),
+    ...(toolCallsCount > 0 || toolErrorCount > 0 ? { estimated: true } : {}),
   };
 }
 
@@ -545,7 +522,7 @@ export function enrichAgentRunRecord<T extends AgentRunRecord>(
 ): T & AgentRunRecord {
   if (!run || typeof run !== "object") return run;
   const harness = typeof run.harness === "string" ? run.harness : "";
-  const model = typeof run.model === "string" ? run.model : "";
+  const model = typeof run.effectiveModel === "string" && run.effectiveModel ? run.effectiveModel : typeof run.model === "string" ? run.model : "";
   if (!harness && !model) return run;
 
   const obs = options?.observability;
@@ -564,7 +541,7 @@ export function enrichAgentRunRecord<T extends AgentRunRecord>(
   const cost =
     run.cost && run.cost.costSource !== "unknown"
       ? run.cost
-      : usage && usage.totalTokens > 0
+      : usage || billingMode === "free"
         ? computeRunCost(usage, spec, billingMode, quotaPool)
         : run.cost;
 
@@ -572,8 +549,9 @@ export function enrichAgentRunRecord<T extends AgentRunRecord>(
     ...run,
     quotaPool,
     billingMode,
-    contextWindow,
+    ...(typeof contextWindow === "number" ? { contextWindow } : {}),
     ...(usage ? { usage } : {}),
+    ...(run.usageSource ? { usageSource: run.usageSource } : inferred.usageSource ? { usageSource: inferred.usageSource } : {}),
     ...(cost ? { cost } : {}),
     ...(typeof turnsCount === "number" ? { turnsCount } : {}),
     ...(typeof toolCallsCount === "number" ? { toolCallsCount } : {}),

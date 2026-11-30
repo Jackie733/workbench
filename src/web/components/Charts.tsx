@@ -163,7 +163,7 @@ function ChartCanvas<T extends ChartType>({
 export interface StackedBarSegment {
   key: string;
   label: string;
-  value: number;
+  value: number | null;
   color: string;
 }
 
@@ -205,7 +205,10 @@ export function StackedBarChart({
           const resolvedColor = resolveCssColor(meta.color, pal.accent);
           return {
             label: meta.label,
-            data: data.map((d) => d.segments.find((s) => s.key === key)?.value ?? 0),
+            data: data.map((d) => {
+              const segment = d.segments.find((s) => s.key === key);
+              return segment ? segment.value : 0;
+            }),
             backgroundColor: withAlpha(resolvedColor, 0.86, pal.accent),
             hoverBackgroundColor: resolvedColor,
             borderRadius: idx === seriesKeys.length - 1 ? 4 : 1,
@@ -324,7 +327,7 @@ export function ContextGrowthChart({
   uncachedLabel = "Uncached Input",
 }: {
   turns: ContextTurnPoint[];
-  contextWindow: number;
+  contextWindow?: number;
   compactions?: Array<{ turnIndex: number; mode: string; reclaimedTokens?: number }>;
   height?: number;
   emptyText?: string;
@@ -335,10 +338,11 @@ export function ContextGrowthChart({
 
   const buildConfig = useCallback((): ChartConfiguration => {
     const maxTurnVal = Math.max(...turns.map((t) => t.contextTokens), 1);
-    const yCeiling = contextWindow > 0 ? Math.max(contextWindow * 1.05, maxTurnVal * 1.08) : maxTurnVal * 1.15;
+    const capacity = contextWindow ?? 0;
+    const yCeiling = capacity > 0 ? Math.max(capacity * 1.05, maxTurnVal * 1.08) : maxTurnVal * 1.15;
     const pal = readChartPalette();
-    const warnLevel = contextWindow > 0 ? contextWindow * 0.8 : 0;
-    const limitLevel = contextWindow > 0 ? contextWindow : 0;
+    const warnLevel = capacity > 0 ? capacity * 0.8 : 0;
+    const limitLevel = capacity > 0 ? capacity : 0;
 
     const overlayPlugin: Plugin = {
       id: "workbenchContextOverlay",
@@ -523,7 +527,7 @@ export function ContextGrowthChart({
                 const idx = items[0]?.dataIndex ?? 0;
                 const pt = turns[idx];
                 if (!pt) return "";
-                const pct = contextWindow > 0 ? ` (${Math.round((pt.contextTokens / contextWindow) * 100)}%)` : "";
+                const pct = capacity > 0 ? ` (${Math.round((pt.contextTokens / capacity) * 100)}%)` : "";
                 return `Turn #${pt.turnIndex} · ${formatCompactCount(pt.contextTokens)} tok${pct}`;
               },
               label: (item) => {
@@ -789,7 +793,7 @@ export function CompositionBar({
     <div className="composition-wrap">
       <div className="composition-bar" role="img" aria-label="Handoff section budget">
         {sections.map((sec, idx) => {
-          const pct = Math.max(2, (sec.finalBytes / denom) * 100);
+          const pct = (sec.finalBytes / denom) * 100;
           return (
             <div
               key={sec.key}
@@ -904,7 +908,8 @@ export function DonutRingChart({
       </div>
       <div className="donut-legend">
         {nonZero.map((seg) => {
-          const pct = Math.round((seg.value / total) * 100);
+          const share = (seg.value / total) * 100;
+          const pct = share < 1 ? "<1" : Number(share.toFixed(1));
           return (
             <div key={seg.key} className="donut-legend-row">
               <div className="donut-legend-top">
@@ -915,7 +920,7 @@ export function DonutRingChart({
                 <span className="donut-share-track" aria-hidden="true">
                   <span
                     className="donut-share-fill"
-                    style={{ width: `${Math.max(2, pct)}%`, background: seg.color }}
+                    style={{ width: `${share}%`, background: seg.color }}
                   />
                 </span>
                 <span className="donut-share-pct">{pct}%</span>
@@ -942,8 +947,8 @@ export function ActivityHeatmap({
     if (runs <= 0) return 0;
     const ratio = runs / maxRuns;
     if (ratio >= 0.75) return 4;
-    if (ratio >= 0.45) return 3;
-    if (ratio >= 0.2) return 2;
+    if (ratio >= 0.5) return 3;
+    if (ratio >= 0.25) return 2;
     return 1;
   };
 
@@ -987,11 +992,11 @@ export function ActivityHeatmap({
         <div className="heatmap-body">
           <div className="heatmap-weekdays" aria-hidden="true">
             {weekdayLabels.map((w, i) => (
-              <span key={w} style={{ gridRow: i * 2 + 2 }}>{w}</span>
+              <span key={w} style={{ gridRow: i * 2 + 1 }}>{w}</span>
             ))}
           </div>
           <ScrollArea className="h-auto min-w-0" scrollbarGutter>
-          <div className="heatmap-grid" role="grid" aria-label="84-day activity heatmap">
+          <div className="heatmap-grid" role="group" aria-label={t(language, "insights.heatmap84d")}>
             {Array.from({ length: pad }, (_, i) => (
               <div key={`pad-${i}`} className="heatmap-cell heatmap-pad" aria-hidden="true" />
             ))}
@@ -1005,6 +1010,9 @@ export function ActivityHeatmap({
                   key={d.date}
                   className={`heatmap-cell level-${level}`}
                   style={cellStyle(level)}
+                  role="img"
+                  tabIndex={0}
+                  aria-label={title}
                   title={title}
                   data-date={d.date}
                 />
@@ -1037,11 +1045,11 @@ export function ActivityHeatmap({
         </div>
         <div className="heatmap-stat">
           <span className="muted xs">{t(language, "insights.heatmap.last7")}</span>
-          <strong>{last7Runs}<span className="muted xs"> runs</span></strong>
+          <strong>{last7Runs}<span className="muted xs"> {t(language, "insights.runsSuffix")}</span></strong>
         </div>
         <div className="heatmap-stat">
           <span className="muted xs">{t(language, "insights.heatmap.peakDay")}</span>
-          <strong>{peak.runs}<span className="muted xs"> · {peak.date ? peak.date.slice(5) : "—"}</span></strong>
+          <strong>{peak.runs}<span className="muted xs"> · {peak.runs > 0 ? peak.date.slice(5) : "—"}</span></strong>
         </div>
       </div>
     </div>

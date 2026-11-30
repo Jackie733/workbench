@@ -222,7 +222,7 @@ interface ActiveJob {
   handoffMode: RunHandoffMode;
   parentRunId?: string;
   resumedSessionId?: string;
-  contextWindow: number;
+  contextWindow?: number;
   tracePath: string;
   contextPath: string;
   child: ChildProcess;
@@ -1927,7 +1927,7 @@ export class HubExecutor {
             errorSummary,
             quotaPool: poolInfo.quotaPool,
             billingMode: poolInfo.billingMode,
-            ...(traceSummary.usage ? { usage: traceSummary.usage } : {}),
+            ...(traceSummary.usage ? { usage: traceSummary.usage, usageSource: "reported" as const } : {}),
             cost: traceSummary.cost,
             turnsCount: traceSummary.turnsCount,
             toolCallsCount: traceSummary.toolCallsCount,
@@ -2020,7 +2020,7 @@ export class HubExecutor {
           llmDurationMs: traceSummary.llmDurationMs,
           toolDurationMs: traceSummary.toolDurationMs,
           ...(traceSummary.ttftMs !== undefined ? { ttftMs: traceSummary.ttftMs } : {}),
-          ...(traceSummary.usage ? { usage: traceSummary.usage } : {}),
+          ...(traceSummary.usage ? { usage: traceSummary.usage, usageSource: "reported" as const } : {}),
           apiCostUsd: traceSummary.cost.apiCostUsd,
           equivalentCostUsd: traceSummary.cost.equivalentCostUsd,
           costSource: traceSummary.cost.costSource,
@@ -3254,7 +3254,7 @@ export class HubExecutor {
           ...(job.effectiveModel ? { effectiveModel: job.effectiveModel } : {}),
           ...(job.modelFallback ? { modelFallback: true } : {}),
           ...(errorSummary ? { errorSummary } : {}),
-          ...(traceSummary.usage ? { usage: traceSummary.usage } : {}),
+          ...(traceSummary.usage ? { usage: traceSummary.usage, usageSource: "reported" as const } : {}),
           cost: traceSummary.cost,
           turnsCount: traceSummary.turnsCount,
           toolCallsCount: traceSummary.toolCallsCount,
@@ -3302,9 +3302,9 @@ export class HubExecutor {
           runId,
           projectRoot: base,
           nodeId: this.nodeId ?? "local",
-          requirementId: focusedReq?.state.id ?? threadId,
+          requirementId: focusedReq?.state.id ?? "",
           threadId,
-          requirementTitle: currentThread.title || "项目对话",
+          requirementTitle: focusedReq?.state.title,
           action: "ask",
           harness: target.harness,
           model: target.model,
@@ -3322,7 +3322,7 @@ export class HubExecutor {
           llmDurationMs: traceSummary.llmDurationMs,
           toolDurationMs: traceSummary.toolDurationMs,
           ...(traceSummary.ttftMs !== undefined ? { ttftMs: traceSummary.ttftMs } : {}),
-          ...(traceSummary.usage ? { usage: traceSummary.usage } : {}),
+          ...(traceSummary.usage ? { usage: traceSummary.usage, usageSource: "reported" as const } : {}),
           apiCostUsd: traceSummary.cost.apiCostUsd,
           equivalentCostUsd: traceSummary.cost.equivalentCostUsd,
           costSource: traceSummary.cost.costSource,

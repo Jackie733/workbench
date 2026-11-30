@@ -1259,6 +1259,7 @@ export function validateAgentRunRecord(raw: unknown): AgentRunRecord {
     (raw.dispatchReason !== undefined && !RUN_DISPATCH_REASONS.includes(raw.dispatchReason as RunDispatchReason)) ||
     (raw.handoffMode !== undefined && !RUN_HANDOFF_MODES.includes(raw.handoffMode as RunHandoffMode)) ||
     (raw.parentRunId !== undefined && (typeof raw.parentRunId !== "string" || !TOKEN_ID_RE.test(raw.parentRunId))) ||
+    (raw.usageSource !== undefined && raw.usageSource !== "reported" && raw.usageSource !== "estimated") ||
     (raw.turnsCount !== undefined && !isSafeInt(raw.turnsCount, 0)) ||
     (raw.toolCallsCount !== undefined && !isSafeInt(raw.toolCallsCount, 0)) ||
     (raw.toolErrorCount !== undefined && !isSafeInt(raw.toolErrorCount, 0)) ||

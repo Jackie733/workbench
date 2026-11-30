@@ -109,7 +109,7 @@ describe("stream_adapters structured JSONL parsing & bounds", () => {
     expect(resultLine.replyText).toBe("全部验收通过");
   });
 
-  test("normalizes Codex OpenAI cache tokens without double-counting input_tokens", () => {
+  test("normalizes Codex cache and reasoning as disjoint components without inflating totals", () => {
     const adapter = createHarnessStreamAdapter("codex", "gpt-5.4", true);
     const thread = adapter.feedLine(JSON.stringify({ type: "thread.started", thread_id: "codex-thread-99" }));
     expect(thread.sessionId).toBe("codex-thread-99");
@@ -161,11 +161,25 @@ describe("stream_adapters structured JSONL parsing & bounds", () => {
         uncachedInputTokens: 2_500,
         cacheReadTokens: 7_500,
         cacheWriteTokens: 0,
-        outputTokens: 500,
+        outputTokens: 300,
         reasoningTokens: 200,
-        totalTokens: 10_700,
+        totalTokens: 10_500,
       });
+      expect(te.contextTokens).toBeUndefined();
     }
+  });
+
+  test("accepts OpenAI nested usage details without adding reasoning twice", () => {
+    const adapter = createHarnessStreamAdapter("codex", "gpt-model", true);
+    const result = adapter.feedLine(JSON.stringify({
+      type: "turn.completed",
+      usage: { input_tokens: 75, input_tokens_details: { cached_tokens: 20 },
+        output_tokens: 1186, output_tokens_details: { reasoning_tokens: 1024 }, total_tokens: 1261 },
+    }));
+    const turn = result.events.find((event) => event.type === "turn.end");
+    if (turn?.type !== "turn.end") throw new Error("Expected a completed usage sample");
+    expect(turn.usage).toEqual({ inputTokens: 75, uncachedInputTokens: 55, cacheReadTokens: 20,
+      cacheWriteTokens: 0, outputTokens: 162, reasoningTokens: 1024, totalTokens: 1261 });
   });
 
   test("parses OpenCode, AGY, and OMP structured streams cleanly", () => {
@@ -283,7 +297,7 @@ describe("stream_adapters structured JSONL parsing & bounds", () => {
     expect(plainLine.events[0]?.type).toBe("raw.line");
     expect(plainLine.replyText).toBe("plain hello output");
 
-    // Multi-tool Codex turn still emits positive amortized contextTokens for native_resume gating
+    // Cumulative multi-request usage must not become an invented context-window sample.
     const codexMulti = createHarnessStreamAdapter("codex", "gpt-5.4", true);
     codexMulti.feedLine(JSON.stringify({ type: "turn.started" }));
     for (let i = 1; i <= 3; i++) {
@@ -303,7 +317,8 @@ describe("stream_adapters structured JSONL parsing & bounds", () => {
     const multiTe = multiEnd.events.find((e) => e.type === "turn.end");
     expect(multiTe?.type).toBe("turn.end");
     if (multiTe?.type === "turn.end") {
-      expect(multiTe.contextTokens).toBe(100_000);
+      expect(multiTe.contextTokens).toBeUndefined();
+      expect(multiTe.usage?.inputTokens).toBe(400_000);
     }
 
     expect(isUnsupportedJsonFlagError("error: unknown option '--json'")).toBe(true);

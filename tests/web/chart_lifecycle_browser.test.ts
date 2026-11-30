@@ -9,10 +9,11 @@ import React, { StrictMode } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { Chart } from "chart.js";
-import { ContextGrowthChart, DonutRingChart, StackedBarChart, StepPayloadChart } from "../../src/web/components/Charts.tsx";
+import { ActivityHeatmap, CompositionBar, ContextGrowthChart, DonutRingChart, StackedBarChart, StepPayloadChart } from "../../src/web/components/Charts.tsx";
 import { useUiStore } from "../../src/web/stores/uiStore.ts";
 
-const data = [{ key: "1", label: "#1", segments: [{ key: "read", label: "Read", value: 12, color: "var(--accent)" }] }];
+const data = [{ key: "1", label: "#1", segments: [{ key: "read", label: "Read", value: 12, color: "var(--accent)" }] },
+  { key: "2", label: "#2", segments: [{ key: "read", label: "Read", value: null, color: "var(--accent)" }] }];
 const steps = [{ stepIndex: 1, label: "#1", tokens: 12, bytes: 24, linesCount: 1, category: "read", categoryLabel: "Read", color: "var(--accent)", summary: "Read file" }];
 const segments = [{ key: "read", label: "Read", value: 12, color: "var(--accent)" }];
 const turns = [{ turnIndex: 1, contextTokens: 300 }];
@@ -29,7 +30,12 @@ window.runChartChecks = () => {
       <StackedBarChart data={data} formatValue={format[version]} />
       <StepPayloadChart steps={steps} onSelectStep={select[version]} />
       <DonutRingChart segments={segments} centerLabel={centerLabel} />
-      <ContextGrowthChart turns={version ? nextTurns : turns} contextWindow={1000} compactions={version ? compactions : undefined} />
+      <ContextGrowthChart turns={version ? nextTurns : turns} contextWindow={version ? undefined : 1000} compactions={version ? compactions : undefined} />
+      <CompositionBar sections={[
+        { key: "small", label: "Small", rawBytes: 1, finalBytes: 1, estTokens: 1, truncated: false },
+        { key: "large", label: "Large", rawBytes: 99, finalBytes: 99, estTokens: 25, truncated: false },
+      ]} totalBytes={100} budgetBytes={100} />
+      <ActivityHeatmap days={[{ date: "2026-11-30", runs: 1, tokens: 1, equivalentCostUsd: 0 }]} />
     </StrictMode>,
   ));
 
@@ -64,10 +70,16 @@ window.runChartChecks = () => {
   document.documentElement.style.setProperty("--accent", "#123456");
   flushSync(() => useUiStore.getState().toggleTheme());
   const restyled = Chart.getChart(canvases[3]) === line && line.data.datasets[0].borderColor === "#123456";
+  const missingIsNotZero = bar.data.datasets[0].data[1] === null;
+  const noInventedCapacity = !text.includes("80%") && !text.includes("100%");
+  const smallShare = parseFloat(document.querySelector(".composition-seg").style.width);
+  const monday = document.querySelector(".heatmap-weekdays span");
+  const mondayAligned = monday.style.gridRow === "1";
 
   root.unmount();
   return { mounted, skippedUnchanged, retained, tickBefore, tickAfter, clicks, labels,
-    compactionLabel: text.includes("Compact -12"), restyled, remaining: Object.keys(Chart.instances).length };
+    compactionLabel: text.includes("Compact -12"), restyled, missingIsNotZero, noInventedCapacity, smallShare, mondayAligned,
+    remaining: Object.keys(Chart.instances).length };
 };
 `;
 
@@ -109,6 +121,10 @@ test.skipIf(!browserEnv)("updates mounted charts and their callbacks without rep
       labels: ["#1", "#2"],
       compactionLabel: true,
       restyled: true,
+      missingIsNotZero: true,
+      noInventedCapacity: true,
+      smallShare: 1,
+      mondayAligned: true,
       remaining: 0,
     });
   } finally {

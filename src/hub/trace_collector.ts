@@ -77,11 +77,16 @@ export class RunTraceCollector {
   private toolCallsCount = 0;
   private toolErrorCount = 0;
   private compactionCount = 0;
+  private sawStructuredTurn = false;
+  private sawToolEvent = false;
+  private sawToolEnd = false;
+  private readonly observedToolCalls = new Set<string>();
   private peakContextTokens = 0;
   private prevTurnContextTokens = 0;
   private sawExplicitCompactionInTurn = false;
 
   private turnUsageAcc: RunTokenUsage = emptyUsage();
+  private hasTurnUsage = false;
   private turnReportedCostSum = 0;
   private hasTurnReportedCost = false;
   private authoritativeUsage: RunTokenUsage | undefined;
@@ -141,13 +146,15 @@ export class RunTraceCollector {
     costUsd?: number;
     turnsCount?: number;
   }): void {
-    if (totals.usage && totals.usage.totalTokens > 0) {
+    if (totals.usage) {
+      this.sawStructuredTurn = true;
       this.authoritativeUsage = totals.usage;
     }
     if (typeof totals.costUsd === "number" && Number.isFinite(totals.costUsd) && totals.costUsd >= 0) {
       this.authoritativeCostUsd = totals.costUsd;
     }
     if (typeof totals.turnsCount === "number" && Number.isFinite(totals.turnsCount) && totals.turnsCount > 0) {
+      this.sawStructuredTurn = true;
       this.authoritativeTurnsCount = Math.floor(totals.turnsCount);
     }
     this.maybeEmitMetrics(true);
@@ -163,9 +170,11 @@ export class RunTraceCollector {
         this.sawExplicitCompactionInTurn = false;
         break;
       case "turn.end":
+        this.sawStructuredTurn = true;
         this.maxTurnIndexSeen = Math.max(this.maxTurnIndexSeen, input.turnIndex);
         this.turnsCount = Math.max(this.turnsCount + 1, this.maxTurnIndexSeen);
         if (input.usage) {
+          this.hasTurnUsage = true;
           this.turnUsageAcc = addUsage(this.turnUsageAcc, input.usage);
         }
         if (typeof input.costUsd === "number" && Number.isFinite(input.costUsd) && input.costUsd >= 0) {
@@ -195,7 +204,7 @@ export class RunTraceCollector {
             );
           }
           this.prevTurnContextTokens = input.contextTokens;
-          const bloatThreshold = Math.floor(this.opts.modelSpec.contextWindow * 0.85);
+          const bloatThreshold = this.opts.modelSpec.contextWindow === undefined ? 0 : Math.floor(this.opts.modelSpec.contextWindow * 0.85);
           if (bloatThreshold > 0 && input.contextTokens >= bloatThreshold && !this.warnedContextBloat) {
             this.warnedContextBloat = true;
             this.healthWarnings.push(`context_bloat:单轮上下文达到 ${input.contextTokens} tokens（窗口 85% 阈值 ${bloatThreshold}）`);
@@ -226,10 +235,14 @@ export class RunTraceCollector {
         }
         break;
       case "tool.start":
+        this.sawToolEvent = true;
         if (this.ttftMs === undefined) {
           this.ttftMs = Math.max(0, now - this.opts.startedAt);
         }
-        this.toolCallsCount += 1;
+        if (!this.observedToolCalls.has(input.callId)) {
+          this.observedToolCalls.add(input.callId);
+          this.toolCallsCount += 1;
+        }
         if (
           input.category === "write" ||
           /^(edit|write|patch|apply_patch|multiedit|notebookedit|wb_propose)/i.test(input.toolName)
@@ -242,6 +255,12 @@ export class RunTraceCollector {
         this.activeTools.add(input.callId);
         break;
       case "tool.end":
+        this.sawToolEvent = true;
+        this.sawToolEnd = true;
+        if (!this.observedToolCalls.has(input.callId)) {
+          this.observedToolCalls.add(input.callId);
+          this.toolCallsCount += 1;
+        }
         if (!this.activeTools.has(input.callId)) {
           // Adapters like opencode emit start+end back-to-back or only end when start was skipped.
           if (this.toolCallsCount === 0 || typeof input.durationMs === "number") {
@@ -296,7 +315,7 @@ export class RunTraceCollector {
   }
 
   private effectiveUsage(): RunTokenUsage {
-    if (this.authoritativeUsage && this.authoritativeUsage.totalTokens > 0) {
+    if (this.authoritativeUsage) {
       return this.authoritativeUsage;
     }
     return this.turnUsageAcc;
@@ -309,7 +328,7 @@ export class RunTraceCollector {
         : this.hasTurnReportedCost
           ? this.turnReportedCostSum
           : undefined;
-    return computeRunCost(usage, this.opts.modelSpec, this.opts.billingMode, this.opts.quotaPool, reported);
+    return computeRunCost(this.authoritativeUsage || this.hasTurnUsage ? usage : undefined, this.opts.modelSpec, this.opts.billingMode, this.opts.quotaPool, reported);
   }
 
   private currentToolDurationMs(now = Date.now(), wallDurationMs = Math.max(0, now - this.opts.startedAt)): number {
@@ -328,12 +347,12 @@ export class RunTraceCollector {
     return {
       quotaPool: this.opts.quotaPool,
       billingMode: this.opts.billingMode,
-      ...(usage.totalTokens > 0 ? { usage } : {}),
+      ...(this.authoritativeUsage || this.hasTurnUsage ? { usage, usageSource: "reported" as const } : {}),
       cost,
-      turnsCount,
-      toolCallsCount: this.toolCallsCount,
-      toolErrorCount: this.toolErrorCount,
-      compactionCount: this.compactionCount,
+      ...(this.sawStructuredTurn || turnsCount > 0 ? { turnsCount } : {}),
+      ...(this.sawStructuredTurn || this.sawToolEvent ? { toolCallsCount: this.toolCallsCount } : {}),
+      ...(this.sawToolEnd || (this.sawStructuredTurn && !this.sawToolEvent) ? { toolErrorCount: this.toolErrorCount } : {}),
+      ...(this.compactionCount > 0 ? { compactionCount: this.compactionCount } : {}),
       ...(this.peakContextTokens > 0 ? { peakContextTokens: this.peakContextTokens } : {}),
       contextWindow: this.opts.modelSpec.contextWindow,
       durationMs,
@@ -355,12 +374,12 @@ export class RunTraceCollector {
   }): {
     usage?: RunTokenUsage;
     cost: RunCostSummary;
-    turnsCount: number;
-    toolCallsCount: number;
-    toolErrorCount: number;
-    compactionCount: number;
+    turnsCount?: number;
+    toolCallsCount?: number;
+    toolErrorCount?: number;
+    compactionCount?: number;
     peakContextTokens?: number;
-    contextWindow: number;
+    contextWindow?: number;
     llmDurationMs: number;
     toolDurationMs: number;
     ttftMs?: number;
@@ -387,13 +406,13 @@ export class RunTraceCollector {
       llmDurationMs,
       toolDurationMs,
       ...(this.ttftMs !== undefined ? { ttftMs: this.ttftMs } : {}),
-      turnsCount,
-      toolCallsCount: this.toolCallsCount,
-      toolErrorCount: this.toolErrorCount,
-      compactionCount: this.compactionCount,
+      ...(this.sawStructuredTurn || turnsCount > 0 ? { turnsCount } : {}),
+      ...(this.sawStructuredTurn || this.sawToolEvent ? { toolCallsCount: this.toolCallsCount } : {}),
+      ...(this.sawToolEnd || (this.sawStructuredTurn && !this.sawToolEvent) ? { toolErrorCount: this.toolErrorCount } : {}),
+      ...(this.compactionCount > 0 ? { compactionCount: this.compactionCount } : {}),
       ...(this.peakContextTokens > 0 ? { peakContextTokens: this.peakContextTokens } : {}),
       contextWindow: this.opts.modelSpec.contextWindow,
-      ...(usage.totalTokens > 0 ? { usage } : {}),
+      ...(this.authoritativeUsage || this.hasTurnUsage ? { usage } : {}),
       cost,
       ...(input.specChanged !== undefined ? { specChanged: input.specChanged } : {}),
       ...(input.codeChanged !== undefined ? { codeChanged: input.codeChanged } : {}),
@@ -401,12 +420,12 @@ export class RunTraceCollector {
     });
 
     return {
-      ...(usage.totalTokens > 0 ? { usage } : {}),
+      ...(this.authoritativeUsage || this.hasTurnUsage ? { usage } : {}),
       cost,
-      turnsCount,
-      toolCallsCount: this.toolCallsCount,
-      toolErrorCount: this.toolErrorCount,
-      compactionCount: this.compactionCount,
+      ...(this.sawStructuredTurn || turnsCount > 0 ? { turnsCount } : {}),
+      ...(this.sawStructuredTurn || this.sawToolEvent ? { toolCallsCount: this.toolCallsCount } : {}),
+      ...(this.sawToolEnd || (this.sawStructuredTurn && !this.sawToolEvent) ? { toolErrorCount: this.toolErrorCount } : {}),
+      ...(this.compactionCount > 0 ? { compactionCount: this.compactionCount } : {}),
       ...(this.peakContextTokens > 0 ? { peakContextTokens: this.peakContextTokens } : {}),
       contextWindow: this.opts.modelSpec.contextWindow,
       llmDurationMs,

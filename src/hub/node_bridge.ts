@@ -1,5 +1,5 @@
 import packageInfo from "../../package.json";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -7,7 +7,7 @@ import type { ServerWebSocket } from "bun";
 import { stageUpload } from "../core/attachments.ts";
 import { getProjectStatus, initProject } from "../core/engine.ts";
 import { WorkbenchError } from "../core/errors.ts";
-import { canonicalRoot } from "../core/fs.ts";
+import { atomicWriteJson, canonicalRoot } from "../core/fs.ts";
 import type { GiteeApiDeps } from "../core/gitee.ts";
 import type { GitHubCommandDeps } from "../core/github.ts";
 import { DEFAULT_OUTPUT_LANGUAGE } from "../core/language.ts";
@@ -22,12 +22,18 @@ import {
   type LocalProjectSnapshot,
 } from "../server/project_api.ts";
 import { HubExecutor, type CustomCommandBuilder, type TelemetryOutcomeInput } from "./executor.ts";
-import type { RunLedgerEntry } from "./ledger.ts";
+import { scanProjectRunLedgerEntries, type RunLedgerEntry } from "./ledger.ts";
 import { enrichAgentRunRecord } from "./pricing.ts";
-import { browseDirectory, formatNodeLabel, readHubConfig } from "./registry.ts";
+import { browseDirectory, formatNodeLabel, readHubConfig, resolveHubDir } from "./registry.ts";
 import { buildInitialProjectRouting } from "./routing.ts";
 import type { NodeUpdateReport } from "../cli/node_update.ts";
 import type { HarnessInfo, HubObservabilityConfig, RemoteNodeInfo } from "./types.ts";
+
+function ledgerPayloadDigest(entry: RunLedgerEntry): string {
+  const serialized = JSON.stringify(entry, (_key, value: unknown) =>
+    isRecord(value) ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, value[key]])) : value);
+  return createHash("sha256").update(serialized).digest("hex");
+}
 
 export interface NodeRpcRequest {
   type: "node.rpc.request";
@@ -74,7 +80,8 @@ interface ConnectedNode {
 
 export interface RemoteNodeCallbacks {
   onTelemetry: (nodeId: string, outcome: TelemetryOutcomeInput) => void;
-  onLedgerEntry?: (nodeId: string, nodeName: string, entry: RunLedgerEntry) => void;
+  /** Resolves only after the Hub has durably and idempotently stored the entry. */
+  onLedgerEntry?: (nodeId: string, nodeName: string, entry: RunLedgerEntry) => void | Promise<void>;
   onEvent: (nodeId: string, event: Record<string, unknown>) => void;
   onStatusChanged: () => void;
 }
@@ -112,6 +119,7 @@ export class RemoteNodeRegistry {
       outputLanguage: OutputLanguage;
       giteeAccessToken?: string | null;
       observability?: HubObservabilityConfig;
+      projectRoots?: string[];
     },
   ): void {
     const prev = this.nodes.get(meta.nodeId);
@@ -149,6 +157,7 @@ export class RemoteNodeRegistry {
           outputLanguage: meta.outputLanguage,
           giteeAccessToken: meta.giteeAccessToken ?? null,
           ...(meta.observability ? { observability: meta.observability } : {}),
+          projectRoots: meta.projectRoots ?? [],
         }),
       );
     } catch {
@@ -228,8 +237,21 @@ export class RemoteNodeRegistry {
       cb.onTelemetry(nodeId, parsed.outcome as unknown as TelemetryOutcomeInput);
     }
 
-    if (parsed.type === "node.run_ledger" && isRecord(parsed.entry)) {
-      cb.onLedgerEntry?.(nodeId, entry.info.name, parsed.entry as unknown as RunLedgerEntry);
+    if (parsed.type === "node.run_ledger" && isRecord(parsed.entry) &&
+        typeof parsed.entry.runId === "string" && parsed.entry.runId && cb.onLedgerEntry) {
+      const ledgerEntry = parsed.entry as unknown as RunLedgerEntry;
+      const payloadDigest = ledgerPayloadDigest(ledgerEntry);
+      void (async () => {
+        await cb.onLedgerEntry!(nodeId, entry.info.name, ledgerEntry);
+        // A replacement connection must replay its own in-flight entry.
+        if (this.nodes.get(nodeId)?.ws !== ws) return;
+        ws.send(JSON.stringify({
+          type: "node.run_ledger.ack", runId: ledgerEntry.runId, payloadDigest,
+        }));
+      })().catch((error) => {
+        // No ack on persistence failure: the node keeps its disk-backed entry and retries.
+        console.error("Remote run ledger receipt failed:", error);
+      });
     }
   }
 
@@ -533,6 +555,107 @@ export function startWorkbenchNodeClient(options: NodeClientOptions): NodeClient
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   const connectedWaiters: Array<{ resolve: () => void; reject: (err: Error) => void; timer: ReturnType<typeof setTimeout> }> = [];
 
+  // Scope delivery state to this Hub and node identity, not the transient socket.
+  const ledgerScope = createHash("sha256").update(`${new URL(wsUrl).origin}\n${nodeId}`).digest("hex");
+  const pendingLedgerDir = path.join(resolveHubDir(), "telemetry", "node-pending", ledgerScope);
+  fs.mkdirSync(pendingLedgerDir, { recursive: true, mode: 0o700 });
+  const acknowledgedLedgerDir = path.join(pendingLedgerDir, "acknowledged");
+  fs.mkdirSync(acknowledgedLedgerDir, { recursive: true, mode: 0o700 });
+  const ledgerKey = (runId: string) => createHash("sha256").update(runId).digest("hex");
+  const receiptPath = (runId: string) => path.join(acknowledgedLedgerDir, `${ledgerKey(runId)}.ack`);
+  const hasReceipt = (runId: string, payloadDigest: string): boolean => {
+    const filePath = receiptPath(runId);
+    if (!fs.existsSync(filePath)) return false;
+    const receipt: unknown = JSON.parse(fs.readFileSync(filePath, "utf8"));
+    return isRecord(receipt) && receipt.payloadDigest === payloadDigest;
+  };
+  const rootsPath = path.join(pendingLedgerDir, "projects");
+  const knownProjectRoots = new Set<string>();
+  const scannedProjectRoots = new Set<string>();
+  if (fs.existsSync(rootsPath)) {
+    try {
+      const roots: unknown = JSON.parse(fs.readFileSync(rootsPath, "utf8"));
+      if (Array.isArray(roots)) for (const root of roots) {
+        if (typeof root === "string" && root) knownProjectRoots.add(root);
+      }
+    } catch (error) {
+      console.error("Pending ledger project discovery failed:", error);
+    }
+  }
+  let ledgerFlight: { socket: WebSocket; runId: string; payloadDigest: string; filePath: string; sentAt: number } | null = null;
+
+  const flushLedger = (): void => {
+    if (stopped || !ws || ws.readyState !== WebSocket.OPEN) return;
+    if (ledgerFlight && ledgerFlight.socket === ws && Date.now() - ledgerFlight.sentAt < 5_000) return;
+    ledgerFlight = null;
+    // Stream directory entries instead of building an unbounded in-memory backlog.
+    const dir = fs.opendirSync(pendingLedgerDir);
+    try {
+      let file: fs.Dirent | null;
+      while ((file = dir.readSync())) {
+        if (!file.isFile() || !/^[a-f0-9]{64}\.json$/.test(file.name)) continue;
+        const filePath = path.join(pendingLedgerDir, file.name);
+        const entry = JSON.parse(fs.readFileSync(filePath, "utf8")) as RunLedgerEntry;
+        const payloadDigest = ledgerPayloadDigest(entry);
+        if (hasReceipt(entry.runId, payloadDigest)) {
+          // A crash between receipt persistence and pending deletion is harmless.
+          fs.unlinkSync(filePath);
+          continue;
+        }
+        ledgerFlight = { socket: ws, runId: entry.runId, payloadDigest, filePath, sentAt: Date.now() };
+        try {
+          ws.send(JSON.stringify({ type: "node.run_ledger", entry }));
+        } catch {
+          ledgerFlight = null;
+        }
+        return;
+      }
+    } finally {
+      dir.closeSync();
+    }
+  };
+
+  const retryLedger = (): void => {
+    try {
+      flushLedger();
+    } catch (error) {
+      console.error("Pending run ledger replay failed:", error);
+    }
+  };
+  const ledgerRetryTimer = setInterval(retryLedger, 5_000);
+  ledgerRetryTimer.unref?.();
+
+  const queueLedger = (entry: RunLedgerEntry): void => {
+    const payloadDigest = ledgerPayloadDigest(entry);
+    if (hasReceipt(entry.runId, payloadDigest)) return;
+    const filePath = path.join(pendingLedgerDir, `${ledgerKey(entry.runId)}.json`);
+    if (!fs.existsSync(filePath) ||
+        ledgerPayloadDigest(JSON.parse(fs.readFileSync(filePath, "utf8")) as RunLedgerEntry) !== payloadDigest) {
+      // Keep the latest revision on disk even while an older revision is awaiting its ack.
+      atomicWriteJson(filePath, entry, 0o600);
+    }
+    retryLedger();
+  };
+
+  const recoverProjectLedger = (projectRoot: string): void => {
+    if (scannedProjectRoots.has(projectRoot)) return;
+    scanProjectRunLedgerEntries([{ root: projectRoot }], nodeId, (entry) => {
+      // Historical reconstruction lacks some live-only fields: never downgrade known deliveries.
+      if (fs.existsSync(receiptPath(entry.runId)) ||
+          fs.existsSync(path.join(pendingLedgerDir, `${ledgerKey(entry.runId)}.json`))) return;
+      queueLedger(entry);
+    });
+    scannedProjectRoots.add(projectRoot);
+  };
+
+  const rememberProjectRoot = (projectRoot: string): void => {
+    if (!knownProjectRoots.has(projectRoot)) {
+      knownProjectRoots.add(projectRoot);
+      atomicWriteJson(rootsPath, [...knownProjectRoots], 0o600);
+    }
+    recoverProjectLedger(projectRoot);
+  };
+
   const sendEnvelope = (payload: Record<string, unknown>): void => {
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
     try {
@@ -552,15 +675,14 @@ export function startWorkbenchNodeClient(options: NodeClientOptions): NodeClient
       onTelemetryOutcome: (outcome) => {
         sendEnvelope({ type: "node.telemetry", outcome });
       },
-      onLedgerEntry: (entry) => {
-        sendEnvelope({ type: "node.run_ledger", entry });
-      },
+      onLedgerEntry: queueLedger,
     });
 
   const watchers = new Map<string, fs.FSWatcher>();
   const watchDebounces = new Map<string, ReturnType<typeof setTimeout>>();
 
   const ensureWatcherFor = (projectRoot: string) => {
+    rememberProjectRoot(projectRoot);
     if (watchers.has(projectRoot)) return;
     const wbDir = path.join(projectRoot, WORKBENCH_DIR);
     if (!fs.existsSync(wbDir)) return;
@@ -804,6 +926,8 @@ export function startWorkbenchNodeClient(options: NodeClientOptions): NodeClient
 
     socket.addEventListener("open", () => {
       if (stopped || ws !== socket) return;
+      ledgerFlight = null;
+      retryLedger();
       void (async () => {
         const quick = await executor.getHarnesses(false, true);
         if (ws !== socket || stopped || socket.readyState !== WebSocket.OPEN) return;
@@ -852,6 +976,24 @@ export function startWorkbenchNodeClient(options: NodeClientOptions): NodeClient
         return;
       }
 
+      if (parsed.type === "node.run_ledger.ack" && typeof parsed.runId === "string") {
+        if (ledgerFlight?.socket !== socket || ledgerFlight.runId !== parsed.runId ||
+            ledgerFlight.payloadDigest !== parsed.payloadDigest) return;
+        try {
+          atomicWriteJson(receiptPath(ledgerFlight.runId),
+            { runId: ledgerFlight.runId, payloadDigest: ledgerFlight.payloadDigest }, 0o600);
+          const pending = JSON.parse(fs.readFileSync(ledgerFlight.filePath, "utf8")) as RunLedgerEntry;
+          // An older in-flight ack must never discard a newer corrected payload.
+          if (ledgerPayloadDigest(pending) === ledgerFlight.payloadDigest) fs.unlinkSync(ledgerFlight.filePath);
+          ledgerFlight = null;
+          retryLedger();
+        } catch (error) {
+          // Preserve the in-flight state on deletion failure; replay is idempotent.
+          console.error("Pending run ledger acknowledgement failed:", error);
+        }
+        return;
+      }
+
       if (parsed.type === "node.welcome" || parsed.type === "node.config.sync") {
         if (
           typeof parsed.outputLanguage === "string" ||
@@ -874,6 +1016,16 @@ export function startWorkbenchNodeClient(options: NodeClientOptions): NodeClient
                 : syncedPrefs.observability,
           };
         }
+        if (parsed.type === "node.welcome" && Array.isArray(parsed.projectRoots)) {
+          for (const root of parsed.projectRoots) {
+            if (typeof root !== "string" || !root) continue;
+            try {
+              ensureWatcherFor(canonicalRoot(root));
+            } catch (error) {
+              console.error("Remote historical ledger recovery failed:", error);
+            }
+          }
+        }
         return;
       }
 
@@ -891,6 +1043,7 @@ export function startWorkbenchNodeClient(options: NodeClientOptions): NodeClient
       if (ws !== socket) return;
       const wasConnected = connected;
       connected = false;
+      ledgerFlight = null;
       ws = null;
       if (wasConnected) {
         options.onDisconnected?.(ev.reason || `code ${ev.code}`);
@@ -910,6 +1063,15 @@ export function startWorkbenchNodeClient(options: NodeClientOptions): NodeClient
       // Close event handles cleanup & reconnect scheduling.
     });
   };
+
+  // Recover authoritative state before opening the socket; replay remains disk-backed.
+  for (const root of knownProjectRoots) {
+    try {
+      recoverProjectLedger(root);
+    } catch (error) {
+      console.error("Remote historical ledger recovery failed:", error);
+    }
+  }
 
   connect();
 
@@ -934,6 +1096,8 @@ export function startWorkbenchNodeClient(options: NodeClientOptions): NodeClient
     },
     stop() {
       stopped = true;
+      clearInterval(ledgerRetryTimer);
+      ledgerFlight = null;
       if (reconnectTimer) {
         clearTimeout(reconnectTimer);
         reconnectTimer = null;

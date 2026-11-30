@@ -3950,6 +3950,7 @@ export async function finishAgentRun(
     quotaPool?: string;
     billingMode?: RunBillingMode;
     usage?: RunTokenUsage;
+    usageSource?: AgentRunRecord["usageSource"];
     cost?: RunCostSummary;
     turnsCount?: number;
     toolCallsCount?: number;
@@ -3994,6 +3995,7 @@ export async function finishAgentRun(
       ...(patch.quotaPool ? { quotaPool: patch.quotaPool } : {}),
       ...(patch.billingMode ? { billingMode: patch.billingMode } : {}),
       ...(patch.usage ? { usage: patch.usage } : {}),
+      ...(patch.usageSource ? { usageSource: patch.usageSource } : {}),
       ...(patch.cost ? { cost: patch.cost } : {}),
       ...(patch.turnsCount !== undefined ? { turnsCount: patch.turnsCount } : {}),
       ...(patch.toolCallsCount !== undefined ? { toolCallsCount: patch.toolCallsCount } : {}),

@@ -1,12 +1,17 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import type { ServerWebSocket, Subprocess } from "bun";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { createRequirement, finishAgentRun, initProject, startAgentRun } from "../../src/core/engine.ts";
+import { atomicWriteJson } from "../../src/core/fs.ts";
+import { isRecord } from "../../src/core/validate.ts";
 import { createNodeServiceManager, defaultNodeIdentity, nodeRuntimePath, readNodeConfig, writeNodeConfig } from "../../src/cli/node_service.ts";
 import { HubExecutor } from "../../src/hub/executor.ts";
-import { startWorkbenchNodeClient, type NodeClientHandle } from "../../src/hub/node_bridge.ts";
+import { appendRunLedger, readRunLedger, runLedgerFilePath } from "../../src/hub/ledger.ts";
+import { RemoteNodeRegistry, startWorkbenchNodeClient, type NodeClientHandle, type RemoteNodeCallbacks } from "../../src/hub/node_bridge.ts";
 import { readHubConfig, registerHubProject } from "../../src/hub/registry.ts";
 import type { HarnessInfo, RemoteNodeInfo } from "../../src/hub/types.ts";
 import { resetAuthPassword } from "../../src/server/auth.ts";
@@ -64,7 +69,243 @@ afterEach(() => {
   while (tempDirs.length > 0) fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
 });
 
+async function waitForBridgeState(check: () => boolean | Promise<boolean>): Promise<void> {
+  const deadline = Date.now() + 5_000;
+  while (Date.now() < deadline) {
+    if (await check()) return;
+    await delay(10);
+  }
+  throw new Error("Timed out waiting for remote ledger state");
+}
+
 describe("cross-machine Hub + outbound remote node bridge (wb node)", () => {
+  test("acknowledges only persisted ledger receipts on the current socket", async () => {
+    const registry = new RemoteNodeRegistry();
+    const sent: Array<{ type: string }> = [];
+    const socket = {
+      send: (text: string) => { sent.push(JSON.parse(text)); },
+      close: () => {},
+    } as unknown as ServerWebSocket<unknown>;
+    const meta = { nodeId: "receipt-node", name: "Receipt", hostname: "test", platform: "linux", outputLanguage: "en" as const };
+    const persisted = Promise.withResolvers<void>();
+    const logError = spyOn(console, "error").mockImplementation(() => {});
+    const callbacks: RemoteNodeCallbacks = {
+      onLedgerEntry: () => persisted.promise,
+      onTelemetry: () => {}, onEvent: () => {}, onStatusChanged: () => {},
+    };
+    try {
+      registry.registerSocket(socket, meta);
+      sent.length = 0;
+      registry.handleMessage(socket, meta.nodeId, JSON.stringify({ type: "node.run_ledger", entry: { runId: "run-1" } }), callbacks);
+      expect(sent).toEqual([]);
+      persisted.resolve();
+      await Promise.resolve();
+      expect(sent).toEqual([expect.objectContaining({
+        type: "node.run_ledger.ack", runId: "run-1", payloadDigest: expect.any(String),
+      })]);
+
+      const delayed = Promise.withResolvers<void>();
+      sent.length = 0;
+      registry.handleMessage(socket, meta.nodeId, JSON.stringify({ type: "node.run_ledger", entry: { runId: "run-2" } }),
+        { ...callbacks, onLedgerEntry: () => delayed.promise });
+      const replacement = { send: () => {}, close: () => {} } as unknown as ServerWebSocket<unknown>;
+      registry.registerSocket(replacement, meta);
+      delayed.resolve();
+      await Promise.resolve();
+      expect(sent).toEqual([]);
+
+      registry.registerSocket(socket, meta);
+      sent.length = 0;
+      registry.handleMessage(socket, meta.nodeId, JSON.stringify({ type: "node.run_ledger", entry: { runId: "run-3" } }),
+        { ...callbacks, onLedgerEntry: () => { throw new Error("disk unavailable"); } });
+      await Promise.resolve();
+      expect(sent).toEqual([]);
+      expect(logError).toHaveBeenCalledTimes(1);
+      registry.handleMessage(socket, meta.nodeId, JSON.stringify({ type: "node.run_ledger", entry: { runId: "run-3" } }),
+        { ...callbacks, onLedgerEntry: () => {} });
+      await Promise.resolve();
+      expect(sent).toEqual([expect.objectContaining({
+        type: "node.run_ledger.ack", runId: "run-3", payloadDigest: expect.any(String),
+      })]);
+    } finally {
+      registry.stopAll();
+      logError.mockRestore();
+    }
+  });
+
+  for (const restartProcess of [false, true]) {
+    test(`replays offline completion and lost receipts without duplicates after ${restartProcess ? "node process restart" : "reconnect"}`, async () => {
+      const hubDir = makeTempDir("wb-node-ledger-replay-");
+      process.env.WORKBENCH_HUB_DIR = hubDir;
+      const repo = makeGitRepo("node-ledger-replay");
+      await initProject(repo, { name: "Replay", privacyMode: "local" });
+      await createRequirement(repo, { goal: "Persist remote completion while disconnected" });
+      const releasePath = path.join(hubDir, "release-agent");
+      const startedPath = path.join(hubDir, "agent-started");
+      const registry = new RemoteNodeRegistry();
+      let accepting = true;
+      let dropReceipt = false;
+      let connections = 0;
+      let legacyRoot: string | undefined;
+      let revisionPendingPath = "";
+      let reviseDuringAck = false;
+      let activeSocket: ServerWebSocket<{ nodeId: string }> | undefined;
+      const delivered: string[] = [];
+      const callbacks: RemoteNodeCallbacks = {
+        onTelemetry: () => {}, onEvent: () => {}, onStatusChanged: () => {},
+        onLedgerEntry: (nodeId, _name, entry) => {
+          appendRunLedger({ ...entry, nodeId });
+          delivered.push(entry.runId);
+          if (reviseDuringAck) {
+            reviseDuringAck = false;
+            // Model a newer completion revision durably replacing the currently in-flight payload.
+            atomicWriteJson(revisionPendingPath, { ...entry, toolCallsCount: 9 }, 0o600);
+          }
+          if (dropReceipt) {
+            dropReceipt = false;
+            accepting = false;
+            registry.handleClose(activeSocket!, nodeId, callbacks);
+            activeSocket!.close(1000, "receipt_lost");
+          }
+        },
+      };
+      const hub = Bun.serve<{ nodeId: string }>({
+        hostname: "127.0.0.1", port: 0,
+        fetch(req, server) {
+          if (!accepting) return new Response(null, { status: 503 });
+          const nodeId = new URL(req.url).searchParams.get("nodeId")!;
+          return server.upgrade(req, { data: { nodeId } }) ? undefined : new Response(null, { status: 400 });
+        },
+        websocket: {
+          open(socket) {
+            activeSocket = socket;
+            connections++;
+            registry.registerSocket(socket, { nodeId: socket.data.nodeId, name: "Replay", hostname: "test", platform: "linux", outputLanguage: "en",
+              projectRoots: legacyRoot ? [repo, legacyRoot] : [repo] });
+          },
+          message(socket, message) { registry.handleMessage(socket, socket.data.nodeId, message, callbacks); },
+          close(socket) { registry.handleClose(socket, socket.data.nodeId, callbacks); },
+        },
+      });
+      const hubUrl = `http://127.0.0.1:${hub.port}`;
+      const options = { hubUrl, nodeId: "replay-node", nodeName: "Replay", initialHarnesses: mockHarnesses(), reconnectBaseMs: 10 };
+      const bridgeUrl = new URL("../../src/hub/node_bridge.ts", import.meta.url).href;
+      const replayScript = `import { startWorkbenchNodeClient } from ${JSON.stringify(bridgeUrl)}; startWorkbenchNodeClient(${JSON.stringify(options)});`;
+      const client = startWorkbenchNodeClient({
+        ...options,
+        commandBuilder: () => ({
+          command: "bash",
+          args: ["-c", 'touch "$1"; while [ ! -f "$2" ]; do sleep 0.01; done; echo OFFLINE_COMPLETE', "agent", startedPath, releasePath],
+          displayCommand: "offline-completion-gate",
+        }),
+      });
+      nodeClients.push(client);
+      let child: Subprocess | undefined;
+      const pendingFiles = () => {
+        const base = path.join(hubDir, "telemetry", "node-pending");
+        return fs.readdirSync(base).flatMap((scope) => fs.readdirSync(path.join(base, scope))
+          .filter((file) => file.endsWith(".json")).map((file) => path.join(base, scope, file)));
+      };
+      try {
+        await client.waitUntilConnected(5_000);
+        const response = await registry.rpc(options.nodeId, {
+          kind: "project_http", projectRoot: repo, method: "POST",
+          pathname: "/api/requirements/REQ-001/run",
+          bodyText: JSON.stringify({ action: "design", harness: "codex", model: "gpt-6-astra" }),
+        });
+        expect(response.status).toBe(202);
+        const body = response.bodyJson;
+        if (!isRecord(body) || !isRecord(body.run) || typeof body.run.id !== "string") {
+          throw new Error("Run RPC did not return a run ID");
+        }
+        const runId = body.run.id;
+        await waitForBridgeState(() => fs.existsSync(startedPath));
+        accepting = false;
+        activeSocket!.close(1000, "network_down");
+        await waitForBridgeState(() => !client.isConnected());
+        fs.writeFileSync(releasePath, "finish");
+        await waitForBridgeState(() => pendingFiles().length === 1);
+        expect(readRunLedger()).toEqual([]);
+        expect(JSON.parse(fs.readFileSync(pendingFiles()[0]!, "utf8")).runId).toBe(runId);
+        revisionPendingPath = pendingFiles()[0]!;
+
+        // Persist at the Hub but lose the ack: the pending entry must survive.
+        dropReceipt = true;
+        accepting = true;
+        await waitForBridgeState(() => delivered.length === 1 && !client.isConnected());
+        expect(pendingFiles()).toHaveLength(1);
+        expect(readRunLedger().map((entry) => entry.runId)).toEqual([runId]);
+        accepting = true;
+        if (restartProcess) {
+          client.stop();
+          // This old authoritative completion has never had a pending file or local ledger entry.
+          legacyRoot = makeGitRepo("legacy-remote-state");
+          await initProject(legacyRoot, { name: "Legacy remote", privacyMode: "local" });
+          await createRequirement(legacyRoot, { goal: "Recover a pre-migration remote run without telemetry" });
+          const now = Date.now();
+          await startAgentRun(legacyRoot, "REQ-001", {
+            id: "legacy-remote-run", action: "design", harness: "codex", model: "gpt-6-astra",
+            status: "running", startedAt: now - 100, endedAt: null, exitCode: null, durationMs: 0,
+            logPath: "runs/run-legacy-remote-run.log",
+          });
+          await finishAgentRun(legacyRoot, "REQ-001", "legacy-remote-run",
+            { status: "succeeded", endedAt: now, exitCode: 0, durationMs: 100 }, "");
+          expect(pendingFiles()).toHaveLength(1);
+          child = Bun.spawn([process.execPath, "--eval", replayScript],
+            { env: { ...process.env }, stdout: "ignore", stderr: "inherit" });
+        }
+        const expectedRuns = restartProcess ? [runId, "legacy-remote-run"] : [runId];
+        const expectedDeliveries = restartProcess ? [runId, runId, "legacy-remote-run"] : [runId, runId];
+        await waitForBridgeState(() => pendingFiles().length === 0 && delivered.length === expectedDeliveries.length);
+        expect([...delivered].sort()).toEqual([...expectedDeliveries].sort());
+        const persistedLines = fs.readFileSync(runLedgerFilePath(), "utf8").trim().split("\n");
+        expect(persistedLines).toHaveLength(expectedRuns.length);
+        expect(readRunLedger().map((entry) => entry.runId).sort()).toEqual([...expectedRuns].sort());
+        if (restartProcess) {
+          const recovered = readRunLedger().find((entry) => entry.runId === "legacy-remote-run");
+          expect(recovered?.nodeId).toBe(options.nodeId);
+          expect(recovered?.projectRoot).toBe(legacyRoot);
+          expect(recovered?.usage).toBeUndefined();
+          expect(recovered?.toolCallsCount).toBeUndefined();
+        }
+
+        // An acknowledged history is not resent on each subsequent connection.
+        const previousConnections = connections;
+        if (child) {
+          child.kill();
+          await child.exited;
+          child = Bun.spawn([process.execPath, "--eval", replayScript],
+            { env: { ...process.env }, stdout: "ignore", stderr: "inherit" });
+        } else {
+          activeSocket!.close(1000, "reconnect_after_ack");
+        }
+        await waitForBridgeState(() => connections > previousConnections);
+        await registry.rpc(options.nodeId, { kind: "projects_snapshot", roots: [] });
+        expect([...delivered].sort()).toEqual([...expectedDeliveries].sort());
+
+        if (!restartProcess) {
+          // A different payload for an acknowledged run is a legitimate correction, not a duplicate.
+          const previous = readRunLedger().find((entry) => entry.runId === runId);
+          if (!previous) throw new Error("Missing original remote ledger record");
+          atomicWriteJson(revisionPendingPath, { ...previous, toolCallsCount: 7 }, 0o600);
+          reviseDuringAck = true;
+          activeSocket!.close(1000, "deliver_corrected_payload");
+          await waitForBridgeState(() => delivered.length === 4 && pendingFiles().length === 0);
+          expect(readRunLedger().find((entry) => entry.runId === runId)?.toolCallsCount).toBe(9);
+          expect(fs.readFileSync(runLedgerFilePath(), "utf8").trim().split("\n")).toHaveLength(3);
+        }
+      } finally {
+        client.stop();
+        if (child) {
+          child.kill();
+          await child.exited;
+        }
+        registry.stopAll();
+        await hub.stop(true);
+      }
+    }, { timeout: 20_000 });
+  }
+
   test("reports startup revisions and rejects unsafe browser update requests", async () => {
     const hubDir = makeTempDir("wb-revisions-");
     process.env.WORKBENCH_HUB_DIR = hubDir;

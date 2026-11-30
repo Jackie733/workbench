@@ -264,11 +264,15 @@ function normalizeUsageAnthropic(raw: Record<string, unknown>): RunTokenUsage {
 
 function normalizeUsageOpenAi(raw: Record<string, unknown>): RunTokenUsage {
   const rawInput = toSafeCount(raw.input_tokens ?? raw.inputTokens);
-  const cacheRead = toSafeCount(raw.cached_input_tokens ?? raw.cachedInputTokens ?? raw.cache_read_tokens);
+  const inputDetails = raw.input_tokens_details as Record<string, unknown> | undefined;
+  const cacheRead = Math.min(rawInput, toSafeCount(raw.cached_input_tokens ?? raw.cachedInputTokens ?? raw.cache_read_tokens ?? inputDetails?.cached_tokens));
   const uncached = Math.max(0, rawInput - cacheRead);
   const inputTokens = Math.max(rawInput, uncached + cacheRead);
-  const output = toSafeCount(raw.output_tokens ?? raw.outputTokens);
-  const reasoning = toSafeCount(raw.reasoning_output_tokens ?? raw.reasoningOutputTokens ?? raw.reasoning_tokens);
+  const rawOutput = toSafeCount(raw.output_tokens ?? raw.outputTokens);
+  const outputDetails = raw.output_tokens_details as Record<string, unknown> | undefined;
+  // OpenAI output_tokens already includes reasoning; our normalized components are disjoint.
+  const reasoning = Math.min(rawOutput, toSafeCount(raw.reasoning_output_tokens ?? raw.reasoningOutputTokens ?? raw.reasoning_tokens ?? outputDetails?.reasoning_tokens));
+  const output = rawOutput - reasoning;
   return {
     inputTokens,
     uncachedInputTokens: uncached,
@@ -602,7 +606,6 @@ class QoderStreamAdapter implements HarnessStreamAdapter {
 
 class CodexStreamAdapter implements HarnessStreamAdapter {
   private turnIndex = 0;
-  private toolsInTurn = 0;
   private itemStarts = new Map<string, number>();
 
   feedLine(rawLine: string): AdapterLineResult {
@@ -650,7 +653,6 @@ class CodexStreamAdapter implements HarnessStreamAdapter {
 
     if (type === "turn.started") {
       this.turnIndex++;
-      this.toolsInTurn = 0;
       return {
         events: [{ type: "turn.start", turnIndex: this.turnIndex }],
         displayText: "",
@@ -664,7 +666,6 @@ class CodexStreamAdapter implements HarnessStreamAdapter {
       this.itemStarts.set(callId, Date.now());
       const itemType = String(item.type ?? "");
       if (itemType === "command_execution") {
-        this.toolsInTurn += 1;
         const command = typeof item.command === "string" ? item.command : "";
         const wbCommand = extractWbCommand("bash", { command });
         const cat = wbCommand ? "wb_cli" : "bash";
@@ -688,7 +689,6 @@ class CodexStreamAdapter implements HarnessStreamAdapter {
         };
       }
       if (itemType === "mcp_tool_call") {
-        this.toolsInTurn += 1;
         const toolName = typeof item.tool === "string" ? item.tool : typeof item.name === "string" ? item.name : "mcp_tool";
         const inp = formatToolInputBounded(item.arguments ?? item.input);
         const wbCommand = extractWbCommand(toolName, item.arguments ?? item.input);
@@ -748,7 +748,6 @@ class CodexStreamAdapter implements HarnessStreamAdapter {
       }
 
       if (itemType === "command_execution") {
-        if (startedAt === undefined) this.toolsInTurn += 1;
         const command = typeof item.command === "string" ? item.command : "";
         const rawOut = typeof item.aggregated_output === "string" ? item.aggregated_output : typeof item.output === "string" ? item.output : "";
         const exitCode = typeof item.exit_code === "number" ? item.exit_code : null;
@@ -830,7 +829,6 @@ class CodexStreamAdapter implements HarnessStreamAdapter {
       }
 
       if (itemType === "mcp_tool_call") {
-        if (startedAt === undefined) this.toolsInTurn += 1;
         const toolName = typeof item.tool === "string" ? item.tool : typeof item.name === "string" ? item.name : "mcp_tool";
         const wbCommand = extractWbCommand(toolName, item.arguments ?? item.input);
         const files = extractTouchedFiles(toolName, item.arguments ?? item.input).all;
@@ -860,7 +858,6 @@ class CodexStreamAdapter implements HarnessStreamAdapter {
       }
 
       if (itemType === "web_search") {
-        this.toolsInTurn += 1;
         const query = typeof item.query === "string" ? item.query : "";
         return {
           events: [
@@ -933,12 +930,7 @@ class CodexStreamAdapter implements HarnessStreamAdapter {
           {
             type: "turn.end",
             turnIndex: turn,
-            contextTokens:
-              usage && usage.inputTokens > 0
-                ? this.toolsInTurn <= 1
-                  ? usage.inputTokens
-                  : Math.round(usage.inputTokens / (this.toolsInTurn + 1))
-                : undefined,
+            // turn.completed usage is cumulative across requests, not a context-window sample.
             usage,
           },
         ],

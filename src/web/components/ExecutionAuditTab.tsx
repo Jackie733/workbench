@@ -23,19 +23,19 @@ import {
 import { useContext, useEffect, useMemo, useState } from "react";
 import type {
   AgentRunRecord,
-  HandoffSectionMetric,
   RequirementDetail,
-  RunContextSnapshot,
   RunTraceEvent,
   TimelineEvent,
 } from "../../core/types.ts";
 import { formatAgentActionLabel, formatAgentStatusLabel, t, type MessageKey, type UiLanguage } from "../i18n.ts";
-import { parseConsoleLog, reconstructAgyTraceEvents, stripAnsi } from "../lib/consoleFormat.ts";
+import { parseConsoleLog, reconstructAgyTraceEvents } from "../lib/consoleFormat.ts";
 import {
   hydrateRunLog,
   hydrateRunTrace,
   openHandoff,
   openRunConsole,
+  useHubStateQuery,
+  useProjectQuery,
   useRequirementRunsQuery,
   useRunContextQuery,
 } from "../queries.ts";
@@ -47,6 +47,8 @@ import {
   formatPercent,
   formatTokenCount,
   formatUsd,
+  matchesRequirementRunScope,
+  resolveRequirementRunScope,
 } from "../state.ts";
 import { useStreamStore } from "../stores/streamStore.ts";
 import { useUiStore } from "../stores/uiStore.ts";
@@ -160,6 +162,42 @@ function extractPathsFromShellCmd(cmd: string): Array<{ path: string; op: "read"
   return out.slice(0, 6);
 }
 
+/** Join lifecycle events by call ID before counting activity, including incomplete calls. */
+export function collectAuditToolCalls(events: readonly RunTraceEvent[]) {
+  const calls = new Map<string, {
+    start?: Extract<RunTraceEvent, { type: "tool.start" }>;
+    end?: Extract<RunTraceEvent, { type: "tool.end" }>;
+  }>();
+  for (const event of events) {
+    if (event.type !== "tool.start" && event.type !== "tool.end") continue;
+    const call = calls.get(event.callId) ?? {};
+    if (event.type === "tool.start") call.start ??= event;
+    else call.end ??= event;
+    calls.set(event.callId, call);
+  }
+  return [...calls].map(([callId, { start, end }]) => {
+    const event = end ?? start!;
+    const toolName = event.toolName || start?.toolName || "tool";
+    const category = event.category === "other" ? start?.category ?? event.category : event.category;
+    const summary = event.summary || start?.summary || "";
+    const operation = category === "write" || /edit|write|replace|patch|sed/i.test(toolName)
+      ? "write"
+      : category === "search" || /grep|glob|search|find|list/i.test(toolName) ? "search" : "read";
+    const files = new Map<string, "read" | "write" | "search">();
+    for (const path of [...(start?.filesTouched ?? []), ...(end?.filesTouched ?? [])]) {
+      const clean = path.trim().replace(/^\.\//, "").replace(/[`,;)]+$/, "");
+      if (clean) files.set(clean, operation);
+    }
+    if (category === "bash" || /^(bash|shell|exec|terminal)$/i.test(toolName)) {
+      for (const file of extractPathsFromShellCmd(start?.summary || summary)) {
+        const path = file.path.replace(/^\.\//, "");
+        if (!files.has(path) || category === "bash") files.set(path, file.op);
+      }
+    }
+    return { callId, start, end, toolName, category, summary, files };
+  });
+}
+
 function categoryIcon(key: ContextCategoryKey) {
   switch (key) {
     case "system":
@@ -193,8 +231,8 @@ function handoffModeLabel(language: UiLanguage, mode?: AgentRunRecord["handoffMo
 }
 
 function timelineCategory(ev: TimelineEvent): TimelineFilter {
-  if (ev.kind.startsWith("review_")) return "review";
-  if (ev.kind.startsWith("verification_")) return "verify";
+  if (ev.kind.startsWith("review_") || ev.kind === "design_review_submitted") return "review";
+  if (ev.kind.startsWith("verification_") || ev.kind === "verified" || ev.kind === "manual_checked") return "verify";
   if (ev.kind === "agent_run_started" || ev.kind === "agent_run_finished" || ev.kind === "agent_handoff" || ev.actor === "agent") {
     return "agent";
   }
@@ -248,8 +286,8 @@ function RunInspectorSection({
     }
   }, [reqId, inspectedRun.id, isLogHydrated, traceState?.hydrated]);
 
-  const runContext = ctxData?.context;
-  const handoffSeed = runContext?.handoffMarkdown || d.handoffMarkdown || d.designMarkdown || d.specMarkdown || "";
+  const runContext = ctxData?.hasContext ? ctxData.context : undefined;
+  const handoffSeed = runContext?.handoffMarkdown ?? "";
   const handoffTotalBytes = runContext?.handoffTotalBytes;
   const handoffEstTokens = runContext?.handoffEstTokens;
   const handoffSectionsCount = runContext?.sections?.length;
@@ -258,9 +296,10 @@ function RunInspectorSection({
   const analytics = useMemo(() => {
     const rawEvents = traceState?.events ?? [];
     const hasRawRichTrace = rawEvents.some(
-      (ev) => ev.type === "tool.start" || ev.type === "turn.end" || ev.type === "assistant.message",
+      (ev) => ev.type === "tool.start" || ev.type === "tool.end" || ev.type === "turn.end" || ev.type === "thinking" || ev.type === "assistant.message",
     );
     const events = hasRawRichTrace ? rawEvents : reconstructAgyTraceEvents(rawLog, rawEvents) ?? rawEvents;
+    const traceSnapshot = rawEvents.find((ev) => ev.type === "handoff.snapshot");
     const compactions: Array<{ turnIndex: number; mode: string; reclaimedTokens?: number }> = [];
     const realTurns: ContextTurnPoint[] = [];
     const toolsByTurn = new Map<number, string[]>();
@@ -290,9 +329,9 @@ function RunInspectorSection({
     const weights: Record<ContextCategoryKey, { bytes: number; tokens: number; count: number }> = {
       system: { bytes: 0, tokens: 0, count: 0 },
       handoff: {
-        bytes: handoffTotalBytes ?? byteLen(handoffSeed),
-        tokens: handoffEstTokens ?? approxTokens(handoffSeed),
-        count: handoffSectionsCount ?? (handoffSeed ? 1 : 0),
+        bytes: handoffTotalBytes ?? traceSnapshot?.handoffTotalBytes ?? byteLen(handoffSeed),
+        tokens: handoffEstTokens ?? traceSnapshot?.handoffEstTokens ?? approxTokens(handoffSeed),
+        count: handoffSectionsCount ?? traceSnapshot?.sections.length ?? (handoffSeed ? 1 : 0),
       },
       files: { bytes: 0, tokens: 0, count: 0 },
       commands: { bytes: 0, tokens: 0, count: 0 },
@@ -300,19 +339,15 @@ function RunInspectorSection({
       reply: { bytes: 0, tokens: 0, count: 0 },
     };
 
-    const hasTraceEvents = events.some(
-      (ev) => ev.type === "tool.start" || ev.type === "turn.end" || ev.type === "assistant.message",
-    );
+    const calls = collectAuditToolCalls(events);
+    const hasTraceEvents = events.some((ev) => ev.type === "tool.start" || ev.type === "tool.end" || ev.type === "turn.end" || ev.type === "thinking" || ev.type === "assistant.message");
     if (hasTraceEvents) {
-      for (const ev of events) {
-        if (ev.type === "tool.start") {
-          const list = toolsByTurn.get(ev.turnIndex) ?? [];
-          list.push(ev.toolName);
-          toolsByTurn.set(ev.turnIndex, list);
-        }
+      for (const call of calls) {
+        const turnIndex = call.start?.turnIndex ?? call.end!.turnIndex;
+        const list = toolsByTurn.get(turnIndex) ?? [];
+        list.push(call.toolName);
+        toolsByTurn.set(turnIndex, list);
       }
-      const starts = new Map<string, Extract<RunTraceEvent, { type: "tool.start" }>>();
-      let stepSeq = 0;
       for (const ev of events) {
         if (ev.type === "turn.end") {
           const turnUsage = ev.usage;
@@ -342,49 +377,22 @@ function RunInspectorSection({
           weights.reply.bytes += byteLen(ev.text);
           weights.reply.tokens += approxTokens(ev.text);
           weights.reply.count++;
-        } else if (ev.type === "tool.start") {
-          starts.set(ev.callId, ev);
-          if (ev.filesTouched) {
-            const k =
-              ev.category === "write"
-                ? "write"
-                : ev.category === "search"
-                  ? "search"
-                  : ev.category === "read"
-                    ? "read"
-                    : /edit|write|replace|patch|sed/i.test(ev.toolName)
-                      ? "write"
-                      : /grep|glob|search|find|list/i.test(ev.toolName)
-                        ? "search"
-                        : "read";
-            for (const f of ev.filesTouched) bumpFile(f, k);
-          }
-        } else if (ev.type === "tool.end") {
+        }
+      }
+      let stepSeq = 0;
+      for (const call of calls) {
           stepSeq++;
-          const st = starts.get(ev.callId);
-          const name = ev.toolName || st?.toolName || "tool";
-          const cat = ev.category || st?.category || "other";
-          const summary = ev.summary || st?.summary || "";
-          const outText = ev.output ?? "";
+          const st = call.start;
+          const ev = call.end;
+          const name = call.toolName;
+          const cat = call.category;
+          const summary = call.summary;
+          const outText = ev?.output ?? "";
           const inText = st?.inputText ?? "";
           const payloadText = inText + outText || summary;
-          const isErr = Boolean(ev.isError);
+          const isErr = Boolean(ev?.isError);
           bumpTool(name, isErr);
-          if (ev.filesTouched) {
-            const k =
-              cat === "write"
-                ? "write"
-                : cat === "search"
-                  ? "search"
-                  : cat === "read"
-                    ? "read"
-                    : /edit|write|replace|patch|sed/i.test(name)
-                      ? "write"
-                      : /grep|glob|search|find|list/i.test(name)
-                        ? "search"
-                        : "read";
-            for (const f of ev.filesTouched) bumpFile(f, k);
-          }
+          for (const [path, operation] of call.files) bumpFile(path, operation);
           const isEdit = cat === "write" || /edit|write|replace|patch|sed/i.test(name);
           const isFileRead = cat === "read" || cat === "search" || /read|view|grep|glob|search|find|list/i.test(name);
           const targetCat: ContextCategoryKey = isEdit ? "reply" : isFileRead ? "files" : "commands";
@@ -407,19 +415,18 @@ function RunInspectorSection({
           });
 
           cmdList.push({
-            id: ev.callId,
+            id: call.callId,
             step: stepSeq,
             toolName: name,
             summary: summary.slice(0, 120),
             category: isEdit ? "edit" : /grep|glob|search/i.test(name) ? "search" : isFileRead ? "file" : "command",
-            isWb: Boolean(st?.wbCommand) || /\bwb\b/.test(summary),
+            isWb: Boolean(st?.wbCommand || ev?.wbCommand) || /\bwb\b/.test(summary),
             isError: isErr,
-            durationMs: ev.durationMs ?? (st ? Math.max(0, ev.ts - st.ts) : undefined),
+            durationMs: ev?.durationMs ?? (ev && st ? Math.max(0, ev.ts - st.ts) : undefined),
             linesCount: outText ? outText.split("\n").length : 0,
             content: [inText, outText].filter(Boolean).join("\n---\n"),
           });
         }
-      }
     } else if (rawLog.trim()) {
       const blocks = parseConsoleLog(rawLog, language);
       let stepSeq = 0;
@@ -429,24 +436,12 @@ function RunInspectorSection({
         const bLen = byteLen(blk.content);
         let stepCat: ContextCategoryKey | null = null;
         if (blk.kind === "command_env" || blk.kind === "lifecycle_noise") {
-          weights.system.bytes += bLen;
-          weights.system.tokens += tok;
-          weights.system.count++;
           stepCat = "system";
         } else if (blk.kind === "prompt_context") {
-          weights.handoff.bytes = Math.max(weights.handoff.bytes, bLen);
-          weights.handoff.tokens = Math.max(weights.handoff.tokens, tok);
-          weights.handoff.count = Math.max(weights.handoff.count, 1);
           stepCat = "handoff";
         } else if (blk.kind === "thinking") {
-          weights.thinking.bytes += bLen;
-          weights.thinking.tokens += tok;
-          weights.thinking.count++;
           stepCat = "thinking";
         } else if (blk.kind === "message") {
-          weights.reply.bytes += bLen;
-          weights.reply.tokens += tok;
-          weights.reply.count++;
           stepCat = "reply";
         } else if (blk.kind === "tool_call") {
           stepSeq++;
@@ -477,9 +472,6 @@ function RunInspectorSection({
             }
             stepCat = /\b(grep|rg|find|cat|sed|head|tail)\b/.test(prog) ? "files" : "commands";
           }
-          weights[stepCat].bytes += bLen;
-          weights[stepCat].tokens += tok;
-          weights[stepCat].count++;
 
           cmdList.push({
             id: blk.id,
@@ -493,9 +485,6 @@ function RunInspectorSection({
             content: blk.content,
           });
         } else if (blk.kind === "error") {
-          weights.commands.bytes += bLen;
-          weights.commands.tokens += tok;
-          weights.commands.count++;
           stepCat = "commands";
         }
 
@@ -634,71 +623,12 @@ function RunInspectorSection({
     }));
   }, [analytics.realTurns, chartMode, language]);
 
-  const synthesizedContext = useMemo<RunContextSnapshot | null>(() => {
-    if (ctxData?.hasContext && ctxData.context) return ctxData.context;
-    const specTxt = d.specMarkdown ?? "";
-    const designTxt = d.designMarkdown ?? "";
-    const handoffTxt = d.handoffMarkdown ?? "";
-    if (!specTxt && !designTxt && !handoffTxt) return null;
-    const sections: HandoffSectionMetric[] = [
-      {
-        key: "spec",
-        label: "spec.md",
-        priority: 1,
-        rawBytes: specTxt.length,
-        finalBytes: specTxt.length,
-        estTokens: approxTokens(specTxt),
-        truncated: false,
-      },
-      {
-        key: "design",
-        label: "design.md",
-        priority: 2,
-        rawBytes: designTxt.length,
-        finalBytes: designTxt.length,
-        estTokens: approxTokens(designTxt),
-        truncated: false,
-      },
-      {
-        key: "handoff",
-        label: "handoff.md",
-        priority: 3,
-        rawBytes: handoffTxt.length,
-        finalBytes: handoffTxt.length,
-        estTokens: approxTokens(handoffTxt),
-        truncated: false,
-      },
-    ].filter((s) => s.finalBytes > 0);
-    const totalBytes = sections.reduce((acc, s) => acc + s.finalBytes, 0);
-    const cmdFirstLine = stripAnsi(rawLog).split("\n").find((l) => l.startsWith("$ ")) ?? `$ ${inspectedRun.harness} --model ${inspectedRun.model}`;
-    return {
-      schemaVersion: 1,
-      runId: inspectedRun.id,
-      requirementId: reqId,
-      action: inspectedRun.action,
-      capturedAt: inspectedRun.startedAt,
-      handoffMode: inspectedRun.handoffMode ?? "first_run",
-      dispatchReason: inspectedRun.dispatchReason ?? "route_primary",
-      selectedTarget: { harness: inspectedRun.harness, model: inspectedRun.model },
-      routeCandidates: [],
-      specHashBefore: d.state.specHash ?? "",
-      codeSnapshotHashBefore: d.state.baseline?.head ?? null,
-      handoffBudgetBytes: 65_536,
-      handoffTotalBytes: totalBytes,
-      handoffEstTokens: sections.reduce((acc, s) => acc + s.estTokens, 0),
-      promptBytes: totalBytes,
-      promptEstTokens: sections.reduce((acc, s) => acc + s.estTokens, 0),
-      sections,
-      truncatedSections: [],
-      handoffMarkdown: handoffTxt || designTxt || specTxt,
-      promptText: `${cmdFirstLine}\n\n# ${reqId}\n\n${handoffTxt || designTxt || specTxt}`,
-    };
-  }, [ctxData, d.specMarkdown, d.designMarkdown, d.handoffMarkdown, d.state.specHash, d.state.baseline?.head, rawLog, inspectedRun, reqId]);
+  const snapshot = runContext;
 
   const handoffDiffChunks = useMemo(() => {
-    if (!synthesizedContext?.handoffMarkdown || !parentCtxData?.context?.handoffMarkdown) return null;
-    return diffLines(parentCtxData.context.handoffMarkdown, synthesizedContext.handoffMarkdown);
-  }, [synthesizedContext?.handoffMarkdown, parentCtxData?.context?.handoffMarkdown]);
+    if (!snapshot?.handoffMarkdown || !parentCtxData?.hasContext || !parentCtxData.context?.handoffMarkdown) return null;
+    return diffLines(parentCtxData.context.handoffMarkdown, snapshot.handoffMarkdown);
+  }, [snapshot?.handoffMarkdown, parentCtxData]);
 
   const filteredFiles = useMemo(() => {
     if (fileFilter === "all") return analytics.files;
@@ -714,19 +644,17 @@ function RunInspectorSection({
     return analytics.commands.filter((c) => c.isError);
   }, [analytics.commands, cmdFilter]);
 
-  const cost = inspectedRun.cost;
-  const ctxWindow = inspectedRun.contextWindow ?? 200_000;
-  const hasRealPeak = typeof inspectedRun.peakContextTokens === "number" && inspectedRun.peakContextTokens > 0;
-  const pressureTokens = hasRealPeak ? inspectedRun.peakContextTokens! : 0;
-  const pressureRatio = ctxWindow > 0 ? Math.min(1, pressureTokens / ctxWindow) : 0;
-  const pressureTone = pressureRatio >= 0.85 ? "tone-danger" : pressureRatio >= 0.65 ? "tone-warning" : "";
-  const hasExactBreakdown = exactTokenSegments.length > 0;
-  const usageSourceKey: MessageKey =
-    analytics.realTurns.length > 0 || cost?.costSource === "reported"
-      ? "audit.source.apiExact"
-      : cost?.costSource === "estimated"
-        ? "audit.source.estimated"
-        : "audit.source.reported";
+  const cost = inspectedRun.cost?.costSource === "unknown" ? undefined : inspectedRun.cost;
+  const ctxWindow = inspectedRun.contextWindow;
+  const hasRealPeak = typeof inspectedRun.peakContextTokens === "number";
+  const pressureTokens = inspectedRun.peakContextTokens ?? 0;
+  const pressureRatio = ctxWindow && ctxWindow > 0 ? pressureTokens / ctxWindow : undefined;
+  const pressureTone = pressureRatio !== undefined && pressureRatio >= 0.85 ? "tone-danger" : pressureRatio !== undefined && pressureRatio >= 0.65 ? "tone-warning" : "";
+  const hasExactBreakdown = Boolean(usage);
+  const usageSourceKey: MessageKey = !usage ? "audit.notCollected"
+    : inspectedRun.usageSource === "estimated" ? "audit.source.estimated"
+      : inspectedRun.usageSource === "reported" ? "audit.source.reported" : "audit.usageSourceUnknown";
+  const unknown = t(language, "audit.notCollected");
 
   return (
     <section className="doc-section audit-inspector-card" data-testid="run-inspector-panel">
@@ -782,20 +710,20 @@ function RunInspectorSection({
                 <>
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
                     <span className="muted xs">{t(language, "audit.contextPressure")}</span>
-                    <Badge size="sm" variant="success">{t(language, "audit.source.apiExact")}</Badge>
+                    <Badge size="sm" variant={inspectedRun.usageSource === "estimated" ? "warning" : "secondary"}>{t(language, inspectedRun.usageSource === "estimated" ? "audit.source.estimated" : inspectedRun.usageSource === "reported" ? "audit.source.reported" : "audit.usageSourceUnknown")}</Badge>
                   </div>
                   <div className="audit-metric-val">
-                    {formatPercent(pressureRatio)}{" "}
+                    {pressureRatio === undefined ? unknown : `${Math.round(pressureRatio * 100)}%`}{" "}
                     <span className="muted xs">({formatTokenCount(pressureTokens)})</span>
                   </div>
-                  <div className="audit-pressure-bar">
+                  {pressureRatio !== undefined && <div className="audit-pressure-bar">
                     <div
                       className={`audit-pressure-fill ${pressureTone}`}
-                      style={{ width: `${Math.max(pressureTokens > 0 ? 3 : 0, Math.round(pressureRatio * 100))}%` }}
+                      style={{ width: `${Math.min(100, Math.max(pressureTokens > 0 ? 3 : 0, Math.round(pressureRatio * 100)))}%` }}
                     />
-                  </div>
+                  </div>}
                   <div className="muted xs" style={{ display: "flex", justifyContent: "space-between", gap: 6 }}>
-                    <span>{t(language, "audit.windowCap", { window: formatTokenCount(ctxWindow) })}</span>
+                    <span>{ctxWindow ? t(language, "audit.windowCap", { window: formatTokenCount(ctxWindow) }) : t(language, "audit.windowUnknown")}</span>
                     {(inspectedRun.compactionCount ?? 0) > 0 && (
                       <span>{t(language, "audit.compactionCount", { count: inspectedRun.compactionCount ?? 0 })}</span>
                     )}
@@ -808,25 +736,27 @@ function RunInspectorSection({
                     <Badge size="sm" variant="secondary">{t(language, usageSourceKey)}</Badge>
                   </div>
                   <div className="audit-metric-val">
-                    {formatTokenCount(usage?.totalTokens ?? analytics.totalCapturedTokens)}
+                    {usage ? formatTokenCount(usage.totalTokens) : unknown}
                   </div>
                   <div className="muted xs" style={{ display: "flex", justifyContent: "space-between", gap: 6 }}>
-                    <span>{t(language, "audit.windowCap", { window: formatTokenCount(ctxWindow) })}</span>
-                    <span>{t(language, "audit.turnsTools")}: {inspectedRun.turnsCount ?? 0}/{inspectedRun.toolCallsCount ?? 0}</span>
+                    <span>{ctxWindow ? t(language, "audit.windowCap", { window: formatTokenCount(ctxWindow) }) : t(language, "audit.windowUnknown")}</span>
+                    <span>{t(language, "audit.turnsTools")}: {inspectedRun.turnsCount ?? unknown}/{inspectedRun.toolCallsCount ?? unknown}</span>
                   </div>
                 </>
               )}
             </div>
 
             <div className="audit-metric-box">
-              <div className="muted xs">{t(language, "audit.tokens")}</div>
-              <div className="audit-metric-val">{formatTokenCount(usage?.totalTokens ?? 0)}</div>
-              <div className="muted xs">
-                in {formatTokenCount(usage?.inputTokens ?? 0)} · cacheRead {formatTokenCount(usage?.cacheReadTokens ?? 0)} · out{" "}
-                {formatTokenCount(usage?.outputTokens ?? 0)}
-                {usage?.reasoningTokens ? ` · reason ${formatTokenCount(usage.reasoningTokens)}` : ""}
+              <div className="flex items-center justify-between gap-2">
+                <span className="muted xs">{t(language, "audit.tokens")}</span>
+                <Badge size="sm" variant={inspectedRun.usageSource === "estimated" ? "warning" : "secondary"}>{t(language, usageSourceKey)}</Badge>
               </div>
-              {usage && usage.inputTokens > 0 && (
+              <div className="audit-metric-val">{usage ? formatTokenCount(usage.totalTokens) : unknown}</div>
+              {usage && <div className="muted xs">
+                {t(language, "audit.tok.uncachedIn")} {formatTokenCount(usage.uncachedInputTokens)} · {t(language, "audit.tok.cacheRead")} {formatTokenCount(usage.cacheReadTokens)} · {t(language, "audit.tok.output")} {formatTokenCount(usage.outputTokens)}
+                {usage.reasoningTokens ? ` · ${t(language, "audit.tok.reasoning")} ${formatTokenCount(usage.reasoningTokens)}` : ""}
+              </div>}
+              {usage && inspectedRun.usageSource === "reported" && usage.inputTokens > 0 && (
                 <div className="xs" style={{ marginTop: 4 }}>
                   {t(language, "audit.cacheHitRate")}:{" "}
                   <strong>{formatPercent(usage.cacheReadTokens / usage.inputTokens)}</strong>
@@ -835,14 +765,19 @@ function RunInspectorSection({
             </div>
 
             <div className="audit-metric-box">
-              <div className="muted xs">{t(language, "audit.dualCost")}</div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="muted xs">{t(language, "audit.dualCost")}</span>
+                <Badge size="sm" variant={cost?.costSource === "estimated" ? "warning" : "secondary"}>
+                  {t(language, !cost ? "audit.notCollected" : cost.costSource === "estimated" ? "audit.estimatedCostTag" : cost.costSource === "free" ? "insights.billing.free" : "audit.reportedCostTag")}
+                </Badge>
+              </div>
               <div className="audit-metric-val">
-                {formatUsd(cost?.apiCostUsd ?? 0)}{" "}
-                <span className="muted xs">/ {t(language, "audit.equivShort")} {formatUsd(cost?.equivalentCostUsd ?? 0)}</span>
+                {cost ? formatUsd(cost.apiCostUsd) : unknown}{" "}
+                {cost && <span className="muted xs">/ {t(language, "audit.equivShort")} {formatUsd(cost.equivalentCostUsd)}</span>}
               </div>
               <div className="muted xs">
                 {t(language, "audit.pool")}: <strong>{inspectedRun.quotaPool ?? cost?.quotaPool ?? "—"}</strong> ·{" "}
-                {t(language, `insights.billing.${inspectedRun.billingMode ?? cost?.billingMode ?? "subscription"}` as MessageKey)} ·{" "}
+                {inspectedRun.billingMode || cost?.billingMode ? t(language, `insights.billing.${inspectedRun.billingMode ?? cost?.billingMode}` as MessageKey) : unknown} ·{" "}
                 {formatDurationHuman(inspectedRun.durationMs)}
               </div>
             </div>
@@ -853,18 +788,18 @@ function RunInspectorSection({
               <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                 <strong style={{ fontSize: 13 }}>{t(language, "audit.compositionTitle")}</strong>
                 <Badge size="sm" variant="secondary">
-                  {hasExactBreakdown ? t(language, "audit.exactUsageSplit") : t(language, "audit.capturedPayloadTitle")}
+                  {hasExactBreakdown ? t(language, inspectedRun.usageSource === "estimated" ? "audit.estimatedUsageSplit" : inspectedRun.usageSource === "reported" ? "audit.exactUsageSplit" : "audit.recordedUsageSplit") : t(language, "audit.capturedPayloadTitle")}
                 </Badge>
               </div>
               <span className="muted xs">
-                {t(language, "audit.capturedPayloadTitle")}: {formatBytes(analytics.totalCapturedBytes)} (~{formatTokenCount(analytics.totalCapturedTokens)} tok)
+                {t(language, "audit.capturedPayloadTitle")}: {runContext || analytics.totalCapturedBytes > 0 ? `${formatBytes(analytics.totalCapturedBytes)} (~${formatTokenCount(analytics.totalCapturedTokens)} tok)` : unknown}
               </span>
             </div>
 
             <div className="composition-bar" role="img" aria-label="Captured payload composition bar">
               {analytics.categories.map((cat) => {
                 if (cat.bytes <= 0 || analytics.totalCapturedBytes <= 0) return null;
-                const pct = Math.max(2, (cat.bytes / analytics.totalCapturedBytes) * 100);
+                const pct = (cat.bytes / analytics.totalCapturedBytes) * 100;
                 return (
                   <div
                     key={cat.key}
@@ -882,7 +817,7 @@ function RunInspectorSection({
                 centerValue={
                   hasExactBreakdown
                     ? formatTokenCount(usage?.totalTokens ?? 0)
-                    : formatBytes(analytics.totalCapturedBytes)
+                    : runContext || analytics.totalCapturedBytes > 0 ? formatBytes(analytics.totalCapturedBytes) : unknown
                 }
                 centerLabel={hasExactBreakdown ? t(language, "audit.compositionTotal") : t(language, "audit.capturedPayloadTitle")}
                 size={146}
@@ -907,12 +842,12 @@ function RunInspectorSection({
                           </span>
                           <span>{cat.label}</span>
                         </span>
-                        <Badge size="sm" variant="secondary">{pct}%</Badge>
+                        <Badge size="sm" variant="secondary">{runContext || analytics.totalCapturedBytes > 0 ? `${pct}%` : "—"}</Badge>
                       </div>
-                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 6 }}>
-                        <strong style={{ fontSize: 13.5 }}>{formatBytes(cat.bytes)}</strong>
+                      <div className="flex items-baseline justify-between gap-2">
+                        <strong>{runContext || analytics.totalCapturedBytes > 0 ? formatBytes(cat.bytes) : unknown}</strong>
                         <span className="muted xs">
-                          ~{formatTokenCount(cat.tokens)} tok · {t(language, "audit.catCount", { count: cat.count })}
+                          {runContext || analytics.totalCapturedBytes > 0 ? `~${formatTokenCount(cat.tokens)} tok · ${t(language, "audit.catCount", { count: cat.count })}` : "—"}
                         </span>
                       </div>
                       <div className="audit-cat-bar">
@@ -931,7 +866,7 @@ function RunInspectorSection({
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8, marginBottom: 8 }}>
                   <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                     <strong style={{ fontSize: 13 }}>{t(language, "audit.contextStepTrend")}</strong>
-                    <Badge size="sm" variant="success">{t(language, "audit.source.apiExact")}</Badge>
+                    <Badge size="sm" variant={inspectedRun.usageSource === "estimated" ? "warning" : "secondary"}>{t(language, inspectedRun.usageSource === "estimated" ? "audit.source.estimated" : inspectedRun.usageSource === "reported" ? "audit.source.reported" : "audit.usageSourceUnknown")}</Badge>
                   </div>
                   <SegmentedControl
                     size="sm"
@@ -993,7 +928,7 @@ function RunInspectorSection({
             <div className="audit-activity-card" data-testid="audit-tool-distribution">
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
                 <strong style={{ fontSize: 13 }}>{t(language, "audit.toolDistTitle")}</strong>
-                <span className="muted xs">{analytics.toolDist.reduce((a, b) => a + b.count, 0)} calls</span>
+                <span className="muted xs">{analytics.toolDist.length > 0 ? t(language, "audit.capturedCalls", { count: analytics.toolDist.reduce((a, b) => a + b.count, 0) }) : inspectedRun.toolCallsCount ?? unknown}</span>
               </div>
               {analytics.toolDist.length === 0 ? (
                 <div className="muted xs" style={{ marginTop: 8 }}>{t(language, "audit.cmdEmpty")}</div>
@@ -1010,7 +945,7 @@ function RunInspectorSection({
                         </div>
                         <span className="muted">
                           {item.count}
-                          {item.errors > 0 && <span className="danger-text"> ({item.errors} err)</span>}
+                          {item.errors > 0 && <span className="danger-text"> ({t(language, "audit.recordedErrors", { count: item.errors })})</span>}
                         </span>
                       </div>
                     );
@@ -1137,52 +1072,54 @@ function RunInspectorSection({
 
       {subTab === "context" && (
         <div className="audit-context-pane" data-testid="inspector-pane-context">
-          {ctxLoading && !synthesizedContext ? (
+          {ctxLoading && !snapshot ? (
             <div className="muted xs">{t(language, "common.loading")}</div>
-          ) : !synthesizedContext ? (
-            <Alert variant="info" className="text-xs">
-              <AlertDescription className="text-foreground">{t(language, "audit.noContextSnapshot")}</AlertDescription>
-            </Alert>
+          ) : !snapshot ? (
+            <div className="audit-section-card">
+              <Alert variant="warning" className="mb-2.5">
+                <AlertDescription>{t(language, "audit.currentDocumentsNotice")}</AlertDescription>
+              </Alert>
+              {d.handoffMarkdown || d.designMarkdown || d.specMarkdown ? (
+                <ScrollArea className="audit-context-scroll h-auto" data-testid="context-current-documents" overscrollContain>
+                  <MarkdownView markdown={d.handoffMarkdown || d.designMarkdown || d.specMarkdown} />
+                </ScrollArea>
+              ) : <p className="muted">{t(language, "audit.noContextSnapshot")}</p>}
+            </div>
           ) : (
             <>
-              {!ctxData?.hasContext && (
-                <Alert variant="info" className="mb-2.5 text-xs">
-                  <AlertDescription className="text-foreground">{t(language, "audit.fallbackSnapshotNotice")}</AlertDescription>
-                </Alert>
-              )}
               <div className="audit-kv-grid">
                 <div>
                   <span className="muted xs">{t(language, "audit.handoffMode")}</span>
-                  <div className="xs"><strong>{handoffModeLabel(language, synthesizedContext.handoffMode)}</strong></div>
+                  <div className="xs"><strong>{handoffModeLabel(language, snapshot.handoffMode)}</strong></div>
                 </div>
                 <div>
                   <span className="muted xs">{t(language, "audit.dispatchReason")}</span>
-                  <div className="xs"><strong>{synthesizedContext.dispatchReason}</strong></div>
+                  <div className="xs"><strong>{snapshot.dispatchReason}</strong></div>
                 </div>
                 <div>
                   <span className="muted xs">{t(language, "audit.promptFootprint")}</span>
                   <div className="xs">
                     <strong>
-                      ~{formatTokenCount(synthesizedContext.promptEstTokens)} tok ({formatBytes(synthesizedContext.promptBytes)})
+                      ~{formatTokenCount(snapshot.promptEstTokens)} tok ({formatBytes(snapshot.promptBytes)})
                     </strong>
                   </div>
                 </div>
-                {synthesizedContext.resumedSessionId && (
+                {snapshot.resumedSessionId && (
                   <div>
                     <span className="muted xs">{t(language, "audit.resumedSession")}</span>
-                    <div className="xs"><code>{synthesizedContext.resumedSessionId}</code></div>
+                    <div className="xs"><code>{snapshot.resumedSessionId}</code></div>
                   </div>
                 )}
               </div>
 
-              {synthesizedContext.routeCandidates.length > 0 && (
+              {snapshot.routeCandidates.length > 0 && (
                 <div className="audit-route-candidates">
                   <div className="muted xs" style={{ marginBottom: 4 }}>{t(language, "audit.routeCandidates")}</div>
                   <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                    {synthesizedContext.routeCandidates.map((cand, idx) => {
+                    {snapshot.routeCandidates.map((cand, idx) => {
                       const isPicked =
-                        cand.harness === synthesizedContext.selectedTarget.harness &&
-                        cand.model === synthesizedContext.selectedTarget.model;
+                        cand.harness === snapshot.selectedTarget.harness &&
+                        cand.model === snapshot.selectedTarget.model;
                       return (
                         <Badge
                           key={`${cand.harness}-${cand.model}-${idx}`}
@@ -1202,12 +1139,12 @@ function RunInspectorSection({
               <div style={{ marginTop: 10 }}>
                 <div className="muted xs" style={{ marginBottom: 6 }}>{t(language, "audit.handoffComposition")}</div>
                 <CompositionBar
-                  sections={synthesizedContext.sections}
-                  totalBytes={synthesizedContext.handoffTotalBytes}
-                  budgetBytes={synthesizedContext.handoffBudgetBytes}
+                  sections={snapshot.sections}
+                  totalBytes={snapshot.handoffTotalBytes}
+                  budgetBytes={snapshot.handoffBudgetBytes}
                 />
                 <div className="audit-section-table">
-                  {synthesizedContext.sections.map((s) => (
+                  {snapshot.sections.map((s) => (
                     <div key={s.key} className="audit-section-row xs">
                       <span>{s.label}</span>
                       <span className="muted">
@@ -1250,13 +1187,13 @@ function RunInspectorSection({
 
               {contextView === "handoff" && (
                 <ScrollArea className="audit-context-scroll h-auto" data-testid="context-handoff-md" overscrollContain>
-                  <MarkdownView markdown={synthesizedContext.handoffMarkdown} />
+                  <MarkdownView markdown={snapshot.handoffMarkdown} />
                 </ScrollArea>
               )}
               {contextView === "prompt" && (
                 <ScrollArea className="audit-context-code-scroll h-auto" overscrollContain>
                   <pre className="audit-context-pre" data-testid="context-full-prompt">
-                    {synthesizedContext.promptText}
+                    {snapshot.promptText}
                   </pre>
                 </ScrollArea>
               )}
@@ -1300,22 +1237,30 @@ function LiveRunsMerge({
   const activeProjectId = useUiStore((s) => s.activeProjectId);
   const activeRuns = useStreamStore((s) => s.activeRuns);
   const liveRunMetrics = useStreamStore((s) => s.liveRunMetrics);
-  const liveRunLogs = useStreamStore((s) => s.liveRunLogs);
-  const { data: fetchedRuns } = useRequirementRunsQuery(activeProjectId, reqId, true);
+  const { data: hub } = useHubStateQuery();
+  const projectId = activeProjectId ?? hub?.activeProjectId ?? null;
+  const { data: project } = useProjectQuery(projectId);
+  const scope = useMemo(() => resolveRequirementRunScope({
+    activeProjectId,
+    hubActiveProjectId: hub?.activeProjectId,
+    projectRoot: project?.root,
+    projects: hub?.projects,
+  }), [activeProjectId, hub?.activeProjectId, hub?.projects, project?.root]);
+  const { data: fetchedRuns } = useRequirementRunsQuery(projectId, reqId, true);
 
   const mergedRuns = useMemo(() => {
     const byId = new Map<string, AgentRunRecord>();
     for (const r of initialRuns) byId.set(r.id, r);
     for (const r of fetchedRuns ?? []) byId.set(r.id, r);
     for (const r of Object.values(activeRuns)) {
-      if (r.requirementId === reqId) byId.set(r.id, r);
+      if (r.requirementId === reqId && matchesRequirementRunScope(r, scope)) byId.set(r.id, r);
     }
     const list = Array.from(byId.values()).map((r) => {
       const m = liveRunMetrics[r.id];
       return m ? { ...r, ...m } : r;
     });
     return list.sort((a, b) => b.startedAt - a.startedAt || b.id.localeCompare(a.id));
-  }, [initialRuns, fetchedRuns, activeRuns, liveRunMetrics, reqId]);
+  }, [initialRuns, fetchedRuns, activeRuns, liveRunMetrics, reqId, scope]);
 
   return <>{children(mergedRuns)}</>;
 }
@@ -1459,7 +1404,7 @@ function TimelineRunsTabInner({
                       </Button>
                     )}
                   </div>
-                  <span className="muted text-[11.5px] tabular-nums">
+                  <span className="muted text-xs tabular-nums">
                     {formatDateTime(ev.at, language)}
                   </span>
                 </div>
@@ -1509,12 +1454,27 @@ function ExecutionAuditTabInner({
     let toolCalls = 0;
     let toolErrors = 0;
     let compactions = 0;
+    const coverage = { usageRuns: 0, estimatedUsageRuns: 0, unknownUsageSourceRuns: 0, costRuns: 0, estimatedCostRuns: 0, toolRuns: 0, toolErrorRuns: 0, compactionRuns: 0 };
     for (const r of runs) {
+      if (r.usage) {
+        coverage.usageRuns++;
+        if (r.usageSource === "estimated") coverage.estimatedUsageRuns++;
+        else if (r.usageSource !== "reported") coverage.unknownUsageSourceRuns++;
+      }
+      if (r.cost && r.cost.costSource !== "unknown") {
+        coverage.costRuns++;
+        if (r.cost.costSource === "estimated") coverage.estimatedCostRuns++;
+        apiCost += r.cost.apiCostUsd;
+        equivCost += r.cost.equivalentCostUsd;
+      }
+      if (r.toolCallsCount !== undefined) coverage.toolRuns++;
+      if (r.toolErrorCount !== undefined) coverage.toolErrorRuns++;
+      if (r.compactionCount !== undefined) coverage.compactionRuns++;
       tokens += r.usage?.totalTokens ?? 0;
-      cacheRead += r.usage?.cacheReadTokens ?? 0;
-      inputTokens += r.usage?.inputTokens ?? 0;
-      apiCost += r.cost?.apiCostUsd ?? 0;
-      equivCost += r.cost?.equivalentCostUsd ?? 0;
+      if (r.usageSource === "reported") {
+        cacheRead += r.usage?.cacheReadTokens ?? 0;
+        inputTokens += r.usage?.inputTokens ?? 0;
+      }
       durationMs += r.durationMs ?? 0;
       toolCalls += r.toolCallsCount ?? 0;
       toolErrors += r.toolErrorCount ?? 0;
@@ -1522,13 +1482,14 @@ function ExecutionAuditTabInner({
     }
     return {
       tokens,
-      cacheHitRate: inputTokens > 0 ? cacheRead / inputTokens : 0,
+      cacheHitRate: inputTokens > 0 ? cacheRead / inputTokens : null,
       apiCost,
       equivCost,
       durationMs,
       toolCalls,
       toolErrors,
       compactions,
+      coverage,
     };
   }, [runs]);
 
@@ -1544,56 +1505,61 @@ function ExecutionAuditTabInner({
     <>
       <div className="audit-summary-strip" data-testid="req-audit-summary">
         <div className="audit-sum-pill">
-          <span className="muted text-[11px] inline-flex items-center gap-1">
+          <span className="muted text-xs inline-flex items-center gap-1">
             <Icon icon={Activity} size={14} /> {t(language, "audit.runsLabel")}
           </span>
           <strong className="text-[14px] tabular-nums">{runs.length}</strong>
         </div>
         <div className="audit-sum-pill">
-          <span className="muted text-[11px] inline-flex items-center gap-1">
+          <span className="muted text-xs inline-flex items-center gap-1">
             <Icon icon={Cpu} size={14} /> {t(language, "audit.tokens")}
           </span>
           <strong className="text-[14px] tabular-nums">
-            {formatTokenCount(totals.tokens)}{" "}
-            <span className="text-[11px] font-normal text-muted-foreground">
-              ({t(language, "audit.cacheShort")} {formatPercent(totals.cacheHitRate)})
-            </span>
+            {totals.coverage.usageRuns > 0 ? formatTokenCount(totals.tokens) : t(language, "audit.notCollected")}{" "}
+            {totals.coverage.usageRuns > 0 && <span className="text-xs font-normal text-muted-foreground">
+              ({t(language, "audit.cacheShort")} {totals.cacheHitRate !== null ? formatPercent(totals.cacheHitRate) : "—"})
+            </span>}
           </strong>
+          <span className="muted xs">{t(language, "audit.usageCoverage", { reported: totals.coverage.usageRuns - totals.coverage.estimatedUsageRuns - totals.coverage.unknownUsageSourceRuns, estimated: totals.coverage.estimatedUsageRuns, unknown: totals.coverage.unknownUsageSourceRuns, total: runs.length })}</span>
         </div>
         <div className="audit-sum-pill">
-          <span className="muted text-[11px]">{t(language, "audit.dualCost")}</span>
+          <span className="muted text-xs">{t(language, "audit.dualCost")}</span>
           <strong className="text-[14px] tabular-nums">
-            {formatUsd(totals.apiCost)}{" "}
-            <span className="text-[11px] font-normal text-muted-foreground">
+            {totals.coverage.costRuns > 0 ? formatUsd(totals.apiCost) : t(language, "audit.notCollected")}{" "}
+            {totals.coverage.costRuns > 0 && <span className="text-xs font-normal text-muted-foreground">
               / {t(language, "audit.equivShort")} {formatUsd(totals.equivCost)}
-            </span>
+            </span>}
           </strong>
+          <span className="muted xs">{t(language, "audit.costCoverage", { reported: totals.coverage.costRuns - totals.coverage.estimatedCostRuns, estimated: totals.coverage.estimatedCostRuns, total: runs.length })}</span>
         </div>
         <div className="audit-sum-pill">
-          <span className="muted text-[11px] inline-flex items-center gap-1">
-            <Icon icon={Clock} size={14} /> {t(language, "audit.elapsed")}
+          <span className="muted text-xs inline-flex items-center gap-1">
+            <Icon icon={Clock} size={14} /> {t(language, "audit.cumulativeDuration")}
           </span>
           <strong className="text-[14px] tabular-nums">{formatDurationHuman(totals.durationMs)}</strong>
         </div>
         <div className="audit-sum-pill">
-          <span className="muted text-[11px] inline-flex items-center gap-1">
+          <span className="muted text-xs inline-flex items-center gap-1">
             <Icon icon={Wrench} size={14} /> {t(language, "audit.toolsLabel")}
           </span>
           <strong className="text-[14px] tabular-nums">
-            {totals.toolCalls}
-            {totals.toolErrors > 0 && (
-              <span className="text-[11px] font-normal text-destructive-foreground"> ({totals.toolErrors} err)</span>
+            {totals.coverage.toolRuns > 0 ? totals.toolCalls : t(language, "audit.notCollected")}
+            {totals.coverage.toolErrorRuns > 0 && (
+              <span className="text-xs font-normal text-muted-foreground"> ({t(language, "audit.recordedErrors", { count: totals.toolErrors })})</span>
             )}
           </strong>
+          <span className="muted xs">{t(language, "audit.toolCoverage", { known: totals.coverage.toolRuns, total: runs.length })}</span>
+          <span className="muted xs">{t(language, "audit.errorCoverage", { known: totals.coverage.toolErrorRuns, total: runs.length })}</span>
         </div>
-        {totals.compactions > 0 && (
-          <div className="audit-sum-pill">
-            <span className="muted text-[11px] inline-flex items-center gap-1">
-              <Icon icon={Layers} size={14} /> {t(language, "audit.compactionsLabel")}
-            </span>
-            <strong className="text-[14px] tabular-nums">{totals.compactions}</strong>
-          </div>
-        )}
+        <div className="audit-sum-pill">
+          <span className="muted text-xs inline-flex items-center gap-1">
+            <Icon icon={Layers} size={14} /> {t(language, "audit.compactionsLabel")}
+          </span>
+          <strong className="text-[14px] tabular-nums">
+            {totals.coverage.compactionRuns > 0 ? totals.compactions : t(language, "audit.notCollected")}
+          </strong>
+          <span className="muted xs">{t(language, "audit.compactionCoverage", { known: totals.coverage.compactionRuns, total: runs.length })}</span>
+        </div>
       </div>
 
       <section className="doc-section">
@@ -1605,7 +1571,8 @@ function ExecutionAuditTabInner({
         </div>
         {runs.map((r) => {
           const selected = inspectedRun?.id === r.id;
-          const isEstimated = r.cost?.costSource === "estimated" && !r.tracePath;
+          const isEstimated = r.usageSource === "estimated";
+          const runCost = r.cost?.costSource === "unknown" ? undefined : r.cost;
           return (
             <div
               key={r.id}
@@ -1640,11 +1607,11 @@ function ExecutionAuditTabInner({
                 )}
                 {r.quotaPool && (
                   <Badge size="sm" variant="secondary" title={r.billingMode}>
-                    {r.quotaPool} · {r.billingMode ?? "subscription"}
+                    {r.quotaPool} · {r.billingMode ? t(language, `insights.billing.${r.billingMode}`) : t(language, "audit.notCollected")}
                   </Badge>
                 )}
                 {isEstimated && (
-                  <Badge size="sm" variant="secondary">{t(language, "audit.estimatedTag")}</Badge>
+                  <Badge size="sm" variant="warning">{t(language, "audit.estimatedUsageTag")}</Badge>
                 )}
                 {r.handoffMode && (
                   <span className="muted xs" style={{ display: "inline-flex", alignItems: "center", gap: 3 }}>
@@ -1660,11 +1627,13 @@ function ExecutionAuditTabInner({
                 )}
                 <span className="muted xs tabular-nums">
                   {formatDurationHuman(r.durationMs)}
-                  {r.usage?.totalTokens ? ` · ${formatTokenCount(r.usage.totalTokens)} tok` : ""}
-                  {r.usage && r.usage.inputTokens > 0
+                  {` · ${t(language, "audit.tokens")}: ${r.usage ? `${formatTokenCount(r.usage.totalTokens)} tok` : t(language, "audit.notCollected")}`}
+                  {r.usage && r.usageSource === "reported" && r.usage.inputTokens > 0
                     ? ` (${t(language, "audit.cacheShort")} ${formatPercent(r.usage.cacheReadTokens / r.usage.inputTokens)})`
                     : ""}
-                  {r.cost?.equivalentCostUsd ? ` · ${formatUsd(r.cost.equivalentCostUsd)}` : ""}
+                  {` · ${t(language, "audit.dualCost")}: ${runCost ? `${formatUsd(runCost.apiCostUsd)} / ${formatUsd(runCost.equivalentCostUsd)}` : t(language, "audit.notCollected")}`}
+                  {` · ${t(language, "audit.toolsLabel")}: ${r.toolCallsCount ?? t(language, "audit.notCollected")}`}
+                  {runCost?.costSource === "estimated" && <Badge size="sm" variant="warning" className="ms-1.5">{t(language, "audit.estimatedCostTag")}</Badge>}
                 </span>
               </div>
               <div style={{ display: "flex", gap: 4 }}>

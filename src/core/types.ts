@@ -986,10 +986,10 @@ export type RunTraceEvent =
       llmDurationMs?: number;
       toolDurationMs?: number;
       ttftMs?: number;
-      turnsCount: number;
-      toolCallsCount: number;
-      toolErrorCount: number;
-      compactionCount: number;
+      turnsCount?: number;
+      toolCallsCount?: number;
+      toolErrorCount?: number;
+      compactionCount?: number;
       peakContextTokens?: number;
       contextWindow?: number;
       usage?: RunTokenUsage;
@@ -1026,6 +1026,8 @@ export interface AgentRunRecord {
   handoffMode?: RunHandoffMode;
   parentRunId?: string;
   usage?: RunTokenUsage;
+  /** Whether usage was reported by the harness or inferred from unstructured output. */
+  usageSource?: "reported" | "estimated";
   cost?: RunCostSummary;
   turnsCount?: number;
   toolCallsCount?: number;

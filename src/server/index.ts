@@ -190,9 +190,9 @@ export async function startWorkbenchServer(options: {
     nid: string,
     nodeNameHint?: string,
   ): RunLedgerEntry => {
+    const targetNode = isLocalNodeId(nid) ? LOCAL_NODE_ID : nid;
     try {
       const cfg = readHubConfig();
-      const targetNode = isLocalNodeId(nid) ? LOCAL_NODE_ID : nid;
       const proj = cfg.projects.find(
         (p) => (p.nodeId ?? LOCAL_NODE_ID) === targetNode && p.root === entry.projectRoot,
       );
@@ -207,7 +207,8 @@ export async function startWorkbenchServer(options: {
         ...(proj ? { projectId: proj.id, projectName: proj.name } : {}),
       };
     } catch {
-      return entry;
+      // Authenticated socket identity must survive metadata lookup failures.
+      return { ...entry, nodeId: targetNode, ...(nodeNameHint ? { nodeName: nodeNameHint } : {}) };
     }
   };
   const executor =
@@ -1242,6 +1243,7 @@ export async function startWorkbenchServer(options: {
             outputLanguage: cfg.outputLanguage ?? DEFAULT_OUTPUT_LANGUAGE,
             giteeAccessToken: resolveEffectiveGiteeToken(cfg),
             observability: cfg.observability,
+            projectRoots: cfg.projects.filter((project) => project.nodeId === ws.data.nodeId).map((project) => project.root),
           });
           broadcastUi({ type: "hub.updated", reason: "node.connected", nodeId: ws.data.nodeId, at: Date.now() });
         }

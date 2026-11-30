@@ -8,10 +8,9 @@ import {
 } from "lucide-react";
 import { useMemo, useState } from "react";
 import type { AgentAction, RunBillingMode } from "../../core/types.ts";
-
-const INSIGHT_ACTIONS: readonly AgentAction[] = ["ask", "design", "implement", "fix", "review"];
+import type { MetricsCoverage } from "../../hub/ledger.ts";
 import { api, type InsightsQueryFilter } from "../api.ts";
-import { formatAgentActionLabel, t, type MessageKey } from "../i18n.ts";
+import { formatAgentActionLabel, t, type MessageKey, type UiLanguage } from "../i18n.ts";
 import {
   invalidateAllWorkbenchQueries,
   jumpToRequirementFromInsights,
@@ -39,6 +38,28 @@ type ModelSortKey =
   | "cacheHitRate"
   | "totalEquivalentCostUsd";
 
+const INSIGHT_ACTIONS: readonly AgentAction[] = ["ask", "design", "implement", "fix", "review"];
+
+function coverageLabel(language: UiLanguage, known: number, total: number, estimated = 0, unknownSource = 0): string {
+  const parts = [t(language, "insights.coverage", { known, total })];
+  if (estimated > 0) parts.push(t(language, "insights.estimatedRuns", { count: estimated }));
+  if (unknownSource > 0) parts.push(t(language, "insights.unknownSourceRuns", { count: unknownSource }));
+  return parts.join(" · ");
+}
+
+function CoverageNote({ coverage, total, metric }: {
+  coverage: MetricsCoverage;
+  total: number;
+  metric: "usage" | "cost" | "tool";
+}) {
+  const language = useUiStore((s) => s.language);
+  const known = coverage[`${metric}Runs`];
+  const estimated = metric === "usage" ? coverage.estimatedUsageRuns : metric === "cost" ? coverage.estimatedCostRuns : 0;
+  return <div className="insights-coverage">
+    {t(language, `insights.coverageMetric.${metric}`)} · {coverageLabel(language, known, total, estimated, metric === "usage" ? coverage.unknownUsageSourceRuns : 0)}
+  </div>;
+}
+
 const POOL_COLORS = [
   "var(--accent)",
   "var(--success)",
@@ -62,6 +83,7 @@ export function InsightsView() {
   const busy = useUiStore((s) => s.busy);
   const setModal = useUiStore((s) => s.setModal);
   const showToastKey = useUiStore((s) => s.showToastKey);
+  const unavailable = t(language, "audit.notCollected");
 
   const [days, setDays] = useState<number>(7);
   const [projectId, setProjectId] = useState<string>("");
@@ -85,57 +107,50 @@ export function InsightsView() {
     [days, projectId, quotaPool, harness, action, billingMode],
   );
 
-  const { data: insights, isLoading } = useHubInsightsQuery(filter, true);
+  const { data: insights, isLoading, isError, refetch } = useHubInsightsQuery(filter, true);
 
-  const stackedData: StackedBarDatum[] = useMemo(() => {
-    return insights?.dailySeries.map((day) => {
-      const label = day.date.slice(5);
-      if (metricMode === "runs") {
-        return {
-          key: day.date,
-          label,
-          tooltip: `${day.date}: ${day.runs} runs`,
-          segments: INSIGHT_ACTIONS.map((act) => ({
-            key: act,
-            label: formatAgentActionLabel(language, act),
-            value: day.byAction[act]?.runs ?? 0,
-            color: ACTION_COLORS[act],
-          })),
-        };
-      }
-      if (metricMode === "cost") {
-        const subOnly = Math.max(0, day.equivalentCostUsd - day.apiCostUsd);
-        return {
-          key: day.date,
-          label,
-          tooltip: `${day.date}: API ${formatUsd(day.apiCostUsd)} · ${t(language, "audit.equivShort")} ${formatUsd(day.equivalentCostUsd)}`,
-          segments: [
-            { key: "api", label: t(language, "insights.billing.api"), value: day.apiCostUsd, color: "var(--danger)" },
-            { key: "sub", label: t(language, "insights.billing.subscription"), value: subOnly, color: "var(--accent)" },
-          ],
-        };
-      }
+  const activeActions = useMemo(() => {
+    const present = INSIGHT_ACTIONS.filter((act) =>
+      insights?.dailySeries.some((day) => (day.byAction[act]?.runs ?? 0) > 0) ?? false);
+    return present.length > 0 ? present : INSIGHT_ACTIONS;
+  }, [insights?.dailySeries]);
+
+  const stackedData = useMemo<StackedBarDatum[]>(() => insights?.dailySeries.map((day) => {
+    const runsLabel = t(language, "insights.runCount", { count: day.runs });
+    if (metricMode === "cost") {
       return {
         key: day.date,
-        label,
-        tooltip: `${day.date}: ${formatTokenCount(day.tokens)} tokens`,
-        segments: INSIGHT_ACTIONS.map((act) => ({
-          key: act,
-          label: formatAgentActionLabel(language, act),
-          value: day.byAction[act]?.tokens ?? 0,
-          color: ACTION_COLORS[act],
-        })),
+        label: day.date.slice(5),
+        tooltip: `${day.date} · ${coverageLabel(language, day.coverage.costRuns, day.runs, day.coverage.estimatedCostRuns)}`,
+        segments: [{
+          key: "equivalent",
+          label: t(language, "audit.equivShort"),
+          value: day.runs > 0 && day.coverage.costRuns === 0 ? null : day.equivalentCostUsd,
+          color: "var(--accent)",
+        }],
       };
-    }) ?? [];
-  }, [insights?.dailySeries, metricMode, language]);
+    }
+    return {
+      key: day.date,
+      label: day.date.slice(5),
+      tooltip: `${day.date} · ${runsLabel}${metricMode === "tokens" ? ` · ${coverageLabel(language, day.coverage.usageRuns, day.runs, day.coverage.estimatedUsageRuns, day.coverage.unknownUsageSourceRuns)}` : ""}`,
+      segments: activeActions.map((act) => ({
+        key: act,
+        label: formatAgentActionLabel(language, act),
+        value: metricMode === "runs" ? day.byAction[act]?.runs ?? 0
+          : day.byAction[act]?.runs && day.byAction[act]!.coverage.usageRuns === 0 ? null : day.byAction[act]?.tokens ?? 0,
+        color: ACTION_COLORS[act],
+      })),
+    };
+  }) ?? [], [insights?.dailySeries, metricMode, language, activeActions]);
 
   const quotaPoolSegments = useMemo<DonutSegment[]>(
     () => insights?.byQuotaPool.map((p, idx) => ({
-      key: p.quotaPool,
-      label: `${p.label} (${t(language, `insights.billing.${p.billingMode}` as MessageKey)})`,
-      value: p.equivalentCostUsd > 0 ? p.equivalentCostUsd : Math.max(1, p.tokens),
+      key: `${p.quotaPool}-${p.billingMode}`,
+      label: p.label,
+      value: p.equivalentCostUsd,
       color: POOL_COLORS[idx % POOL_COLORS.length]!,
-      hint: `${p.runs} runs · ${formatTokenCount(p.tokens)} · ${formatUsd(p.equivalentCostUsd)}`,
+      hint: `${formatUsd(p.equivalentCostUsd)} · ${coverageLabel(language, p.coverage.costRuns, p.runs, p.coverage.estimatedCostRuns)}`,
     })) ?? [],
     [insights?.byQuotaPool, language],
   );
@@ -146,7 +161,7 @@ export function InsightsView() {
       label: formatAgentActionLabel(language, a.action),
       value: a.runs,
       color: ACTION_COLORS[a.action] ?? "var(--accent)",
-      hint: `${a.runs} runs · ${formatTokenCount(a.tokens)} · ${formatUsd(a.equivalentCostUsd)}`,
+      hint: t(language, "insights.runCount", { count: a.runs }),
     })) ?? [],
     [insights?.byAction, language],
   );
@@ -154,12 +169,18 @@ export function InsightsView() {
   const sortedModels = useMemo(() => {
     const list = [...(insights?.byModel ?? [])];
     list.sort((a, b) => {
-      const valFor = (item: typeof a): number => {
+      const valFor = (item: typeof a): number | null => {
         if (sortBy === "successRate") return item.runs > 0 ? item.succeededRuns / item.runs : 0;
-        return Number(item[sortBy] ?? 0);
+        if (sortBy === "avgTokens" && item.coverage.usageRuns === 0) return null;
+        if (sortBy === "cacheHitRate") return item.cacheHitRate;
+        if (sortBy === "totalEquivalentCostUsd" && item.coverage.costRuns === 0) return null;
+        return Number(item[sortBy]);
       };
-      const diff = valFor(a) - valFor(b);
-      return sortAsc ? diff : -diff;
+      const av = valFor(a);
+      const bv = valFor(b);
+      if (av === null) return bv === null ? 0 : 1;
+      if (bv === null) return -1;
+      return sortAsc ? av - bv : bv - av;
     });
     return list;
   }, [insights?.byModel, sortBy, sortAsc]);
@@ -185,6 +206,16 @@ export function InsightsView() {
   };
 
   const kpi = insights?.kpi;
+  const rangeLabel = useMemo(() => {
+    if (!insights) return "";
+    const date = new Intl.DateTimeFormat(language === "zh-CN" ? "zh-CN" : "en-US", {
+      timeZone: insights.period.timeZone, year: "numeric", month: "short", day: "numeric",
+    });
+    return t(language, "insights.period", {
+      from: insights.period.from === null ? t(language, "insights.days.0") : date.format(insights.period.from),
+      to: date.format(insights.period.to),
+    });
+  }, [insights?.period, language]);
 
   return (
     <div className="insights-page" data-testid="insights-view">
@@ -193,6 +224,7 @@ export function InsightsView() {
           <h1 className="insights-title">
             {t(language, "insights.title")}
           </h1>
+          <p className="insights-subtitle">{t(language, "insights.scopeNote")}</p>
         </div>
         <div className="flex flex-wrap gap-2">
           <Button
@@ -318,13 +350,30 @@ export function InsightsView() {
           </Button>
         )}
       </div>
+      {insights && (
+        <div className="insights-methodology" data-testid="insights-methodology">
+          <span>{t(language, "insights.calendarNote", { zone: insights.period.timeZone })}</span>
+          <span>{rangeLabel}</span>
+          <span>{t(language, "insights.knownTotalsNote")}</span>
+        </div>
+      )}
 
-      {isLoading && !insights ? (
-        <div className="muted py-6">{t(language, "common.loading")}</div>
-      ) : kpi && kpi.totalRuns === 0 ? (
-        <div className="py-10 text-center text-sm text-muted-foreground">
+      {isError && (
+        <Alert variant="error">
+          <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
+            {t(language, "insights.loadFailed")}
+            <Button type="button" size="sm" variant="outline" onClick={() => void refetch()}>{t(language, "insights.retry")}</Button>
+          </AlertDescription>
+        </Alert>
+      )}
+
+      {kpi && kpi.totalRuns === 0 && (
+        <div className="rounded-md border p-4 text-sm text-muted-foreground">
           {t(language, "insights.empty")}
         </div>
+      )}
+      {isLoading && !insights ? (
+        <div className="muted py-6">{t(language, "common.loading")}</div>
       ) : kpi ? (
         <>
           <div className="insights-kpi-grid" data-testid="insights-kpi-grid">
@@ -332,42 +381,58 @@ export function InsightsView() {
               <div className="muted xs inline-flex items-center gap-1"><Icon icon={Activity} size={14} /> {t(language, "insights.kpi.runs")}</div>
               <div className="insights-kpi-val">{kpi.totalRuns}</div>
               <div className="muted xs tabular-nums">
-                {t(language, "insights.kpi.successRate")}: <strong>{formatPercent(kpi.successRate)}</strong> ({kpi.succeededRuns}/{kpi.failedRuns} err)
+                {t(language, "insights.kpi.successRate")}: <strong>{kpi.totalRuns > 0 ? formatPercent(kpi.successRate) : "—"}</strong>
               </div>
+              <div className="insights-coverage">{t(language, "insights.outcomes", {
+                succeeded: kpi.succeededRuns, failed: kpi.failedRuns, cancelled: kpi.cancelledRuns,
+              })}</div>
             </div>
             <div className="insights-kpi-card">
               <div className="muted xs inline-flex items-center gap-1"><Icon icon={Cpu} size={14} /> {t(language, "insights.kpi.tokens")}</div>
-              <div className="insights-kpi-val">{formatTokenCount(kpi.totalTokens)}</div>
+              <div className="insights-kpi-val">{kpi.coverage.usageRuns > 0 ? formatTokenCount(kpi.totalTokens) : unavailable}</div>
               <div className="muted xs tabular-nums">
-                {t(language, "audit.cacheHitRate")}: <strong>{formatPercent(kpi.cacheHitRate)}</strong> ({formatTokenCount(kpi.cacheReadTokens)})
+                {t(language, "audit.cacheHitRate")}: <strong>{kpi.cacheHitRate !== null ? formatPercent(kpi.cacheHitRate) : unavailable}</strong>
+                <div className="insights-coverage">{t(language, "insights.coverageMetric.cache")} · {coverageLabel(language, kpi.coverage.cacheRuns, kpi.totalRuns)}</div>
               </div>
+              <CoverageNote coverage={kpi.coverage} total={kpi.totalRuns} metric="usage" />
             </div>
             <div className="insights-kpi-card">
-              <div className="muted xs">{t(language, "audit.dualCost")}</div>
-              <div className="insights-kpi-val">{formatUsd(kpi.apiCostUsd)}</div>
+              <div className="muted xs">{t(language, "insights.apiCost")}</div>
+              <div className="insights-kpi-val">{kpi.coverage.costRuns > 0 ? formatUsd(kpi.apiCostUsd) : unavailable}</div>
               <div className="muted xs tabular-nums">
-                {t(language, "audit.equivShort")}: <strong>{formatUsd(kpi.equivalentCostUsd)}</strong>
+                {t(language, "audit.equivShort")}: <strong>{kpi.coverage.costRuns > 0 ? formatUsd(kpi.equivalentCostUsd) : unavailable}</strong>
               </div>
+              <CoverageNote coverage={kpi.coverage} total={kpi.totalRuns} metric="cost" />
             </div>
             <div className="insights-kpi-card">
               <div className="muted xs inline-flex items-center gap-1"><Icon icon={Clock} size={14} /> {t(language, "insights.kpi.duration")}</div>
-              <div className="insights-kpi-val">{formatDurationHuman(kpi.avgDurationMs)}</div>
+              <div className="insights-kpi-val">{kpi.totalRuns > 0 ? formatDurationHuman(kpi.avgDurationMs) : "—"}</div>
               <div className="muted xs tabular-nums">
-                P50 {formatDurationHuman(kpi.p50DurationMs)} · P95 {formatDurationHuman(kpi.p95DurationMs)}
+                P50 {kpi.totalRuns > 0 ? formatDurationHuman(kpi.p50DurationMs) : "—"} · P95 {kpi.totalRuns > 0 ? formatDurationHuman(kpi.p95DurationMs) : "—"}
               </div>
+              <div className="insights-coverage">{t(language, "insights.percentileNote", { count: kpi.totalRuns })}</div>
             </div>
             <div className="insights-kpi-card">
               <div className="muted xs inline-flex items-center gap-1"><Icon icon={Wrench} size={14} /> {t(language, "insights.kpi.tools")}</div>
-              <div className="insights-kpi-val">{kpi.totalToolCalls}</div>
+              <div className="insights-kpi-val">{kpi.coverage.toolRuns > 0 ? kpi.totalToolCalls.toLocaleString() : unavailable}</div>
               <div className="muted xs tabular-nums">
-                {t(language, "insights.kpi.toolErrors")}: <strong>{kpi.totalToolErrors}</strong>
+                {t(language, "insights.kpi.toolErrors")}: <strong>{kpi.coverage.toolErrorRuns > 0 ? kpi.totalToolErrors : unavailable}</strong>
+              </div>
+              <div className="insights-coverage">
+                {t(language, "insights.coverageMetric.tool")} · {coverageLabel(language, kpi.coverage.toolRuns, kpi.totalRuns)}
+              </div>
+              <div className="insights-coverage">
+                {t(language, "insights.coverageMetric.toolError")} · {coverageLabel(language, kpi.coverage.toolErrorRuns, kpi.totalRuns)}
               </div>
             </div>
             <div className="insights-kpi-card">
               <div className="muted xs">{t(language, "insights.kpi.reliability")}</div>
-              <div className="insights-kpi-val">{kpi.totalCompactions}</div>
+              <div className="insights-kpi-val">{kpi.coverage.compactionRuns > 0 ? kpi.totalCompactions : unavailable}</div>
               <div className="muted xs tabular-nums">
-                429 {kpi.rateLimitedRuns} · timeout {kpi.timedOutRuns} · fallback {kpi.degradedRuns}
+                {t(language, "insights.recordedAnomalies", { limited: kpi.rateLimitedRuns, timeout: kpi.timedOutRuns, fallback: kpi.degradedRuns })}
+              </div>
+              <div className="insights-coverage">
+                {t(language, "insights.coverageMetric.compaction")} · {coverageLabel(language, kpi.coverage.compactionRuns, kpi.totalRuns)}
               </div>
             </div>
           </div>
@@ -400,15 +465,17 @@ export function InsightsView() {
                 data={stackedData}
                 formatValue={metricMode === "cost" ? formatUsd : metricMode === "tokens" ? formatTokenCount : undefined}
               />
+              <p className="insights-coverage">{t(language, metricMode === "cost" ? "insights.costNote" : metricMode === "tokens" ? "insights.knownTotalsNote" : "insights.runScopeNote")}</p>
             </section>
 
             <section className="insights-panel">
               <div className="doc-section-head">
                 <h3>{t(language, "insights.heatmap84d")}</h3>
               </div>
+              <p className="insights-coverage">{t(language, "insights.heatmapNote")}</p>
               <ActivityHeatmap
                 days={insights.heatmap}
-                formatTooltip={(d) => `${d.date}: ${d.runs} runs · ${formatTokenCount(d.tokens)} tok · ${formatUsd(d.equivalentCostUsd)}`}
+                formatTooltip={(d) => `${d.date}: ${t(language, "insights.runCount", { count: d.runs })}`}
               />
             </section>
           </div>
@@ -419,23 +486,27 @@ export function InsightsView() {
                 <h3>{t(language, "insights.byQuotaPool")}</h3>
               </div>
               <DonutRingChart
-                centerValue={formatUsd(kpi.equivalentCostUsd)}
+                centerValue={kpi.coverage.costRuns > 0 ? formatUsd(kpi.equivalentCostUsd) : unavailable}
                 centerLabel={t(language, "audit.equivShort")}
                 segments={quotaPoolSegments}
+                emptyText={t(language, "insights.noCostDistribution")}
               />
+              <p className="insights-coverage">{t(language, "insights.costDistributionNote")}</p>
               <div className="audit-section-table" style={{ marginTop: 10 }}>
                 {insights.byQuotaPool.map((p) => (
-                  <div key={p.quotaPool} className="audit-section-row xs" data-testid={`pool-row-${p.quotaPool}`}>
+                  <div key={`${p.quotaPool}-${p.billingMode}`} className="insights-pool-row" data-testid={`pool-row-${p.quotaPool}`}>
                     <span>
                       <strong>{p.label}</strong>{" "}
                       <Badge size="sm" variant={p.billingMode === "api" ? "warning" : p.billingMode === "free" ? "success" : "info"}>
                         {t(language, `insights.billing.${p.billingMode}` as MessageKey)}
                       </Badge>
                     </span>
-                    <span className="muted">
-                      {p.runs} runs · {formatTokenCount(p.tokens)} · cache {formatPercent(p.cacheHitRate)} · API {formatUsd(p.apiCostUsd)} / eq{" "}
-                      {formatUsd(p.equivalentCostUsd)}
-                    </span>
+                    <div className="muted xs tabular-nums">
+                      <div>{t(language, "insights.runCount", { count: p.runs })} · {p.coverage.usageRuns > 0 ? formatTokenCount(p.tokens) : unavailable}</div>
+                      <div>{t(language, "insights.apiCost")} {p.coverage.costRuns > 0 ? formatUsd(p.apiCostUsd) : unavailable} · {t(language, "audit.equivShort")} {p.coverage.costRuns > 0 ? formatUsd(p.equivalentCostUsd) : unavailable}</div>
+                      <CoverageNote coverage={p.coverage} total={p.runs} metric="usage" />
+                      <CoverageNote coverage={p.coverage} total={p.runs} metric="cost" />
+                    </div>
                   </div>
                 ))}
               </div>
@@ -447,7 +518,7 @@ export function InsightsView() {
               </div>
               <DonutRingChart
                 centerValue={String(kpi.totalRuns)}
-                centerLabel="runs"
+                centerLabel={t(language, "insights.metric.runs")}
                 segments={actionSegments}
               />
             </section>
@@ -494,59 +565,69 @@ export function InsightsView() {
             <div className="doc-section-head">
               <h3>{t(language, "insights.modelEfficiencyTitle")}</h3>
             </div>
+            <p className="insights-coverage">{t(language, "insights.modelNote")}</p>
             <Table className="text-xs tabular-nums">
               <TableHeader>
                 <TableRow>
-                  <TableHead>Harness / Model</TableHead>
+                  <TableHead>{t(language, "insights.col.model")}</TableHead>
                   <TableHead>{t(language, "insights.col.stage")}</TableHead>
                   <TableHead>{t(language, "insights.col.pool")}</TableHead>
-                  <TableHead>
+                  <TableHead aria-sort={sortBy === "runs" ? sortAsc ? "ascending" : "descending" : "none"}>
                     <button type="button" className="table-sort-btn" onClick={() => handleSort("runs")}>
-                      Runs {sortBy === "runs" ? (sortAsc ? "↑" : "↓") : ""}
+                      {t(language, "insights.metric.runs")} {sortBy === "runs" ? (sortAsc ? "↑" : "↓") : ""}
                     </button>
                   </TableHead>
-                  <TableHead>
+                  <TableHead aria-sort={sortBy === "successRate" ? sortAsc ? "ascending" : "descending" : "none"}>
                     <button type="button" className="table-sort-btn" onClick={() => handleSort("successRate")}>
                       {t(language, "insights.kpi.successRate")} {sortBy === "successRate" ? (sortAsc ? "↑" : "↓") : ""}
                     </button>
                   </TableHead>
-                  <TableHead>
+                  <TableHead aria-sort={sortBy === "avgDurationMs" ? sortAsc ? "ascending" : "descending" : "none"}>
                     <button type="button" className="table-sort-btn" onClick={() => handleSort("avgDurationMs")}>
-                      {t(language, "insights.kpi.duration")} {sortBy === "avgDurationMs" ? (sortAsc ? "↑" : "↓") : ""}
+                      {t(language, "insights.avgDuration")} {sortBy === "avgDurationMs" ? (sortAsc ? "↑" : "↓") : ""}
                     </button>
                   </TableHead>
-                  <TableHead>
+                  <TableHead aria-sort={sortBy === "avgTokens" ? sortAsc ? "ascending" : "descending" : "none"}>
                     <button type="button" className="table-sort-btn" onClick={() => handleSort("avgTokens")}>
-                      Avg Tok {sortBy === "avgTokens" ? (sortAsc ? "↑" : "↓") : ""}
+                      {t(language, "insights.avgTokens")} {sortBy === "avgTokens" ? (sortAsc ? "↑" : "↓") : ""}
                     </button>
                   </TableHead>
-                  <TableHead>
+                  <TableHead aria-sort={sortBy === "cacheHitRate" ? sortAsc ? "ascending" : "descending" : "none"}>
                     <button type="button" className="table-sort-btn" onClick={() => handleSort("cacheHitRate")}>
-                      Cache {sortBy === "cacheHitRate" ? (sortAsc ? "↑" : "↓") : ""}
+                      {t(language, "audit.cacheHitRate")} {sortBy === "cacheHitRate" ? (sortAsc ? "↑" : "↓") : ""}
                     </button>
                   </TableHead>
-                  <TableHead>
+                  <TableHead aria-sort={sortBy === "totalEquivalentCostUsd" ? sortAsc ? "ascending" : "descending" : "none"}>
                     <button type="button" className="table-sort-btn" onClick={() => handleSort("totalEquivalentCostUsd")}>
-                      Equiv USD {sortBy === "totalEquivalentCostUsd" ? (sortAsc ? "↑" : "↓") : ""}
+                      {t(language, "insights.equivalentUsd")} {sortBy === "totalEquivalentCostUsd" ? (sortAsc ? "↑" : "↓") : ""}
                     </button>
                   </TableHead>
-                  <TableHead>Status</TableHead>
+                  <TableHead>{t(language, "insights.cooldownStatus")}</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {sortedModels.map((m) => (
-                  <TableRow key={`${m.harness}-${m.model}-${m.action}`}>
+                  <TableRow key={`${m.harness}-${m.model}-${m.action}-${m.quotaPool}-${m.billingMode}`}>
                     <TableCell className="font-mono">
                       <strong>{m.harness}</strong> / {m.model}
                     </TableCell>
                     <TableCell>{formatAgentActionLabel(language, m.action)}</TableCell>
-                    <TableCell className="text-muted-foreground">{m.quotaPool}</TableCell>
+                    <TableCell className="text-muted-foreground">{m.quotaPool}<div>{t(language, `insights.billing.${m.billingMode}` as MessageKey)}</div></TableCell>
                     <TableCell>{m.runs}</TableCell>
                     <TableCell>{formatPercent(m.runs > 0 ? m.succeededRuns / m.runs : 0)}</TableCell>
                     <TableCell>{formatDurationHuman(m.avgDurationMs)}</TableCell>
-                    <TableCell>{formatTokenCount(m.avgTokens)}</TableCell>
-                    <TableCell>{formatPercent(m.cacheHitRate)}</TableCell>
-                    <TableCell>{formatUsd(m.totalEquivalentCostUsd)}</TableCell>
+                    <TableCell>
+                      {m.coverage.usageRuns > 0 ? formatTokenCount(m.avgTokens) : unavailable}
+                      <CoverageNote coverage={m.coverage} total={m.runs} metric="usage" />
+                    </TableCell>
+                    <TableCell>
+                      {m.cacheHitRate !== null ? formatPercent(m.cacheHitRate) : unavailable}
+                      <div className="insights-coverage">{t(language, "insights.coverageMetric.cache")} · {coverageLabel(language, m.coverage.cacheRuns, m.runs)}</div>
+                    </TableCell>
+                    <TableCell>
+                      {m.coverage.costRuns > 0 ? formatUsd(m.totalEquivalentCostUsd) : unavailable}
+                      <CoverageNote coverage={m.coverage} total={m.runs} metric="cost" />
+                    </TableCell>
                     <TableCell>
                       {m.coolingUntil ? (
                         <Button
@@ -565,7 +646,7 @@ export function InsightsView() {
                           {t(language, "insights.clearCooldown")}
                         </Button>
                       ) : (
-                        <Badge size="sm" variant="success">{t(language, "insights.healthy")}</Badge>
+                        <Badge size="sm" variant="secondary">{t(language, "insights.healthy")}</Badge>
                       )}
                     </TableCell>
                   </TableRow>
@@ -579,6 +660,7 @@ export function InsightsView() {
               <div className="doc-section-head">
                 <h3>{t(language, "insights.topRequirementsTitle")}</h3>
               </div>
+              <p className="insights-coverage">{t(language, "insights.requirementsNote")}</p>
               <div className="audit-section-table">
                 {insights.topRequirements.map((r) => (
                   <div
@@ -600,8 +682,9 @@ export function InsightsView() {
                       <span className="muted xs">({r.projectName})</span>
                     </div>
                     <div className="muted xs tabular-nums">
-                      {r.runs} runs{r.fixRuns > 0 ? ` (${r.fixRuns} fix)` : ""} · {formatTokenCount(r.tokens)} tok · API{" "}
-                      {formatUsd(r.apiCostUsd)} / eq {formatUsd(r.equivalentCostUsd)}
+                      {t(language, "insights.runCount", { count: r.runs })} · {r.coverage.usageRuns > 0 ? formatTokenCount(r.tokens) : unavailable} · {t(language, "audit.equivShort")} {r.coverage.costRuns > 0 ? formatUsd(r.equivalentCostUsd) : unavailable}
+                      <CoverageNote coverage={r.coverage} total={r.runs} metric="usage" />
+                      <CoverageNote coverage={r.coverage} total={r.runs} metric="cost" />
                     </div>
                   </div>
                 ))}
