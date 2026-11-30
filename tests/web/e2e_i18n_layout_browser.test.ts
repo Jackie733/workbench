@@ -513,6 +513,7 @@ suite("Web E2E layout, routing picker, and bilingual UI flows", () => {
             scrollTop: scrollRect?.top ?? -1,
             scrollHeight: scroll?.scrollHeight ?? -1,
             scrollClientHeight: scroll?.clientHeight ?? -1,
+            mainStageWidth: document.querySelector(".main-stage")!.getBoundingClientRect().width,
             layoutBounds: [".main-stage > .shell", ".workspace-pinned", '[data-testid="workspace-tabs"]', '[data-testid="workspace-tab-scroll"]'].map((selector) => {
               const rect = document.querySelector(selector)!.getBoundingClientRect();
               return { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom };
@@ -566,6 +567,8 @@ suite("Web E2E layout, routing picker, and bilingual UI flows", () => {
             ),
           );
           const baseline = await readTabs();
+          const shell = baseline.layoutBounds[0]!;
+          expect(shell.right - shell.left).toBe(Math.min(baseline.mainStageWidth, width >= 2100 ? 1280 : 1120));
           for (const tab of ["tab-diff", "tab-changes", "tab-timeline", "tab-audit", "tab-spec"] as const) {
             await page.click(`[data-testid="${tab}"]`);
             await page.waitForFunction((tabId) =>

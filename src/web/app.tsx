@@ -159,7 +159,7 @@ function WorkbenchShell() {
   const projectReady = Boolean(project?.initialized && !noHubProject && !remoteOffline);
   const showSidebar = Boolean(hub?.hubMode || project?.initialized);
   const showDrawer = Boolean(selectedId) && drawerOpen && !remoteOffline;
-  const shellWide = mainView === "insights" || (Boolean(selectedId) && !remoteOffline);
+  const shellWide = mainView === "insights";
 
   const { data: allReqList, isError: reqListError } = useRequirementsQuery(activeProjectId, "all", projectReady);
   const { isError: selectedReqIsError, error: selectedReqError } = useRequirementQuery(
