@@ -513,6 +513,10 @@ suite("Web E2E layout, routing picker, and bilingual UI flows", () => {
             scrollTop: scrollRect?.top ?? -1,
             scrollHeight: scroll?.scrollHeight ?? -1,
             scrollClientHeight: scroll?.clientHeight ?? -1,
+            layoutBounds: [".main-stage > .shell", ".workspace-pinned", '[data-testid="workspace-tabs"]', '[data-testid="workspace-tab-scroll"]'].map((selector) => {
+              const rect = document.querySelector(selector)!.getBoundingClientRect();
+              return { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom };
+            }),
             buttons,
           };
         });
@@ -547,18 +551,37 @@ suite("Web E2E layout, routing picker, and bilingual UI flows", () => {
       // Tabs 栏与下方滚动内容不重叠，滚动条出现在内容区而不是覆盖按钮。
       expect(before.tabsBottom).toBeLessThanOrEqual(before.scrollTop + 0.5);
 
-      for (const tab of ["tab-diff", "tab-changes", "tab-timeline", "tab-audit", "tab-spec"] as const) {
-        await page.click(`[data-testid="${tab}"]`);
-        await new Promise((r) => setTimeout(r, 100));
-        const after = await readTabs();
-        expect(after.tabsTop).toBe(before.tabsTop);
-        expect(after.tabsHeight).toBeGreaterThan(30);
-        for (const button of after.buttons) {
-          expect(button.height).toBeGreaterThan(30);
-          expect(button.fullyInside).toBe(true);
-          expect(button.hittable).toBe(true);
+      for (const width of [1920, 2514]) {
+        await page.setViewport({ width, height: 1348 });
+        for (const drawerOpen of [false, true]) {
+          const isOpen = await page.evaluate(() =>
+            document.querySelector('[data-testid="toggle-drawer-btn"]')?.getAttribute("aria-expanded") === "true",
+          );
+          if (isOpen !== drawerOpen) {
+            await clickReady(page, '[data-testid="toggle-drawer-btn"]');
+          }
+          await page.waitForFunction(() =>
+            document.getAnimations().every((animation) =>
+              !(animation instanceof CSSTransition) || animation.playState !== "running",
+            ),
+          );
+          const baseline = await readTabs();
+          for (const tab of ["tab-diff", "tab-changes", "tab-timeline", "tab-audit", "tab-spec"] as const) {
+            await page.click(`[data-testid="${tab}"]`);
+            await page.waitForFunction((tabId) =>
+              document.querySelector(`[data-testid="${tabId}"]`)?.getAttribute("aria-selected") === "true",
+            {}, tab);
+            const after = await readTabs();
+            expect(after.layoutBounds).toEqual(baseline.layoutBounds);
+            expect(after.tabsHeight).toBeGreaterThan(30);
+            for (const button of after.buttons) {
+              expect(button.height).toBeGreaterThan(30);
+              expect(button.fullyInside).toBe(true);
+              expect(button.hittable).toBe(true);
+            }
+            expect(after.tabsBottom).toBeLessThanOrEqual(after.scrollTop + 0.5);
+          }
         }
-        expect(after.tabsBottom).toBeLessThanOrEqual(after.scrollTop + 0.5);
       }
 
       expect(pageErrors).toEqual([]);

@@ -83,7 +83,6 @@ function WorkbenchShell() {
   const language = useUiStore((s) => s.language);
   const activeProjectId = useUiStore((s) => s.activeProjectId);
   const mainView = useUiStore((s) => s.mainView);
-  const workspaceTab = useUiStore((s) => s.workspaceTab);
   const selectedId = useUiStore((s) => s.selectedId);
   const scope = useUiStore((s) => s.scope);
   const drawerOpen = useUiStore((s) => s.drawerOpen);
@@ -160,9 +159,7 @@ function WorkbenchShell() {
   const projectReady = Boolean(project?.initialized && !noHubProject && !remoteOffline);
   const showSidebar = Boolean(hub?.hubMode || project?.initialized);
   const showDrawer = Boolean(selectedId) && drawerOpen && !remoteOffline;
-  const shellWide =
-    mainView === "insights" ||
-    (Boolean(selectedId) && !remoteOffline && (workspaceTab === "diff" || workspaceTab === "audit"));
+  const shellWide = mainView === "insights" || (Boolean(selectedId) && !remoteOffline);
 
   const { data: allReqList, isError: reqListError } = useRequirementsQuery(activeProjectId, "all", projectReady);
   const { isError: selectedReqIsError, error: selectedReqError } = useRequirementQuery(
