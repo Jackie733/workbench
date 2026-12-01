@@ -196,7 +196,7 @@ export function LiveAgentRows({ run, headline }: { run: AgentRunRecord; headline
         <div className="ws-inline-actions">
           <LiveTimer startedAt={run.startedAt} />
           <Button
-            size="xs"
+            size="sm"
             variant="outline"
             type="button"
             data-testid="open-console-tab-btn"
@@ -210,7 +210,7 @@ export function LiveAgentRows({ run, headline }: { run: AgentRunRecord; headline
             <Icon icon={Terminal} size={14} /> <span className="ws-compact-label">{t(language, "live.viewTerminal")}</span>
           </Button>
           <Button
-            size="xs"
+            size="sm"
             variant="destructive"
             type="button"
             data-testid="workspace-stop-run-btn"
