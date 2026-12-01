@@ -288,13 +288,13 @@ export function ScreenshotEvidenceSection({ d, runLocked }: { d: RequirementDeta
                       {fingerprintMatch ? t(language, "shot.match") : t(language, "shot.stale")}
                     </Badge>
                   </div>
-                  <span className="muted" style={{ fontSize: 11.5 }}>
+                  <span className="muted" style={{ fontSize: 12.5 }}>
                     {batch.codeSnapshotHash.slice(0, 8)}
                   </span>
                 </div>
 
                 {source === "matrix" && (
-                  <div className="muted" style={{ fontSize: 11.5, marginTop: 4 }} data-testid={`screenshot-matrix-note-${batch.id}`}>
+                  <div className="muted" style={{ fontSize: 12.5, marginTop: 4 }} data-testid={`screenshot-matrix-note-${batch.id}`}>
                     {t(language, "shot.matrixNote")}
                   </div>
                 )}
@@ -335,13 +335,13 @@ export function ScreenshotEvidenceSection({ d, runLocked }: { d: RequirementDeta
                             {shot.description && (
                               <span
                                 className="muted"
-                                style={{ fontSize: 11 }}
+                                style={{ fontSize: 12 }}
                                 data-testid={`screenshot-description-${shot.id}`}
                               >
                                 {shot.description}
                               </span>
                             )}
-                            <span className="muted" style={{ fontSize: 11 }}>
+                            <span className="muted" style={{ fontSize: 12 }}>
                               {shot.viewport} ·{" "}
                               {shot.theme === "dark" ? t(language, "shot.theme.dark") : t(language, "shot.theme.light")}
                             </span>

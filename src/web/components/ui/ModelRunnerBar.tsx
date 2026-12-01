@@ -154,7 +154,7 @@ export function ModelRunnerBar({
                 data-testid={`${testId}-trigger`}
                 title={t(language, "runner.current", { model: currentDisplay })}
               >
-                <span className={cn("truncate min-w-0 font-mono", compact ? "text-[11px]" : "text-[11.5px]")}>
+                <span className="truncate min-w-0 font-mono text-xs">
                   {compact ? compactDisplay : currentDisplay}
                 </span>
                 <Icon icon={ChevronsUpDown} size={14} className={cn("shrink-0 opacity-60", iconSizeClass)} />
@@ -195,8 +195,8 @@ export function ModelRunnerBar({
             className={cn(
               "w-auto font-mono",
               compact
-                ? "h-7 min-h-7 min-w-[74px] rounded-lg border-transparent bg-transparent px-2 text-[11px] text-muted-foreground shadow-none before:hidden hover:bg-accent hover:text-foreground dark:bg-transparent sm:text-[11px]"
-                : "min-w-[96px] text-[11.5px] sm:text-[11.5px]",
+                ? "h-7 min-h-7 min-w-[74px] rounded-lg border-transparent bg-transparent px-2 text-xs text-muted-foreground shadow-none before:hidden hover:bg-accent hover:text-foreground dark:bg-transparent sm:text-xs"
+                : "min-w-[96px] text-xs sm:text-xs",
             )}
             data-field="effort-select"
             data-testid={`${testId}-effort`}
@@ -226,8 +226,8 @@ export function ModelRunnerBar({
             // 否则桌面端会缩回 18px 并与模型选择按钮错位。
             "gap-1 rounded-lg font-mono text-muted-foreground",
             compact
-              ? "h-7 px-2 text-[11px] sm:h-7 sm:text-[11px]"
-              : "h-8 px-2 text-[11.5px] sm:h-7 sm:text-[11.5px]",
+              ? "h-7 px-2 text-xs sm:h-7"
+              : "h-8 px-2 text-xs sm:h-7",
           )}
           data-testid={`${testId}-effort-locked`}
           title={t(language, "runner.effortLockedTitle")}

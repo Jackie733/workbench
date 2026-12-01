@@ -113,13 +113,13 @@ export function AcceptanceSummaryPanel({
 
       <div className="acceptance-metrics">
         <div className="acceptance-metric" data-testid="acceptance-credibility-card">
-          <div className="text-[11.5px] text-muted-foreground">{t(language, "accept.credibilityTitle")}</div>
-          <div className="flex items-start gap-1.5 text-[13px] font-semibold leading-snug tabular-nums">
+          <div className="text-xs text-muted-foreground">{t(language, "accept.credibilityTitle")}</div>
+          <div className="flex items-start gap-1.5 text-[13.5px] font-semibold leading-snug tabular-nums">
             <span className={`status-dot mt-[5px] ${covDotTone}`} aria-hidden="true" />
             <span>{t(language, "accept.coverageLine", { passed: cov.requiredPassed, total: cov.requiredTotal })}</span>
           </div>
           {d.validity.baselineOnlyWarning && (
-            <div data-testid="fast-track-baseline-warning" className="mt-1 flex items-start gap-1.5 text-[11.5px] leading-snug text-warning-foreground">
+            <div data-testid="fast-track-baseline-warning" className="mt-1 flex items-start gap-1.5 text-xs leading-snug text-warning-foreground">
               <Icon icon={AlertTriangle} size={14} className="mt-0.5 shrink-0" />
               <span>{t(language, "accept.fastTrackBaselineWarn")}</span>
             </div>
@@ -127,26 +127,26 @@ export function AcceptanceSummaryPanel({
         </div>
 
         <div className="acceptance-metric">
-          <div className="text-[11.5px] text-muted-foreground">{t(language, "accept.reviewTitle")}</div>
-          <div className="flex items-start gap-1.5 text-[13px] font-semibold leading-snug">
+          <div className="text-xs text-muted-foreground">{t(language, "accept.reviewTitle")}</div>
+          <div className="flex items-start gap-1.5 text-[13.5px] font-semibold leading-snug">
             <span className={`status-dot mt-[5px] ${reviewDotTone}`} aria-hidden="true" />
             <span>{reviewLabel}</span>
           </div>
           {rev && (
-            <div className="text-[11.5px] text-muted-foreground font-mono truncate">
+            <div className="text-xs text-muted-foreground font-mono truncate">
               {rev.reviewerHarness}/{rev.reviewerModel}
             </div>
           )}
         </div>
 
         <div className="acceptance-metric" data-testid="acceptance-diff-card">
-          <div className="text-[11.5px] text-muted-foreground">{t(language, "accept.diffTitle")}</div>
-          <div className="flex items-start gap-1.5 text-[13px] font-semibold leading-snug tabular-nums">
+          <div className="text-xs text-muted-foreground">{t(language, "accept.diffTitle")}</div>
+          <div className="flex items-start gap-1.5 text-[13.5px] font-semibold leading-snug tabular-nums">
             <span className={`status-dot mt-[5px] ${diffDotTone}`} aria-hidden="true" />
             <span>{t(language, "accept.diffFilesCount", { count: fileCount })}</span>
           </div>
           {tamperingSignals.length > 0 && (
-            <div data-testid="acceptance-tampering-warning" className="mt-1 flex items-start gap-1.5 text-[11.5px] leading-snug text-destructive-foreground">
+            <div data-testid="acceptance-tampering-warning" className="mt-1 flex items-start gap-1.5 text-xs leading-snug text-destructive-foreground">
               <Icon icon={AlertTriangle} size={14} className="mt-0.5 shrink-0" />
               <span>{t(language, "accept.tamperingWarn", { detail: tamperingSignals.join("；") })}</span>
             </div>
@@ -173,7 +173,7 @@ export function AcceptanceSummaryPanel({
                   )}
                 </Badge>
               )}
-              <span className="text-[11.5px] text-muted-foreground">
+              <span className="text-xs text-muted-foreground">
                 {t(language, "accept.screenshotsCount", { count: latestShotBatch?.shots.length ?? 0 })}
               </span>
             </div>
@@ -207,7 +207,7 @@ export function AcceptanceSummaryPanel({
                         {phaseLabel}
                       </Badge>
                     )}
-                    <div className="truncate px-1.5 py-1 text-[11px] text-muted-foreground group-hover:text-foreground">
+                    <div className="truncate px-1.5 py-1 text-xs text-muted-foreground group-hover:text-foreground">
                       {shot.label}
                     </div>
                   </a>

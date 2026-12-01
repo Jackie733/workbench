@@ -84,7 +84,7 @@ export function ChatMessageFooter({
     <div
       data-slot="chat-message-footer"
       className={cn(
-        "flex flex-wrap items-center justify-between gap-2 px-0.5 pt-0.5 text-[11px] text-muted-foreground",
+        "flex flex-wrap items-center justify-between gap-2 px-0.5 pt-0.5 text-xs text-muted-foreground",
         className,
       )}
       {...props}

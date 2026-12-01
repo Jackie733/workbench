@@ -139,7 +139,7 @@ export function DesignDocumentSection({
             <Textarea
               id="design-body-input"
               data-testid="design-body-input"
-              className="min-h-[220px] font-mono text-[12.5px]"
+              className="min-h-[220px] font-mono text-[13.5px]"
               value={designDraftBody}
               onChange={(e) => setDesignDraftBody(e.target.value)}
             />

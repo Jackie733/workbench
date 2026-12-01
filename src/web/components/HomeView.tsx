@@ -407,7 +407,7 @@ export function HomeView() {
           {(["active", "decisions", "done", "all"] as const).map((sc) => (
             <SegmentedControlItem
               key={sc}
-              className="grow min-w-0 px-1.5 text-[11.5px]"
+              className="grow min-w-0 px-1.5 text-xs"
               render={
                 <RadioPrimitive.Root
                   value={sc}
@@ -576,13 +576,13 @@ export function HomeView() {
                           <span>{meta.labels[language]}</span>
                         </span>
                         {item.github?.issue && (
-                          <span className="inline-flex items-center gap-0.5 font-mono text-[11px] text-muted-foreground">
+                          <span className="inline-flex items-center gap-0.5 font-mono text-xs text-muted-foreground">
                             <Icon icon={Link2} size={14} /> #{item.github.issue.number}
                           </span>
                         )}
                         {item.github?.pr && (
                           <span
-                            className={`inline-flex items-center gap-0.5 font-mono text-[11px] ${
+                            className={`inline-flex items-center gap-0.5 font-mono text-xs ${
                               item.github.pr.state === "merged" ? "text-success-foreground" : "text-info-foreground"
                             }`}
                           >
@@ -590,7 +590,7 @@ export function HomeView() {
                           </span>
                         )}
                         {activeReqRun && (
-                          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-info-foreground">
+                          <span className="inline-flex items-center gap-1 text-xs font-medium text-info-foreground">
                             <span className="pulse-dot" />
                             <span className="truncate max-w-[140px]">
                               {t(language, "home.running", {

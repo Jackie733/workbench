@@ -174,7 +174,7 @@ export function DiscussStreamCard({
               className="rounded-xl border border-border/80 bg-muted/50 overflow-hidden"
               data-testid="discuss-stream-steps"
             >
-              <CollapsibleTrigger className="flex w-full items-center gap-1.5 px-2.5 py-1.5 text-left text-[11.5px] text-muted-foreground transition-colors hover:text-foreground">
+              <CollapsibleTrigger className="flex w-full items-center gap-1.5 px-2.5 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:text-foreground">
                 <Icon icon={stepsExpanded ? ChevronDown : ChevronRight} size={14} />
                 {derived.runningTool || derived.isStreamingThinking ? (
                   <Icon icon={Loader2} size={14} className="spin shrink-0" />
@@ -194,7 +194,7 @@ export function DiscussStreamCard({
                   {derived.tools.map((tool) => (
                     <div
                       key={tool.callId}
-                      className={`flex items-center gap-1.5 text-[11.5px] ${
+                      className={`flex items-center gap-1.5 text-xs ${
                         tool.isError ? "text-destructive-foreground" : "text-muted-foreground"
                       }`}
                     >
@@ -205,7 +205,7 @@ export function DiscussStreamCard({
                       )}
                       <span className="shrink-0 font-mono font-medium text-foreground">{tool.toolName}</span>
                       {tool.summary && (
-                        <span className="min-w-0 flex-1 truncate font-mono text-[11px]" title={tool.summary}>
+                        <span className="min-w-0 flex-1 truncate font-mono text-xs" title={tool.summary}>
                           {shortenDisplayPath(tool.summary)}
                         </span>
                       )}

@@ -423,7 +423,7 @@ export function SpecDesignTab({
           </div>
           {s.designReviewReport && (
             <>
-              <div className="text-[13.5px] font-medium mb-2">{s.designReviewReport.summary}</div>
+              <div className="text-[14px] font-medium mb-2">{s.designReviewReport.summary}</div>
               {s.designReviewReport.verdict === "block" && (
                 <div className="muted xs mb-2">{t(language, "designReview.nonBlockingNote")}</div>
               )}
@@ -448,7 +448,7 @@ export function SpecDesignTab({
                 <summary className="xs muted" style={{ cursor: "pointer" }}>
                   {t(language, "designReview.expand")}
                 </summary>
-                <MarkdownView markdown={s.designReviewReport.markdown} className="md-body xs mt-2" />
+                <MarkdownView markdown={s.designReviewReport.markdown} className="md-body mt-2" />
               </details>
             </>
           )}
@@ -458,14 +458,14 @@ export function SpecDesignTab({
       {s.originalGoal && (
         <section className="goal-quote" data-testid="original-goal-card">
           <div className="flex items-center gap-2 mb-1">
-            <span className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+            <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
               {t(language, "spec.originalGoalTitle")}
             </span>
-            <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
+            <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
               <Icon icon={Lock} size={14} /> {t(language, "spec.frozen")}
             </span>
           </div>
-          <div className="text-[13px] leading-relaxed text-foreground/90 whitespace-pre-wrap break-words" data-testid="original-goal-text">
+          <div className="text-[13.5px] leading-relaxed text-foreground/90 whitespace-pre-wrap break-words" data-testid="original-goal-text">
             {s.originalGoal}
           </div>
         </section>
@@ -478,7 +478,7 @@ export function SpecDesignTab({
           <div className="text-xs font-semibold text-muted-foreground mb-1.5">
             {t(language, "decisions.adoptedTitle", { count: s.humanDecisions.length })}
           </div>
-          <div className="flex flex-col gap-1.5 text-xs">
+          <div className="flex flex-col gap-1.5 text-[12.5px]">
             {s.humanDecisions.map((dec) => (
               <div key={dec.id} className="flex flex-wrap items-baseline gap-1.5">
                 <Badge variant="info" size="sm">{dec.id}</Badge>

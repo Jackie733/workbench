@@ -35,22 +35,22 @@ export function ManualChecksChecklistCard({
     <>
       <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
         <div className="min-w-0 flex items-center gap-2 flex-wrap">
-          <h4 className="text-xs font-semibold text-foreground flex items-center gap-1.5 m-0">
+          <h4 className="text-[13px] font-semibold text-foreground flex items-center gap-1.5 m-0">
             <Icon icon={BANNER_ACTION_ICONS.focus_manual_checks} size={14} className="text-muted-foreground" />
             <span>{t(language, "accept.manualChecksTitle")}</span>
           </h4>
-          <span className="text-[11px] text-muted-foreground tabular-nums">
+          <span className="text-xs text-muted-foreground tabular-nums">
             {passedCount}/{items.length}
           </span>
         </div>
         {latestShotBatch && latestShotBatch.shots.length > 0 && (
-          <span className="text-[11px] text-muted-foreground">
+          <span className="text-xs text-muted-foreground">
             {t(language, "accept.manualChecksViewScreenshots")} ·{" "}
             {t(language, "accept.screenshotsCount", { count: latestShotBatch.shots.length })}
           </span>
         )}
       </div>
-      <p className="text-xs text-muted-foreground mt-0 mb-2">{t(language, "accept.manualChecksHint")}</p>
+      <p className="text-[13px] text-muted-foreground mt-0 mb-2">{t(language, "accept.manualChecksHint")}</p>
 
       <div className="manual-check-list">
         {items.map((item) => {
@@ -77,13 +77,13 @@ export function ManualChecksChecklistCard({
               data-testid={`${testId}-row-${item.criterion.id}`}
             >
               <div className="min-w-0 flex-1">
-                <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                <div className="flex flex-wrap items-center gap-1.5 text-[13px]">
                   <span className={`status-dot ${stateTone === "secondary" ? "" : stateTone}`} aria-hidden="true" />
                   <span className="req-id font-medium">{item.criterion.id}</span>
                   <span className="text-foreground font-medium [overflow-wrap:anywhere]">
                     {item.criterion.description}
                   </span>
-                  <span className="text-[11px] text-muted-foreground">
+                  <span className="text-xs text-muted-foreground">
                     · {item.criterion.required ? t(language, "common.required") : t(language, "common.reference")}
                   </span>
                   <Badge variant={stateTone} size="sm">
@@ -91,13 +91,13 @@ export function ManualChecksChecklistCard({
                   </Badge>
                 </div>
                 {item.criterion.steps?.trim() && (
-                  <div className="text-xs text-muted-foreground mt-1 pl-3.5 [overflow-wrap:anywhere]">
+                  <div className="text-[13px] text-muted-foreground mt-1 pl-3.5 [overflow-wrap:anywhere]">
                     <span className="font-medium text-foreground/80">{t(language, "spec.manualStepsLabel")}</span>
                     <span className="whitespace-pre-wrap">{item.criterion.steps}</span>
                   </div>
                 )}
                 {(item.reason || item.reasonKey) && (
-                  <div className="text-[11px] text-warning-foreground mt-1 pl-3.5 [overflow-wrap:anywhere]">
+                  <div className="text-[12.5px] text-warning-foreground mt-1 pl-3.5 [overflow-wrap:anywhere]">
                     {translateRef(language, item.reasonKey, item.reason ?? "", item.reasonParams)}
                   </div>
                 )}

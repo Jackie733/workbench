@@ -226,7 +226,7 @@ export function InlineDecisionCard({
                 })}
               </div>
               <div>
-                <Label className="mb-1 block text-[11.5px] text-muted-foreground font-normal">
+                <Label className="mb-1 block text-xs text-muted-foreground font-normal">
                   {t(language, "decisions.customLabel")}
                 </Label>
                 <Input

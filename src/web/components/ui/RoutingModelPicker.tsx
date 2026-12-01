@@ -74,7 +74,7 @@ export function RoutingModelPicker({
                 })}
                 title={selected?.label ?? value}
               >
-                <span className="truncate min-w-0 font-mono text-[11.5px]">{selected?.label ?? value}</span>
+                <span className="truncate min-w-0 font-mono text-xs">{selected?.label ?? value}</span>
                 <Icon icon={ChevronsUpDown} size={14} className="shrink-0 opacity-60" />
               </Button>
             }

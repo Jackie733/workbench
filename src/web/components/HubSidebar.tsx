@@ -625,11 +625,11 @@ export function HubSidebar({ layoutRef }: { layoutRef?: RefObject<HTMLDivElement
               <div className="sb-preset-pill">
                 <div className="flex min-w-0 items-center gap-1.5">
                   <span className="status-dot info" aria-hidden="true" />
-                  <span className="truncate font-mono text-[11.5px] font-medium text-foreground max-w-[145px]">
+                  <span className="truncate font-mono text-xs font-medium text-foreground max-w-[145px]">
                     {leadLabel}
                   </span>
                 </div>
-                <span className="muted text-[11px] tabular-nums shrink-0">
+                <span className="muted text-xs tabular-nums shrink-0">
                   {t(language, "sidebar.harnessesReady", {
                     ready: installedHarnesses.length,
                     total: harnesses.length,

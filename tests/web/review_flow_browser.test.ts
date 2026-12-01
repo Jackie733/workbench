@@ -115,7 +115,8 @@ describe.skipIf(!HAS_BROWSER)("Real browser review triage, fix dispatch, overrid
       reviewerModel: "gpt-6.2-sol",
       verdict: "block",
       summary: "错误提示未随语言切换",
-      markdown: "- **高｜错误未本地化**",
+      markdown:
+        "- **高｜错误未本地化**\n\n```sh\necho ok\n```\n\n| 字段 | 值 |\n| --- | --- |\n| 命令 | `echo ok` |",
       findings: [
         {
           id: "F-1",
@@ -200,6 +201,33 @@ describe.skipIf(!HAS_BROWSER)("Real browser review triage, fix dispatch, overrid
         .toContain("需复审或填写放行理由");
       const fixBtnLabel = await page.evaluate(() => document.querySelector('[data-testid="review-fix-btn"]')?.textContent ?? "");
       expect(fixBtnLabel).toContain("按选中的 1 项修复");
+
+      // 1.1 REQ-032 可读字号：关键审查信息不得低于 12px，正文不得低于 14px
+      const typography = await page.evaluate(() => {
+        const px = (selector: string): number => {
+          const el = document.querySelector(selector);
+          return el ? Number.parseFloat(getComputedStyle(el).fontSize) : 0;
+        };
+        return {
+          title: px('[data-testid="review-report-card"] .doc-section-head h3'),
+          badge: px('[data-testid="review-report-card"] .doc-section-head [data-slot="badge"]'),
+          summary: px('[data-testid="review-summary"]'),
+          markdown: px('[data-testid="review-report-card"] .md-body'),
+          fencedCode: px('[data-testid="review-report-card"] .md-body pre code'),
+          tableInlineCode: px('[data-testid="review-report-card"] .md-body table code'),
+          reqTime: px('.req-time'),
+          acceptanceLabel: px('.acceptance-metric > div:first-child'),
+        };
+      });
+      expect(typography.title).toBeGreaterThanOrEqual(14);
+      expect(typography.badge).toBeGreaterThanOrEqual(12);
+      expect(typography.summary).toBeGreaterThanOrEqual(13.5);
+      expect(typography.markdown).toBeGreaterThanOrEqual(14);
+      // 围栏代码块与表格行内代码不能因 pre/code 嵌套或 em 计算跌破 12px
+      expect(typography.fencedCode).toBeGreaterThanOrEqual(12);
+      expect(typography.tableInlineCode).toBeGreaterThanOrEqual(12);
+      expect(typography.reqTime).toBeGreaterThanOrEqual(12);
+      expect(typography.acceptanceLabel).toBeGreaterThanOrEqual(12);
 
       // 2. Clicking accept opens override modal requiring reason
       await clickReady(page, '[data-testid="workspace-action-details-btn"]');

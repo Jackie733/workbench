@@ -121,7 +121,7 @@ function GiteeFilterSelect(props: {
             )}
             <span className="truncate font-medium">{firstSelected.label}</span>
             {restCount > 0 && <span className="shrink-0 text-xs font-semibold text-info">+{restCount}</span>}
-            <span className="inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-semibold text-primary-foreground">
+            <span className="inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-primary px-1 text-xs font-semibold text-primary-foreground">
               {selectedOptions.length}
             </span>
           </>
@@ -756,7 +756,7 @@ export function NewRequirementModal({ m, common }: { m: ModalVariant<"new_req">;
                               <code className="xs">#{item.ident}</code>
                               {item.issueType && <Badge variant="outline" size="sm">{item.issueType}</Badge>}
                               <span
-                                className="inline-flex h-5 items-center gap-1 rounded-[4px] border px-1.5 text-[11px] font-medium"
+                                className="inline-flex h-5 items-center gap-1 rounded-[4px] border px-1.5 text-xs font-medium"
                                 style={{
                                   color: statusColor,
                                   borderColor: `${statusColor}55`,
@@ -785,7 +785,7 @@ export function NewRequirementModal({ m, common }: { m: ModalVariant<"new_req">;
                             <div className="xs muted mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5">
                               {item.assignee && (
                                 <span className="inline-flex items-center gap-1">
-                                  <span className="inline-flex size-4 items-center justify-center rounded-full bg-secondary text-[9px] font-semibold">
+                                  <span className="inline-flex size-4 items-center justify-center rounded-full bg-secondary text-xs font-semibold">
                                     {item.assignee.slice(0, 1).toUpperCase()}
                                   </span>
                                   {item.assignee}

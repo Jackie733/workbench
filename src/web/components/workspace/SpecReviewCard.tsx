@@ -48,7 +48,11 @@ export function SpecReviewCard({
             <Icon icon={VERDICT_ICONS[review.verdict]} size={14} />{" "}
             {VERDICT_META[review.verdict].labels[language]}
           </Badge>
-          <Badge variant={revValid.effectiveState === "current" ? "info" : "warning"} size="sm">
+          <Badge
+            variant={revValid.effectiveState === "current" ? "info" : "warning"}
+            size="sm"
+            className="whitespace-normal text-left"
+          >
             {revValid.effectiveState === "current"
               ? t(language, "review.currentValid")
               : translateRef(language, revValid.reasonKey, t(language, "review.stale"))}
@@ -138,7 +142,7 @@ export function SpecReviewCard({
           </Button>
         </div>
       </div>
-      <div className="text-[13.5px] font-medium mb-2.5">{review.summary}</div>
+      <div className="text-[14px] font-medium mb-2.5" data-testid="review-summary">{review.summary}</div>
 
       {findings.length > 0 && (
         <div className="review-findings-list" data-testid="review-findings-list">
@@ -164,7 +168,7 @@ export function SpecReviewCard({
                   <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
                     <Badge variant={sevTone} size="sm">{sevLabel}</Badge>
                     <code className="xs text-muted-foreground">{f.id}</code>
-                    <strong className="text-[13px]">{f.title}</strong>
+                    <strong className="text-[13.5px]">{f.title}</strong>
                     {f.criterionIds && f.criterionIds.length > 0 && (
                       <Badge variant="info" size="sm">{f.criterionIds.join(", ")}</Badge>
                     )}
@@ -192,7 +196,7 @@ export function SpecReviewCard({
         <summary className="xs muted" style={{ cursor: "pointer" }}>
           {t(language, "review.expand")}
         </summary>
-        <MarkdownView markdown={review.markdown} className="md-body xs mt-2" />
+        <MarkdownView markdown={review.markdown} className="md-body mt-2" />
       </details>
       {review.verdict === "block" && (
         <div className="mt-2.5 pt-2 border-t flex justify-end">

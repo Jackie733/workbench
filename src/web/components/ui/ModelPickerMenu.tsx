@@ -75,11 +75,11 @@ function ModelPickerRow({
         )}
       >
         <div className="min-w-0 flex-1">
-          <div className="truncate font-mono text-[11.5px]">
+          <div className="truncate font-mono text-xs">
             {showHarness ? `${option.harnessId} · ${option.modelId}` : option.modelId}
           </div>
           {secondary && (
-            <div className="truncate text-[10.5px] text-[var(--muted)]">
+            <div className="truncate text-xs text-[var(--muted)]">
               {showHarness && option.displayLabel !== option.modelId
                 ? `${option.harnessLabel} · ${secondary}`
                 : secondary}
@@ -89,7 +89,7 @@ function ModelPickerRow({
         <span className="flex items-center gap-1 shrink-0">
           {option.preserved && <Badge size="sm" variant="warning">{t(language, "routing.preserved")}</Badge>}
           {option.unverified && <Badge size="sm" variant="secondary">{t(language, "routing.unverified")}</Badge>}
-          <span className={cn("px-1.5 py-0.5 rounded text-[10px] uppercase", tierTone(option.tier))}>
+          <span className={cn("px-1.5 py-0.5 rounded text-xs uppercase", tierTone(option.tier))}>
             {option.tier}
           </span>
           {selected && <Icon icon={Check} size={14} />}
@@ -215,7 +215,7 @@ export function ModelPickerMenu({
           )}
           {visibleShortcuts.length > 0 && (
             <CommandGroup data-testid={`${testIdPrefix}-shortcuts`}>
-              <CommandGroupLabel className="px-2 pt-1.5 pb-1 text-[11px] font-semibold uppercase tracking-[0.03em] text-[var(--muted)]">
+              <CommandGroupLabel className="px-2 pt-1.5 pb-1 text-xs font-semibold uppercase tracking-[0.03em] text-[var(--muted)]">
                 {t(language, "runner.quickPresets")}
               </CommandGroupLabel>
               {visibleShortcuts.map((shortcut) => (
@@ -237,7 +237,7 @@ export function ModelPickerMenu({
           )}
           {sections.favorites.length > 0 && (
             <CommandGroup data-testid={`${testIdPrefix}-favorites`}>
-              <CommandGroupLabel className="px-2 pt-1.5 pb-1 text-[11px] font-semibold uppercase tracking-[0.03em] text-[var(--muted)]">
+              <CommandGroupLabel className="px-2 pt-1.5 pb-1 text-xs font-semibold uppercase tracking-[0.03em] text-[var(--muted)]">
                 {t(language, "runner.favoritesHeading")}
               </CommandGroupLabel>
               {sections.favorites.map((option) => (
@@ -260,7 +260,7 @@ export function ModelPickerMenu({
               key={group.key}
               data-testid={`${testIdPrefix}-group-${group.key}`}
             >
-              <CommandGroupLabel className="px-2 pt-1.5 pb-1 text-[11px] font-semibold uppercase tracking-[0.03em] text-[var(--muted)]">
+              <CommandGroupLabel className="px-2 pt-1.5 pb-1 text-xs font-semibold uppercase tracking-[0.03em] text-[var(--muted)]">
                 {group.label}
               </CommandGroupLabel>
               {group.items.map((option) => (

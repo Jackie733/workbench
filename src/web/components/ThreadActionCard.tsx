@@ -245,7 +245,7 @@ function ThreadActionCard({
               size="xs"
               type="button"
               variant="ghost"
-              className="h-6 px-2 text-[11.5px]"
+              className="h-6 px-2 text-xs"
               data-testid="thread-action-jump-req"
               onClick={() => void openRequirement(reqId)}
             >
@@ -254,7 +254,7 @@ function ThreadActionCard({
           )}
         </div>
         {action.result?.warning && (
-          <div className="text-[11.5px] text-muted-foreground">{action.result.warning}</div>
+          <div className="text-xs text-muted-foreground">{action.result.warning}</div>
         )}
       </div>
     );
@@ -312,7 +312,7 @@ function ThreadActionCard({
           size="xs"
           type="button"
           variant="ghost"
-          className="h-6 px-2 text-[11px]"
+          className="h-6 px-2 text-xs"
           data-testid="thread-action-edit-btn"
           onClick={() => setEditing((v) => !v)}
         >
@@ -321,7 +321,7 @@ function ThreadActionCard({
       </div>
 
       {action.rationale && !editing && (
-        <div className="text-[11.5px] text-muted-foreground">{action.rationale}</div>
+        <div className="text-xs text-muted-foreground">{action.rationale}</div>
       )}
 
       {!editing ? (
@@ -339,7 +339,7 @@ function ThreadActionCard({
           {action.kind === "add_annotation" && (
             <>
               {(payload as AddAnnotationActionPayload).anchor && (
-                <div className="text-[11px] font-mono text-muted-foreground">
+                <div className="text-xs font-mono text-muted-foreground">
                   {(payload as AddAnnotationActionPayload).anchor}
                 </div>
               )}
@@ -478,7 +478,7 @@ function ThreadActionCard({
       )}
 
       {likelyApprovedOrCoding && action.kind === "update_spec" && (
-        <Alert variant="warning" className="py-1.5 text-[11.5px]" data-testid="thread-action-approval-warning">
+        <Alert variant="warning" className="py-1.5 text-xs" data-testid="thread-action-approval-warning">
           <Icon icon={AlertTriangle} size={14} />
           <AlertDescription className="text-foreground">
             {t(language, "threadAction.approvalWarning", {

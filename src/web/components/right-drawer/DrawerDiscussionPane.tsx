@@ -217,7 +217,7 @@ export function DrawerDiscussionPane({
                   </form>
                 ) : confirmingDelete && thread ? (
                   <div className="flex w-full min-w-0 items-center justify-between gap-1.5 rounded-md border border-destructive/35 bg-destructive/5 px-2 py-1">
-                    <span className="truncate text-[11.5px] text-foreground">
+                    <span className="truncate text-xs text-foreground">
                       {t(language, "drawer.confirmDeleteThread")}
                     </span>
                     <div className="flex shrink-0 items-center gap-1">
@@ -225,7 +225,7 @@ export function DrawerDiscussionPane({
                         size="xs"
                         type="button"
                         variant="destructive"
-                        className="h-6 px-2 text-[11px]"
+                        className="h-6 px-2 text-xs"
                         data-testid="thread-delete-confirm-btn"
                         disabled={busy || Boolean(activeThreadRunId)}
                         onAction={async () => {
@@ -239,7 +239,7 @@ export function DrawerDiscussionPane({
                         size="xs"
                         type="button"
                         variant="ghost"
-                        className="h-6 px-2 text-[11px]"
+                        className="h-6 px-2 text-xs"
                         data-testid="thread-delete-cancel-btn"
                         onClick={() => setConfirmingDelete(false)}
                       >
@@ -269,7 +269,7 @@ export function DrawerDiscussionPane({
                 size="xs"
                 type="button"
                 variant="outline"
-                className="h-7 shrink-0 px-2 text-[11.5px]"
+                className="h-7 shrink-0 px-2 text-xs"
                 data-testid="new-thread-btn"
                 title={t(language, "drawer.newThread")}
                 onClick={() => startNewProjectThread()}
@@ -427,7 +427,7 @@ export function DrawerDiscussionPane({
                         {t(language, "drawer.focusChip", { id: d.state.id })}
                       </span>
                       {isReadonlyStage && (
-                        <span className="text-[11px] leading-snug text-muted-foreground">
+                        <span className="text-xs leading-snug text-muted-foreground">
                           {t(language, "drawer.readonlyHint")}
                         </span>
                       )}
@@ -458,7 +458,7 @@ export function DrawerDiscussionPane({
                     </div>
                   )}
                   {activeTaskRunId && (
-                    <div className="text-[11px] leading-snug text-muted-foreground" data-testid="drawer-run-lock-hint">
+                    <div className="text-xs leading-snug text-muted-foreground" data-testid="drawer-run-lock-hint">
                       {t(language, "drawer.refineLockHint")}
                     </div>
                   )}
@@ -549,7 +549,7 @@ export function DrawerDiscussionPane({
               className="rounded-xl border border-dashed border-border bg-muted/30 overflow-hidden"
               data-testid="legacy-req-discussions"
             >
-              <CollapsibleTrigger className="flex w-full items-center gap-1.5 px-2.5 py-1.5 text-left text-[11.5px] text-muted-foreground hover:text-foreground">
+              <CollapsibleTrigger className="flex w-full items-center gap-1.5 px-2.5 py-1.5 text-left text-xs text-muted-foreground hover:text-foreground">
                 <Icon icon={legacyOpen ? ChevronDown : ChevronRight} size={14} />
                 <span>{t(language, "drawer.legacyReqHistory", { count: legacyItems.length })}</span>
               </CollapsibleTrigger>
@@ -557,7 +557,7 @@ export function DrawerDiscussionPane({
                 <div className="flex flex-col gap-2 border-t border-dashed border-border px-2.5 py-2 text-xs">
                   {legacyItems.map((old) => (
                     <div key={old.id} className="flex flex-col gap-1 border-b border-border/60 pb-1.5 last:border-0 last:pb-0">
-                      <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                      <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
                         <span>{old.actor === "human" ? t(language, "drawer.me") : `${old.harness ?? "Agent"}${old.model ? ` · ${old.model}` : ""}`}</span>
                         <span>{formatDateTime(old.at, language)}</span>
                       </div>
@@ -646,7 +646,7 @@ export function DrawerDiscussionPane({
                           {item.model ? ` · ${item.model}` : ""}
                         </span>
                       </div>
-                      <span className="shrink-0 text-[11px] font-normal text-muted-foreground">
+                      <span className="shrink-0 text-xs font-normal text-muted-foreground">
                         {formatDateTime(item.at, language)}
                       </span>
                     </div>
@@ -659,7 +659,7 @@ export function DrawerDiscussionPane({
                           size="xs"
                           type="button"
                           variant="ghost"
-                          className="h-6 px-2 text-[11.5px] text-muted-foreground hover:text-foreground"
+                          className="h-6 px-2 text-xs text-muted-foreground hover:text-foreground"
                           data-testid="copy-discussion-btn"
                           onClick={() => void handleCopyReply(item.id, item.message)}
                         >
@@ -671,7 +671,7 @@ export function DrawerDiscussionPane({
                               size="xs"
                               type="button"
                               variant="ghost"
-                              className="h-6 px-2 text-[11.5px] text-muted-foreground hover:text-foreground"
+                              className="h-6 px-2 text-xs text-muted-foreground hover:text-foreground"
                               data-testid="discussion-to-annotation-btn"
                               onClick={() =>
                                 setModal({
@@ -688,7 +688,7 @@ export function DrawerDiscussionPane({
                               size="xs"
                               type="button"
                               variant="ghost"
-                              className="h-6 px-2 text-[11.5px] text-muted-foreground hover:text-foreground"
+                              className="h-6 px-2 text-xs text-muted-foreground hover:text-foreground"
                               data-testid="adopt-discussion-btn"
                               disabled={Boolean(activeTaskRunId)}
                               onAction={() => adoptDiscussion(d.state.id, item.id, item.message)}
@@ -701,7 +701,7 @@ export function DrawerDiscussionPane({
                       {(item.durationMs !== undefined ||
                         (item.toolCallsCount !== undefined && item.toolCallsCount > 0) ||
                         item.handoffMode) && (
-                        <div className="flex flex-wrap items-center gap-2 px-1 text-[11px] text-muted-foreground">
+                        <div className="flex flex-wrap items-center gap-2 px-1 text-xs text-muted-foreground">
                           {item.durationMs !== undefined && (
                             <span>
                               {t(language, "drawer.replyMeta", {

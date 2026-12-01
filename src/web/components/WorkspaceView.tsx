@@ -360,7 +360,7 @@ export function WorkspaceView() {
       <div className="workspace-pinned" data-testid="workspace-pinned">
         <div className="flex items-center justify-between gap-2 mb-1.5 min-w-0">
           <div className="flex items-center gap-2 min-w-0">
-            <span className="req-id font-medium" style={{ fontSize: 12.5 }}>
+            <span className="req-id font-medium">
               {s.id}
             </span>
             {s.kind === "bug" && (

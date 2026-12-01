@@ -132,7 +132,7 @@ export function AddProjectModal({ m, common }: { m: ModalVariant<"add_project">;
             <AlertTitle>{t(language, "addProject.helpTitle")}</AlertTitle>
             <AlertDescription className="space-y-1.5">
               <div>{t(language, "addProject.helpDesc")}</div>
-              <pre className="whitespace-pre-wrap font-mono text-[11.5px]">
+              <pre className="whitespace-pre-wrap font-mono text-xs">
                 {`wb node install --hub ${originHint} --token <${t(language, "addProject.installToken")}> --id wsl-work --name "WSL"`}
               </pre>
               <div className="muted">

@@ -335,7 +335,7 @@ export function DiffViewerPanel({ d, inDrawer = false }: { d: RequirementDetail;
                     onClick={() => setSelectedDiffFile(f.path)}
                   >
                     <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{f.path}</span>
-                    <span className="muted" style={{ fontSize: 11 }}>
+                    <span className="muted" style={{ fontSize: 12 }}>
                       +{f.additions}/-{f.deletions}
                     </span>
                   </button>

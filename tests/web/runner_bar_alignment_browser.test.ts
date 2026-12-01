@@ -243,11 +243,11 @@ suite("REQ-030 模型选择与思考强度控件尺寸一致", () => {
       await page.waitForSelector('[data-testid="banner-runner-select-trigger"]', { timeout: 5000 });
       await page.waitForSelector('[data-testid="banner-runner-select-effort"]', { timeout: 5000 });
 
-      // 标准密度（横幅）：与同排 sm 尺寸按钮一致，都是 28px / 11.5px / 16px 图标。
+      // 标准密度（横幅）：与同排 sm 尺寸按钮一致，都是 28px / 12px / 16px 图标。
       expectAligned(
         await readControlMetrics(page, "banner-runner-select-trigger", false),
         await readControlMetrics(page, "banner-runner-select-effort", false),
-        { height: 28, fontSize: 11.5, iconSize: 16 },
+        { height: 28, fontSize: 12, iconSize: 16 },
       );
 
       // 内嵌前置图标不能吞掉触发器自身的点击区域。
@@ -265,7 +265,7 @@ suite("REQ-030 模型选择与思考强度控件尺寸一致", () => {
       expectAligned(
         await readControlMetrics(page, "drawer-runner-select-trigger", true),
         await readControlMetrics(page, "drawer-runner-select-effort", true),
-        { height: 28, fontSize: 11, iconSize: 14 },
+        { height: 28, fontSize: 12, iconSize: 14 },
       );
 
       // 内嵌图标后抽屉内的操作行仍保持单行，不被控件撑破。
@@ -299,7 +299,7 @@ suite("REQ-030 模型选择与思考强度控件尺寸一致", () => {
       expectLockedAligned(
         await readControlMetrics(page, "banner-runner-select-trigger", false),
         await readControlMetrics(page, "banner-runner-select-effort-locked", false),
-        { height: 28, fontSize: 11.5, iconSize: 16 },
+        { height: 28, fontSize: 12, iconSize: 16 },
       );
 
       // 窄屏（<640px）标准密度：模型按钮为 32px，锁定标签也必须保持 32px。
@@ -314,10 +314,10 @@ suite("REQ-030 模型选择与思考强度控件尺寸一致", () => {
       expectLockedAligned(
         await readControlMetrics(page, "banner-runner-select-trigger", false),
         await readControlMetrics(page, "banner-runner-select-effort-locked", false),
-        { height: 32, fontSize: 11.5, iconSize: 16 },
+        { height: 32, fontSize: 12, iconSize: 16 },
       );
 
-      // 紧凑密度（右侧抽屉）：锁定标签同样为 28px / 11px / 14px 图标。
+      // 紧凑密度（右侧抽屉）：锁定标签同样为 28px / 12px / 14px 图标。
       await page.setViewport({ width: 1360, height: 900 });
       await page.click('[data-testid="toggle-drawer-btn"]');
       await page.waitForSelector('[data-testid="drawer-runner-select-trigger"]', { timeout: 5000 });
@@ -326,7 +326,7 @@ suite("REQ-030 模型选择与思考强度控件尺寸一致", () => {
       expectLockedAligned(
         await readControlMetrics(page, "drawer-runner-select-trigger", true),
         await readControlMetrics(page, "drawer-runner-select-effort-locked", true),
-        { height: 28, fontSize: 11, iconSize: 14 },
+        { height: 28, fontSize: 12, iconSize: 14 },
       );
 
       expect(pageErrors).toEqual([]);
