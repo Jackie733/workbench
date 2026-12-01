@@ -157,6 +157,12 @@ export async function sendProjectThreadMessage(opts?: {
     return false;
   }
 
+  // 即将新建话题时先把当前项目固定为“新对话”草稿，避免线程列表稍后返回时
+  // useActiveThreadId 回落到最近话题，短暂闪现旧会话历史再被新话题替换。
+  if (!targetThreadId) {
+    ui.setActiveThreadId(scope.projectId, null);
+  }
+
   const hub = queryClient.getQueryData<HubStateResponse>(queryKeys.hubState);
   const project = queryClient.getQueryData<ProjectInfoResponse>(queryKeys.project(scope.projectId));
   const override = draft.runnerOverrides.ask;

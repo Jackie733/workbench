@@ -19,6 +19,7 @@ import {
   initProjectSubmit,
   openAddProjectModal,
   openRequirement,
+  startNewProjectThread,
   syncSandboxBaseAction,
   useHubStateQuery,
   useProjectQuery,
@@ -148,8 +149,6 @@ export function EmptyRequirementsCard({ hasHistory }: { hasHistory: boolean }) {
   const language = useUiStore((s) => s.language);
   const setModal = useUiStore((s) => s.setModal);
   const setScope = useUiStore((s) => s.setScope);
-  const setDrawerOpen = useUiStore((s) => s.setDrawerOpen);
-  const setDrawerTab = useUiStore((s) => s.setDrawerTab);
   return (
     <div className="mx-auto my-12 max-w-lg" data-testid="empty-state">
       <Empty className="py-10 md:py-12">
@@ -170,10 +169,7 @@ export function EmptyRequirementsCard({ hasHistory }: { hasHistory: boolean }) {
             type="button"
             variant="outline"
             data-testid="empty-discuss-btn"
-            onClick={() => {
-              setDrawerOpen(true);
-              setDrawerTab("discuss");
-            }}
+            onClick={() => startNewProjectThread()}
           >
             {t(language, "drawer.newThread")}
           </Button>
