@@ -764,7 +764,13 @@ export function WorkspaceView() {
                         if (res) {
                           await invalidateAllWorkbenchQueries();
                           showToastKey(
-                            res.webReloaded ? "toast.appliedReload" : res.restartRecommended ? "toast.appliedRestart" : "toast.applied",
+                            res.restartRecommended
+                              ? "toast.appliedRestart"
+                              : res.webBundleRebuilt
+                                ? "toast.appliedBundle"
+                                : res.webReloaded
+                                  ? "toast.appliedReload"
+                                  : "toast.applied",
                             { count: res.appliedFiles.length },
                           );
                           notifyCascadeSyncResults(res.cascadeResults);

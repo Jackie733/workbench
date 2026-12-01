@@ -248,6 +248,19 @@ export interface ProjectApiDeps {
 }
 
 /**
+ * 交付/收尾类路径统一入口：触及前端时静默重建 Bundle，不广播 `workbench.reload_ui`。
+ * 构建异常保持默认路径的传播语义，避免把“新前端未构建成功”伪装成成功。
+ */
+export async function rebuildWebBundleSilently(
+  deps: Pick<ProjectApiDeps, "reloadWebBundle">,
+  touchesWeb: boolean,
+): Promise<{ webReloaded: false; webBundleRebuilt: boolean }> {
+  if (!touchesWeb) return { webReloaded: false, webBundleRebuilt: false };
+  const res = await deps.reloadWebBundle({ broadcast: false });
+  return { webReloaded: false, webBundleRebuilt: res.reloaded };
+}
+
+/**
  * Creates a reusable handler for all project-scoped Workbench API routes.
  * Shared identically by the Hub server (local projects) and `wb node` (remote projects).
  */

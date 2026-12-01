@@ -87,9 +87,11 @@ export function DeliverModal({ m, common }: { m: ModalVariant<"deliver">; common
         showToastKey(
           res.restartRecommended
             ? "deliver.mergedLocalRestart"
-            : res.webReloaded
-              ? "deliver.mergedLocalReload"
-              : "deliver.mergedLocal",
+            : res.webBundleRebuilt
+              ? "deliver.mergedLocalBundle"
+              : res.webReloaded
+                ? "deliver.mergedLocalReload"
+                : "deliver.mergedLocal",
           { hash: res.delivery.shortHash, count: res.delivery.files.length },
         );
         notifyCascadeSyncResults(res.cascadeResults);
@@ -142,9 +144,11 @@ export function DeliverModal({ m, common }: { m: ModalVariant<"deliver">; common
         showToastKey(
           res.restartRecommended
             ? "deliver.committedRestart"
-            : res.webReloaded
-              ? "deliver.committedReload"
-              : "deliver.committed",
+            : res.webBundleRebuilt
+              ? "deliver.committedBundle"
+              : res.webReloaded
+                ? "deliver.committedReload"
+                : "deliver.committed",
           { hash: res.delivery.shortHash, count: res.delivery.files.length },
         );
       }

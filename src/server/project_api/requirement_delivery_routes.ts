@@ -20,7 +20,7 @@ import {
 } from "../../core/github.ts";
 import { getSandboxForRequirement, resolveCodeRoot } from "../../core/sandbox.ts";
 import { cleanupSandboxOnCancel, inspectSandboxDrift, syncSandboxPrAndCleanup } from "../../core/worktree.ts";
-import { ProjectApiContext, jsonResponse, readBody } from "./shared.ts";
+import { ProjectApiContext, jsonResponse, readBody, rebuildWebBundleSilently } from "./shared.ts";
 
 export async function handleRequirementDeliveryRoutes(req: Request, url: URL, method: string, sub: string, id: string, base: string, ctx: ProjectApiContext): Promise<Response | null> {
   const { deps, resolveGiteeToken, resolveRemoteUrl, trySyncIssueMilestone } = ctx;
@@ -61,7 +61,7 @@ export async function handleRequirementDeliveryRoutes(req: Request, url: URL, me
         giteeToken: resolveGiteeToken(),
       },
     );
-    const reloadRes = !body.createPr && res.touchesWeb ? await deps.reloadWebBundle() : { reloaded: false };
+    const webState = await rebuildWebBundleSilently(deps, !body.createPr && res.touchesWeb);
     deps.broadcastUi({ type: "workbench.updated", reason: "delivered", root: base, id, at: Date.now() });
     if (res.pr) {
       deps.broadcastUi({ type: "hub.updated", reason: "github.pr_created", root: base, id, at: Date.now() });
@@ -72,7 +72,7 @@ export async function handleRequirementDeliveryRoutes(req: Request, url: URL, me
       ...(res.pr ? { pr: res.pr } : {}),
       ...(res.githubSyncWarning ? { githubSyncWarning: res.githubSyncWarning } : {}),
       ...(res.githubSyncWarningRef ? { githubSyncWarningRef: res.githubSyncWarningRef } : {}),
-      webReloaded: reloadRes.reloaded,
+      ...webState,
       restartRecommended: !body.createPr && res.touchesBackend,
     });
   }
@@ -217,15 +217,12 @@ export async function handleRequirementDeliveryRoutes(req: Request, url: URL, me
       { ...deps.githubDeps, giteeDeps: deps.giteeDeps, giteeToken: resolveGiteeToken() },
     );
     const webBundleChanged = (synced.mainUpdated || synced.cleanedSandbox) && synced.touchesWeb;
-    const reloadRes = webBundleChanged
-      ? await deps.reloadWebBundle({ broadcast: false })
-      : { reloaded: false };
+    const webState = await rebuildWebBundleSilently(deps, webBundleChanged);
     deps.broadcastUi({ type: "hub.updated", reason: "sandbox.pr_synced", root: base, id, at: Date.now() });
     deps.broadcastUi({ type: "workbench.updated", reason: "github.pr_synced", root: base, id, at: Date.now() });
     return jsonResponse({
       ...synced,
-      webReloaded: false,
-      webBundleRebuilt: reloadRes.reloaded,
+      ...webState,
       restartRecommended: (synced.mainUpdated || synced.cleanedSandbox) && synced.touchesBackend,
     });
   }

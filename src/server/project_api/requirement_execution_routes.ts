@@ -26,7 +26,7 @@ import {
 import { enrichAgentRunRecord } from "../../hub/pricing.ts";
 import { readHubConfig } from "../../hub/registry.ts";
 import { REASONING_EFFORTS, type ReasoningEffort } from "../../hub/types.ts";
-import { ProjectApiContext, jsonResponse, readBody } from "./shared.ts";
+import { ProjectApiContext, jsonResponse, readBody, rebuildWebBundleSilently } from "./shared.ts";
 
 export async function handleRequirementExecutionRoutes(req: Request, url: URL, method: string, sub: string, id: string, base: string, ctx: ProjectApiContext): Promise<Response | null> {
   const { deps } = ctx;
@@ -116,12 +116,12 @@ export async function handleRequirementExecutionRoutes(req: Request, url: URL, m
       note: typeof body.note === "string" ? body.note : undefined,
       expectedRevision: typeof body.expectedRevision === "number" ? body.expectedRevision : undefined,
     });
-    const reloadRes = merged.touchesWeb ? await deps.reloadWebBundle() : { reloaded: false };
+    const webState = await rebuildWebBundleSilently(deps, merged.touchesWeb);
     deps.broadcastUi({ type: "hub.updated", reason: "sandbox.merged_local", root: base, id, at: Date.now() });
     deps.broadcastUi({ type: "workbench.updated", reason: "delivered", root: base, id, at: Date.now() });
     return jsonResponse({
       ...merged,
-      webReloaded: reloadRes.reloaded,
+      ...webState,
       restartRecommended: merged.touchesBackend,
     });
   }
@@ -138,12 +138,12 @@ export async function handleRequirementExecutionRoutes(req: Request, url: URL, m
 
   if (method === "POST" && sub === "apply-sandbox") {
     const applied = await applySandboxToMain(base, id);
-    const reloadRes = applied.touchesWeb ? await deps.reloadWebBundle() : { reloaded: false };
+    const webState = await rebuildWebBundleSilently(deps, applied.touchesWeb);
     deps.broadcastUi({ type: "hub.updated", reason: "sandbox.applied", root: base, id, at: Date.now() });
     deps.broadcastUi({ type: "workbench.updated", reason: "sandbox.applied", root: base, id, at: Date.now() });
     return jsonResponse({
       ...applied,
-      webReloaded: reloadRes.reloaded,
+      ...webState,
       restartRecommended: applied.touchesBackend,
     });
   }

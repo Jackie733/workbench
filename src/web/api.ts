@@ -384,6 +384,7 @@ export const api = {
       touchesWeb: boolean;
       touchesBackend: boolean;
       webReloaded: boolean;
+      webBundleRebuilt?: boolean;
       restartRecommended: boolean;
       cascadeResults?: CascadeSyncItemResult[];
     }>(withProjectParam(`/api/requirements/${encodeURIComponent(id)}/apply-sandbox`), {
@@ -681,6 +682,7 @@ export const api = {
       touchesWeb: boolean;
       touchesBackend: boolean;
       webReloaded: boolean;
+      webBundleRebuilt?: boolean;
       restartRecommended: boolean;
       cascadeResults?: CascadeSyncItemResult[];
     }>(withProjectParam(`/api/requirements/${encodeURIComponent(id)}/merge-local`), {
@@ -786,6 +788,7 @@ export const api = {
       githubSyncWarning?: string;
       githubSyncWarningRef?: StructuredMessageRef;
       webReloaded: boolean;
+      webBundleRebuilt?: boolean;
       restartRecommended: boolean;
     }>(withProjectParam(`/api/requirements/${encodeURIComponent(id)}/deliver`), {
       method: "POST",
