@@ -216,12 +216,16 @@ export async function handleRequirementDeliveryRoutes(req: Request, url: URL, me
       base, id, { forceCleanup: body.forceCleanup === true },
       { ...deps.githubDeps, giteeDeps: deps.giteeDeps, giteeToken: resolveGiteeToken() },
     );
-    const reloadRes = (synced.mainUpdated || synced.cleanedSandbox) && synced.touchesWeb
-      ? await deps.reloadWebBundle() : { reloaded: false };
+    const webBundleChanged = (synced.mainUpdated || synced.cleanedSandbox) && synced.touchesWeb;
+    const reloadRes = webBundleChanged
+      ? await deps.reloadWebBundle({ broadcast: false })
+      : { reloaded: false };
     deps.broadcastUi({ type: "hub.updated", reason: "sandbox.pr_synced", root: base, id, at: Date.now() });
     deps.broadcastUi({ type: "workbench.updated", reason: "github.pr_synced", root: base, id, at: Date.now() });
     return jsonResponse({
-      ...synced, webReloaded: reloadRes.reloaded,
+      ...synced,
+      webReloaded: false,
+      webBundleRebuilt: reloadRes.reloaded,
       restartRecommended: (synced.mainUpdated || synced.cleanedSandbox) && synced.touchesBackend,
     });
   }

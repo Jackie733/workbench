@@ -240,7 +240,7 @@ export interface ProjectApiDeps {
   executor: HubExecutor;
   broadcastUi: (event: Record<string, unknown>) => void;
   ensureWatcherFor: (projectRoot: string) => void;
-  reloadWebBundle: (opts?: { manual?: boolean }) => Promise<{ reloaded: boolean }>;
+  reloadWebBundle: (opts?: { manual?: boolean; broadcast?: boolean }) => Promise<{ reloaded: boolean }>;
   getHubOutputLanguage: () => OutputLanguage | undefined;
   getGiteeAccessToken?: () => string | null;
   githubDeps?: GitHubCommandDeps;

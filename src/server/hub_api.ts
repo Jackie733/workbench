@@ -63,7 +63,7 @@ interface HubApiContext {
   nodeUpdates: NodeUpdates;
   serverStartedAt: number;
   revision: string | undefined;
-  reloadWebBundle: (opts?: { manual?: boolean }) => Promise<{ reloaded: boolean }>;
+  reloadWebBundle: (opts?: { manual?: boolean; broadcast?: boolean }) => Promise<{ reloaded: boolean }>;
   broadcastUi: (event: Record<string, unknown>) => void;
   ensureWatcherFor: (projectRoot: string) => void;
   handleProjectApi: (req: Request, url: URL, root: string) => Promise<Response | null>;

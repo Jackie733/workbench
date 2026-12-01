@@ -813,6 +813,7 @@ export const api = {
       mainSyncReason: string | null;
       mainSyncReasonRef?: StructuredMessageRef | null;
       webReloaded?: boolean;
+      webBundleRebuilt?: boolean;
       restartRecommended?: boolean;
       cascadeResults?: CascadeSyncItemResult[];
     }>(withProjectParam(`/api/requirements/${encodeURIComponent(id)}/github/pr-sync`), {

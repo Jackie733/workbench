@@ -71,12 +71,17 @@ export async function createWebAssets(
     cachedWeb = await initial;
   }
 
-  const reloadWebBundle = async (opts?: { manual?: boolean }): Promise<{ reloaded: boolean }> => {
+  const reloadWebBundle = async (opts?: {
+    manual?: boolean;
+    broadcast?: boolean;
+  }): Promise<{ reloaded: boolean }> => {
     const rebuilt = await buildWebBundle(webDir);
     if (!rebuilt) return { reloaded: false };
     cachedWeb = rebuilt;
     if (!isDevWeb) initialWebBundles.set(webDir, Promise.resolve(rebuilt));
-    broadcastUi({ type: "workbench.reload_ui", manual: opts?.manual === true, at: Date.now() });
+    if (opts?.broadcast !== false) {
+      broadcastUi({ type: "workbench.reload_ui", manual: opts?.manual === true, at: Date.now() });
+    }
     return { reloaded: true };
   };
 
