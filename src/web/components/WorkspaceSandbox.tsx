@@ -90,7 +90,7 @@ export function WorkspaceSandbox({ d, sandbox, drift, running }: {
         aria-label={statusLabel === sandboxLabel ? sandboxLabel : `${sandboxLabel}: ${statusLabel}`}
         render={
           <Button
-            size="xs"
+            size="sm"
             variant="outline"
             type="button"
             className={`ws-sandbox-trigger${danger ? " is-danger" : warning ? " is-warning" : ""}`}

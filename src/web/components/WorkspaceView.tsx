@@ -623,7 +623,7 @@ export function WorkspaceView() {
           </Menu>
         </div>
         <Button
-          size="xs"
+          size="sm"
           type="button"
           variant="ghost"
           className={`ws-drawer-toggle ${drawerOpen ? "open" : ""}`}
