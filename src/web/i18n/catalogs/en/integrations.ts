@@ -315,6 +315,7 @@ export const messages: Record<keyof typeof zhCN, string> = {
   "deliver.forceWithLeaseWarn": "Remote branch has diverged commits (e.g. from an earlier PR or rebase); normal push will be rejected unless checked.",
   "deliver.largeAheadWarn": "Current branch is {count} commits ahead of target base {base}; double-check the base branch before creating a PR to avoid bundling unrelated history.",
   "deliver.driftWarn": "Sandbox is {count} commits behind main{conflict}. Sync main before creating/updating PR.",
+  "deliver.driftWarnLocalMerge": "Sandbox is {count} commits behind main{conflict}. Sync main before merging.",
   "deliver.driftConflictSuffix": " ({count} file conflicts)",
   "deliver.driftSyncBtn": "Sync main baseline",
   "deliver.driftResolveBtn": "Let agent resolve conflicts",

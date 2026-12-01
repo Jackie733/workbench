@@ -404,6 +404,7 @@ export const messages: Record<keyof typeof zhCN, string> = {
   "deliver.otherBadge": "Other workspace changes",
   "deliver.existingCommitsPrefix": "The branch already has ",
   "deliver.existingCommitsSuffix": " ahead commit(s) and a clean workspace; existing commits will be pushed and a PR created.",
+  "deliver.existingCommitsLocalMergeSuffix": " commit(s) and a clean workspace; they will be squash-merged into local main.",
   "deliver.commitLabel": "Git commit message",
   "deliver.branchLabel": "Source branch",
   "deliver.baseLabel": "Target base branch",
