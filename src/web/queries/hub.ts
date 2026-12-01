@@ -133,7 +133,7 @@ function applyHubState(hub: HubStateResponse, snapshotStartedAt: number): void {
 export async function refreshHubStateAfterConnect(): Promise<void> {
   await queryClient.cancelQueries({ queryKey: queryKeys.hubState }, { revert: false });
   const snapshotStartedAt = Date.now();
-  const hub = await api.getHubState();
+  const hub = await api.getHubState({ stats: false });
   applyHubState(hub, snapshotStartedAt);
   queryClient.setQueryData(queryKeys.hubState, hub);
 }
@@ -144,7 +144,8 @@ export function useHubStateQuery(enabled = true) {
     queryFn: async ({ signal }) => {
       // 记录请求发出时间：比它更晚到达的运行事件不能被这份快照回滚。
       const snapshotStartedAt = Date.now();
-      const hub = await api.getHubState(signal);
+      // 项目计数由 Hub 在后台刷新，不阻塞首屏与项目切换。
+      const hub = await api.getHubState({ signal, stats: false });
       applyHubState(hub, snapshotStartedAt);
       return hub;
     },

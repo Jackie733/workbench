@@ -55,13 +55,26 @@ export function eventQueryImpact(event: Record<string, unknown>, hub?: HubStateR
   return { projectId };
 }
 
+/** Parent details embed child summaries; refresh every cached parent of a changed requirement. */
+function resolveDependentParents(projectId: string | null | undefined, requirementIds: string[] | undefined): string[] {
+  if (!requirementIds?.length || projectId === undefined) return [];
+  const changed = new Set(requirementIds);
+  const parents = new Set<string>();
+  for (const [, cached] of queryClient.getQueriesData<{
+    detail: { state: { id: string; parentId?: string }; subRequirements?: Array<{ id: string }> };
+  }>({ queryKey: ["requirement", projectId] })) {
+    const detail = cached?.detail;
+    if (!detail) continue;
+    if (detail.state.parentId && changed.has(detail.state.id)) parents.add(detail.state.parentId);
+    if (detail.subRequirements?.some((child) => changed.has(child.id))) parents.add(detail.state.id);
+  }
+  return [...parents];
+}
+
 export function refreshForEvent(event: Record<string, unknown>): void {
   const impact = eventQueryImpact(event, queryClient.getQueryData<HubStateResponse>(queryKeys.hubState));
   if (impact) {
-    const parents = impact.requirementIds?.flatMap((id) => {
-      const cached = queryClient.getQueryData<{ detail: { state: { parentId?: string } } }>(queryKeys.requirement(impact.projectId ?? null, id));
-      return cached?.detail.state.parentId ? [cached.detail.state.parentId] : [];
-    }) ?? [];
+    const parents = resolveDependentParents(impact.projectId, impact.requirementIds);
     if (parents.length) refreshQueries({ projectId: impact.projectId, requirementIds: parents, areas: ["requirement"] });
     if (event.reason === "preferences.updated") {
       for (const [key, project] of queryClient.getQueriesData<ProjectInfoResponse>({ queryKey: ["project"] })) {

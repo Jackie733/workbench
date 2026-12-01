@@ -57,6 +57,8 @@ export interface StreamStoreState {
   lastAskErrorByReq: Record<string, LastAskErrorItem | null>;
   lastThreadErrorByThread: Record<string, LastAskErrorItem | null>;
   logHydrated: Record<string, boolean>;
+  /** Incremented for skipped data, including while an older hydration is in flight. */
+  runDataVersions: Record<string, number>;
   runTraces: Record<string, RunTraceState>;
   liveRunMetrics: Record<string, Partial<AgentRunRecord>>;
   selectedRunByReq: Record<string, string | null>;
@@ -81,9 +83,10 @@ export interface StreamStoreState {
   applyTraceSnapshot: (
     runId: string,
     res: { events: RunTraceEvent[]; nextSeq: number; hasTrace: boolean },
-    append?: boolean,
+    hydrated?: boolean,
   ) => void;
   pushTraceEvent: (runId: string, ev: RunTraceEvent) => void;
+  markRunDataStale: (runId: string) => void;
   updateLiveMetrics: (runId: string, metrics: Partial<AgentRunRecord>) => void;
   markRunFinished: (runId: string) => void;
   setSelectedRunForReq: (reqId: string, runId: string | null) => void;
@@ -147,6 +150,7 @@ export const useStreamStore = create<StreamStoreState>((set) => ({
   lastAskErrorByReq: {},
   lastThreadErrorByThread: {},
   logHydrated: {},
+  runDataVersions: {},
   runTraces: {},
   liveRunMetrics: {},
   selectedRunByReq: {},
@@ -311,11 +315,11 @@ export const useStreamStore = create<StreamStoreState>((set) => ({
       logHydrated: { ...s.logHydrated, [runId]: hydrated },
     })),
 
-  applyTraceSnapshot: (runId, res, append = false) =>
+  applyTraceSnapshot: (runId, res, hydrated = true) =>
     set((s) => {
       const prev = s.runTraces[runId];
-      const baseEvents = append && prev ? prev.events : [];
-      const merged = mergeEventsSorted(baseEvents, res.events);
+      // Run events are immutable; preserve live events received during the request.
+      const merged = mergeEventsSorted(prev?.events ?? [], res.events);
       const maxSeq = merged.length > 0 ? merged[merged.length - 1]!.seq : 0;
       const lastSeq = Math.max(prev?.lastSeq ?? 0, res.nextSeq, maxSeq);
       return {
@@ -324,7 +328,7 @@ export const useStreamStore = create<StreamStoreState>((set) => ({
           [runId]: {
             events: merged,
             lastSeq,
-            hydrated: true,
+            hydrated,
             hasTrace: res.hasTrace || merged.length > 0,
             loading: false,
           },
@@ -335,11 +339,14 @@ export const useStreamStore = create<StreamStoreState>((set) => ({
   pushTraceEvent: (runId, ev) =>
     set((s) => {
       const prev = s.runTraces[runId] ?? { events: [], lastSeq: 0, hydrated: false, hasTrace: true };
-      if (prev.events.some((item) => item.seq === ev.seq)) return s;
-      const nextEvents =
-        prev.events.length === 0 || ev.seq > prev.events[prev.events.length - 1]!.seq
-          ? [...prev.events, ev]
-          : mergeEventsSorted(prev.events, [ev]);
+      const lastEvent = prev.events[prev.events.length - 1];
+      let nextEvents: RunTraceEvent[];
+      if (!lastEvent || ev.seq > lastEvent.seq) {
+        nextEvents = [...prev.events, ev];
+      } else {
+        if (prev.events.some((item) => item.seq === ev.seq)) return s;
+        nextEvents = mergeEventsSorted(prev.events, [ev]);
+      }
       const prevDelta = s.liveStreamDeltas[runId];
       const shouldClearText = ev.type === "assistant.message" && Boolean(prevDelta?.text);
       const shouldClearThinking = ev.type === "thinking" && Boolean(prevDelta?.thinking);
@@ -367,22 +374,28 @@ export const useStreamStore = create<StreamStoreState>((set) => ({
       };
     }),
 
+  markRunDataStale: (runId) =>
+    set((s) => {
+      const trace = s.runTraces[runId];
+      return {
+        runDataVersions: { ...s.runDataVersions, [runId]: (s.runDataVersions[runId] ?? 0) + 1 },
+        logHydrated: { ...s.logHydrated, [runId]: false },
+        ...(trace
+          ? { runTraces: { ...s.runTraces, [runId]: { ...trace, hydrated: false } } }
+          : {}),
+      };
+    }),
+
   updateLiveMetrics: (runId, metrics) =>
     set((s) => {
-      const active = s.activeRuns[runId];
+      if (s.finishedRuns[runId]) return s;
+      // Metrics change frequently; keep them out of activeRuns so the shell and
+      // project list do not re-render on every sample. The drawer merges this map.
       return {
         liveRunMetrics: {
           ...s.liveRunMetrics,
           [runId]: { ...(s.liveRunMetrics[runId] ?? {}), ...metrics },
         },
-        ...(active
-          ? {
-              activeRuns: {
-                ...s.activeRuns,
-                [runId]: { ...active, ...metrics },
-              },
-            }
-          : {}),
       };
     }),
 
@@ -396,12 +409,15 @@ export const useStreamStore = create<StreamStoreState>((set) => ({
       delete nextDeltas[runId];
       const nextAskPrompts = { ...s.askPromptsByRun };
       delete nextAskPrompts[runId];
+      const nextMetrics = { ...s.liveRunMetrics };
+      delete nextMetrics[runId];
       return {
         activeRuns: nextActive,
         finishedRuns: { ...s.finishedRuns, [runId]: true },
         locallyStartedRuns: nextLocallyStarted,
         liveStreamDeltas: nextDeltas,
         askPromptsByRun: nextAskPrompts,
+        liveRunMetrics: nextMetrics,
       };
     }),
 

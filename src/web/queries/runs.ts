@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { api } from "../api.ts";
+import { api, type RunTraceResponse } from "../api.ts";
 import {
   findActiveAskRun,
   findActiveThreadRun,
@@ -172,21 +172,36 @@ export function useThreadRunError(threadId: string | null): LastAskErrorItem | n
 const traceHydrationInFlight = new Map<string, Promise<void>>();
 const logHydrationInFlight = new Map<string, Promise<void>>();
 
+function resolveRequestProjectId(projectId?: string | null): string | null | undefined {
+  return projectId !== undefined ? projectId : useUiStore.getState().activeProjectId;
+}
+
 export async function hydrateRunLog(reqId: string, runId: string, force = false, projectId?: string | null): Promise<void> {
   if (!reqId || !runId) return;
   const stream = useStreamStore.getState();
   if (!force && stream.logHydrated[runId]) return;
   const existing = logHydrationInFlight.get(runId);
   if (existing) return existing;
+  const requestProjectId = resolveRequestProjectId(projectId);
   const task = (async () => {
-    const requestProjectId = projectId !== undefined ? projectId : useUiStore.getState().activeProjectId;
     try {
-      const res = await api.getAgentRunLog(reqId, runId, requestProjectId);
-      useStreamStore.getState().setRunLogFull(runId, res.log, true);
+      for (;;) {
+        const before = useStreamStore.getState();
+        const version = before.runDataVersions[runId] ?? 0;
+        const logBefore = before.liveRunLogs[runId] ?? "";
+        const res = await api.getAgentRunLog(reqId, runId, requestProjectId);
+        const currentState = useStreamStore.getState();
+        const current = currentState.liveRunLogs[runId] ?? "";
+        const extendsSnapshot = current.startsWith(res.log);
+        const unmatchedChunks = current !== logBefore && !extendsSnapshot && !res.log.startsWith(current);
+        const hydrated = (currentState.runDataVersions[runId] ?? 0) === version && !unmatchedChunks;
+        currentState.setRunLogFull(runId, extendsSnapshot ? current : res.log, hydrated);
+        if (hydrated || useUiStore.getState().selectedId !== reqId) return;
+        // A skipped chunk or a non-prefix live tail raced with the snapshot.
+        // The authoritative prefix is now installed; fetch the missing tail.
+      }
     } catch {
-      // Mark hydrated when missing on disk so UI does not spin forever.
-      const prev = useStreamStore.getState().liveRunLogs[runId] ?? "";
-      useStreamStore.getState().setRunLogFull(runId, prev, true);
+      // A failed snapshot must not mark known-incomplete data as hydrated.
     } finally {
       logHydrationInFlight.delete(runId);
     }
@@ -195,66 +210,62 @@ export async function hydrateRunLog(reqId: string, runId: string, force = false,
   return task;
 }
 
-export async function hydrateRunTrace(reqId: string, runId: string, incremental = false, projectId?: string | null): Promise<void> {
-  if (!reqId || !runId) return;
-  const inflightKey = `${runId}:${incremental ? "inc" : "full"}`;
-  const existing = traceHydrationInFlight.get(inflightKey);
+function hydrateTrace(
+  runId: string,
+  incremental: boolean,
+  fetchPage: (afterSeq: number) => Promise<RunTraceResponse>,
+  isVisible: () => boolean,
+): Promise<void> {
+  const existing = traceHydrationInFlight.get(runId);
   if (existing) return existing;
   const task = (async () => {
-    const requestProjectId = projectId !== undefined ? projectId : useUiStore.getState().activeProjectId;
     try {
-      const stream = useStreamStore.getState();
-      const prev = stream.runTraces[runId];
-      let afterSeq = incremental && prev ? prev.lastSeq : 0;
-      let append = incremental && Boolean(prev);
-      for (let page = 0; page < 8; page += 1) {
-        const res = await api.getAgentRunTrace(reqId, runId, afterSeq, 2000, requestProjectId);
-        useStreamStore.getState().applyTraceSnapshot(runId, res, append);
-        if (!res.hasMore || res.events.length === 0) break;
-        afterSeq = res.nextSeq;
-        append = true;
+      for (;;) {
+        const stream = useStreamStore.getState();
+        const version = stream.runDataVersions[runId] ?? 0;
+        const prev = stream.runTraces[runId];
+        // Live events can advance lastSeq past a skipped range. Only a complete
+        // hydrated trace is a safe starting point for incremental recovery.
+        let afterSeq = incremental && prev?.hydrated ? prev.lastSeq : 0;
+        for (;;) {
+          const res = await fetchPage(afterSeq);
+          const current = useStreamStore.getState();
+          const complete = !res.hasMore;
+          current.applyTraceSnapshot(runId, res, complete && (current.runDataVersions[runId] ?? 0) === version);
+          if (complete) break;
+          if (res.events.length === 0 || res.nextSeq <= afterSeq) return;
+          afterSeq = res.nextSeq;
+        }
+        if ((useStreamStore.getState().runDataVersions[runId] ?? 0) === version || !isVisible()) return;
       }
     } catch {
-      const prev = useStreamStore.getState().runTraces[runId];
-      if (!prev) {
-        useStreamStore.getState().applyTraceSnapshot(runId, { events: [], nextSeq: 0, hasTrace: false }, false);
-      }
+      // Keep incomplete traces stale so reopening the pane can recover them.
     } finally {
-      traceHydrationInFlight.delete(inflightKey);
+      traceHydrationInFlight.delete(runId);
     }
   })();
-  traceHydrationInFlight.set(inflightKey, task);
+  traceHydrationInFlight.set(runId, task);
   return task;
+}
+
+export async function hydrateRunTrace(reqId: string, runId: string, incremental = false, projectId?: string | null): Promise<void> {
+  if (!reqId || !runId) return;
+  const requestProjectId = resolveRequestProjectId(projectId);
+  return hydrateTrace(
+    runId,
+    incremental,
+    (afterSeq) => api.getAgentRunTrace(reqId, runId, afterSeq, 2000, requestProjectId),
+    () => useUiStore.getState().selectedId === reqId,
+  );
 }
 
 export async function hydrateThreadRunTrace(threadId: string, runId: string, incremental = false, projectId?: string | null): Promise<void> {
   if (!threadId || !runId) return;
-  const inflightKey = `thread:${threadId}:${runId}:${incremental ? "inc" : "full"}`;
-  const existing = traceHydrationInFlight.get(inflightKey);
-  if (existing) return existing;
-  const task = (async () => {
-    const requestProjectId = projectId !== undefined ? projectId : useUiStore.getState().activeProjectId;
-    try {
-      const stream = useStreamStore.getState();
-      const prev = stream.runTraces[runId];
-      let afterSeq = incremental && prev ? prev.lastSeq : 0;
-      let append = incremental && Boolean(prev);
-      for (let page = 0; page < 8; page += 1) {
-        const res = await api.getThreadRunTrace(threadId, runId, afterSeq, 2000, requestProjectId);
-        useStreamStore.getState().applyTraceSnapshot(runId, res, append);
-        if (!res.hasMore || res.events.length === 0) break;
-        afterSeq = res.nextSeq;
-        append = true;
-      }
-    } catch {
-      const prev = useStreamStore.getState().runTraces[runId];
-      if (!prev) {
-        useStreamStore.getState().applyTraceSnapshot(runId, { events: [], nextSeq: 0, hasTrace: false }, false);
-      }
-    } finally {
-      traceHydrationInFlight.delete(inflightKey);
-    }
-  })();
-  traceHydrationInFlight.set(inflightKey, task);
-  return task;
+  const requestProjectId = resolveRequestProjectId(projectId);
+  return hydrateTrace(
+    runId,
+    incremental,
+    (afterSeq) => api.getThreadRunTrace(threadId, runId, afterSeq, 2000, requestProjectId),
+    () => true,
+  );
 }

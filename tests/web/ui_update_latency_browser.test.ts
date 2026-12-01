@@ -277,7 +277,7 @@ test("外部变更定向同步，断线重连只补偿一次", async () => {
     await c.page.waitForFunction(() => (window as any).__sockets.filter((s: WebSocket) => s.url.includes("role=ui")).length >= 2, { timeout: 5000 });
     await c.page.waitForNetworkIdle({ idleTime: 150 });
     expect(c.requests["GET /api/requirements?scope=all"]).toBe(1);
-    expect(c.requests["GET /api/hub/state"]).toBe(1);
+    expect(c.requests["GET /api/hub/state?stats=0"]).toBe(1);
     await c.page.evaluate(() => (window as any).__stopOther());
     expect(c.errors).toEqual([]);
   } finally { await c.close(); }

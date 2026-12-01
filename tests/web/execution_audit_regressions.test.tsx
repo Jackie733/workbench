@@ -89,6 +89,49 @@ describe("execution audit evidence and coverage", () => {
     for (const id of ["foreign", "unscoped", "other-requirement"]) expect(html).not.toContain(`data-testid="audit-run-row-${id}"`);
   });
 
+  test("keeps live metrics separate and appends sequential trace events without rescans", () => {
+    useStreamStore.setState({
+      activeRuns: { "RUN-1": { ...run("RUN-1"), status: "running", requirementId: "REQ-001", durationMs: 0 } },
+      liveRunMetrics: {},
+      runTraces: {},
+    });
+    useStreamStore.getState().updateLiveMetrics("RUN-1", { durationMs: 900 });
+    expect(useStreamStore.getState().liveRunMetrics["RUN-1"]?.durationMs).toBe(900);
+    expect(useStreamStore.getState().activeRuns["RUN-1"]?.durationMs).toBe(0);
+
+    const first = { ...start("call-1"), seq: 1, ts: 1 };
+    const second = { ...start("call-2"), seq: 2, ts: 2 };
+    const third = { ...start("call-3"), seq: 3, ts: 3 };
+    for (const event of [first, second, third]) useStreamStore.getState().pushTraceEvent("RUN-1", event);
+    expect(useStreamStore.getState().runTraces["RUN-1"]?.events.map((event) => event.seq)).toEqual([1, 2, 3]);
+
+    useStreamStore.getState().pushTraceEvent("RUN-1", second);
+    expect(useStreamStore.getState().runTraces["RUN-1"]?.events.map((event) => event.seq)).toEqual([1, 2, 3]);
+
+    useStreamStore.getState().pushTraceEvent("RUN-1", { ...start("call-0"), seq: 0, ts: 0 });
+    expect(useStreamStore.getState().runTraces["RUN-1"]?.events.map((event) => event.seq)).toEqual([0, 1, 2, 3]);
+  });
+
+  test("uses final persisted metrics after a background run finishes", () => {
+    const stream = useStreamStore.getState();
+    stream.updateLiveMetrics("completed", {
+      usage: { ...usage, totalTokens: 999 },
+      cost: { ...cost, equivalentCostUsd: 999 },
+      toolCallsCount: 999,
+    });
+    stream.markRunFinished("completed");
+    // A delayed metrics frame must not reinstate an overlay over the final record.
+    stream.updateLiveMetrics("completed", { toolCallsCount: 999 });
+    const html = renderAudit(detail([run("completed", {
+      usage,
+      cost: { ...cost, equivalentCostUsd: 12.34 },
+      toolCallsCount: 8,
+    })]));
+    expect(html).toContain("$12.34");
+    expect(html).not.toContain("$999");
+    expect(useStreamStore.getState().liveRunMetrics.completed).toBeUndefined();
+  });
+
   test("keeps missing usage, cost and tool totals distinct from reported zero", () => {
     const missing = summary(renderAudit(detail([run("missing")])));
     expect(missing).toContain(t("en", "audit.notCollected"));

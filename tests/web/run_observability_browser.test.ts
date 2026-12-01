@@ -4,6 +4,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { createRequirement, initProject } from "../../src/core/engine.ts";
+import { mutateRequirement } from "../../src/core/store.ts";
 import { HubExecutor } from "../../src/hub/executor.ts";
 import { registerHubProject } from "../../src/hub/registry.ts";
 import { startWorkbenchServer, type WorkbenchServerHandle } from "../../src/server/index.ts";
@@ -102,6 +103,34 @@ afterAll(async () => {
 const suite = HAS_BROWSER ? describe : describe.skip;
 
 suite("Agent Observability E2E (Chromium)", () => {
+  test("refreshes a visible parent's child summary after an external child update", async () => {
+    makeTempHub();
+    const repo = initGitRepo();
+    await initProject(repo, { name: "Parent refresh", privacyMode: "local" });
+    await createRequirement(repo, { goal: "Parent requirement" });
+    await createRequirement(repo, { goal: "Original child title", parentId: "REQ-001" });
+    registerHubProject(repo, { name: "Parent refresh" });
+    const server = await startWorkbenchServer({ root: repo, port: 0, hubMode: true, writeDiscovery: false });
+    servers.push(server);
+    const page = await browser!.newPage();
+    try {
+      await page.goto(`${server.url}?req=REQ-001`, { waitUntil: "networkidle0" });
+      await page.waitForSelector('[data-testid="sub-req-link-REQ-002"]');
+      await mutateRequirement(repo, "REQ-002", undefined, (bundle) => ({
+        state: { ...bundle.state, title: "Externally updated child title" },
+      }));
+      await page.waitForFunction(
+        () => document.querySelector('[data-testid="sub-req-link-REQ-002"]')?.textContent?.includes("Externally updated child title") === true,
+        { timeout: 5_000 },
+      );
+      expect(await page.evaluate(
+        () => document.querySelector('[data-testid="sub-req-link-REQ-002"]')?.textContent,
+      )).toContain("Externally updated child title");
+    } finally {
+      await page.close();
+    }
+  }, 15_000);
+
   test("fixes historical vs active terminal collision, survives mid-run refresh, audits handoff diffs, and renders global Insights", async () => {
     makeTempHub();
     const repo = initGitRepo();

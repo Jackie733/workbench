@@ -9,7 +9,10 @@ export interface UiFileChanges {
 export function classifyWorkbenchFile(filename: string | null | undefined, eventType = "change"): UiFileChanges | null {
   const file = filename?.replaceAll("\\", "/");
   if (file && (file === ".lock" || file.endsWith("/.lock"))) return null;
-  if (file && eventType === "change" && /\.(log|events\.jsonl)$/.test(file)) return null;
+  // Live run output is streamed by the executor; creating or appending it must not
+  // invalidate project queries, even when the platform reports the create as "rename".
+  if (file && /\.(log|events\.jsonl)$/.test(file)) return null;
+  if (file && file.startsWith("tmp/")) return null;
   if (file === "project.json") return { requirementIds: [], threadIds: [], areas: ["project", "sandboxes"] };
   const item = /^items\/(REQ-\d{3,})\/(.+)$/.exec(file ?? "");
   if (item) {

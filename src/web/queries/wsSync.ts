@@ -11,6 +11,18 @@ import { hydrateRunLog, hydrateRunTrace, hydrateThreadRunTrace } from "./runs.ts
 
 export type ReloadUiAction = "reload-now" | "defer";
 
+/** Detailed chunks are only accumulated for the selected requirement or live discussions. */
+function isRunVisible(runId: string, requirementId: string, threadId: string): boolean {
+  const ui = useUiStore.getState();
+  const stream = useStreamStore.getState();
+  // Thread discussions and ask runs are low-volume and their panes read live deltas.
+  if (threadId || !requirementId) return true;
+  if (stream.activeRuns[runId]?.action === "ask") return true;
+  // The selected requirement is the visible scope. Keep its task output even if
+  // the drawer is about to open, so the first chunks are never lost.
+  return ui.selectedId === requirementId;
+}
+
 /**
  * 决定收到 `workbench.reload_ui` 后是立即热刷新还是暂缓。
  * 纯函数便于单测：手动触发的热重建优先；弹窗/忙碌/输入中一律暂缓，避免打断用户操作。
@@ -125,6 +137,12 @@ export function useWorkbenchWsSync(enabled = true): void {
           const runId = typeof ev.runId === "string" ? ev.runId : "";
           const chunk = typeof ev.chunk === "string" ? ev.chunk : "";
           if (!runId || !chunk) return;
+          const reqId = typeof ev.requirementId === "string" ? ev.requirementId : "";
+          const threadId = typeof ev.threadId === "string" ? ev.threadId : "";
+          if (!isRunVisible(runId, reqId, threadId)) {
+            useStreamStore.getState().markRunDataStale(runId);
+            return;
+          }
           useStreamStore.getState().appendRunLog(runId, chunk);
           return;
         }
@@ -134,6 +152,9 @@ export function useWorkbenchWsSync(enabled = true): void {
           const channel = ev.channel === "thinking" ? "thinking" : ev.channel === "text" ? "text" : null;
           const delta = typeof ev.delta === "string" ? ev.delta : "";
           if (!runId || !channel || !delta) return;
+          const reqId = typeof ev.requirementId === "string" ? ev.requirementId : "";
+          const threadId = typeof ev.threadId === "string" ? ev.threadId : "";
+          if (!isRunVisible(runId, reqId, threadId)) return;
           useStreamStore.getState().appendRunDelta(runId, channel, delta);
           return;
         }
@@ -142,6 +163,12 @@ export function useWorkbenchWsSync(enabled = true): void {
           const runId = typeof ev.runId === "string" ? ev.runId : "";
           const evtObj = ev.event;
           if (!runId || !evtObj || typeof evtObj !== "object") return;
+          const reqId = typeof ev.requirementId === "string" ? ev.requirementId : "";
+          const threadId = typeof ev.threadId === "string" ? ev.threadId : "";
+          if (!isRunVisible(runId, reqId, threadId)) {
+            useStreamStore.getState().markRunDataStale(runId);
+            return;
+          }
           useStreamStore.getState().pushTraceEvent(runId, evtObj as RunTraceEvent);
           return;
         }
@@ -150,6 +177,9 @@ export function useWorkbenchWsSync(enabled = true): void {
           const runId = typeof ev.runId === "string" ? ev.runId : "";
           const metricsObj = ev.metrics;
           if (!runId || !metricsObj || typeof metricsObj !== "object") return;
+          const reqId = typeof ev.requirementId === "string" ? ev.requirementId : "";
+          const threadId = typeof ev.threadId === "string" ? ev.threadId : "";
+          if (!isRunVisible(runId, reqId, threadId)) return;
           useStreamStore.getState().updateLiveMetrics(runId, metricsObj as Partial<AgentRunRecord>);
           return;
         }
@@ -212,7 +242,10 @@ export function useWorkbenchWsSync(enabled = true): void {
               });
             }
           }
-          if (reqId && eventProjectId !== undefined) {
+          const viewingFinishedRun =
+            !threadId &&
+            (streamState.selectedRunByReq[reqId] === runId || useUiStore.getState().inspectedRunId === runId);
+          if (reqId && viewingFinishedRun && eventProjectId !== undefined) {
             void hydrateRunTrace(reqId, runId, true, eventProjectId);
             void hydrateRunLog(reqId, runId, true, eventProjectId);
           }

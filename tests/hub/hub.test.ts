@@ -2394,3 +2394,73 @@ printf 'done\\n'
     expect(missingResp.status).toBe(404);
   });
 });
+
+describe("Hub fast state", () => {
+  test("returns project identity immediately and refreshes counts in the background", async () => {
+    const repo = makeGitRepo("fast-state");
+    await initProject(repo, { name: "Fast", privacyMode: "local" });
+    await createRequirement(repo, { goal: "fast state task" });
+    const server = await startWorkbenchServer({ root: repo, port: 0, writeDiscovery: false, hubMode: true });
+    servers.push(server);
+
+    const events: Array<Record<string, unknown>> = [];
+    const uiWs = new WebSocket(`${server.url.replace("http", "ws")}/ws?role=ui`);
+    await new Promise<void>((resolve) => {
+      uiWs.addEventListener("open", () => resolve());
+    });
+    uiWs.addEventListener("message", (ev) => {
+      events.push(JSON.parse(String(ev.data)) as Record<string, unknown>);
+    });
+
+    try {
+      const fast = (await (await fetch(`${server.url}/api/hub/state?stats=0`)).json()) as {
+        projects: Array<{ initialized: boolean; activeCount: number; statsPending?: boolean }>;
+      };
+      expect(fast.projects).toHaveLength(1);
+      expect(fast.projects[0]?.initialized).toBe(true);
+      expect(fast.projects[0]?.statsPending).toBe(true);
+
+      const deadline = Date.now() + 5_000;
+      while (
+        Date.now() < deadline &&
+        !events.some((event) => event.type === "hub.updated" && event.reason === "projects.stats")
+      ) {
+        const { promise, resolve } = Promise.withResolvers<void>();
+        setTimeout(resolve, 25);
+        await promise;
+      }
+      expect(events.some((event) => event.type === "hub.updated" && event.reason === "projects.stats")).toBe(true);
+
+      const refreshed = (await (await fetch(`${server.url}/api/hub/state?stats=0`)).json()) as {
+        projects: Array<{ activeCount: number; statsPending?: boolean }>;
+      };
+      expect(refreshed.projects[0]?.statsPending).toBeUndefined();
+      expect(refreshed.projects[0]?.activeCount).toBe(1);
+
+      // A mutation while the snapshot is fresh must eventually refresh counts
+      // without a client request after the TTL expires.
+      const changed = Promise.withResolvers<void>();
+      const onStats = (ev: MessageEvent) => {
+        const event = JSON.parse(String(ev.data)) as Record<string, unknown>;
+        if (event.type === "hub.updated" && event.reason === "projects.stats") changed.resolve();
+      };
+      uiWs.addEventListener("message", onStats);
+      try {
+        await createRequirement(repo, { goal: "created inside the stats TTL" });
+        const cached = await (await fetch(`${server.url}/api/hub/state?stats=0`)).json() as {
+          projects: Array<{ activeCount: number }>;
+        };
+        expect(cached.projects[0]?.activeCount).toBe(1);
+        await changed.promise;
+        const updated = await (await fetch(`${server.url}/api/hub/state?stats=0`)).json() as {
+          projects: Array<{ activeCount: number }>;
+        };
+        expect(updated.projects[0]?.activeCount).toBe(2);
+      } finally {
+        uiWs.removeEventListener("message", onStats);
+      }
+    } finally {
+      uiWs.close();
+    }
+  }, 20_000);
+});

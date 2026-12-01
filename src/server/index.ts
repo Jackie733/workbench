@@ -460,6 +460,7 @@ export async function startWorkbenchServer(options: {
     url: serverUrl,
     root: defaultRoot,
     stop() {
+      handleApi.stop();
       unsubExecutor();
       executor.stopAllRuns();
       nodeUpdates.stop();

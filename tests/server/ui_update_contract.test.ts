@@ -46,7 +46,10 @@ describe("界面更新响应契约", () => {
     expect(classifyWorkbenchFile(".lock", "rename")).toBeNull();
     expect(classifyWorkbenchFile("items/REQ-001/state.json", "rename")?.requirementIds).toEqual(["REQ-001"]);
     expect(classifyWorkbenchFile(null)?.projectWide).toBe(true);
-    expect(classifyWorkbenchFile("items/REQ-001/runs/运行.log", "rename")?.projectWide).toBe(true);
+    // 平台可能把新建日志报告为 rename；执行器已流式发送运行输出，无需刷新查询。
+    expect(classifyWorkbenchFile("items/REQ-001/runs/运行.log", "rename")).toBeNull();
+    expect(classifyWorkbenchFile("tmp/capture.png", "rename")).toBeNull();
+    expect(classifyWorkbenchFile("items/REQ-001/runs/run-01.json", "rename")?.areas).toContain("runs");
     const merged = mergeUiFileChanges(classifyWorkbenchFile("items/REQ-001/state.json")!, classifyWorkbenchFile("threads/thr-abcdef/thread.json")!);
     expect(merged.requirementIds).toEqual(["REQ-001"]);
     expect(merged.threadIds).toEqual(["thr-abcdef"]);

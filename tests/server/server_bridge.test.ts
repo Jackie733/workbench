@@ -40,6 +40,29 @@ async function apiJson(url: string, init?: RequestInit): Promise<{ status: numbe
   return { status: resp.status, body };
 }
 
+async function waitForEvent(
+  events: Array<Record<string, unknown>>,
+  predicate: (event: Record<string, unknown>) => boolean,
+  timeoutMs = 5_000,
+): Promise<Record<string, unknown> | undefined> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const found = events.find(predicate);
+    if (found) return found;
+    const { promise, resolve } = Promise.withResolvers<void>();
+    setTimeout(resolve, 25);
+    await promise;
+  }
+  return events.find(predicate);
+}
+
+/** fs.watch debounce is real-time; only the absence assertion needs a fixed window. */
+async function waitForWatchDebounce(): Promise<void> {
+  const { promise, resolve } = Promise.withResolvers<void>();
+  setTimeout(resolve, 300);
+  await promise;
+}
+
 afterEach(() => {
   while (runningServers.length > 0) {
     runningServers.pop()!.stop();
@@ -406,4 +429,67 @@ describe("WB-04 local HTTP/WS server and omp bridge adapter", () => {
     expect(ftRes.status).toBe(200);
     expect((ftRes.body.detail as { state: { stage: string } }).state.stage).toBe("coding");
   });
+
+  test("watcher ignores live run artifacts and scopes requirement updates", async () => {
+    const root = initGitRepo();
+    const server = await startWorkbenchServer({ root, port: 0, writeDiscovery: false });
+    runningServers.push(server);
+
+    const uiEvents: Array<Record<string, unknown>> = [];
+    const uiWs = new WebSocket(`${server.url.replace("http", "ws")}/ws?role=ui`);
+    await new Promise<void>((resolve) => {
+      uiWs.addEventListener("open", () => resolve());
+    });
+    uiWs.addEventListener("message", (ev) => {
+      uiEvents.push(JSON.parse(String(ev.data)) as Record<string, unknown>);
+    });
+
+    try {
+      const initRes = await apiJson(`${server.url}/api/project/init`, {
+        method: "POST",
+        body: JSON.stringify({ name: "watch-demo", privacyMode: "local" }),
+      });
+      expect(initRes.status).toBe(201);
+      const createRes = await apiJson(`${server.url}/api/requirements`, {
+        method: "POST",
+        body: JSON.stringify({ goal: "验证运行日志不会刷新项目" }),
+      });
+      expect(createRes.status).toBe(201);
+
+      const runsDir = path.join(root, ".workbench", "items", "REQ-001", "runs");
+      fs.mkdirSync(runsDir, { recursive: true });
+      await waitForWatchDebounce();
+      uiEvents.length = 0;
+
+      fs.writeFileSync(path.join(runsDir, "run-test.log"), "live output\n");
+      await waitForWatchDebounce();
+      expect(uiEvents.some((event) => event.type === "workbench.updated" && event.reason === "fs")).toBe(false);
+
+      await executeWorkbenchTool(root, "wb_propose", {
+        id: "REQ-001",
+        criteria: [{ id: "AC-1", description: "ok", command: "echo ok", required: true }],
+        design: "## 方案\n只刷新当前需求。",
+      });
+      const scoped = await waitForEvent(
+        uiEvents,
+        (event) => {
+          const changes = event.changes as { requirementIds?: string[]; areas?: string[] } | undefined;
+          return event.type === "workbench.updated" && event.reason === "fs" &&
+            changes?.requirementIds?.includes("REQ-001") === true && changes.areas?.includes("requirement") === true;
+        },
+      );
+      expect(scoped).toBeTruthy();
+
+      uiEvents.length = 0;
+      fs.writeFileSync(path.join(root, ".workbench", "playbook.md"), "- 只刷新项目配置\n");
+      const projectScoped = await waitForEvent(
+        uiEvents,
+        (event) => event.type === "workbench.updated" && event.reason === "fs" &&
+          (event.changes as { projectWide?: boolean } | undefined)?.projectWide === true,
+      );
+      expect(projectScoped).toBeTruthy();
+    } finally {
+      uiWs.close();
+    }
+  }, 20_000);
 });
