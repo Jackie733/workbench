@@ -12,6 +12,7 @@ import { DEFAULT_OUTPUT_LANGUAGE } from "../core/language.ts";
 import { hubBindUrl } from "../core/net.ts";
 import { readSourceRevision } from "../core/revision.ts";
 import { WORKBENCH_DIR } from "../core/types.ts";
+import { classifyWorkbenchWatchPath, mergeWorkbenchWatchPaths } from "../core/watch_events.ts";
 import { HubExecutor } from "../hub/executor.ts";
 import { appendRunLedger, type RunLedgerEntry } from "../hub/ledger.ts";
 import { RemoteNodeRegistry } from "../hub/node_bridge.ts";
@@ -147,6 +148,22 @@ export async function startWorkbenchServer(options: {
   const uiSockets = new Set<ServerWebSocket<WsClientData>>();
   const watchers = new Map<string, fs.FSWatcher>();
   const watchDebounces = new Map<string, ReturnType<typeof setTimeout>>();
+  const watchPending = new Map<string, Set<string>>();
+  const localProjectIds = new Map<string, string>();
+  const projectIdsByNodeRoot = new Map<string, string>();
+
+  const refreshProjectIdIndex = () => {
+    if (!hubMode) return;
+    const cfg = readHubConfig();
+    localProjectIds.clear();
+    projectIdsByNodeRoot.clear();
+    for (const project of cfg.projects) {
+      const nodeId = isLocalNodeId(project.nodeId) ? LOCAL_NODE_ID : project.nodeId!;
+      projectIdsByNodeRoot.set(`${nodeId}::${project.root}`, project.id);
+      if (nodeId === LOCAL_NODE_ID) localProjectIds.set(project.root, project.id);
+    }
+  };
+  refreshProjectIdIndex();
 
   const broadcastUi = (event: Record<string, unknown>) => {
     const payload = JSON.stringify(event);
@@ -166,8 +183,7 @@ export async function startWorkbenchServer(options: {
   const { reloadWebBundle } = webAssets;
 
   const unsubExecutor = executor.subscribe((ev) => {
-    const cfg = hubMode ? readHubConfig() : null;
-    const projectId = cfg ? findProjectId(cfg, LOCAL_NODE_ID, ev.root) : undefined;
+    const projectId = localProjectIds.get(ev.root);
     broadcastUi({
       ...(ev as unknown as Record<string, unknown>),
       nodeId: LOCAL_NODE_ID,
@@ -176,18 +192,44 @@ export async function startWorkbenchServer(options: {
   });
 
   const ensureWatcherFor = (projectRoot: string) => {
+    if (hubMode && !localProjectIds.has(projectRoot)) refreshProjectIdIndex();
     if (watchers.has(projectRoot)) return;
     const wbDir = path.join(projectRoot, WORKBENCH_DIR);
     if (!fs.existsSync(wbDir)) return;
     try {
       const w = fs.watch(wbDir, { recursive: true }, (_eventType, filename) => {
-        if (typeof filename === "string" && (filename === ".lock" || filename.endsWith("/.lock"))) return;
-        const prevTimer = watchDebounces.get(projectRoot);
-        if (prevTimer) clearTimeout(prevTimer);
+        const relativePath = typeof filename === "string" ? filename : "*";
+        // Ignore live run artifacts before touching the debounce timer so a busy
+        // run cannot keep postponing requirement-level refreshes.
+        if (!classifyWorkbenchWatchPath(relativePath)) return;
+        let pending = watchPending.get(projectRoot);
+        if (!pending) {
+          pending = new Set();
+          watchPending.set(projectRoot, pending);
+        }
+        pending.add(relativePath);
+        clearTimeout(watchDebounces.get(projectRoot));
         watchDebounces.set(
           projectRoot,
           setTimeout(() => {
-            broadcastUi({ type: "workbench.updated", reason: "fs", root: projectRoot, nodeId: LOCAL_NODE_ID, at: Date.now() });
+            watchDebounces.delete(projectRoot);
+            const paths = watchPending.get(projectRoot);
+            watchPending.delete(projectRoot);
+            if (!paths) return;
+            const change = mergeWorkbenchWatchPaths(paths);
+            if (!change) return;
+            const projectId = localProjectIds.get(projectRoot);
+            broadcastUi({
+              type: "workbench.updated",
+              reason: "fs",
+              root: projectRoot,
+              nodeId: LOCAL_NODE_ID,
+              ...(change.kind === "project"
+                ? { scope: "project" }
+                : { scope: "requirements", requirementIds: change.requirementIds }),
+              ...(projectId ? { projectId } : {}),
+              at: Date.now(),
+            });
           }, 60),
         );
       });
@@ -234,6 +276,7 @@ export async function startWorkbenchServer(options: {
     reloadWebBundle,
     broadcastUi,
     ensureWatcherFor,
+    refreshProjectIndex: refreshProjectIdIndex,
     handleProjectApi,
     options,
   });
@@ -391,9 +434,8 @@ export async function startWorkbenchServer(options: {
               appendRunLedger(enrichLedgerEntry(entry, nid, nodeName));
             },
             onEvent: (nid, evt) => {
-              const cfg = readHubConfig();
               const rootStr = typeof evt.root === "string" ? evt.root : "";
-              const projectId = rootStr ? findProjectId(cfg, nid, rootStr) : undefined;
+              const projectId = rootStr ? projectIdsByNodeRoot.get(`${nid}::${rootStr}`) : undefined;
               broadcastUi({
                 ...evt,
                 nodeId: nid,
@@ -450,12 +492,15 @@ export async function startWorkbenchServer(options: {
     url: serverUrl,
     root: defaultRoot,
     stop() {
+      handleApi.stop();
       unsubExecutor();
       executor.stopAllRuns();
       nodeUpdates.stop();
       nodeRegistry.stopAll();
       for (const timer of watchDebounces.values()) clearTimeout(timer);
       watchDebounces.clear();
+      watchPending.clear();
+      localProjectIds.clear();
       for (const w of watchers.values()) w.close();
       watchers.clear();
       if (options.writeDiscovery !== false) {

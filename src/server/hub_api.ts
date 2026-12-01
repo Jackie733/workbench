@@ -66,14 +66,23 @@ interface HubApiContext {
   reloadWebBundle: (opts?: { manual?: boolean; broadcast?: boolean }) => Promise<{ reloaded: boolean }>;
   broadcastUi: (event: Record<string, unknown>) => void;
   ensureWatcherFor: (projectRoot: string) => void;
+  refreshProjectIndex?: () => void;
   handleProjectApi: (req: Request, url: URL, root: string) => Promise<Response | null>;
   options: { isRevisionPublished?: (revision: string) => boolean | undefined };
 }
 
+interface CachedProjectSnapshot {
+  snapshot: LocalProjectSnapshot;
+  at: number;
+}
+
+const PROJECT_SNAPSHOT_TTL_MS = 3_000;
+const snapshotCacheKey = (nodeId: string, root: string) => `${nodeId}::${root}`;
+
 export function createHubApiHandler(context: HubApiContext) {
   const {
     defaultRoot, hubMode, executor, nodeRegistry, nodeUpdates, serverStartedAt,
-    revision, reloadWebBundle, broadcastUi, ensureWatcherFor, handleProjectApi, options,
+    revision, reloadWebBundle, broadcastUi, ensureWatcherFor, refreshProjectIndex, handleProjectApi, options,
   } = context;
 
   const resolveRequestTarget = (
@@ -106,68 +115,183 @@ export function createHubApiHandler(context: HubApiContext) {
     return { root: defaultRoot, nodeId: LOCAL_NODE_ID, projectId: null };
   };
 
-  const buildHubProjectsSnapshot = async () => {
+  const projectSnapshotCache = new Map<string, CachedProjectSnapshot>();
+  let statsRefresh: Promise<void> | null = null;
+  let statsRefreshCooldownUntil = 0;
+  let statsSignature = "";
+  let statsRefreshTimer: ReturnType<typeof setTimeout> | undefined;
+  let statsRefreshRequested = false;
+  let stopped = false;
+
+  const buildHubProjectsFast = (cfg: HubConfig) => {
+    if (!hubMode) return [];
+    const localRunCounts = new Map<string, number>();
+    for (const run of executor.getActiveRuns()) {
+      if (!run.root) continue;
+      localRunCounts.set(run.root, (localRunCounts.get(run.root) ?? 0) + 1);
+    }
+    return cfg.projects.map((entry) => {
+      const nodeId = isLocalNodeId(entry.nodeId) ? LOCAL_NODE_ID : entry.nodeId!;
+      const cached = projectSnapshotCache.get(snapshotCacheKey(nodeId, entry.root))?.snapshot;
+      if (isLocalNodeId(entry.nodeId)) {
+        const status = getProjectStatus(entry.root);
+        return {
+          ...entry,
+          nodeId: LOCAL_NODE_ID,
+          nodeOnline: true,
+          initialized: status.initialized,
+          isGitRepo: fs.existsSync(path.join(entry.root, ".git")),
+          activeCount: cached?.activeCount ?? 0,
+          decisionCount: cached?.decisionCount ?? 0,
+          runningCount: localRunCounts.get(entry.root) ?? 0,
+          routing: status.project?.routing ? normalizeRoutingConfig(status.project.routing) : (cached?.routing ?? null),
+          ...(cached ? {} : { statsPending: true }),
+        };
+      }
+      const node = nodeRegistry.getNode(nodeId);
+      return {
+        ...entry,
+        nodeId,
+        nodeName: node?.name ?? entry.nodeName ?? nodeId,
+        nodeOnline: nodeRegistry.isConnected(nodeId),
+        initialized: cached?.initialized ?? false,
+        isGitRepo: cached?.isGitRepo ?? false,
+        activeCount: cached?.activeCount ?? 0,
+        decisionCount: cached?.decisionCount ?? 0,
+        runningCount: node?.activeRuns.filter((run) => run.root === entry.root).length ?? cached?.runningCount ?? 0,
+        routing: cached?.routing ?? null,
+        ...(cached ? {} : { statsPending: true }),
+      };
+    });
+  };
+
+  const projectStatsSignature = (projects: Array<{
+    id: string;
+    initialized: boolean;
+    isGitRepo: boolean;
+    activeCount: number;
+    decisionCount: number;
+    routing?: unknown;
+  }>) =>
+    JSON.stringify(
+      projects.map((p) => [p.id, p.initialized, p.isGitRepo, p.activeCount, p.decisionCount, p.routing ?? null]),
+    );
+
+  const buildHubProjectsSnapshot = async (opts: { stats: boolean; onlyStale?: boolean }) => {
     const cfg = readHubConfig();
     if (!hubMode) {
       return { cfg, projects: [] };
     }
+    if (!opts.stats) {
+      return { cfg, projects: buildHubProjectsFast(cfg) };
+    }
+
+    const isStale = (nodeId: string, root: string): boolean => {
+      if (!opts.onlyStale) return true;
+      const cached = projectSnapshotCache.get(snapshotCacheKey(nodeId, root));
+      return !cached || Date.now() - cached.at > PROJECT_SNAPSHOT_TTL_MS;
+    };
 
     const remoteGroups = new Map<string, string[]>();
     for (const p of cfg.projects) {
-      if (!isLocalNodeId(p.nodeId)) {
-        const nid = p.nodeId!;
-        const list = remoteGroups.get(nid) ?? [];
-        list.push(p.root);
-        remoteGroups.set(nid, list);
-      }
+      if (isLocalNodeId(p.nodeId)) continue;
+      const nid = p.nodeId!;
+      if (opts.onlyStale && !nodeRegistry.isConnected(nid)) continue;
+      if (!isStale(nid, p.root)) continue;
+      const list = remoteGroups.get(nid) ?? [];
+      list.push(p.root);
+      remoteGroups.set(nid, list);
     }
 
-    const remoteSnapshots = new Map<string, Record<string, LocalProjectSnapshot>>();
-    await Promise.all(
+    const remoteTask = Promise.all(
       Array.from(remoteGroups.entries()).map(async ([nid, roots]) => {
         if (!nodeRegistry.isConnected(nid)) return;
         try {
           const res = await nodeRegistry.rpc(nid, { kind: "projects_snapshot", roots }, 8_000);
           const body = res.bodyJson as { snapshots?: Record<string, LocalProjectSnapshot> } | undefined;
           if (body?.snapshots) {
-            remoteSnapshots.set(nid, body.snapshots);
+            for (const [root, snapshot] of Object.entries(body.snapshots)) {
+              projectSnapshotCache.set(snapshotCacheKey(nid, root), { snapshot, at: Date.now() });
+            }
           }
         } catch {
-          // Remote node timed out or disconnected mid-snapshot; fall back to offline state.
+          // Remote node timed out or disconnected mid-snapshot; keep the last cached stats.
         }
       }),
     );
 
-    const projects = await Promise.all(
-      cfg.projects.map(async (entry) => {
-        if (isLocalNodeId(entry.nodeId)) {
-          const snap = await buildLocalProjectSnapshot(entry.root, executor);
-          return {
-            ...entry,
-            nodeId: LOCAL_NODE_ID,
-            nodeOnline: true,
-            ...snap,
-            routing: snap.routing ?? null,
-          };
-        }
-        const nid = entry.nodeId!;
-        const online = nodeRegistry.isConnected(nid);
-        const snap = remoteSnapshots.get(nid)?.[entry.root];
-        return {
-          ...entry,
-          nodeId: nid,
-          nodeName: nodeRegistry.getNode(nid)?.name ?? entry.nodeName ?? nid,
-          nodeOnline: online,
-          initialized: snap?.initialized ?? false,
-          isGitRepo: snap?.isGitRepo ?? false,
-          activeCount: snap?.activeCount ?? 0,
-          decisionCount: snap?.decisionCount ?? 0,
-          runningCount: snap?.runningCount ?? 0,
-          routing: snap?.routing ?? null,
-        };
-      }),
+    // Local stats must not wait for a slow remote node.
+    const localTask = Promise.all(
+      cfg.projects
+        .filter((entry) => isLocalNodeId(entry.nodeId))
+        .filter((entry) => isStale(LOCAL_NODE_ID, entry.root))
+        .map(async (entry) => {
+          try {
+            const snapshot = await buildLocalProjectSnapshot(entry.root, executor);
+            projectSnapshotCache.set(snapshotCacheKey(LOCAL_NODE_ID, entry.root), { snapshot, at: Date.now() });
+          } catch (error) {
+            console.warn(
+              `[workbench] 项目统计刷新失败 ${entry.root}: ${error instanceof Error ? error.message : String(error)}`,
+            );
+          }
+        }),
     );
-    return { cfg, projects };
+
+    await Promise.all([remoteTask, localTask]);
+    return { cfg, projects: buildHubProjectsFast(cfg) };
+  };
+
+  /** Refreshes display-only project counts after the fast Hub response, then notifies clients. */
+  const scheduleProjectStatsRefresh = (): void => {
+    if (stopped || !hubMode || !statsRefreshRequested || statsRefresh) return;
+    const cfg = readHubConfig();
+    let refreshAt = Infinity;
+    for (const entry of cfg.projects) {
+      if (!isLocalNodeId(entry.nodeId) && !nodeRegistry.isConnected(entry.nodeId!)) continue;
+      const nodeId = isLocalNodeId(entry.nodeId) ? LOCAL_NODE_ID : entry.nodeId!;
+      const cached = projectSnapshotCache.get(snapshotCacheKey(nodeId, entry.root));
+      refreshAt = Math.min(refreshAt, cached ? cached.at + PROJECT_SNAPSHOT_TTL_MS + 1 : 0);
+    }
+    clearTimeout(statsRefreshTimer);
+    statsRefreshTimer = undefined;
+    if (refreshAt === Infinity) {
+      statsRefreshRequested = false;
+      return;
+    }
+    const delay = Math.max(refreshAt, statsRefreshCooldownUntil) - Date.now();
+    if (delay > 0) {
+      statsRefreshTimer = setTimeout(() => {
+        statsRefreshTimer = undefined;
+        scheduleProjectStatsRefresh();
+      }, delay);
+      statsRefreshTimer.unref();
+      return;
+    }
+    statsRefreshRequested = false;
+    statsRefresh = (async () => {
+      try {
+        const { projects } = await buildHubProjectsSnapshot({ stats: true, onlyStale: true });
+        const signature = projectStatsSignature(projects);
+        if (!stopped && signature !== statsSignature) {
+          statsSignature = signature;
+          broadcastUi({ type: "hub.updated", reason: "projects.stats", at: Date.now() });
+        }
+      } catch (error) {
+        statsRefreshCooldownUntil = Date.now() + 10_000;
+        console.warn(
+          `[workbench] 后台项目统计刷新失败: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      } finally {
+        statsRefreshCooldownUntil = Math.max(statsRefreshCooldownUntil, Date.now() + 2_000);
+        statsRefresh = null;
+        scheduleProjectStatsRefresh();
+      }
+    })();
+  };
+
+  const requestProjectStatsRefresh = (): void => {
+    statsRefreshRequested = true;
+    scheduleProjectStatsRefresh();
   };
 
   const buildAllNodesList = (cfg: HubConfig, localHarnesses: HarnessInfo[]): RemoteNodeInfo[] => {
@@ -302,10 +426,16 @@ export function createHubApiHandler(context: HubApiContext) {
       return jsonResponse(await nodeUpdates.start(updateNode[1], revision), 202);
     }
     if (method === "GET" && pathname === "/api/hub/state") {
+      const wantsStats = url.searchParams.get("stats") !== "0";
       const [{ cfg, projects }, localHarnesses] = await Promise.all([
-        buildHubProjectsSnapshot(),
+        buildHubProjectsSnapshot({ stats: wantsStats }),
         executor.getHarnesses(false, false),
       ]);
+      if (wantsStats) {
+        statsSignature = projectStatsSignature(projects);
+      } else {
+        requestProjectStatsRefresh();
+      }
       const telemetry = summarizeTelemetry();
       const nodes = buildAllNodesList(cfg, localHarnesses);
       const activeId = hubMode ? (cfg.activeProjectId ?? projects[0]?.id ?? null) : null;
@@ -398,8 +528,9 @@ export function createHubApiHandler(context: HubApiContext) {
           nodeId: rawNodeId,
           nodeName: node.name,
         });
+        refreshProjectIndex?.();
         broadcastUi({ type: "hub.updated", reason: "project.added", projectId: project.id, at: Date.now() });
-        const { cfg, projects } = await buildHubProjectsSnapshot();
+        const { cfg, projects } = await buildHubProjectsSnapshot({ stats: false });
         return jsonResponse({ project, activeProjectId: cfg.activeProjectId, projects }, 201);
       }
 
@@ -416,8 +547,9 @@ export function createHubApiHandler(context: HubApiContext) {
         });
       }
       ensureWatcherFor(project.root);
+      refreshProjectIndex?.();
       broadcastUi({ type: "hub.updated", reason: "project.added", projectId: project.id, at: Date.now() });
-      const { cfg, projects } = await buildHubProjectsSnapshot();
+      const { cfg, projects } = await buildHubProjectsSnapshot({ stats: false });
       return jsonResponse({ project, activeProjectId: cfg.activeProjectId, projects }, 201);
     }
 
@@ -432,7 +564,7 @@ export function createHubApiHandler(context: HubApiContext) {
       if (url.searchParams.get("summary") === "0") {
         return jsonResponse({ project, activeProjectId: project.id });
       }
-      const { cfg, projects } = await buildHubProjectsSnapshot();
+      const { cfg, projects } = await buildHubProjectsSnapshot({ stats: false });
       return jsonResponse({ project, activeProjectId: cfg.activeProjectId, projects });
     }
 
@@ -456,8 +588,9 @@ export function createHubApiHandler(context: HubApiContext) {
     if (method === "DELETE" && hubDeleteMatch) {
       const projectId = decodeURIComponent(hubDeleteMatch[1]!);
       const cfg = removeHubProject(projectId);
+      refreshProjectIndex?.();
       broadcastUi({ type: "hub.updated", reason: "project.removed", projectId, at: Date.now() });
-      return jsonResponse({ activeProjectId: cfg.activeProjectId, projects: (await buildHubProjectsSnapshot()).projects });
+      return jsonResponse({ activeProjectId: cfg.activeProjectId, projects: (await buildHubProjectsSnapshot({ stats: false })).projects });
     }
 
     if (method === "GET" && pathname === "/api/fs/browse") {
@@ -803,5 +936,12 @@ export function createHubApiHandler(context: HubApiContext) {
     return jsonResponse({ error: { code: "not_found", message: `未知接口: ${method} ${pathname}` } }, 404);
   };
 
-  return handleApi;
+  return Object.assign(handleApi, {
+    stop() {
+      stopped = true;
+      statsRefreshRequested = false;
+      clearTimeout(statsRefreshTimer);
+      statsRefreshTimer = undefined;
+    },
+  });
 }

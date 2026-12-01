@@ -172,6 +172,27 @@ export function listRequirementIds(root: string): string[] {
     .sort();
 }
 
+/** Finds direct children by reading only each record's state.json, not its full bundle. */
+export function listChildRequirementIds(root: string, parentId: string): string[] {
+  const base = canonicalRoot(root);
+  const parent = assertRequirementId(parentId);
+  readProject(base);
+  const itemsDir = resolveSafePath(base, `${WORKBENCH_DIR}/items`);
+  const ids: string[] = [];
+  for (const entry of listDirSafe(itemsDir)) {
+    if (!entry.isDirectory() || !REQUIREMENT_ID_RE.test(entry.name)) continue;
+    try {
+      const statePath = resolveSafePath(base, `${WORKBENCH_DIR}/items/${entry.name}/state.json`);
+      if (!fs.existsSync(statePath)) continue;
+      const state = validateRequirementState(readJsonStrict<unknown>(statePath, MAX_STATE_BYTES), entry.name);
+      if (state.parentId === parent) ids.push(entry.name);
+    } catch {
+      // Corrupt records are surfaced by listRequirements; ignore them for parent lookup.
+    }
+  }
+  return ids.sort();
+}
+
 function listDesignHistoryVersions(base: string, id: string): number[] {
   const historyDir = resolveSafePath(base, `${WORKBENCH_DIR}/items/${id}/history`);
   const entries = listDirSafe(historyDir);

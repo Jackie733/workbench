@@ -2,6 +2,7 @@ import { WorkbenchError } from "../errors.ts";
 import { deriveRequirementCompletion, matchesRequirementScope } from "../completion.ts";
 import {
   listAgentRuns,
+  listChildRequirementIds,
   listRequirementIds,
   pruneProjectRunTraces,
   readAgentRun,
@@ -75,11 +76,18 @@ export function getRequirement(
 ): RequirementDetail {
   const bundle = readRequirementBundle(root, id);
   const detail = toDetail(bundle, options.currentCodeSnapshotHash ?? null);
-  const subRequirements = listRequirements(root, {
-    scope: "all",
-    currentCodeSnapshotHash: options.currentCodeSnapshotHash ?? null,
-    onCorrupt: () => {},
-  }).filter((item) => item.parentId === id);
+  const subRequirementIds = listChildRequirementIds(root, id);
+  if (subRequirementIds.length === 0) return detail;
+  const snapshot = options.currentCodeSnapshotHash ?? null;
+  const subRequirements: RequirementSummary[] = [];
+  for (const subId of subRequirementIds) {
+    try {
+      subRequirements.push(toSummary(readRequirementBundle(root, subId), snapshot));
+    } catch {
+      // Skip corrupt child records; the parent detail still loads.
+    }
+  }
+  subRequirements.sort((a, b) => b.updatedAt - a.updatedAt || b.id.localeCompare(a.id));
   return subRequirements.length > 0 ? { ...detail, subRequirements } : detail;
 }
 

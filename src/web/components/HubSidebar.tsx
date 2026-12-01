@@ -328,7 +328,7 @@ export function HubSidebar({ layoutRef }: { layoutRef?: RefObject<HTMLDivElement
           <div className="sb-item-main">
             <span
               className={`sb-dot ${
-                offline ? "" : p.runningCount > 0 ? "running" : p.initialized ? "ready" : "uninit"
+                offline ? "" : p.runningCount > 0 ? "running" : p.statsPending ? "" : p.initialized ? "ready" : "uninit"
               }`}
             />
             <span className="sb-item-name">{p.name}</span>
@@ -339,14 +339,14 @@ export function HubSidebar({ layoutRef }: { layoutRef?: RefObject<HTMLDivElement
                 {p.nodeName ?? p.nodeId}
               </Badge>
             )}
-            {p.decisionCount > 0 && (
+            {!p.statsPending && p.decisionCount > 0 && (
               <Badge size="sm" variant="warning" className="sb-badge warn" title={t(language, "sidebar.decisionTitle")}>
                 {p.decisionCount}
               </Badge>
             )}
             {offline ? (
               <Badge size="sm" variant="outline" className="sb-badge text-muted-foreground">{t(language, "common.offline")}</Badge>
-            ) : !p.initialized ? (
+            ) : p.statsPending ? null : !p.initialized ? (
               <Badge size="sm" variant="outline" className="sb-badge text-muted-foreground">{t(language, "sidebar.uninitialized")}</Badge>
             ) : p.activeCount > 0 ? (
               <Badge size="sm" variant="secondary" className="sb-badge">{p.activeCount}</Badge>
@@ -456,18 +456,20 @@ export function HubSidebar({ layoutRef }: { layoutRef?: RefObject<HTMLDivElement
                             ? ""
                             : activeSummary.runningCount > 0
                               ? "running"
-                              : activeSummary.initialized
-                                ? "ready"
-                                : "uninit"
+                              : activeSummary.statsPending
+                                ? ""
+                                : activeSummary.initialized
+                                  ? "ready"
+                                  : "uninit"
                         }`}
                       />
                       <span className="sb-item-name">{activeSummary.name}</span>
                     </div>
                     <div className="sb-item-badges">
-                      {activeSummary.decisionCount > 0 && (
+                      {!activeSummary.statsPending && activeSummary.decisionCount > 0 && (
                         <Badge size="sm" variant="warning" className="sb-badge warn">{activeSummary.decisionCount}</Badge>
                       )}
-                      {activeSummary.activeCount > 0 && (
+                      {!activeSummary.statsPending && activeSummary.activeCount > 0 && (
                         <Badge size="sm" variant="secondary" className="sb-badge">{activeSummary.activeCount}</Badge>
                       )}
                     </div>

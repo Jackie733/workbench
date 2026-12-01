@@ -111,6 +111,8 @@ export interface HubProjectSummary extends HubProjectEntry {
   decisionCount: number;
   runningCount: number;
   routing?: RoutingConfig | null;
+  /** Counts are not cached yet; the Hub is refreshing them in the background. */
+  statsPending?: boolean;
 }
 
 export interface HubStateResponse {
@@ -224,7 +226,8 @@ export const api = {
   login: (password: string) =>
     requestJson<{ authenticated: boolean }>("/api/auth/login", { method: "POST", body: JSON.stringify({ password }) }),
   logout: () => requestJson<{ authenticated: boolean }>("/api/auth/logout", { method: "POST" }),
-  getHubState: () => requestJson<HubStateResponse>("/api/hub/state"),
+  getHubState: (opts?: { stats?: boolean }) =>
+    requestJson<HubStateResponse>(opts?.stats === false ? "/api/hub/state?stats=0" : "/api/hub/state"),
   updateNode: ({ nodeId, revision }: { nodeId: string; revision: string }) =>
     requestJson<NodeUpdateStatus>(`/api/hub/nodes/${encodeURIComponent(nodeId)}/update`, { method: "POST", body: JSON.stringify({ revision }) }),
   addHubProject: (input: { root: string; name?: string; initPrivacy?: PrivacyMode; activate?: boolean; nodeId?: string }) =>

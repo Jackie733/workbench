@@ -9,6 +9,54 @@ import { hydrateRunLog, hydrateRunTrace, hydrateThreadRunTrace } from "./runs.ts
 
 export type ReloadUiAction = "reload-now" | "defer";
 
+function invalidateProjectScopedQueries(projectId?: string): void {
+  if (!projectId) {
+    void queryClient.invalidateQueries();
+    return;
+  }
+  void queryClient.invalidateQueries({
+    predicate: (query) => Array.isArray(query.queryKey) && query.queryKey.includes(projectId),
+  });
+  void queryClient.invalidateQueries({ queryKey: queryKeys.hubState });
+}
+
+function invalidateRequirementScopedQueries(projectId: string | undefined, requirementIds: string[]): void {
+  if (!projectId) {
+    void queryClient.invalidateQueries();
+    return;
+  }
+  if (requirementIds.length === 0) {
+    invalidateProjectScopedQueries(projectId);
+    return;
+  }
+  const ids = new Set(requirementIds);
+  void queryClient.invalidateQueries({
+    predicate: (query) => {
+      const key = query.queryKey;
+      if (!Array.isArray(key) || !key.includes(projectId)) return false;
+      if (key[0] === "requirements") return true;
+      // Parent details embed child summaries, including newly created children
+      // that are not yet present in the cached parent.
+      if (key[0] === "requirement" && key.length === 3) return true;
+      if (key[0] !== "requirement" && key[0] !== "diff" && key[0] !== "delivery") return false;
+      return key.some((part) => typeof part === "string" && ids.has(part));
+    },
+  });
+  void queryClient.invalidateQueries({ queryKey: queryKeys.hubState });
+}
+
+/** Detailed chunks are only accumulated for the selected requirement or live discussions. */
+function isRunVisible(runId: string, requirementId: string, threadId: string): boolean {
+  const ui = useUiStore.getState();
+  const stream = useStreamStore.getState();
+  // Thread discussions and ask runs are low-volume and their panes read live deltas.
+  if (threadId || !requirementId) return true;
+  if (stream.activeRuns[runId]?.action === "ask") return true;
+  // The selected requirement is the visible scope. Keep its task output even if
+  // the drawer is about to open, so the first chunks are never lost.
+  return ui.selectedId === requirementId;
+}
+
 /**
  * 决定收到 `workbench.reload_ui` 后是立即热刷新还是暂缓。
  * 纯函数便于单测：手动触发的热重建优先；弹窗/忙碌/输入中一律暂缓，避免打断用户操作。
@@ -115,13 +163,18 @@ export function useWorkbenchWsSync(enabled = true): void {
             logPath: "",
           };
           useStreamStore.getState().setRunStarted(rec);
+          const projectId = typeof ev.projectId === "string" ? ev.projectId : undefined;
           if (threadId) {
             void queryClient.invalidateQueries({ queryKey: ["threads"] });
             void queryClient.invalidateQueries({ queryKey: ["thread"] });
+          } else if (reqId) {
+            invalidateRequirementScopedQueries(projectId, [reqId]);
           } else {
             void queryClient.invalidateQueries({ queryKey: ["requirement"] });
           }
-          void queryClient.invalidateQueries({ queryKey: queryKeys.hubState });
+          if (threadId || !reqId) {
+            void queryClient.invalidateQueries({ queryKey: queryKeys.hubState });
+          }
           return;
         }
 
@@ -129,6 +182,12 @@ export function useWorkbenchWsSync(enabled = true): void {
           const runId = typeof ev.runId === "string" ? ev.runId : "";
           const chunk = typeof ev.chunk === "string" ? ev.chunk : "";
           if (!runId || !chunk) return;
+          const reqId = typeof ev.requirementId === "string" ? ev.requirementId : "";
+          const threadId = typeof ev.threadId === "string" ? ev.threadId : "";
+          if (!isRunVisible(runId, reqId, threadId)) {
+            useStreamStore.getState().markRunDataStale(runId);
+            return;
+          }
           useStreamStore.getState().appendRunLog(runId, chunk);
           return;
         }
@@ -138,6 +197,9 @@ export function useWorkbenchWsSync(enabled = true): void {
           const channel = ev.channel === "thinking" ? "thinking" : ev.channel === "text" ? "text" : null;
           const delta = typeof ev.delta === "string" ? ev.delta : "";
           if (!runId || !channel || !delta) return;
+          const reqId = typeof ev.requirementId === "string" ? ev.requirementId : "";
+          const threadId = typeof ev.threadId === "string" ? ev.threadId : "";
+          if (!isRunVisible(runId, reqId, threadId)) return;
           useStreamStore.getState().appendRunDelta(runId, channel, delta);
           return;
         }
@@ -146,6 +208,12 @@ export function useWorkbenchWsSync(enabled = true): void {
           const runId = typeof ev.runId === "string" ? ev.runId : "";
           const evtObj = ev.event;
           if (!runId || !evtObj || typeof evtObj !== "object") return;
+          const reqId = typeof ev.requirementId === "string" ? ev.requirementId : "";
+          const threadId = typeof ev.threadId === "string" ? ev.threadId : "";
+          if (!isRunVisible(runId, reqId, threadId)) {
+            useStreamStore.getState().markRunDataStale(runId);
+            return;
+          }
           useStreamStore.getState().pushTraceEvent(runId, evtObj as RunTraceEvent);
           return;
         }
@@ -154,6 +222,9 @@ export function useWorkbenchWsSync(enabled = true): void {
           const runId = typeof ev.runId === "string" ? ev.runId : "";
           const metricsObj = ev.metrics;
           if (!runId || !metricsObj || typeof metricsObj !== "object") return;
+          const reqId = typeof ev.requirementId === "string" ? ev.requirementId : "";
+          const threadId = typeof ev.threadId === "string" ? ev.threadId : "";
+          if (!isRunVisible(runId, reqId, threadId)) return;
           useStreamStore.getState().updateLiveMetrics(runId, metricsObj as Partial<AgentRunRecord>);
           return;
         }
@@ -215,7 +286,11 @@ export function useWorkbenchWsSync(enabled = true): void {
               });
             }
           }
-          if (reqId) {
+          const uiState = useUiStore.getState();
+          const viewingFinishedRun =
+            !threadId &&
+            (streamState.selectedRunByReq[reqId] === runId || uiState.inspectedRunId === runId);
+          if (reqId && viewingFinishedRun) {
             void hydrateRunTrace(reqId, runId, true);
             void hydrateRunLog(reqId, runId, true);
           }
@@ -255,12 +330,18 @@ export function useWorkbenchWsSync(enabled = true): void {
               );
             }
           }
-          void queryClient.invalidateQueries({ queryKey: ["requirement"] });
-          void queryClient.invalidateQueries({ queryKey: ["requirements"] });
-          void queryClient.invalidateQueries({ queryKey: ["threads"] });
-          void queryClient.invalidateQueries({ queryKey: ["thread"] });
-          void queryClient.invalidateQueries({ queryKey: ["diff"] });
-          void queryClient.invalidateQueries({ queryKey: queryKeys.hubState });
+          const projectId = typeof ev.projectId === "string" ? ev.projectId : undefined;
+          if (threadId) {
+            void queryClient.invalidateQueries({ queryKey: ["threads"] });
+            void queryClient.invalidateQueries({ queryKey: ["thread"] });
+            void queryClient.invalidateQueries({ queryKey: queryKeys.hubState });
+          } else if (reqId) {
+            invalidateRequirementScopedQueries(projectId, [reqId]);
+          } else {
+            void queryClient.invalidateQueries({ queryKey: ["requirement"] });
+            void queryClient.invalidateQueries({ queryKey: ["requirements"] });
+            void queryClient.invalidateQueries({ queryKey: queryKeys.hubState });
+          }
           void queryClient.invalidateQueries({ queryKey: ["hub", "insights"] });
           return;
         }
@@ -280,7 +361,32 @@ export function useWorkbenchWsSync(enabled = true): void {
           return;
         }
 
-        if (type === "workbench.updated" || type === "hub.updated") {
+        if (type === "workbench.updated") {
+          if (ev.reason !== "fs") {
+            void queryClient.invalidateQueries();
+            return;
+          }
+          const projectId = typeof ev.projectId === "string" ? ev.projectId : undefined;
+          if (ev.scope === "requirements") {
+            const requirementIds = Array.isArray(ev.requirementIds)
+              ? ev.requirementIds.filter((id): id is string => typeof id === "string")
+              : [];
+            invalidateRequirementScopedQueries(projectId, requirementIds);
+            return;
+          }
+          if (ev.scope === "project") {
+            invalidateProjectScopedQueries(projectId);
+            return;
+          }
+          void queryClient.invalidateQueries();
+          return;
+        }
+
+        if (type === "hub.updated") {
+          if (ev.reason === "projects.stats") {
+            void queryClient.invalidateQueries({ queryKey: queryKeys.hubState });
+            return;
+          }
           void queryClient.invalidateQueries();
         }
       },

@@ -11,6 +11,7 @@ import { DEFAULT_OUTPUT_LANGUAGE } from "../../core/language.ts";
 import { isGitRevision, readSourceRevision } from "../../core/revision.ts";
 import { WORKBENCH_DIR, type OutputLanguage } from "../../core/types.ts";
 import { isRecord } from "../../core/validate.ts";
+import { classifyWorkbenchWatchPath, mergeWorkbenchWatchPaths } from "../../core/watch_events.ts";
 import {
   buildLocalProjectSnapshot, createProjectApiHandler, httpStatusForError, jsonResponse, type LocalProjectSnapshot,
 } from "../../server/project_api.ts";
@@ -181,6 +182,7 @@ export function startWorkbenchNodeClient(options: NodeClientOptions): NodeClient
 
   const watchers = new Map<string, fs.FSWatcher>();
   const watchDebounces = new Map<string, ReturnType<typeof setTimeout>>();
+  const watchPending = new Map<string, Set<string>>();
 
   const ensureWatcherFor = (projectRoot: string) => {
     rememberProjectRoot(projectRoot);
@@ -189,15 +191,36 @@ export function startWorkbenchNodeClient(options: NodeClientOptions): NodeClient
     if (!fs.existsSync(wbDir)) return;
     try {
       const watcher = fs.watch(wbDir, { recursive: true }, (_eventType, filename) => {
-        if (typeof filename === "string" && (filename === ".lock" || filename.endsWith("/.lock"))) return;
-        const prev = watchDebounces.get(projectRoot);
-        if (prev) clearTimeout(prev);
+        const relativePath = typeof filename === "string" ? filename : "*";
+        // Live run artifacts are streamed by the executor; do not debounce them.
+        if (!classifyWorkbenchWatchPath(relativePath)) return;
+        let pending = watchPending.get(projectRoot);
+        if (!pending) {
+          pending = new Set();
+          watchPending.set(projectRoot, pending);
+        }
+        pending.add(relativePath);
+        clearTimeout(watchDebounces.get(projectRoot));
         watchDebounces.set(
           projectRoot,
           setTimeout(() => {
+            watchDebounces.delete(projectRoot);
+            const paths = watchPending.get(projectRoot);
+            watchPending.delete(projectRoot);
+            if (!paths) return;
+            const change = mergeWorkbenchWatchPaths(paths);
+            if (!change) return;
             sendEnvelope({
               type: "node.event",
-              event: { type: "workbench.updated", reason: "fs", root: projectRoot, at: Date.now() },
+              event: {
+                type: "workbench.updated",
+                reason: "fs",
+                root: projectRoot,
+                ...(change.kind === "project"
+                  ? { scope: "project" }
+                  : { scope: "requirements", requirementIds: change.requirementIds }),
+                at: Date.now(),
+              },
             });
           }, 60),
         );
@@ -612,6 +635,7 @@ export function startWorkbenchNodeClient(options: NodeClientOptions): NodeClient
       executor.stopAllRuns();
       for (const t of watchDebounces.values()) clearTimeout(t);
       watchDebounces.clear();
+      watchPending.clear();
       for (const w of watchers.values()) w.close();
       watchers.clear();
       try {
