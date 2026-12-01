@@ -8,7 +8,7 @@ import { isRecord } from "../src/core/validate.ts";
 
 const STEP_TIMEOUT = 10_000;
 const CLI_ENTRY = path.resolve(import.meta.dir, "../src/cli/index.ts");
-const TOOL_NAMES = ["wb_list", "wb_get", "wb_propose", "wb_verify", "wb_screenshot"].sort();
+const TOOL_NAMES = ["wb_list", "wb_get", "wb_propose", "wb_verify", "wb_screenshot", "wb_screenshot_add"].sort();
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
