@@ -23,7 +23,6 @@ import {
 import { ConsoleMarkdown } from "./ConsoleMarkdown.tsx";
 import { Icon } from "./Icon.tsx";
 import { LiveTimer } from "./Primitives.tsx";
-import { AsyncButton } from "./ui/async-button.tsx";
 import { Badge } from "./ui/badge.tsx";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "./ui/collapsible.tsx";
 import { ScrollArea } from "./ui/scroll-area.tsx";
@@ -52,14 +51,12 @@ export function DiscussStreamCard({
   liveDelta,
   rawLog,
   language,
-  onStop,
 }: {
   run: AgentRunRecord;
   traceEvents?: RunTraceEvent[];
   liveDelta?: LiveStreamDelta;
   rawLog: string;
   language: UiLanguage;
-  onStop: () => Promise<void>;
 }) {
   const [stepsExpanded, setStepsExpanded] = useState(false);
 
@@ -157,16 +154,6 @@ export function DiscussStreamCard({
             <LiveTimer startedAt={run.startedAt} />
           </Badge>
         </div>
-        <AsyncButton
-          size="xs"
-          type="button"
-          variant="ghost"
-          className="h-6 shrink-0 px-2 text-destructive-foreground hover:bg-destructive/10 hover:text-destructive-foreground"
-          data-testid="stop-ask-btn"
-          onAction={onStop}
-        >
-          {t(language, "drawer.stopAsk")}
-        </AsyncButton>
       </ChatMessageHeader>
 
       <ChatMessageAvatar>

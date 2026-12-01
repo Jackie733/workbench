@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { AlertTriangle, ArrowUp, Check, ChevronDown, ChevronRight, MessageSquare, MoreHorizontal, Sparkles, Trash2, X } from "lucide-react";
+import { AlertTriangle, ArrowUp, Check, ChevronDown, ChevronRight, MessageSquare, MoreHorizontal, Sparkles, Square, Trash2, X } from "lucide-react";
 import type { DiscussionEntry, RequirementDetail, ThreadMessage } from "../../../core/types.ts";
 import { t, type UiLanguage } from "../../i18n.ts";
 import { copyTextToClipboard } from "../../lib/clipboard.ts";
@@ -96,6 +96,16 @@ export function DrawerDiscussionPane({
 
   const activeStreamRunId = activeThreadRunId ?? activeAskRunId;
 
+  const stopActiveStream = () => {
+    if (activeThreadRunId && activeThreadId) {
+      return cancelThreadRunAction(activeThreadId, activeThreadRunId);
+    }
+    if (activeAskRunId && reqId) {
+      return cancelRun(reqId, activeAskRunId);
+    }
+    return Promise.resolve();
+  };
+
   const [queueOpen, setQueueOpen] = useState(true);
   const [legacyOpen, setLegacyOpen] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -161,10 +171,7 @@ export function DrawerDiscussionPane({
       open={open}
       language={language}
       threadKey={activeThreadId ?? "__new__"}
-      reqId={reqId}
-      activeThreadId={activeThreadId}
       askRunId={activeStreamRunId}
-      isThreadRun={Boolean(activeThreadRunId)}
       lastAskErrorRunId={activeError?.runId}
       itemCount={messages.length + (activeStreamRunId ? 1 : 0) + (activeError ? 1 : 0)}
       header={
@@ -498,19 +505,34 @@ export function DrawerDiscussionPane({
                       {t(language, isImplOrAccept ? "drawer.refineCodeShort" : "drawer.refineShort")}
                     </AsyncButton>
                   )}
-                  <AsyncButton
-                    size="icon-sm"
-                    type="button"
-                    variant="default"
-                    data-action="run-ask"
-                    data-testid="run-ask-btn"
-                    aria-label={t(language, "drawer.sendAskAria")}
-                    title={t(language, "drawer.sendAskAria")}
-                    disabled={busy || Boolean(activeStreamRunId)}
-                    onAction={() => sendProjectThreadMessage({ focusedReqId: reqId || null })}
-                  >
-                    <Icon icon={ArrowUp} size={14} />
-                  </AsyncButton>
+                  {activeStreamRunId ? (
+                    <AsyncButton
+                      size="icon-sm"
+                      type="button"
+                      variant="destructive"
+                      data-action="stop-ask"
+                      data-testid="stop-ask-btn"
+                      aria-label={t(language, "drawer.stopAsk")}
+                      title={t(language, "drawer.stopAsk")}
+                      onAction={stopActiveStream}
+                    >
+                      <Icon icon={Square} size={14} />
+                    </AsyncButton>
+                  ) : (
+                    <AsyncButton
+                      size="icon-sm"
+                      type="button"
+                      variant="default"
+                      data-action="run-ask"
+                      data-testid="run-ask-btn"
+                      aria-label={t(language, "drawer.sendAskAria")}
+                      title={t(language, "drawer.sendAskAria")}
+                      disabled={busy || Boolean(activeStreamRunId)}
+                      onAction={() => sendProjectThreadMessage({ focusedReqId: reqId || null })}
+                    >
+                      <Icon icon={ArrowUp} size={14} />
+                    </AsyncButton>
+                  )}
                 </ComposerActionGroup>
               </ComposerActions>
             </Composer>
@@ -807,10 +829,7 @@ function DrawerDiscussionConversation({
   open,
   language,
   threadKey,
-  reqId,
-  activeThreadId,
   askRunId,
-  isThreadRun,
   lastAskErrorRunId,
   itemCount,
   header,
@@ -821,10 +840,7 @@ function DrawerDiscussionConversation({
   open: boolean;
   language: UiLanguage;
   threadKey: string;
-  reqId: string;
-  activeThreadId: string | null;
   askRunId: string | null;
-  isThreadRun: boolean;
   lastAskErrorRunId?: string;
   itemCount: number;
   header: ReactNode;
@@ -866,11 +882,6 @@ function DrawerDiscussionConversation({
             liveDelta={liveDelta}
             rawLog={rawLog}
             language={language}
-            onStop={() =>
-              isThreadRun && activeThreadId
-                ? cancelThreadRunAction(activeThreadId, activeAskRun.id)
-                : cancelRun(reqId, activeAskRun.id)
-            }
           />
         )}
       </ChatConversation>

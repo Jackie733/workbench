@@ -138,44 +138,69 @@ suite("Discussion & Annotation Workspace Browser E2E (P0/P1/P2)", () => {
         },
         { timeout: 8000 },
       );
+      await page.waitForSelector('[data-slot="composer-actions"] [data-testid="stop-ask-btn"]', { timeout: 8000 });
 
-      const duringAsk = await page.evaluate(() => ({
-        hasLiveBanner: Boolean(document.querySelector('[data-testid="live-agent-banner"]')),
-        hasStopAskBtn: Boolean(document.querySelector('[data-testid="stop-ask-btn"]')),
-        hasRawPre: Boolean(document.querySelector('.discuss-stream-pre')),
-        hasRichMarkdown: Boolean(document.querySelector('[data-testid="discuss-stream-output"] .console-msg-rich')),
-        hasChatConversation: Boolean(document.querySelector('[data-slot="chat-conversation"]')),
-        hasComposer: Boolean(document.querySelector('[data-slot="composer"]')),
-        runnerInComposerActions: Boolean(
-          document.querySelector('[data-slot="composer-actions"] [data-testid="drawer-runner-select-trigger"]'),
-        ),
-        refineInComposerActions: Boolean(
-          document.querySelector('[data-slot="composer-actions"] [data-testid="run-refine-btn"]'),
-        ),
-        askInComposerActions: Boolean(
-          document.querySelector('[data-slot="composer-actions"] [data-testid="run-ask-btn"]'),
-        ),
-        editDesignDisabled: Boolean(
-          (document.querySelector('[data-testid="start-edit-design-btn"]') as HTMLButtonElement | null)?.disabled,
-        ),
-        approveDisabled: Boolean(
-          (document.querySelector('[data-testid="action-approve_only"]') as HTMLButtonElement | null)?.disabled,
-        ),
-        refineDisabled: Boolean(
-          (document.querySelector('[data-testid="run-refine-btn"]') as HTMLButtonElement | null)?.disabled,
-        ),
-      }));
+      const duringAsk = await page.evaluate(() => {
+        const stop = document.querySelector(
+          '[data-slot="composer-actions"] [data-testid="stop-ask-btn"]',
+        ) as HTMLElement | null;
+        const refine = document.querySelector(
+          '[data-slot="composer-actions"] [data-testid="run-refine-btn"]',
+        ) as HTMLElement | null;
+        const stopRect = stop?.getBoundingClientRect();
+        const refineRect = refine?.getBoundingClientRect();
+        return {
+          hasLiveBanner: Boolean(document.querySelector('[data-testid="live-agent-banner"]')),
+          hasRawPre: Boolean(document.querySelector('.discuss-stream-pre')),
+          hasRichMarkdown: Boolean(document.querySelector('[data-testid="discuss-stream-output"] .console-msg-rich')),
+          hasChatConversation: Boolean(document.querySelector('[data-slot="chat-conversation"]')),
+          hasComposer: Boolean(document.querySelector('[data-slot="composer"]')),
+          runnerInComposerActions: Boolean(
+            document.querySelector('[data-slot="composer-actions"] [data-testid="drawer-runner-select-trigger"]'),
+          ),
+          refineInComposerActions: Boolean(
+            document.querySelector('[data-slot="composer-actions"] [data-testid="run-refine-btn"]'),
+          ),
+          stopInComposerActions: Boolean(stop),
+          stopInEndActionGroup: Boolean(
+            document.querySelector(
+              '[data-slot="composer-action-group"][data-align="end"] [data-testid="stop-ask-btn"]',
+            ),
+          ),
+          stopInsideStreamCard: Boolean(
+            document.querySelector('[data-testid="discuss-stream-card"] [data-testid="stop-ask-btn"]'),
+          ),
+          sendInComposerActions: Boolean(
+            document.querySelector('[data-slot="composer-actions"] [data-testid="run-ask-btn"]'),
+          ),
+          stopAlignedWithComposerRow: Boolean(
+            stopRect && refineRect && Math.abs(stopRect.height - refineRect.height) <= 1,
+          ),
+          editDesignDisabled: Boolean(
+            (document.querySelector('[data-testid="start-edit-design-btn"]') as HTMLButtonElement | null)?.disabled,
+          ),
+          approveDisabled: Boolean(
+            (document.querySelector('[data-testid="action-approve_only"]') as HTMLButtonElement | null)?.disabled,
+          ),
+          refineDisabled: Boolean(
+            (document.querySelector('[data-testid="run-refine-btn"]') as HTMLButtonElement | null)?.disabled,
+          ),
+        };
+      });
 
       expect(duringAsk).toEqual({
         hasLiveBanner: false,
-        hasStopAskBtn: true,
         hasRawPre: false,
         hasRichMarkdown: true,
         hasChatConversation: true,
         hasComposer: true,
         runnerInComposerActions: true,
         refineInComposerActions: true,
-        askInComposerActions: true,
+        stopInComposerActions: true,
+        stopInEndActionGroup: true,
+        stopInsideStreamCard: false,
+        sendInComposerActions: false,
+        stopAlignedWithComposerRow: true,
         editDesignDisabled: false,
         approveDisabled: false,
         refineDisabled: false,
@@ -187,6 +212,45 @@ suite("Discussion & Annotation Workspace Browser E2E (P0/P1/P2)", () => {
         () =>
           !document.querySelector('[data-testid="discuss-stream-card"]') &&
           Boolean(document.querySelector('[data-testid="discuss-thread"]')?.textContent?.includes("第二部分")),
+        { timeout: 8000 },
+      );
+
+      // 1b. Composer stop control cancels the run and restores the send button
+      fs.rmSync(askDoneFile, { force: true });
+      await page.type('#discuss-input', '继续解释，但先不要结束');
+      await clickReady(page, '[data-testid="run-ask-btn"]');
+      await page.waitForSelector('[data-testid="discuss-stream-card"]', { timeout: 8000 });
+      await page.waitForSelector(
+        '[data-slot="composer-action-group"][data-align="end"] [data-testid="stop-ask-btn"]',
+        { timeout: 8000 },
+      );
+
+      const stopControl = await page.evaluate(() => {
+        const btn = document.querySelector('[data-testid="stop-ask-btn"]') as HTMLButtonElement | null;
+        return {
+          ariaLabel: btn?.getAttribute("aria-label") ?? null,
+          title: btn?.getAttribute("title") ?? null,
+          type: btn?.getAttribute("type") ?? null,
+          inStreamCard: Boolean(
+            document.querySelector('[data-testid="discuss-stream-card"] [data-testid="stop-ask-btn"]'),
+          ),
+        };
+      });
+      expect(stopControl).toEqual({
+        ariaLabel: "停止生成",
+        title: "停止生成",
+        type: "button",
+        inStreamCard: false,
+      });
+
+      await clickReady(page, '[data-slot="composer-action-group"][data-align="end"] [data-testid="stop-ask-btn"]');
+      await page.waitForFunction(
+        () => {
+          const send = document.querySelector('[data-testid="run-ask-btn"]') as HTMLButtonElement | null;
+          return !document.querySelector('[data-testid="discuss-stream-card"]') &&
+            !document.querySelector('[data-testid="stop-ask-btn"]') &&
+            Boolean(send) && !send!.disabled;
+        },
         { timeout: 8000 },
       );
 
