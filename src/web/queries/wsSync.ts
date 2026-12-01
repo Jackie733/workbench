@@ -3,6 +3,20 @@ import { queryRefreshQueue } from "./updates.ts";
 import { useEffect } from "react";
 import type { AgentAction, AgentRunRecord, RunTraceEvent } from "../../core/types.ts";
 import { connectUiWebSocket, type HubStateResponse } from "../api.ts";
+import {
+  isAttentionRequirementVisible,
+  parseAttentionEvent,
+  resolveAttentionDelivery,
+  resolveAttentionProjectId,
+} from "../notifications/attention.ts";
+import { resolveCurrentDesktopNotificationAvailability } from "../notifications/desktop.ts";
+import {
+  attentionDeliveryKey,
+  deliverAttentionSystemNotice,
+  detectAttentionCoordinationMode,
+} from "../notifications/delivery.ts";
+import { createAttentionLeader } from "../notifications/leader.ts";
+import { openAttentionRequirement } from "./requirement_navigation.ts";
 import { useStreamStore } from "../stores/streamStore.ts";
 import { useUiStore } from "../stores/uiStore.ts";
 import { queryClient, queryKeys } from "./client.ts";
@@ -46,6 +60,13 @@ export function useWorkbenchWsSync(enabled = true): void {
   useEffect(() => {
     if (!enabled) return;
     const finishedSeen = new Set<string>();
+    const deliveredAttention = new Map<string, string>();
+    const attentionInFlight = new Set<string>();
+    const attentionCoordination = detectAttentionCoordinationMode();
+    const attentionLeader = createAttentionLeader({
+      coordinationReady: attentionCoordination !== "none",
+    });
+    let wsConnected = false;
 
     let reloadTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -289,6 +310,109 @@ export function useWorkbenchWsSync(enabled = true): void {
           return;
         }
 
+        if (type === "requirement.attention") {
+          const notice = parseAttentionEvent(ev);
+          if (!notice) return;
+          const hub = queryClient.getQueryData<HubStateResponse>(queryKeys.hubState);
+          const noticeProjectId = resolveAttentionProjectId(
+            notice.projectId,
+            notice.root,
+            hub?.projects ?? [],
+          );
+          const projectKey = noticeProjectId ?? notice.projectId ?? notice.root ?? "local";
+          void queryClient.invalidateQueries({ queryKey: queryKeys.hubState });
+          void queryClient.invalidateQueries({ queryKey: ["requirements"] });
+          void queryClient.invalidateQueries({ queryKey: ["requirement"] });
+
+          const sessionKey = `${projectKey}:${notice.requirementId}`;
+          const signature = notice.attention.signature;
+          if (deliveredAttention.get(sessionKey) === signature) return;
+          const deliveryKey = attentionDeliveryKey(projectKey, notice.requirementId, signature);
+          // 上一次投递尚未结束时到达的重复帧直接忽略，避免同一事件并发认领。
+          if (attentionInFlight.has(deliveryKey)) return;
+
+          const ui = useUiStore.getState();
+          const singleProject = hub !== undefined && !hub.hubMode;
+          const visibilityProjectId =
+            noticeProjectId ?? (singleProject ? (ui.activeProjectId ?? "__local__") : null);
+          const sameDetailVisible = isAttentionRequirementVisible({
+            mainView: ui.mainView,
+            activeProjectId: ui.activeProjectId ?? "__local__",
+            selectedId: ui.selectedId,
+            projectId: visibilityProjectId,
+            requirementId: notice.requirementId,
+          });
+          const leaderSnapshot = attentionLeader.refresh();
+          const delivery = resolveAttentionDelivery({
+            pageVisible: typeof document !== "undefined" && document.visibilityState === "visible",
+            pageFocused: typeof document !== "undefined" && document.hasFocus(),
+            sameDetailVisible,
+            desktopReady: resolveCurrentDesktopNotificationAvailability() === "ready",
+            connected: wsConnected,
+            coordinationReady: leaderSnapshot.coordinationReady,
+            anyVisibleFocusedPeer: leaderSnapshot.anyVisibleFocusedPeer,
+          });
+
+          const open = () => {
+            void openAttentionRequirement(notice, noticeProjectId).catch((error) => {
+              useUiStore.getState().showToastError(error);
+            });
+          };
+
+          if (delivery === "none") {
+            // 已打开详情被抑制时只记录本标签会话签名；不要写入系统通知投递确认。
+            if (sameDetailVisible) deliveredAttention.set(sessionKey, signature);
+            return;
+          }
+
+          if (delivery === "toast") {
+            ui.showAttentionToast(notice, projectKey, open);
+            deliveredAttention.set(sessionKey, signature);
+            return;
+          }
+
+          attentionInFlight.add(deliveryKey);
+          void (async () => {
+            const showFallbackToast = () => {
+              useUiStore.getState().showAttentionToast(notice, projectKey, open);
+            };
+            try {
+              const result = await deliverAttentionSystemNotice({
+                notice,
+                language: useUiStore.getState().language,
+                projectKey,
+                isConnected: () => wsConnected,
+                onOpen: open,
+                onAsyncFailure: () => {
+                  // 异步展示失败说明标记不可信；不提前记录签名，后续同签名事件可重试。
+                  deliveredAttention.delete(sessionKey);
+                  showFallbackToast();
+                },
+                onVisibleFallback: () => {
+                  deliveredAttention.set(sessionKey, signature);
+                  showFallbackToast();
+                },
+                leader: attentionLeader,
+              });
+              if (result === "delivered" || result === "already-delivered") {
+                deliveredAttention.set(sessionKey, signature);
+              } else if (result === "failed" || result === "unavailable") {
+                // 系统通知同步失败或协调能力不可用：回退站内提醒，本标签视为已消费。
+                deliveredAttention.set(sessionKey, signature);
+                showFallbackToast();
+              }
+              // offline / deferred 交给在线标签或可见标签，本标签不弹 Toast、不记录签名。
+            } catch {
+              // 投递协调自身异常不得冒泡到 WebSocket 处理器，回退站内提醒。
+              deliveredAttention.set(sessionKey, signature);
+              showFallbackToast();
+            } finally {
+              attentionInFlight.delete(deliveryKey);
+            }
+          })();
+          return;
+        }
+
         if (type === "workbench.reload_ui") {
           requestReload(ev.manual === true);
           return;
@@ -310,13 +434,19 @@ export function useWorkbenchWsSync(enabled = true): void {
       },
       {
         onConnected: () => {
+          wsConnected = true;
+          attentionLeader.setConnected(true);
           // 首次连接与重连都补拉运行快照；初始请求在途时也必须真实发出新请求。
           void refreshHubStateAfterConnect().catch(() => {
             void queryClient.refetchQueries({ queryKey: queryKeys.hubState, type: "active" }, { cancelRefetch: true });
           });
           compensateConnection();
         },
-        onDisconnected: () => queryRefreshQueue.clear(),
+        onDisconnected: () => {
+          wsConnected = false;
+          attentionLeader.setConnected(false);
+          queryRefreshQueue.clear();
+        },
         onReconnect: () => {
           const ui = useUiStore.getState();
           const stream = useStreamStore.getState();
@@ -344,6 +474,7 @@ export function useWorkbenchWsSync(enabled = true): void {
     );
     return () => {
       clearTimeout(reloadTimer);
+      attentionLeader.dispose();
       unsubscribeReloadDrain();
       if (typeof document !== "undefined") document.removeEventListener("focusout", onFocusOut);
       queryRefreshQueue.clear();

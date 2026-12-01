@@ -9,6 +9,11 @@ import type { HarnessInfo, ModelTarget } from "../types.ts";
 import { checkAutoLoopBudget } from "./helpers.ts";
 import { MAX_AUTO_FALLBACK_ATTEMPTS, MAX_AUTO_HEAL_ATTEMPTS, type ActiveJob, type ExecutorHost, type StartRunInput } from "./types.ts";
 
+export interface RequirementContinuationResult {
+  /** true means a follow-up automatic run was dispatched, or another main run is already in flight. */
+  chainContinues: boolean;
+}
+
 export async function continueRequirementRun({
   host, input, base, id, runId, target, job, tier, isAskTrack, poolInfo,
   shouldFallbackFromRpc, shouldRetryPlainText, sessionExpired, canRescueReviewFormat, nativeSessionId,
@@ -43,45 +48,58 @@ export async function continueRequirementRun({
   modelUnavailable: boolean;
   rateLimited: boolean;
   reviewParseFailed: boolean;
-}>) {
+}>): Promise<RequirementContinuationResult> {
   const alreadyRunning = () =>
     host.getActiveRuns(base).some((r) => r.requirementId === id && (r.action === "ask") === isAskTrack);
 
+  const dispatchContinuation = async (next: StartRunInput): Promise<boolean> => {
+    try {
+      await host.startRun({
+        ...next,
+        attentionChainStartSignature: job.attentionBeforeSignature ?? null,
+      });
+      return true;
+    } catch (error) {
+      console.warn(`[workbench] 自动续跑启动失败 ${id}/${runId}:`, error);
+      return false;
+    }
+  };
+
   if (shouldFallbackFromRpc && !alreadyRunning()) {
-    void host.startRun({
+    const dispatched = await dispatchContinuation({
       ...input,
       harness: target.harness,
       model: target.model,
       reasoningEffort: target.reasoningEffort,
       disableRpcStdio: true,
       isInternalRetry: true,
-    }).catch(() => {});
-    return;
+    });
+    if (dispatched) return { chainContinues: true };
   }
 
   if (shouldRetryPlainText && !alreadyRunning()) {
-    void host.startRun({
+    const dispatched = await dispatchContinuation({
       ...input,
       harness: target.harness,
       model: target.model,
       reasoningEffort: target.reasoningEffort,
       forcePlainText: true,
       isInternalRetry: true,
-    }).catch(() => {});
-    return;
+    });
+    if (dispatched) return { chainContinues: true };
   }
 
   if (sessionExpired && !alreadyRunning()) {
-    void host.startRun({
+    const dispatched = await dispatchContinuation({
       ...input,
       forceFreshSession: true,
       isInternalRetry: true,
-    }).catch(() => {});
-    return;
+    });
+    if (dispatched) return { chainContinues: true };
   }
 
   if (canRescueReviewFormat && nativeSessionId && !alreadyRunning()) {
-    void host.startRun({
+    const dispatched = await dispatchContinuation({
       root: base,
       requirementId: id,
       action: "review",
@@ -94,8 +112,8 @@ export async function continueRequirementRun({
         model: target.model,
         reasoningEffort: target.reasoningEffort,
       },
-    }).catch(() => {});
-    return;
+    });
+    if (dispatched) return { chainContinues: true };
   }
 
   if (bugPausedReason && postRunDetail?.state.kind === "bug" && postRunDetail.state.stage === "coding") {
@@ -106,7 +124,7 @@ export async function continueRequirementRun({
       snap?.fingerprint ?? null,
     ).catch(() => null);
     host.emit({ type: "workbench.updated", root: base, requirementId: id, runId, at: Date.now() });
-    return;
+    return { chainContinues: alreadyRunning() };
   }
 
   if (unrelatedTimeoutFiles && unrelatedTimeoutFiles.length > 0 && postRunDetail?.state.stage === "coding") {
@@ -121,7 +139,7 @@ export async function continueRequirementRun({
       snap?.fingerprint ?? null,
     ).catch(() => null);
     host.emit({ type: "workbench.updated", root: base, requirementId: id, runId, at: Date.now() });
-    return;
+    return { chainContinues: alreadyRunning() };
   }
 
   const isHarnessRunnable = (hId: string, availHarnesses: HarnessInfo[]): boolean =>
@@ -147,21 +165,21 @@ export async function continueRequirementRun({
         snap?.fingerprint ?? null,
       ).catch(() => null);
       host.emit({ type: "workbench.updated", root: base, requirementId: id, runId, at: Date.now() });
-      return;
+      return { chainContinues: alreadyRunning() };
     }
     try {
       const latestRouting = host.resolveProjectRouting(base);
       if (latestRouting.autoHeal !== false && !alreadyRunning()) {
         const nextHealAttempt = healAttempt + 1;
-        void host.startRun({
+        const dispatched = await dispatchContinuation({
           root: base,
           requirementId: id,
           action: "fix",
           autoHealAttempt: nextHealAttempt,
           ...(reviewFixCycle > 0 ? { reviewFixCycle } : {}),
           ...(nextHealAttempt >= 2 ? { forceFreshSession: true } : {}),
-        }).catch(() => {});
-        return;
+        });
+        if (dispatched) return { chainContinues: true };
       }
     } catch {
       // Ignore routing errors on auto-heal.
@@ -213,7 +231,7 @@ export async function continueRequirementRun({
         const reviewTarget =
           reviewCandidates.find((c) => c.harness !== target.harness) ?? reviewCandidates[0];
         if (reviewTarget) {
-          void host.startRun({
+          const dispatched = await dispatchContinuation({
             root: base,
             requirementId: id,
             action: "review",
@@ -222,8 +240,8 @@ export async function continueRequirementRun({
             ...(reviewTarget.reasoningEffort ? { reasoningEffort: reviewTarget.reasoningEffort } : {}),
             isAutoReview: true,
             dispatchReasonOverride: "auto_design_review",
-          }).catch(() => {});
-          return;
+          });
+          if (dispatched) return { chainContinues: true };
         }
       }
     } catch {
@@ -257,19 +275,19 @@ export async function continueRequirementRun({
         snap?.fingerprint ?? null,
       ).catch(() => null);
       host.emit({ type: "workbench.updated", root: base, requirementId: id, runId, at: Date.now() });
-      return;
+      return { chainContinues: alreadyRunning() };
     }
     try {
       const latestRouting = host.resolveProjectRouting(base);
       if (latestRouting.autoReview !== false && latestRouting.autoHeal !== false && !alreadyRunning()) {
-        void host.startRun({
+        const dispatched = await dispatchContinuation({
           root: base,
           requirementId: id,
           action: "fix",
           reviewFixCycle: 1,
           dispatchReasonOverride: "auto_review_fix",
-        }).catch(() => {});
-        return;
+        });
+        if (dispatched) return { chainContinues: true };
       }
     } catch {
       // Ignore routing errors on auto review fix.
@@ -344,7 +362,7 @@ export async function continueRequirementRun({
           reviewCandidates.find((c) => c.harness !== target.harness) ??
           reviewCandidates[0];
         if (reviewTarget && !alreadyRunning()) {
-          void host.startRun({
+          const dispatched = await dispatchContinuation({
             root: base,
             requirementId: id,
             action: "review",
@@ -355,7 +373,8 @@ export async function continueRequirementRun({
             ...(isClosingReviewFixCycle
               ? { reviewFixCycle: 1, dispatchReasonOverride: "auto_re_review" as const }
               : { reviewFixCycle: 0 }),
-          }).catch(() => {});
+          });
+          if (dispatched) return { chainContinues: true };
         }
       }
     } catch {
@@ -375,7 +394,6 @@ export async function continueRequirementRun({
     ((!isExplicitOverride && (modelUnavailable || rateLimited)) ||
       (input.isAutoReview === true && (reviewParseFailed || modelUnavailable || rateLimited)));
 
-  let dispatchedFallback = false;
   if (shouldAutoFallback && !alreadyRunning()) {
     try {
       const availHarnesses = await host.getHarnesses(false);
@@ -395,8 +413,7 @@ export async function continueRequirementRun({
         return isHarnessRunnable(c.harness, availHarnesses);
       });
       if (fallbackCandidate) {
-        dispatchedFallback = true;
-        void host.startRun({
+        const dispatched = await dispatchContinuation({
           ...input,
           harness: fallbackCandidate.harness,
           model: fallbackCandidate.model,
@@ -407,7 +424,8 @@ export async function continueRequirementRun({
           failedTargets: nextFailedTargets,
           failedQuotaPools: nextFailedPools,
           ...(input.dispatchReasonOverride ? {} : { dispatchReasonOverride: "auto_fallback" }),
-        }).catch(() => {});
+        });
+        if (dispatched) return { chainContinues: true };
       }
     } catch {
       // Ignore routing errors on auto-fallback.
@@ -415,7 +433,6 @@ export async function continueRequirementRun({
   }
 
   if (
-    !dispatchedFallback &&
     status === "failed" &&
     !job.cancelled &&
     !job.timedOut &&
@@ -436,4 +453,6 @@ export async function continueRequirementRun({
     ).catch(() => null);
     host.emit({ type: "workbench.updated", root: base, requirementId: id, runId, at: Date.now() });
   }
+
+  return { chainContinues: alreadyRunning() };
 }

@@ -40,6 +40,7 @@ import {
 import { useStreamStore } from "./stores/streamStore.ts";
 import { useUiStore } from "./stores/uiStore.ts";
 import { applyDocumentLanguage, t } from "./i18n.ts";
+import { countHubAttention, formatAttentionDocumentTitle } from "./notifications/attention.ts";
 
 class RootErrorBoundary extends Component<
   { children: ReactNode },
@@ -178,6 +179,19 @@ function WorkbenchShell() {
     projectReady ? selectedId : null,
   );
   const selectedReqNotFound = selectedReqIsError && isRequirementNotFoundError(selectedReqError);
+
+  const attentionCount = hub?.hubMode
+    ? countHubAttention(hub.projects ?? [])
+    : partitionPendingDecisions(
+        allReqList?.items ?? [],
+        Object.values(activeRuns),
+        activeProjectId,
+      ).humanPending.length;
+
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    document.title = formatAttentionDocumentTitle(attentionCount, language);
+  }, [attentionCount, language]);
 
   useEffect(() => {
     if (!projectReady || !selectedId || !selectedReqNotFound) return;

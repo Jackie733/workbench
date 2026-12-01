@@ -1,6 +1,9 @@
 import type { messages as zhCN } from "../zh-CN/collaboration.ts";
 
 export const messages: Record<keyof typeof zhCN, string> = {
+  "toast.attention": "{id} needs your attention: {reason}",
+  "toast.attentionOpen": "View",
+  "toast.attentionProjectUnavailable": "The matching project is unavailable; cannot open this requirement",
   "timeline.runs": "Agent run history",
   "timeline.viewHandoff": "View handoff brief (handoff.md)",
   "timeline.actual": "actual {model}",

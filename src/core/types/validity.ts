@@ -1,5 +1,5 @@
 import type { VerificationRecord } from "./evidence.ts";
-import type { Criterion } from "./requirement.ts";
+import type { Criterion, Stage } from "./requirement.ts";
 import type { DiffEvidenceStatus, GitObservation } from "./git.ts";
 
 export type EffectiveVerificationState = "passed" | "failed" | "stale" | "unknown";
@@ -161,6 +161,23 @@ export interface DesignReviewValidity {
   effectiveState: "current" | "stale" | "missing";
   reason: string | null;
   reasonKey?: string;
+}
+
+/**
+ * Stable description of a requirement that currently needs human action.
+ * Derived purely from `ValidityReport` so every future decision state inherits alerts.
+ */
+export interface HumanAttention {
+  stage: Stage;
+  /** Stable message key for front-end localization (falls back to `reason` when unknown). */
+  reasonKey: string;
+  /** Human-readable Chinese fallback for unknown message keys. */
+  reason: string;
+  reasonParams?: UiMessageParams;
+  /** Blocking/danger states use the stronger error-style alert. */
+  blocking: boolean;
+  /** Stable identity used to de-duplicate alerts across runs and reconnects. */
+  signature: string;
 }
 
 export interface ValidityReport {

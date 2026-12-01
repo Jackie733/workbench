@@ -14,6 +14,7 @@ import { isUnsupportedJsonFlagError, stripCliNoise } from "../stream_adapters.ts
 import type { RunTraceCollector } from "../trace_collector.ts";
 import type { ModelTarget } from "../types.ts";
 import { extractNativeSessionIdFromLog } from "./helpers.ts";
+import { continueWithAttentionFallback, emitAttentionIfNeeded } from "./attention.ts";
 import { continueRequirementRun } from "./requirement_continuation.ts";
 import { globalActiveRunIds, type ActiveJob, type ExecutorHost, type StartRunInput, type TelemetryOutcomeInput } from "./types.ts";
 
@@ -565,10 +566,26 @@ export async function finalizeRequirementRun({
     at: endedAt,
   });
 
-  return continueRequirementRun({
-    host, input, base, id, runId, target, job, tier, isAskTrack, poolInfo,
-    shouldFallbackFromRpc, shouldRetryPlainText, sessionExpired, canRescueReviewFormat, nativeSessionId,
-    bugPausedReason, postRunDetail, snap, unrelatedTimeoutFiles, autoHealPending, status,
-    isDesignReview, parsedReview, readyForReview, noCodeChange, modelUnavailable, rateLimited, reviewParseFailed,
+  return continueWithAttentionFallback({
+    continueRun: () =>
+      continueRequirementRun({
+        host, input, base, id, runId, target, job, tier, isAskTrack, poolInfo,
+        shouldFallbackFromRpc, shouldRetryPlainText, sessionExpired, canRescueReviewFormat, nativeSessionId,
+        bugPausedReason, postRunDetail, snap, unrelatedTimeoutFiles, autoHealPending, status,
+        isDesignReview, parsedReview, readyForReview, noCodeChange, modelUnavailable, rateLimited, reviewParseFailed,
+      }),
+    onContinuationError: (error) => {
+      // 续跑中枢自身异常按“未确认交棒”处理，由发射器重读权威状态并检查在途任务。
+      console.warn(`[workbench] 续跑判定异常 ${id}/${runId}:`, error);
+    },
+    emitAttention: () =>
+      emitAttentionIfNeeded(host, {
+        base,
+        id,
+        runId,
+        action: input.action,
+        beforeSignature: job.attentionBeforeSignature ?? null,
+        currentCodeSnapshotHash: snap?.fingerprint ?? null,
+      }),
   });
 }

@@ -6,6 +6,7 @@ import {
   type OutputLanguage,
   type ProjectThread,
   type RequirementDetail,
+  type HumanAttention,
   type RunBillingMode,
   type RunDispatchReason,
   type RunHandoffMode,
@@ -25,12 +26,15 @@ export interface RunExecutorEvent {
     | "agent.run.event"
     | "agent.run.metrics"
     | "agent.run.finished"
+    | "requirement.attention"
     | "workbench.updated"
     | "hub.updated";
   root: string;
   requirementId: string;
   threadId?: string;
   runId: string;
+  title?: string;
+  attention?: HumanAttention;
   reason?: string;
   action?: AgentAction;
   harness?: string;
@@ -88,6 +92,11 @@ export interface StartRunInput {
   timeoutMs?: number;
   idleTimeoutMs?: number;
   resolveConflict?: boolean;
+  /**
+   * In-memory only: start signature of the whole automatic continuation chain.
+   * Absent on user-initiated runs; never persisted or exposed over HTTP/MCP.
+   */
+  attentionChainStartSignature?: string | null;
 }
 
 export interface StartThreadRunInput {
@@ -136,6 +145,8 @@ export interface ActiveJob {
   timeoutReason: TimeoutReason | null;
   killTimer?: ReturnType<typeof setTimeout>;
   lockLease?: CodeRootLockLease;
+  /** Attention signature at the start of this automatic chain (in-memory). */
+  attentionBeforeSignature?: string | null;
   onCancel?: () => void;
 }
 

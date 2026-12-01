@@ -6,6 +6,7 @@ import { queryClient, queryKeys, runBusy } from "./client.ts";
 import { openRequirement, switchProject } from "./hub.ts";
 import { approveAndImplement, dispatchDesignReview, dispatchFixFromReview, executeVerify, setRequirementTierAction, syncSandboxBaseAction, triggerActiveRun } from "./requirement_execution.ts";
 import { guardRequirementRunLock, hydrateRunLog, hydrateRunTrace } from "./runs.ts";
+import { resolveAttentionProjectId, type AttentionNotice } from "../notifications/attention.ts";
 
 export async function openDeliverModal(
   reqId: string,
@@ -270,4 +271,26 @@ export async function cancelRun(reqId: string, runId: string): Promise<void> {
   const requestProjectId = useUiStore.getState().activeProjectId;
   await api.cancelAgentRun(reqId, runId, requestProjectId);
   useUiStore.getState().showToastKey("toast.cancelled");
+}
+
+/**
+ * Opens the requirement referenced by an attention notice, re-resolving its project from the
+ * latest Hub snapshot because the event may arrive before the project list is loaded.
+ */
+export async function openAttentionRequirement(
+  notice: AttentionNotice,
+  projectId: string | null,
+): Promise<void> {
+  const hub = queryClient.getQueryData<HubStateResponse>(queryKeys.hubState);
+  const resolved =
+    projectId ?? resolveAttentionProjectId(notice.projectId, notice.root, hub?.projects ?? []);
+  if (resolved) {
+    await jumpToRequirementFromInsights(resolved, notice.requirementId);
+    return;
+  }
+  if (hub?.hubMode) {
+    useUiStore.getState().showToastKey("toast.attentionProjectUnavailable");
+    return;
+  }
+  await openRequirement(notice.requirementId);
 }

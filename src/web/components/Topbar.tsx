@@ -18,6 +18,7 @@ import { t } from "../i18n.ts";
 import { backHome, logoutSession, useAuthStatusQuery, useHubStateQuery, useProjectQuery } from "../queries.ts";
 import { useUiStore } from "../stores/uiStore.ts";
 import { BrandMark } from "./BrandMark.tsx";
+import { DesktopNotificationControl } from "./DesktopNotificationControl.tsx";
 import { Icon } from "./Icon.tsx";
 import { UiLanguageSelect } from "./Primitives.tsx";
 import {
@@ -224,6 +225,8 @@ export function Topbar() {
         </div>
 
         <span className="topbar-divider" aria-hidden="true" />
+
+        <DesktopNotificationControl />
 
         <Button
           size="icon-xs"

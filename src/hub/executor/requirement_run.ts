@@ -25,6 +25,7 @@ import { RunTraceCollector } from "../trace_collector.ts";
 import type { HarnessId, ModelTarget } from "../types.ts";
 import { finalizeRequirementRun } from "./requirement_finalize.ts";
 import { prepareRequirementHandoff } from "./requirement_handoff.ts";
+import { resolveChainStartSignature } from "./attention.ts";
 import { type ActiveJob, type ExecutorHost, globalActiveRunIds, type StartRunInput } from "./types.ts";
 
 export async function executeRequirementRun(
@@ -302,6 +303,7 @@ export async function executeRequirementRun(
   };
 
   const detail = await startAgentRun(base, id, record, snapshotBefore?.fingerprint ?? null);
+  let clearedDetail: RequirementDetail | null = null;
   if (
     detail.state.needsHuman &&
     (input.action === "implement" || input.action === "fix" || input.action === "design") &&
@@ -312,8 +314,11 @@ export async function executeRequirementRun(
       dispatchReason === "manual_fallback" ||
       dispatchReason === "refine")
   ) {
-    await setRequirementNeedsHuman(base, id, null, snapshotBefore?.fingerprint ?? null).catch(() => null);
+    clearedDetail = await setRequirementNeedsHuman(base, id, null, snapshotBefore?.fingerprint ?? null).catch(
+      () => null,
+    );
   }
+  const attentionBeforeSignature = resolveChainStartSignature(input, clearedDetail ?? detail);
   if (codeRoot !== base) {
     syncRequirementMirrorToSandbox(base, id, codeRoot);
   }
@@ -482,6 +487,7 @@ export async function executeRequirementRun(
     timedOut: false,
     timeoutReason: null,
     lockLease: codeRootLockLease,
+    attentionBeforeSignature,
   };
   host.activeJobs.set(runId, job);
   globalActiveRunIds.add(runId);

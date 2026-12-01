@@ -212,5 +212,6 @@ export type {
   ActionBanner,
   ReviewValidity,
   DesignReviewValidity,
+  HumanAttention,
   ValidityReport,
 } from "./types/validity.ts";

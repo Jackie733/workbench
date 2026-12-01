@@ -37,6 +37,12 @@ export {
 } from "./validity/banners.ts";
 
 export {
+  deriveHumanAttention,
+  shouldEmitAttention,
+  stableAttentionParams,
+} from "./validity/attention.ts";
+
+export {
   evaluateDesignReviewReport,
   isFastTrackBaselineOnly,
   evaluateReviewReport,

@@ -1,4 +1,7 @@
 export const messages = {
+  "toast.attention": "{id} 需要你介入：{reason}",
+  "toast.attentionOpen": "查看",
+  "toast.attentionProjectUnavailable": "对应项目暂不可用，无法打开该需求",
   "timeline.runs": "Agent 模型执行历史",
   "timeline.viewHandoff": "查看交接简报 handoff.md",
   "timeline.actual": "实际 {model}",

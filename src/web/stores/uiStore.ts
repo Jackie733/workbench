@@ -5,6 +5,7 @@ import type { OutputLanguage } from "../../core/types.ts";
 import {
   applyDocumentLanguage,
   describeClientErrorRef,
+  hasMessage,
   persistUiLanguage,
   readStorageItem,
   readStoredUiLanguage,
@@ -14,6 +15,11 @@ import {
   type MessageParams,
   type UiLanguage,
 } from "../i18n.ts";
+import {
+  attentionStageMessageKey,
+  attentionToastId,
+  type AttentionNotice,
+} from "../notifications/attention.ts";
 import {
   initialTheme,
   type DiffViewMode,
@@ -169,6 +175,7 @@ export interface UiStoreState {
   showToast: (message: string, isError?: boolean) => void;
   showToastKey: (key: MessageKey, params?: MessageParams, isError?: boolean) => void;
   showToastError: (err: unknown) => void;
+  showAttentionToast: (notice: AttentionNotice, projectKey: string, onOpen: () => void) => void;
   showReloadPendingToast: () => void;
   dismissReloadPendingToast: () => void;
 }
@@ -343,6 +350,36 @@ export const useUiStore = create<UiStoreState>((set) => ({
     } else {
       toastManager.add({ title: ref.text, type: "error" });
     }
+  },
+  showAttentionToast: (notice, projectKey, onOpen) => {
+    const reason = hasMessage(notice.attention.reasonKey)
+      ? {
+          key: notice.attention.reasonKey,
+          ...(notice.attention.reasonParams ? { params: notice.attention.reasonParams } : {}),
+        }
+      : notice.attention.reason;
+    const title = React.createElement(LocalizedToastMessage, {
+      messageKey: "toast.attention",
+      params: { id: notice.requirementId, reason },
+    });
+    const description = React.createElement(LocalizedToastMessage, {
+      messageKey: "notification.attention.body",
+      params: {
+        title: notice.title,
+        stage: { key: attentionStageMessageKey(notice.attention.stage) },
+      },
+    });
+    toastManager.add({
+      id: attentionToastId(projectKey, notice.requirementId),
+      title,
+      description,
+      type: notice.attention.blocking ? "error" : "warning",
+      timeout: 10_000,
+      actionProps: {
+        children: React.createElement(LocalizedToastMessage, { messageKey: "toast.attentionOpen" }),
+        onClick: onOpen,
+      },
+    });
   },
   showReloadPendingToast: () => {
     toastManager.add({
