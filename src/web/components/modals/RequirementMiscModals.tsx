@@ -1,8 +1,8 @@
+import { useUiStore } from "../../stores/uiStore.ts";
 import { AlertTriangle, Info, Link2, MessageSquare, Plus, X } from "lucide-react";
 import { api } from "../../api.ts";
 import {
   guardRequirementRunLock,
-  invalidateAllWorkbenchQueries,
   runBusy,
   submitAnnotation,
   submitFeedback,
@@ -244,6 +244,7 @@ export function LinkIssueModal({ m, common }: { m: ModalVariant<"link_issue">; c
       : null;
 
   const submitLinkIssue = async () => {
+    const requestProjectId = useUiStore.getState().activeProjectId;
     if (guardRequirementRunLock(m.requirementId)) return;
     if ((isGiteeLink || m.mode === "link") && !m.issueRef.trim()) {
       showToastKey(isGiteeLink ? "gitee.linkNeedRef" : "linkIssue.needRef", undefined, true);
@@ -256,12 +257,12 @@ export function LinkIssueModal({ m, common }: { m: ModalVariant<"link_issue">; c
           ? { provider: "gitee", issueRef: m.issueRef.trim() }
           : m.mode === "link"
             ? { provider: "github", issueRef: m.issueRef.trim() }
-            : { provider: "github" },
+            : { provider: "github" }, requestProjectId
       ),
     );
     if (res) {
       closeSubmitted();
-      await invalidateAllWorkbenchQueries();
+
       const num = res.detail.state.github?.issue?.number;
       if (isGiteeLink) {
         if (num) showToastKey("gitee.linkDoneNum", { num });

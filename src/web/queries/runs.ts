@@ -13,29 +13,29 @@ import { resolveRunScope } from "./client.ts";
 import { useHubStateQuery, useProjectQuery } from "./hub.ts";
 
 /** 命令式读取最新运行状态，用于请求与组合流程在产生副作用前复查。 */
-export function findRequirementLockingRun(requirementId: string): ActiveRunItem | null {
+export function findRequirementLockingRun(requirementId: string, projectId?: string | null): ActiveRunItem | null {
   return (
-    findLockingRequirementRun(Object.values(useStreamStore.getState().activeRuns), requirementId, resolveRunScope()) ??
+    findLockingRequirementRun(Object.values(useStreamStore.getState().activeRuns), requirementId, resolveRunScope(projectId)) ??
     null
   );
 }
 
-export function guardRequirementRunLock(requirementId: string): boolean {
-  if (!findRequirementLockingRun(requirementId)) return false;
+export function guardRequirementRunLock(requirementId: string, projectId?: string | null): boolean {
+  if (!findRequirementLockingRun(requirementId, projectId)) return false;
   useUiStore.getState().showToastKey("toast.agentRunning", undefined, true);
   return true;
 }
 
 /** 命令式读取当前需求独立的只读研讨（ask）运行状态。 */
-export function findRequirementAskRun(requirementId: string): ActiveRunItem | null {
+export function findRequirementAskRun(requirementId: string, projectId?: string | null): ActiveRunItem | null {
   return (
-    findActiveAskRun(Object.values(useStreamStore.getState().activeRuns), requirementId, resolveRunScope()) ??
+    findActiveAskRun(Object.values(useStreamStore.getState().activeRuns), requirementId, resolveRunScope(projectId)) ??
     null
   );
 }
 
-export function guardRequirementAskLock(requirementId: string): boolean {
-  if (!findRequirementAskRun(requirementId)) return false;
+export function guardRequirementAskLock(requirementId: string, projectId?: string | null): boolean {
+  if (!findRequirementAskRun(requirementId, projectId)) return false;
   useUiStore.getState().showToastKey("toast.askRunning", undefined, true);
   return true;
 }
@@ -113,10 +113,10 @@ export function useRequirementAskError(requirementId: string | null): LastAskErr
   }, [lastAskErrorByReq, requirementId, scope]);
 }
 
-export function findActiveProjectThreadRun(threadId: string | null): ActiveRunItem | null {
+export function findActiveProjectThreadRun(threadId: string | null, projectId?: string | null): ActiveRunItem | null {
   if (!threadId) return null;
   return (
-    findActiveThreadRun(Object.values(useStreamStore.getState().activeRuns), threadId, resolveRunScope()) ??
+    findActiveThreadRun(Object.values(useStreamStore.getState().activeRuns), threadId, resolveRunScope(projectId)) ??
     null
   );
 }
@@ -172,15 +172,16 @@ export function useThreadRunError(threadId: string | null): LastAskErrorItem | n
 const traceHydrationInFlight = new Map<string, Promise<void>>();
 const logHydrationInFlight = new Map<string, Promise<void>>();
 
-export async function hydrateRunLog(reqId: string, runId: string, force = false): Promise<void> {
+export async function hydrateRunLog(reqId: string, runId: string, force = false, projectId?: string | null): Promise<void> {
   if (!reqId || !runId) return;
   const stream = useStreamStore.getState();
   if (!force && stream.logHydrated[runId]) return;
   const existing = logHydrationInFlight.get(runId);
   if (existing) return existing;
   const task = (async () => {
+    const requestProjectId = projectId !== undefined ? projectId : useUiStore.getState().activeProjectId;
     try {
-      const res = await api.getAgentRunLog(reqId, runId);
+      const res = await api.getAgentRunLog(reqId, runId, requestProjectId);
       useStreamStore.getState().setRunLogFull(runId, res.log, true);
     } catch {
       // Mark hydrated when missing on disk so UI does not spin forever.
@@ -194,19 +195,20 @@ export async function hydrateRunLog(reqId: string, runId: string, force = false)
   return task;
 }
 
-export async function hydrateRunTrace(reqId: string, runId: string, incremental = false): Promise<void> {
+export async function hydrateRunTrace(reqId: string, runId: string, incremental = false, projectId?: string | null): Promise<void> {
   if (!reqId || !runId) return;
   const inflightKey = `${runId}:${incremental ? "inc" : "full"}`;
   const existing = traceHydrationInFlight.get(inflightKey);
   if (existing) return existing;
   const task = (async () => {
+    const requestProjectId = projectId !== undefined ? projectId : useUiStore.getState().activeProjectId;
     try {
       const stream = useStreamStore.getState();
       const prev = stream.runTraces[runId];
       let afterSeq = incremental && prev ? prev.lastSeq : 0;
       let append = incremental && Boolean(prev);
       for (let page = 0; page < 8; page += 1) {
-        const res = await api.getAgentRunTrace(reqId, runId, afterSeq, 2000);
+        const res = await api.getAgentRunTrace(reqId, runId, afterSeq, 2000, requestProjectId);
         useStreamStore.getState().applyTraceSnapshot(runId, res, append);
         if (!res.hasMore || res.events.length === 0) break;
         afterSeq = res.nextSeq;
@@ -225,19 +227,20 @@ export async function hydrateRunTrace(reqId: string, runId: string, incremental 
   return task;
 }
 
-export async function hydrateThreadRunTrace(threadId: string, runId: string, incremental = false): Promise<void> {
+export async function hydrateThreadRunTrace(threadId: string, runId: string, incremental = false, projectId?: string | null): Promise<void> {
   if (!threadId || !runId) return;
   const inflightKey = `thread:${threadId}:${runId}:${incremental ? "inc" : "full"}`;
   const existing = traceHydrationInFlight.get(inflightKey);
   if (existing) return existing;
   const task = (async () => {
+    const requestProjectId = projectId !== undefined ? projectId : useUiStore.getState().activeProjectId;
     try {
       const stream = useStreamStore.getState();
       const prev = stream.runTraces[runId];
       let afterSeq = incremental && prev ? prev.lastSeq : 0;
       let append = incremental && Boolean(prev);
       for (let page = 0; page < 8; page += 1) {
-        const res = await api.getThreadRunTrace(threadId, runId, afterSeq, 2000);
+        const res = await api.getThreadRunTrace(threadId, runId, afterSeq, 2000, requestProjectId);
         useStreamStore.getState().applyTraceSnapshot(runId, res, append);
         if (!res.hasMore || res.events.length === 0) break;
         afterSeq = res.nextSeq;

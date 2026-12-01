@@ -1,7 +1,7 @@
 import { Folder, GitBranch, Info, Laptop, Server } from "lucide-react";
 import type { PrivacyMode } from "../../../core/types.ts";
 import { api, setApiProjectScope } from "../../api.ts";
-import { invalidateAllWorkbenchQueries, runBusy } from "../../queries.ts";
+import { runBusy } from "../../queries.ts";
 import { t } from "../../i18n.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
 import { Icon } from "../Icon.tsx";
@@ -47,6 +47,7 @@ export function AddProjectModal({ m, common }: { m: ModalVariant<"add_project">;
   };
 
   const submitAddProject = async () => {
+    const originalUi = useUiStore.getState();
     const rootPath = m.pathInput.trim();
     if (!rootPath) {
       showToastKey("addProject.enterPath", undefined, true);
@@ -59,6 +60,7 @@ export function AddProjectModal({ m, common }: { m: ModalVariant<"add_project">;
         initPrivacy: m.initPrivacy === "none" ? undefined : m.initPrivacy,
         ...(selectedNodeId !== "local" ? { nodeId: selectedNodeId } : {}),
       });
+      if (useUiStore.getState().activeProjectId !== originalUi.activeProjectId || useUiStore.getState().modalInstanceId !== originalUi.modalInstanceId) return out;
       setApiProjectScope(out.project.id);
       closeSubmitted();
       setActiveProjectId(out.project.id);
@@ -68,7 +70,6 @@ export function AddProjectModal({ m, common }: { m: ModalVariant<"add_project">;
       return out;
     });
     if (res) {
-      await invalidateAllWorkbenchQueries();
       showToastKey("addProject.switched", { name: res.project.name });
     }
   };

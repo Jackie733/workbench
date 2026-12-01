@@ -7,7 +7,6 @@ import { t } from "../../i18n.ts";
 import {
   dispatchDesignReview,
   guardRequirementRunLock,
-  invalidateAllWorkbenchQueries,
   openRequirement,
   reviseFromDesignReview,
   runBusy,
@@ -201,14 +200,15 @@ export function SpecDesignTab({
   const attachments = s.attachments ?? [];
 
   const addAttachments = async (metas: Array<{ id: string }>) => {
+    const requestProjectId = useUiStore.getState().activeProjectId;
     if (metas.length === 0) return;
     if (guardRequirementRunLock(s.id)) return;
     const res = await runBusy(async () => {
       const out = await api.addRequirementAttachments(s.id, {
         attachmentIds: metas.map((m) => m.id),
         expectedRevision: s.revision,
-      });
-      await invalidateAllWorkbenchQueries();
+      }, requestProjectId);
+
       return out;
     });
     if (res) {
@@ -220,20 +220,23 @@ export function SpecDesignTab({
   };
 
   const deleteAttachment = async (attId: string) => {
+    const requestProjectId = useUiStore.getState().activeProjectId;
     if (guardRequirementRunLock(s.id)) return;
     if (typeof window !== "undefined" && !window.confirm(t(useUiStore.getState().language, "spec.confirmDeleteAttachment"))) {
       return;
     }
     const res = await runBusy(async () => {
-      const out = await api.deleteRequirementAttachment(s.id, attId);
-      await invalidateAllWorkbenchQueries();
+      const out = await api.deleteRequirementAttachment(s.id, attId, requestProjectId);
+
       return out;
     });
     if (res) showToastKey("spec.attachmentDeleted");
   };
 
   const saveSpec = async () => {
+    const requestProjectId = useUiStore.getState().activeProjectId;
     if (guardRequirementRunLock(s.id)) return;
+    const submittedDraft = useDraftStore.getState();
     const criteria = specDraftCriteria
       .filter((c) => c.description.trim().length > 0)
       .map((c) => ({
@@ -250,40 +253,47 @@ export function SpecDesignTab({
         specMarkdown: specDraftBody,
         criteria,
         expectedRevision: s.revision,
-      });
-      cancelEditSpec();
-      await invalidateAllWorkbenchQueries();
+      }, requestProjectId);
+      const currentDraft = useDraftStore.getState();
+      if (useUiStore.getState().activeProjectId === requestProjectId && useUiStore.getState().selectedId === s.id &&
+          currentDraft.specDraftTitle === submittedDraft.specDraftTitle && currentDraft.specDraftBody === submittedDraft.specDraftBody && currentDraft.specDraftCriteria === submittedDraft.specDraftCriteria) cancelEditSpec();
+
       return out;
     });
     if (res) showToastKey("spec.savedSpec");
   };
 
   const saveDesign = async () => {
+    const requestProjectId = useUiStore.getState().activeProjectId;
     if (guardRequirementRunLock(s.id)) return;
     const res = await runBusy(async () => {
       const out = await api.updateDesign(s.id, {
         designMarkdown: designDraftBody,
         expectedRevision: s.revision,
-      });
-      cancelEditDesign();
-      setDesignComparePrev(false);
-      setDesignCompareText(null);
-      await invalidateAllWorkbenchQueries();
+      }, requestProjectId);
+      if (useUiStore.getState().activeProjectId === requestProjectId && useUiStore.getState().selectedId === s.id && useDraftStore.getState().designDraftBody === designDraftBody) {
+        cancelEditDesign();
+        setDesignComparePrev(false);
+        setDesignCompareText(null);
+      }
+
       return out;
     });
     if (res) showToastKey("spec.savedDesign");
   };
 
   const toggleDesignDiff = async () => {
+    const requestProjectId = useUiStore.getState().activeProjectId;
     if (designComparePrev) {
       setDesignComparePrev(false);
       return;
     }
     if (!designCompareText) {
       const ver = designViewVersion ?? s.designVersion;
-      const curr = ver === s.designVersion ? d.designMarkdown : (await api.getDesignHistory(s.id, ver)).markdown;
+      const curr = ver === s.designVersion ? d.designMarkdown : (await api.getDesignHistory(s.id, ver, requestProjectId)).markdown;
       const prevVer = ver > 1 ? ver - 1 : ver;
-      const prev = ver > 1 ? (await api.getDesignHistory(s.id, prevVer)).markdown : curr;
+      const prev = ver > 1 ? (await api.getDesignHistory(s.id, prevVer, requestProjectId)).markdown : curr;
+      if (useUiStore.getState().activeProjectId !== requestProjectId || useUiStore.getState().selectedId !== s.id) return;
       setDesignCompareText({ prev, curr, prevVer, currVer: ver });
       setDesignComparePrev(true);
     } else {

@@ -1,8 +1,9 @@
+import { useUiStore } from "../../stores/uiStore.ts";
 import { AlertTriangle, MessageSquare, ShieldCheck } from "lucide-react";
 import type { RequirementDetail } from "../../../core/types.ts";
 import { api } from "../../api.ts";
 import { t, translateRef, type UiLanguage } from "../../i18n.ts";
-import { executeVerify, guardRequirementRunLock, invalidateAllWorkbenchQueries, runBusy } from "../../queries.ts";
+import { executeVerify, guardRequirementRunLock, runBusy } from "../../queries.ts";
 import { COVERAGE_META, describeEvidenceContext } from "../../state.ts";
 import type { UiStoreState } from "../../stores/uiStore.ts";
 import { CALLOUT_TONE_ICONS, COVERAGE_ICONS, Icon } from "../Icon.tsx";
@@ -148,6 +149,7 @@ export function CriteriaCoverageSection({
                       data-testid={`manual-check-${item.criterion.id}`}
                       disabled={busy || runLocked}
                       onAction={async () => {
+                        const requestProjectId = useUiStore.getState().activeProjectId;
                         if (guardRequirementRunLock(s.id)) return;
                         const nextChecked = item.state !== "passed";
                         const out = await runBusy(() =>
@@ -155,10 +157,9 @@ export function CriteriaCoverageSection({
                             criterionId: item.criterion.id,
                             checked: nextChecked,
                             expectedRevision: s.revision,
-                          }),
+                          }, requestProjectId),
                         );
                         if (out) {
-                          await invalidateAllWorkbenchQueries();
                           showToastKey("spec.manualCheckSaved");
                         }
                       }}

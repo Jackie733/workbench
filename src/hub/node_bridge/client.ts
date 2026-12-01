@@ -1,3 +1,4 @@
+import { classifyWorkbenchFile, mergeUiFileChanges, type UiFileChanges } from "../../core/ui_changes.ts";
 import packageInfo from "../../../package.json";
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
@@ -182,22 +183,29 @@ export function startWorkbenchNodeClient(options: NodeClientOptions): NodeClient
   const watchers = new Map<string, fs.FSWatcher>();
   const watchDebounces = new Map<string, ReturnType<typeof setTimeout>>();
 
+  const watchChanges = new Map<string, UiFileChanges>();
+
   const ensureWatcherFor = (projectRoot: string) => {
     rememberProjectRoot(projectRoot);
     if (watchers.has(projectRoot)) return;
     const wbDir = path.join(projectRoot, WORKBENCH_DIR);
     if (!fs.existsSync(wbDir)) return;
     try {
-      const watcher = fs.watch(wbDir, { recursive: true }, (_eventType, filename) => {
-        if (typeof filename === "string" && (filename === ".lock" || filename.endsWith("/.lock"))) return;
+      const watcher = fs.watch(wbDir, { recursive: true }, (eventType, filename) => {
+        const change = classifyWorkbenchFile(typeof filename === "string" ? filename : null, eventType);
+        if (!change) return;
+        watchChanges.set(projectRoot, mergeUiFileChanges(watchChanges.get(projectRoot), change));
         const prev = watchDebounces.get(projectRoot);
         if (prev) clearTimeout(prev);
         watchDebounces.set(
           projectRoot,
           setTimeout(() => {
+            const changes = watchChanges.get(projectRoot);
+            watchChanges.delete(projectRoot);
+            watchDebounces.delete(projectRoot);
             sendEnvelope({
               type: "node.event",
-              event: { type: "workbench.updated", reason: "fs", root: projectRoot, at: Date.now() },
+              event: { type: "workbench.updated", reason: "fs", root: projectRoot, nodeId, changes, at: Date.now() },
             });
           }, 60),
         );

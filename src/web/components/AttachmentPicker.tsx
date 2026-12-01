@@ -78,6 +78,8 @@ export function AttachmentPicker({ value, onChange, disabled, scope = "project" 
   };
 
   const addFiles = async (incoming: File[]) => {
+    const submittedUi = useUiStore.getState();
+    const requestProjectId = submittedUi.activeProjectId;
     if (disabled || incoming.length === 0) return;
     setError(null);
     const remaining = MAX_ATTACHMENTS_PER_ITEM - value.length;
@@ -109,7 +111,8 @@ export function AttachmentPicker({ value, onChange, disabled, scope = "project" 
     }
     setUploading(true);
     try {
-      const res = await api.uploadAttachments(picked, scope);
+      const res = await api.uploadAttachments(picked, scope, requestProjectId);
+      if (useUiStore.getState().activeProjectId !== requestProjectId || useUiStore.getState().modalInstanceId !== submittedUi.modalInstanceId) return;
       const next = [...value, ...res.attachments];
       const nextTotal = next.reduce((sum, meta) => sum + meta.size, 0);
       if (nextTotal > MAX_ATTACHMENT_TOTAL_BYTES) {

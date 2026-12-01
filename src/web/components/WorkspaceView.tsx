@@ -26,7 +26,6 @@ import {
 import {
   guardRequirementRunLock,
   handleBannerAction,
-  invalidateAllWorkbenchQueries,
   isRequirementNotFoundError,
   notifyCascadeSyncResults,
   openHandoff,
@@ -179,10 +178,10 @@ export function WorkspaceView() {
   };
 
   const syncPrStatus = async () => {
+    const requestProjectId = useUiStore.getState().activeProjectId;
     if (guardRequirementRunLock(s.id)) return;
-    const res = await runBusy(() => api.syncRequirementPr(s.id));
+    const res = await runBusy(() => api.syncRequirementPr(s.id, undefined, requestProjectId));
     if (res) {
-      await invalidateAllWorkbenchQueries();
       if (res.pr.state === "merged") {
         if (res.detail.completion?.status !== "complete" && res.mainSyncReason) {
           showToastKey("toast.prMergedReason", {
@@ -231,19 +230,19 @@ export function WorkspaceView() {
   const canSyncCompletion = s.stage === "done" && completionStatus !== "complete" &&
     Boolean(canRetryLocalWrapup || s.github?.pr || canReconcileDelivery);
   const syncCompletion = async () => {
+    const requestProjectId = useUiStore.getState().activeProjectId;
     if (s.github?.pr && !canRetryLocalWrapup) return syncPrStatus();
     if (guardRequirementRunLock(s.id)) return;
-    const res = await runBusy(async () => {
+    await runBusy(async () => {
       if (canRetryLocalWrapup) {
-        const result = await api.mergeSandboxLocal(s.id, { expectedRevision: s.revision });
+        const result = await api.mergeSandboxLocal(s.id, { expectedRevision: s.revision }, requestProjectId);
         notifyCascadeSyncResults(result.cascadeResults);
         return result.detail;
       }
       if (canReconcileDelivery) {
-        return (await api.reconcileRequirementDelivery(s.id, { expectedRevision: s.revision })).detail;
+        return (await api.reconcileRequirementDelivery(s.id, { expectedRevision: s.revision }, requestProjectId)).detail;
       }
     });
-    if (res) await invalidateAllWorkbenchQueries();
   };
   const canRunModel = s.stage !== "done" && s.stage !== "cancelled" && modelOptions.length > 0;
   const canReview = modelOptions.length > 0 && s.stage === "coding";
@@ -464,10 +463,10 @@ export function WorkspaceView() {
                     disabled={runningThis}
                     nativeButton
                     onClick={async () => {
+                      const requestProjectId = useUiStore.getState().activeProjectId;
                       if (guardRequirementRunLock(s.id)) return;
-                      const out = await runBusy(() => api.createRequirementSandbox(s.id));
+                      const out = await runBusy(() => api.createRequirementSandbox(s.id, undefined, requestProjectId));
                       if (out) {
-                        await invalidateAllWorkbenchQueries();
                         showToastKey("ws.sandboxEnabledToast", {
                           id: s.id,
                           branch: out.sandbox.branch,
@@ -501,10 +500,10 @@ export function WorkspaceView() {
                   disabled={runningThis}
                   nativeButton
                   onClick={async () => {
+                    const requestProjectId = useUiStore.getState().activeProjectId;
                     if (guardRequirementRunLock(s.id)) return;
-                    const out = await runBusy(() => api.syncRequirementIssue(s.id));
+                    const out = await runBusy(() => api.syncRequirementIssue(s.id, undefined, requestProjectId));
                     if (out) {
-                      await invalidateAllWorkbenchQueries();
                       showToastKey("toast.gitHubSynced", { number: s.github!.issue!.number });
                     }
                   }}
@@ -759,10 +758,10 @@ export function WorkspaceView() {
                       data-testid="apply-sandbox-btn"
                       disabled={busy}
                       onAction={async () => {
+                        const requestProjectId = useUiStore.getState().activeProjectId;
                         if (guardRequirementRunLock(s.id)) return;
-                        const res = await runBusy(() => api.applySandbox(s.id));
+                        const res = await runBusy(() => api.applySandbox(s.id, requestProjectId));
                         if (res) {
-                          await invalidateAllWorkbenchQueries();
                           showToastKey(
                             res.restartRecommended
                               ? "toast.appliedRestart"

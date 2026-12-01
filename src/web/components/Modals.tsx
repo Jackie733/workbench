@@ -94,7 +94,9 @@ export function Modals() {
 
   const close = () => setModal(null);
   // 异步提交完成时只关闭发起请求时的同一弹窗实例，避免旧请求误关用户后来打开的新弹窗。
-  const closeSubmitted = () => closeModal(modalInstanceId);
+  const closeSubmitted = () => {
+    if (useUiStore.getState().activeProjectId === activeProjectId) closeModal(modalInstanceId);
+  };
   const runLocked = runLock !== null;
   const detail = reqData?.detail ?? null;
 

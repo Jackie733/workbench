@@ -1,7 +1,7 @@
 import type { StructuredMessageRef } from "../core/errors.ts";
 import type { GiteeEnvironmentStatus } from "../core/gitee.ts";
 import type { GitHubEnvironmentStatus } from "../core/github.ts";
-import { ApiClientError } from "./api.ts";
+import { ApiClientError } from "./api_error.ts";
 import { zhCN as messagesZhCN } from "./i18n/catalogs/zh-CN.ts";
 import { en as messagesEn } from "./i18n/catalogs/en.ts";
 

@@ -1,0 +1,821 @@
+{
+  "baselineCommit": "de76a34ad374088dd2b352d2e018ba17ff47b1b1",
+  "conditions": {
+    "browser": "/home/tsien/.cache/ms-playwright/chromium_headless_shell-1248/chrome-headless-shell-linux64/chrome-headless-shell",
+    "requirements": 1,
+    "sandbox": false,
+    "cache": "已加载缓存，每次操作重置至同一初态",
+    "git": "临时仓库，干净主干",
+    "network": "本机回环；所有后续 GET 人工延迟 180ms；主操作采用相同受控响应",
+    "github": "未配置，主样本不调用外部服务",
+    "frontend": "两组均使用各自真实前端及组件，服务端响应包含相同字段"
+  },
+  "samples": [
+    {
+      "action": "创建",
+      "phase": "优化前",
+      "clickToResponseMs": 56.59999990463257,
+      "responseToVisibleMs": 328.80000019073486,
+      "followupDoneMs": 428.40000009536743,
+      "requests": {
+        "POST /api/requirements": 1,
+        "GET /api/auth/status": 1,
+        "GET /api/hub/state": 1,
+        "GET /api/project": 1,
+        "GET /api/requirements?scope=all": 1,
+        "GET /api/project/sandboxes": 1,
+        "GET /api/project/threads": 1,
+        "GET /api/github/status": 1,
+        "GET /api/gitee/status": 1,
+        "GET /api/project/threads/thr-699b7ead": 1,
+        "GET /api/requirements/REQ-001": 1,
+        "GET /api/requirements/REQ-001/diff": 1,
+        "GET /api/requirements/REQ-002": 1
+      }
+    },
+    {
+      "action": "创建",
+      "phase": "优化前",
+      "clickToResponseMs": 53.60000038146973,
+      "responseToVisibleMs": 317.19999980926514,
+      "followupDoneMs": 405.1000003814697,
+      "requests": {
+        "POST /api/requirements": 1,
+        "GET /api/auth/status": 1,
+        "GET /api/hub/state": 1,
+        "GET /api/project": 1,
+        "GET /api/requirements?scope=all": 1,
+        "GET /api/project/sandboxes": 1,
+        "GET /api/project/threads": 1,
+        "GET /api/github/status": 1,
+        "GET /api/gitee/status": 1,
+        "GET /api/project/threads/thr-699b7ead": 1,
+        "GET /api/requirements/REQ-001": 1,
+        "GET /api/requirements/REQ-001/diff": 1,
+        "GET /api/requirements/REQ-003": 1
+      }
+    },
+    {
+      "action": "创建",
+      "phase": "优化前",
+      "clickToResponseMs": 58.40000009536743,
+      "responseToVisibleMs": 321.30000019073486,
+      "followupDoneMs": 408.90000009536743,
+      "requests": {
+        "POST /api/requirements": 1,
+        "GET /api/auth/status": 1,
+        "GET /api/hub/state": 1,
+        "GET /api/project": 1,
+        "GET /api/requirements?scope=all": 1,
+        "GET /api/project/sandboxes": 1,
+        "GET /api/project/threads": 1,
+        "GET /api/github/status": 1,
+        "GET /api/gitee/status": 1,
+        "GET /api/project/threads/thr-699b7ead": 1,
+        "GET /api/requirements/REQ-001": 1,
+        "GET /api/requirements/REQ-001/diff": 1,
+        "GET /api/requirements/REQ-004": 1
+      }
+    },
+    {
+      "action": "创建",
+      "phase": "优化前",
+      "clickToResponseMs": 59.40000009536743,
+      "responseToVisibleMs": 316.80000019073486,
+      "followupDoneMs": 438.30000019073486,
+      "requests": {
+        "POST /api/requirements": 1,
+        "GET /api/auth/status": 1,
+        "GET /api/hub/state": 1,
+        "GET /api/project": 1,
+        "GET /api/requirements?scope=all": 1,
+        "GET /api/project/sandboxes": 1,
+        "GET /api/project/threads": 1,
+        "GET /api/github/status": 1,
+        "GET /api/gitee/status": 1,
+        "GET /api/project/threads/thr-699b7ead": 1,
+        "GET /api/requirements/REQ-001": 1,
+        "GET /api/requirements/REQ-001/diff": 1,
+        "GET /api/requirements/REQ-005": 1
+      }
+    },
+    {
+      "action": "创建",
+      "phase": "优化前",
+      "clickToResponseMs": 52.30000019073486,
+      "responseToVisibleMs": 319.09999990463257,
+      "followupDoneMs": 409.40000009536743,
+      "requests": {
+        "POST /api/requirements": 1,
+        "GET /api/auth/status": 1,
+        "GET /api/hub/state": 1,
+        "GET /api/project": 1,
+        "GET /api/requirements?scope=all": 1,
+        "GET /api/project/sandboxes": 1,
+        "GET /api/project/threads": 1,
+        "GET /api/github/status": 1,
+        "GET /api/gitee/status": 1,
+        "GET /api/project/threads/thr-699b7ead": 1,
+        "GET /api/requirements/REQ-001": 1,
+        "GET /api/requirements/REQ-001/diff": 1,
+        "GET /api/requirements/REQ-006": 1
+      }
+    },
+    {
+      "action": "验收",
+      "phase": "优化前",
+      "clickToResponseMs": 52.09999990463257,
+      "responseToVisibleMs": 381.59999990463257,
+      "followupDoneMs": 622.5999999046326,
+      "requests": {
+        "POST /api/requirements/REQ-001/accept": 1,
+        "GET /api/auth/status": 1,
+        "GET /api/hub/state": 1,
+        "GET /api/project": 1,
+        "GET /api/requirements?scope=all": 1,
+        "GET /api/project/sandboxes": 1,
+        "GET /api/project/threads": 1,
+        "GET /api/project/threads/thr-699b7ead": 1,
+        "GET /api/requirements/REQ-001": 1,
+        "GET /api/requirements/REQ-001/diff": 1,
+        "GET /api/requirements/REQ-001/delivery": 1
+      }
+    },
+    {
+      "action": "验收",
+      "phase": "优化前",
+      "clickToResponseMs": 48.60000038146973,
+      "responseToVisibleMs": 365.69999980926514,
+      "followupDoneMs": 602.4000000953674,
+      "requests": {
+        "POST /api/requirements/REQ-001/accept": 1,
+        "GET /api/auth/status": 1,
+        "GET /api/hub/state": 1,
+        "GET /api/project": 1,
+        "GET /api/requirements?scope=all": 1,
+        "GET /api/project/sandboxes": 1,
+        "GET /api/project/threads": 1,
+        "GET /api/project/threads/thr-699b7ead": 1,
+        "GET /api/requirements/REQ-001": 1,
+        "GET /api/requirements/REQ-001/diff": 1,
+        "GET /api/requirements/REQ-001/delivery": 1
+      }
+    },
+    {
+      "action": "验收",
+      "phase": "优化前",
+      "clickToResponseMs": 45.90000009536743,
+      "responseToVisibleMs": 354.7999997138977,
+      "followupDoneMs": 591.5,
+      "requests": {
+        "POST /api/requirements/REQ-001/accept": 1,
+        "GET /api/auth/status": 1,
+        "GET /api/hub/state": 1,
+        "GET /api/project": 1,
+        "GET /api/requirements?scope=all": 1,
+        "GET /api/project/sandboxes": 1,
+        "GET /api/project/threads": 1,
+        "GET /api/project/threads/thr-699b7ead": 1,
+        "GET /api/requirements/REQ-001": 1,
+        "GET /api/requirements/REQ-001/diff": 1,
+        "GET /api/requirements/REQ-001/delivery": 1
+      }
+    },
+    {
+      "action": "验收",
+      "phase": "优化前",
+      "clickToResponseMs": 45.5,
+      "responseToVisibleMs": 351.2999997138977,
+      "followupDoneMs": 584.2999997138977,
+      "requests": {
+        "POST /api/requirements/REQ-001/accept": 1,
+        "GET /api/auth/status": 1,
+        "GET /api/hub/state": 1,
+        "GET /api/project": 1,
+        "GET /api/requirements?scope=all": 1,
+        "GET /api/project/sandboxes": 1,
+        "GET /api/project/threads": 1,
+        "GET /api/project/threads/thr-699b7ead": 1,
+        "GET /api/requirements/REQ-001": 1,
+        "GET /api/requirements/REQ-001/diff": 1,
+        "GET /api/requirements/REQ-001/delivery": 1
+      }
+    },
+    {
+      "action": "验收",
+      "phase": "优化前",
+      "clickToResponseMs": 44.89999961853027,
+      "responseToVisibleMs": 358.40000009536743,
+      "followupDoneMs": 590.5,
+      "requests": {
+        "POST /api/requirements/REQ-001/accept": 1,
+        "GET /api/auth/status": 1,
+        "GET /api/hub/state": 1,
+        "GET /api/project": 1,
+        "GET /api/requirements?scope=all": 1,
+        "GET /api/project/sandboxes": 1,
+        "GET /api/project/threads": 1,
+        "GET /api/project/threads/thr-699b7ead": 1,
+        "GET /api/requirements/REQ-001": 1,
+        "GET /api/requirements/REQ-001/diff": 1,
+        "GET /api/requirements/REQ-001/delivery": 1
+      }
+    },
+    {
+      "action": "讨论",
+      "phase": "优化前",
+      "clickToResponseMs": 73.90000009536743,
+      "responseToVisibleMs": 242.2000002861023,
+      "followupDoneMs": 483.2000002861023,
+      "requests": {
+        "PATCH /api/project/threads/thr-699b7ead": 1,
+        "GET /api/project/threads": 1,
+        "GET /api/project/threads/thr-699b7ead": 1
+      }
+    },
+    {
+      "action": "讨论",
+      "phase": "优化前",
+      "clickToResponseMs": 45,
+      "responseToVisibleMs": 333.80000019073486,
+      "followupDoneMs": 525.3000001907349,
+      "requests": {
+        "PATCH /api/project/threads/thr-699b7ead": 1,
+        "GET /api/project/threads": 1,
+        "GET /api/project/threads/thr-699b7ead": 1
+      }
+    },
+    {
+      "action": "讨论",
+      "phase": "优化前",
+      "clickToResponseMs": 56.5,
+      "responseToVisibleMs": 266.19999980926514,
+      "followupDoneMs": 468.09999990463257,
+      "requests": {
+        "PATCH /api/project/threads/thr-699b7ead": 1,
+        "GET /api/project/threads": 1,
+        "GET /api/project/threads/thr-699b7ead": 1
+      }
+    },
+    {
+      "action": "讨论",
+      "phase": "优化前",
+      "clickToResponseMs": 51.09999990463257,
+      "responseToVisibleMs": 254.90000009536743,
+      "followupDoneMs": 461.69999980926514,
+      "requests": {
+        "PATCH /api/project/threads/thr-699b7ead": 1,
+        "GET /api/project/threads": 1,
+        "GET /api/project/threads/thr-699b7ead": 1
+      }
+    },
+    {
+      "action": "讨论",
+      "phase": "优化前",
+      "clickToResponseMs": 49.40000009536743,
+      "responseToVisibleMs": 263.2999997138977,
+      "followupDoneMs": 458,
+      "requests": {
+        "PATCH /api/project/threads/thr-699b7ead": 1,
+        "GET /api/project/threads": 1,
+        "GET /api/project/threads/thr-699b7ead": 1
+      }
+    },
+    {
+      "action": "交付",
+      "phase": "优化前",
+      "clickToResponseMs": 51.90000009536743,
+      "responseToVisibleMs": 358.19999980926514,
+      "followupDoneMs": 413,
+      "requests": {
+        "POST /api/requirements/REQ-001/deliver": 1,
+        "GET /api/auth/status": 1,
+        "GET /api/hub/state": 1,
+        "GET /api/project": 1,
+        "GET /api/requirements?scope=all": 1,
+        "GET /api/project/sandboxes": 1,
+        "GET /api/project/threads": 1,
+        "GET /api/github/status": 1,
+        "GET /api/gitee/status": 1,
+        "GET /api/project/threads/thr-699b7ead": 1,
+        "GET /api/requirements/REQ-001": 1,
+        "GET /api/requirements/REQ-001/delivery": 1
+      }
+    },
+    {
+      "action": "交付",
+      "phase": "优化前",
+      "clickToResponseMs": 50.19999980926514,
+      "responseToVisibleMs": 344,
+      "followupDoneMs": 432.09999990463257,
+      "requests": {
+        "POST /api/requirements/REQ-001/deliver": 1,
+        "GET /api/auth/status": 1,
+        "GET /api/hub/state": 1,
+        "GET /api/project": 1,
+        "GET /api/requirements?scope=all": 1,
+        "GET /api/project/sandboxes": 1,
+        "GET /api/project/threads": 1,
+        "GET /api/github/status": 1,
+        "GET /api/gitee/status": 1,
+        "GET /api/project/threads/thr-699b7ead": 1,
+        "GET /api/requirements/REQ-001": 1,
+        "GET /api/requirements/REQ-001/delivery": 1
+      }
+    },
+    {
+      "action": "交付",
+      "phase": "优化前",
+      "clickToResponseMs": 47.80000019073486,
+      "responseToVisibleMs": 334.09999990463257,
+      "followupDoneMs": 418.59999990463257,
+      "requests": {
+        "POST /api/requirements/REQ-001/deliver": 1,
+        "GET /api/auth/status": 1,
+        "GET /api/hub/state": 1,
+        "GET /api/project": 1,
+        "GET /api/requirements?scope=all": 1,
+        "GET /api/project/sandboxes": 1,
+        "GET /api/project/threads": 1,
+        "GET /api/github/status": 1,
+        "GET /api/gitee/status": 1,
+        "GET /api/project/threads/thr-699b7ead": 1,
+        "GET /api/requirements/REQ-001": 1,
+        "GET /api/requirements/REQ-001/delivery": 1
+      }
+    },
+    {
+      "action": "交付",
+      "phase": "优化前",
+      "clickToResponseMs": 57.89999961853027,
+      "responseToVisibleMs": 356.40000009536743,
+      "followupDoneMs": 462.3999996185303,
+      "requests": {
+        "POST /api/requirements/REQ-001/deliver": 1,
+        "GET /api/auth/status": 1,
+        "GET /api/hub/state": 1,
+        "GET /api/project": 1,
+        "GET /api/requirements?scope=all": 1,
+        "GET /api/project/sandboxes": 1,
+        "GET /api/project/threads": 1,
+        "GET /api/github/status": 1,
+        "GET /api/gitee/status": 1,
+        "GET /api/project/threads/thr-699b7ead": 1,
+        "GET /api/requirements/REQ-001": 1,
+        "GET /api/requirements/REQ-001/delivery": 1
+      }
+    },
+    {
+      "action": "交付",
+      "phase": "优化前",
+      "clickToResponseMs": 77.7999997138977,
+      "responseToVisibleMs": 367.90000009536743,
+      "followupDoneMs": 487.7999997138977,
+      "requests": {
+        "POST /api/requirements/REQ-001/deliver": 1,
+        "GET /api/auth/status": 1,
+        "GET /api/hub/state": 1,
+        "GET /api/project": 1,
+        "GET /api/requirements?scope=all": 1,
+        "GET /api/project/sandboxes": 1,
+        "GET /api/project/threads": 1,
+        "GET /api/github/status": 1,
+        "GET /api/gitee/status": 1,
+        "GET /api/project/threads/thr-699b7ead": 1,
+        "GET /api/requirements/REQ-001": 1,
+        "GET /api/requirements/REQ-001/delivery": 1
+      }
+    },
+    {
+      "action": "设置",
+      "phase": "优化前",
+      "clickToResponseMs": 69,
+      "responseToVisibleMs": 62.5,
+      "followupDoneMs": 527.1999998092651,
+      "requests": {
+        "PATCH /api/project/settings": 1,
+        "GET /api/auth/status": 1,
+        "GET /api/hub/state": 1,
+        "GET /api/project": 1,
+        "GET /api/requirements?scope=all": 1,
+        "GET /api/project/sandboxes": 1,
+        "GET /api/project/threads": 1,
+        "GET /api/github/status": 1,
+        "GET /api/gitee/status": 1,
+        "GET /api/project/threads/thr-699b7ead": 1,
+        "GET /api/requirements/REQ-001": 1,
+        "GET /api/requirements/REQ-001/diff": 1
+      }
+    },
+    {
+      "action": "设置",
+      "phase": "优化前",
+      "clickToResponseMs": 63.19999980926514,
+      "responseToVisibleMs": 67.7000002861023,
+      "followupDoneMs": 534.0999999046326,
+      "requests": {
+        "PATCH /api/project/settings": 1,
+        "GET /api/auth/status": 1,
+        "GET /api/hub/state": 1,
+        "GET /api/project": 1,
+        "GET /api/requirements?scope=all": 1,
+        "GET /api/project/sandboxes": 1,
+        "GET /api/project/threads": 1,
+        "GET /api/github/status": 1,
+        "GET /api/gitee/status": 1,
+        "GET /api/project/threads/thr-699b7ead": 1,
+        "GET /api/requirements/REQ-001": 1,
+        "GET /api/requirements/REQ-001/diff": 1
+      }
+    },
+    {
+      "action": "设置",
+      "phase": "优化前",
+      "clickToResponseMs": 66.39999961853027,
+      "responseToVisibleMs": 59.200000286102295,
+      "followupDoneMs": 438.09999990463257,
+      "requests": {
+        "PATCH /api/project/settings": 1,
+        "GET /api/auth/status": 1,
+        "GET /api/hub/state": 1,
+        "GET /api/project": 1,
+        "GET /api/requirements?scope=all": 1,
+        "GET /api/project/sandboxes": 1,
+        "GET /api/project/threads": 1,
+        "GET /api/github/status": 1,
+        "GET /api/gitee/status": 1,
+        "GET /api/project/threads/thr-699b7ead": 1,
+        "GET /api/requirements/REQ-001": 1,
+        "GET /api/requirements/REQ-001/diff": 1
+      }
+    },
+    {
+      "action": "设置",
+      "phase": "优化前",
+      "clickToResponseMs": 64.40000009536743,
+      "responseToVisibleMs": 61.59999990463257,
+      "followupDoneMs": 502.80000019073486,
+      "requests": {
+        "PATCH /api/project/settings": 1,
+        "GET /api/auth/status": 1,
+        "GET /api/hub/state": 1,
+        "GET /api/project": 1,
+        "GET /api/requirements?scope=all": 1,
+        "GET /api/project/sandboxes": 1,
+        "GET /api/project/threads": 1,
+        "GET /api/github/status": 1,
+        "GET /api/gitee/status": 1,
+        "GET /api/project/threads/thr-699b7ead": 1,
+        "GET /api/requirements/REQ-001": 1,
+        "GET /api/requirements/REQ-001/diff": 1
+      }
+    },
+    {
+      "action": "设置",
+      "phase": "优化前",
+      "clickToResponseMs": 78.2000002861023,
+      "responseToVisibleMs": 61.799999713897705,
+      "followupDoneMs": 531.9000000953674,
+      "requests": {
+        "PATCH /api/project/settings": 1,
+        "GET /api/auth/status": 1,
+        "GET /api/hub/state": 1,
+        "GET /api/project": 1,
+        "GET /api/requirements?scope=all": 1,
+        "GET /api/project/sandboxes": 1,
+        "GET /api/project/threads": 1,
+        "GET /api/github/status": 1,
+        "GET /api/gitee/status": 1,
+        "GET /api/project/threads/thr-699b7ead": 1,
+        "GET /api/requirements/REQ-001": 1,
+        "GET /api/requirements/REQ-001/diff": 1
+      }
+    },
+    {
+      "action": "创建",
+      "phase": "优化后",
+      "clickToResponseMs": 57.19999980926514,
+      "responseToVisibleMs": 49.40000009536743,
+      "followupDoneMs": 364.5,
+      "requests": {
+        "POST /api/requirements": 1,
+        "GET /api/hub/state": 1
+      }
+    },
+    {
+      "action": "创建",
+      "phase": "优化后",
+      "clickToResponseMs": 52.69999980926514,
+      "responseToVisibleMs": 50.200000286102295,
+      "followupDoneMs": 362.90000009536743,
+      "requests": {
+        "POST /api/requirements": 1,
+        "GET /api/hub/state": 1
+      }
+    },
+    {
+      "action": "创建",
+      "phase": "优化后",
+      "clickToResponseMs": 57.69999980926514,
+      "responseToVisibleMs": 57.69999980926514,
+      "followupDoneMs": 375.7999997138977,
+      "requests": {
+        "POST /api/requirements": 1,
+        "GET /api/hub/state": 1
+      }
+    },
+    {
+      "action": "创建",
+      "phase": "优化后",
+      "clickToResponseMs": 53.200000286102295,
+      "responseToVisibleMs": 43.09999990463257,
+      "followupDoneMs": 362.2000002861023,
+      "requests": {
+        "POST /api/requirements": 1,
+        "GET /api/hub/state": 1
+      }
+    },
+    {
+      "action": "创建",
+      "phase": "优化后",
+      "clickToResponseMs": 54,
+      "responseToVisibleMs": 42.19999980926514,
+      "followupDoneMs": 360.69999980926514,
+      "requests": {
+        "POST /api/requirements": 1,
+        "GET /api/hub/state": 1
+      }
+    },
+    {
+      "action": "验收",
+      "phase": "优化后",
+      "clickToResponseMs": 53.69999980926514,
+      "responseToVisibleMs": 45.40000009536743,
+      "followupDoneMs": 440.59999990463257,
+      "requests": {
+        "POST /api/requirements/REQ-001/accept": 1,
+        "GET /api/requirements/REQ-001": 1,
+        "GET /api/hub/state": 1
+      }
+    },
+    {
+      "action": "验收",
+      "phase": "优化后",
+      "clickToResponseMs": 46.80000019073486,
+      "responseToVisibleMs": 47.5,
+      "followupDoneMs": 430.19999980926514,
+      "requests": {
+        "POST /api/requirements/REQ-001/accept": 1,
+        "GET /api/requirements/REQ-001": 1,
+        "GET /api/hub/state": 1
+      }
+    },
+    {
+      "action": "验收",
+      "phase": "优化后",
+      "clickToResponseMs": 40.90000009536743,
+      "responseToVisibleMs": 42.09999990463257,
+      "followupDoneMs": 410.2000002861023,
+      "requests": {
+        "POST /api/requirements/REQ-001/accept": 1,
+        "GET /api/requirements/REQ-001": 1,
+        "GET /api/hub/state": 1
+      }
+    },
+    {
+      "action": "验收",
+      "phase": "优化后",
+      "clickToResponseMs": 41.40000009536743,
+      "responseToVisibleMs": 44.69999980926514,
+      "followupDoneMs": 420.19999980926514,
+      "requests": {
+        "POST /api/requirements/REQ-001/accept": 1,
+        "GET /api/requirements/REQ-001": 1,
+        "GET /api/hub/state": 1
+      }
+    },
+    {
+      "action": "验收",
+      "phase": "优化后",
+      "clickToResponseMs": 51.30000019073486,
+      "responseToVisibleMs": 53.39999961853027,
+      "followupDoneMs": 419.69999980926514,
+      "requests": {
+        "POST /api/requirements/REQ-001/accept": 1,
+        "GET /api/requirements/REQ-001": 1,
+        "GET /api/hub/state": 1
+      }
+    },
+    {
+      "action": "讨论",
+      "phase": "优化后",
+      "clickToResponseMs": 49.09999990463257,
+      "responseToVisibleMs": 33.60000038146973,
+      "followupDoneMs": 0,
+      "requests": {
+        "PATCH /api/project/threads/thr-699b7ead": 1
+      }
+    },
+    {
+      "action": "讨论",
+      "phase": "优化后",
+      "clickToResponseMs": 49.59999990463257,
+      "responseToVisibleMs": 49.200000286102295,
+      "followupDoneMs": 0,
+      "requests": {
+        "PATCH /api/project/threads/thr-699b7ead": 1
+      }
+    },
+    {
+      "action": "讨论",
+      "phase": "优化后",
+      "clickToResponseMs": 50.30000019073486,
+      "responseToVisibleMs": 37.09999990463257,
+      "followupDoneMs": 0,
+      "requests": {
+        "PATCH /api/project/threads/thr-699b7ead": 1
+      }
+    },
+    {
+      "action": "讨论",
+      "phase": "优化后",
+      "clickToResponseMs": 48.19999980926514,
+      "responseToVisibleMs": 33.09999990463257,
+      "followupDoneMs": 0,
+      "requests": {
+        "PATCH /api/project/threads/thr-699b7ead": 1
+      }
+    },
+    {
+      "action": "讨论",
+      "phase": "优化后",
+      "clickToResponseMs": 47.60000038146973,
+      "responseToVisibleMs": 31.5,
+      "followupDoneMs": 0,
+      "requests": {
+        "PATCH /api/project/threads/thr-699b7ead": 1
+      }
+    },
+    {
+      "action": "交付",
+      "phase": "优化后",
+      "clickToResponseMs": 52,
+      "responseToVisibleMs": 47.59999990463257,
+      "followupDoneMs": 471.5,
+      "requests": {
+        "POST /api/requirements/REQ-001/deliver": 1,
+        "GET /api/requirements/REQ-001": 1,
+        "GET /api/project/sandboxes": 1,
+        "GET /api/requirements/REQ-001/delivery": 1,
+        "GET /api/hub/state": 1
+      }
+    },
+    {
+      "action": "交付",
+      "phase": "优化后",
+      "clickToResponseMs": 48.5,
+      "responseToVisibleMs": 40.700000286102295,
+      "followupDoneMs": 461.30000019073486,
+      "requests": {
+        "POST /api/requirements/REQ-001/deliver": 1,
+        "GET /api/requirements/REQ-001": 1,
+        "GET /api/project/sandboxes": 1,
+        "GET /api/requirements/REQ-001/delivery": 1,
+        "GET /api/hub/state": 1
+      }
+    },
+    {
+      "action": "交付",
+      "phase": "优化后",
+      "clickToResponseMs": 45.5,
+      "responseToVisibleMs": 59.5,
+      "followupDoneMs": 460.59999990463257,
+      "requests": {
+        "POST /api/requirements/REQ-001/deliver": 1,
+        "GET /api/requirements/REQ-001": 1,
+        "GET /api/project/sandboxes": 1,
+        "GET /api/requirements/REQ-001/delivery": 1,
+        "GET /api/hub/state": 1
+      }
+    },
+    {
+      "action": "交付",
+      "phase": "优化后",
+      "clickToResponseMs": 47.40000009536743,
+      "responseToVisibleMs": 38.700000286102295,
+      "followupDoneMs": 448.1000003814697,
+      "requests": {
+        "POST /api/requirements/REQ-001/deliver": 1,
+        "GET /api/requirements/REQ-001": 1,
+        "GET /api/project/sandboxes": 1,
+        "GET /api/requirements/REQ-001/delivery": 1,
+        "GET /api/hub/state": 1
+      }
+    },
+    {
+      "action": "交付",
+      "phase": "优化后",
+      "clickToResponseMs": 50.30000019073486,
+      "responseToVisibleMs": 39.69999980926514,
+      "followupDoneMs": 460.40000009536743,
+      "requests": {
+        "POST /api/requirements/REQ-001/deliver": 1,
+        "GET /api/requirements/REQ-001": 1,
+        "GET /api/project/sandboxes": 1,
+        "GET /api/requirements/REQ-001/delivery": 1,
+        "GET /api/hub/state": 1
+      }
+    },
+    {
+      "action": "设置",
+      "phase": "优化后",
+      "clickToResponseMs": 71.80000019073486,
+      "responseToVisibleMs": 61.59999990463257,
+      "followupDoneMs": 415.40000009536743,
+      "requests": {
+        "PATCH /api/project/settings": 1,
+        "GET /api/hub/state": 1,
+        "GET /api/project": 1
+      }
+    },
+    {
+      "action": "设置",
+      "phase": "优化后",
+      "clickToResponseMs": 60.80000019073486,
+      "responseToVisibleMs": 64.69999980926514,
+      "followupDoneMs": 395.19999980926514,
+      "requests": {
+        "PATCH /api/project/settings": 1,
+        "GET /api/hub/state": 1,
+        "GET /api/project": 1
+      }
+    },
+    {
+      "action": "设置",
+      "phase": "优化后",
+      "clickToResponseMs": 61.09999990463257,
+      "responseToVisibleMs": 52.09999990463257,
+      "followupDoneMs": 381.69999980926514,
+      "requests": {
+        "PATCH /api/project/settings": 1,
+        "GET /api/hub/state": 1,
+        "GET /api/project": 1
+      }
+    },
+    {
+      "action": "设置",
+      "phase": "优化后",
+      "clickToResponseMs": 56.799999713897705,
+      "responseToVisibleMs": 53,
+      "followupDoneMs": 376.7999997138977,
+      "requests": {
+        "PATCH /api/project/settings": 1,
+        "GET /api/hub/state": 1,
+        "GET /api/project": 1
+      }
+    },
+    {
+      "action": "设置",
+      "phase": "优化后",
+      "clickToResponseMs": 64.5,
+      "responseToVisibleMs": 59.19999980926514,
+      "followupDoneMs": 396.2999997138977,
+      "requests": {
+        "PATCH /api/project/settings": 1,
+        "GET /api/hub/state": 1,
+        "GET /api/project": 1
+      }
+    }
+  ],
+  "isolatedServerCosts": {
+    "gitSnapshotMs": [
+      32.667905000002065,
+      12.814891000001808,
+      11.508057999999437,
+      9.91190700000152,
+      10.006073000004108
+    ],
+    "requirementReadMs": [
+      2.79270600000018,
+      1.2147709999990184,
+      1.2094709999946645,
+      1.0170799999978044,
+      1.0674460000009276
+    ],
+    "githubSyncMs": [
+      25.280652000001282,
+      25.128308999999717,
+      25.157451000006404,
+      25.175754999989294,
+      25.232615999993868
+    ],
+    "acceptedRequestMs": [
+      147.74305299999833,
+      86.30937499999709,
+      133.10039200000756,
+      117.42658600000141,
+      109.75141699999222
+    ],
+    "githubCondition": "独立临时仓库，真实验收处理器，GitHub 命令替身延迟 25ms，不访问外网；验证同步在响应前完成"
+  }
+}

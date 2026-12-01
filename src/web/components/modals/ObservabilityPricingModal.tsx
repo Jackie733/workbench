@@ -3,7 +3,7 @@ import { Trash2 } from "lucide-react";
 import type { RunBillingMode } from "../../../core/types.ts";
 import type { ModelPriceOverride } from "../../../hub/types.ts";
 import { api } from "../../api.ts";
-import { invalidateAllWorkbenchQueries, runBusy, useHubPricingQuery } from "../../queries.ts";
+import { runBusy, useHubPricingQuery } from "../../queries.ts";
 import { t } from "../../i18n.ts";
 import { formatBytes } from "../../state.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
@@ -25,7 +25,6 @@ const STANDARD_QUOTA_POOLS = [
   "anthropic",
   "openai",
 ];
-
 
 export function ObservabilityPricingModal({ onClose }: { onClose: () => void }) {
   const language = useUiStore((s) => s.language);
@@ -71,7 +70,7 @@ export function ObservabilityPricingModal({ onClose }: { onClose: () => void }) 
     void request
       .then(async (ok) => {
         if (!ok) return;
-        await invalidateAllWorkbenchQueries();
+
         showToastKey("pricing.saved");
         onClose();
       })
@@ -84,7 +83,7 @@ export function ObservabilityPricingModal({ onClose }: { onClose: () => void }) 
     void request
       .then(async (out) => {
         if (!out) return;
-        await invalidateAllWorkbenchQueries();
+
         showToastKey("pricing.prunedSummary", {
           deleted: out.deletedFiles,
           freed: formatBytes(out.freedBytes),

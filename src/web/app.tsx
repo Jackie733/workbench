@@ -1,3 +1,4 @@
+import { QueryRefreshNotice } from "./components/QueryRefreshNotice.tsx";
 import { Component, useEffect, useMemo, useRef, type ErrorInfo, type ReactNode } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { createRoot } from "react-dom/client";
@@ -235,6 +236,7 @@ function WorkbenchShell() {
                 fill={mainView !== "insights" && projectReady}
               >
               <div className={`shell ${shellWide ? "shell-wide" : ""}`}>
+                <QueryRefreshNotice projectId={activeProjectId} />
                 {mainView === "insights" ? (
                   <InsightsView />
                 ) : (hubLoading && !hub) || (!noHubProject && !remoteOffline && projectLoading && !project) ? (

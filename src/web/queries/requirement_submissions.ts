@@ -3,7 +3,7 @@ import type { AgentAction, RequirementDetail, RequirementKind, RequirementTier }
 import { api } from "../api.ts";
 import { resolveWarningParam } from "../i18n.ts";
 import { useUiStore } from "../stores/uiStore.ts";
-import { invalidateAllWorkbenchQueries, queryClient, runBusy } from "./client.ts";
+import { runBusy } from "./client.ts";
 import { triggerActiveRun } from "./requirement_execution.ts";
 import { openDeliverModal } from "./requirement_navigation.ts";
 import { guardRequirementRunLock } from "./runs.ts";
@@ -22,8 +22,9 @@ export async function submitNewRequirement(
     startImmediately?: boolean;
   },
 ): Promise<void> {
-  const goal = goalRaw.trim();
   const before = useUiStore.getState();
+  const requestProjectId = before.activeProjectId;
+  const goal = goalRaw.trim();
   const modalInstanceId = before.modalInstanceId;
   if (!goal) {
     before.showToastKey("toast.needGoal", undefined, true);
@@ -45,16 +46,18 @@ export async function submitNewRequirement(
       ...(sandboxOpts?.createSandbox ? { createSandbox: true } : {}),
       ...(sandboxOpts?.stackedOnReqId ? { stackedOnReqId: sandboxOpts.stackedOnReqId } : {}),
       ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
-    }),
+    }, requestProjectId),
   );
   if (!res) {
-    if (!hadSelection) {
+    if (!hadSelection && useUiStore.getState().activeProjectId === requestProjectId) {
       useUiStore.getState().setSuppressDefaultSelection(previousSuppress);
     }
     return;
   }
   const ui = useUiStore.getState();
-  ui.closeModal(modalInstanceId);
+  if (ui.activeProjectId === requestProjectId) {
+    ui.closeModal(modalInstanceId);
+  }
   // 不在创建后切换选中项或页签：已有选中项时保持原详情，没有选中项时停留在列表引导态。
   if (res.githubWarning) {
     ui.showToastKey(
@@ -73,17 +76,18 @@ export async function submitNewRequirement(
   } else {
     ui.showToastKey("toast.created", { id: res.detail.state.id });
   }
-  await invalidateAllWorkbenchQueries();
   if (dispatchAgent) {
     // 创建动作不应抢占右侧抽屉：控制台始终围绕当前选中项渲染，
     // 保持旧选中项时自动打开会展示与新需求不匹配的内容。
     await triggerActiveRun(res.detail.state.id, isBugStart ? "implement" : "design", {
+      projectId: requestProjectId,
       openDrawer: false,
     });
   }
 }
 
 export async function submitImportGitHubIssue(issueRefRaw: string, dispatchAgent: boolean): Promise<void> {
+  const requestProjectId = useUiStore.getState().activeProjectId;
   const issueRef = issueRefRaw.trim();
   const ui = useUiStore.getState();
   const modalInstanceId = ui.modalInstanceId;
@@ -95,13 +99,15 @@ export async function submitImportGitHubIssue(issueRefRaw: string, dispatchAgent
     api.importGitHubIssue({
       provider: "github",
       issueRef,
-    }),
+    }, requestProjectId),
   );
   if (res) {
-    ui.closeModal(modalInstanceId);
-    ui.setSelectedId(res.detail.state.id);
-    ui.setWorkspaceTab("spec");
-    await invalidateAllWorkbenchQueries();
+    if (useUiStore.getState().activeProjectId === requestProjectId && useUiStore.getState().modalInstanceId === modalInstanceId) {
+      ui.setSelectedId(res.detail.state.id);
+      ui.setWorkspaceTab("spec");
+      ui.closeModal(modalInstanceId);
+    }
+
     const issueNumber =
       "number" in res.issue ? res.issue.number : (res.detail.state.github?.issue?.number ?? "");
     if (res.alreadyExisted) {
@@ -111,14 +117,8 @@ export async function submitImportGitHubIssue(issueRefRaw: string, dispatchAgent
       });
       return;
     }
-    if (dispatchAgent) {
-      await triggerActiveRun(res.detail.state.id, "design");
-    } else {
-      ui.showToastKey("toast.createdFromIssue", {
-        number: issueNumber,
-        id: res.detail.state.id,
-      });
-    }
+    ui.showToastKey("toast.createdFromIssue", { number: issueNumber, id: res.detail.state.id });
+    if (dispatchAgent) await triggerActiveRun(res.detail.state.id, "design", { projectId: requestProjectId });
   }
 }
 
@@ -127,6 +127,7 @@ export async function submitImportGiteeIssue(opts: {
   issueRef?: string;
   dispatchAgent: boolean;
 }): Promise<void> {
+  const requestProjectId = useUiStore.getState().activeProjectId;
   const ui = useUiStore.getState();
   const modalInstanceId = ui.modalInstanceId;
   const issueRef = opts.issueRef?.trim() ?? "";
@@ -138,23 +139,22 @@ export async function submitImportGiteeIssue(opts: {
     api.importGitHubIssue({
       provider: "gitee",
       ...(opts.issue ? { giteeIssue: opts.issue } : { issueRef }),
-    }),
+    }, requestProjectId),
   );
   if (res) {
-    ui.closeModal(modalInstanceId);
-    ui.setSelectedId(res.detail.state.id);
-    ui.setWorkspaceTab("spec");
-    await invalidateAllWorkbenchQueries();
+    if (useUiStore.getState().activeProjectId === requestProjectId && useUiStore.getState().modalInstanceId === modalInstanceId) {
+      ui.setSelectedId(res.detail.state.id);
+      ui.setWorkspaceTab("spec");
+      ui.closeModal(modalInstanceId);
+    }
+
     const ident = String(res.detail.state.github?.issue?.number ?? opts.issue?.ident ?? issueRef);
     if (res.alreadyExisted) {
       ui.showToastKey("gitee.toastLinkedExisting", { ident, id: res.detail.state.id });
       return;
     }
-    if (opts.dispatchAgent) {
-      await triggerActiveRun(res.detail.state.id, "design");
-    } else {
-      ui.showToastKey("gitee.toastCreated", { ident, id: res.detail.state.id });
-    }
+    ui.showToastKey("gitee.toastCreated", { ident, id: res.detail.state.id });
+    if (opts.dispatchAgent) await triggerActiveRun(res.detail.state.id, "design", { projectId: requestProjectId });
   }
 }
 
@@ -163,6 +163,7 @@ export async function submitRevisePlan(
   reasonRaw: string,
   dispatchAgent: boolean,
 ): Promise<void> {
+  const requestProjectId = useUiStore.getState().activeProjectId;
   const reason = reasonRaw.trim();
   const ui = useUiStore.getState();
   const modalInstanceId = ui.modalInstanceId;
@@ -175,16 +176,13 @@ export async function submitRevisePlan(
     api.revisePlan(detail.state.id, {
       reason,
       expectedRevision: detail.state.revision,
-    }),
+    }, requestProjectId),
   );
   if (res) {
-    ui.closeModal(modalInstanceId);
-    await invalidateAllWorkbenchQueries();
-    if (dispatchAgent) {
-      await triggerActiveRun(detail.state.id, "design", { message: reason });
-    } else {
-      ui.showToastKey("toast.planRevised");
-    }
+    if (useUiStore.getState().activeProjectId === requestProjectId) ui.closeModal(modalInstanceId);
+
+    ui.showToastKey("toast.planRevised");
+    if (dispatchAgent) await triggerActiveRun(detail.state.id, "design", { message: reason, projectId: requestProjectId });
   }
 }
 
@@ -194,6 +192,7 @@ export async function submitFeedback(
   dispatchAgent: boolean,
   opts?: { rememberLesson?: boolean },
 ): Promise<void> {
+  const requestProjectId = useUiStore.getState().activeProjectId;
   const feedback = feedbackRaw.trim();
   const ui = useUiStore.getState();
   const modalInstanceId = ui.modalInstanceId;
@@ -208,16 +207,13 @@ export async function submitFeedback(
       feedback,
       expectedRevision: detail.state.revision,
       ...(opts?.rememberLesson ? { rememberLesson: true, lessonText: feedback } : {}),
-    }),
+    }, requestProjectId),
   );
   if (res) {
-    ui.closeModal(modalInstanceId);
-    await invalidateAllWorkbenchQueries();
-    if (dispatchAgent) {
-      await triggerActiveRun(detail.state.id, targetAction, { message: feedback });
-    } else {
-      ui.showToastKey("toast.changesRecordedFix");
-    }
+    if (useUiStore.getState().activeProjectId === requestProjectId) ui.closeModal(modalInstanceId);
+
+    ui.showToastKey("toast.changesRecordedFix");
+    if (dispatchAgent) await triggerActiveRun(detail.state.id, targetAction, { message: feedback, projectId: requestProjectId });
   }
 }
 
@@ -225,6 +221,7 @@ export async function submitAcceptance(
   detail: RequirementDetail,
   draft: { reason: string; rememberLesson?: boolean; openDeliverAfter?: boolean },
 ): Promise<void> {
+  const requestProjectId = useUiStore.getState().activeProjectId;
   const id = detail.state.id;
   if (guardRequirementRunLock(id)) return;
   const ui = useUiStore.getState();
@@ -234,12 +231,12 @@ export async function submitAcceptance(
     expectedRevision: detail.state.revision,
     ...(note ? { note } : {}),
     ...(draft.rememberLesson ? { rememberLesson: true, lessonText: note } : {}),
-  }));
+  }, requestProjectId));
   if (!res) return;
-  ui.closeModal(instance);
-  await invalidateAllWorkbenchQueries();
+  if (useUiStore.getState().activeProjectId === requestProjectId) ui.closeModal(instance);
+
   ui.showToastKey("toast.accepted", { id });
-  if (draft.openDeliverAfter) await openDeliverModal(id, { preferredMode: "local_merge" });
+  if (draft.openDeliverAfter && useUiStore.getState().activeProjectId === requestProjectId && useUiStore.getState().selectedId === id && useUiStore.getState().modal === null) await openDeliverModal(id, { preferredMode: "local_merge" });
 }
 
 export async function submitAcceptOverride(
@@ -249,6 +246,7 @@ export async function submitAcceptOverride(
   acceptedRisks: string[],
   opts?: { rememberLesson?: boolean; openDeliverAfter?: boolean },
 ): Promise<void> {
+  const requestProjectId = useUiStore.getState().activeProjectId;
   const reason = reasonRaw.trim();
   const ui = useUiStore.getState();
   const modalInstanceId = ui.modalInstanceId;
@@ -264,13 +262,13 @@ export async function submitAcceptOverride(
       overrideReason: reason || "已人工确认并接受当前审查风险",
       ...(acceptedRisks.length > 0 ? { acceptedRisks } : {}),
       ...(opts?.rememberLesson ? { rememberLesson: true, lessonText: reason || acceptedRisks[0] } : {}),
-    }),
+    }, requestProjectId),
   );
   if (res) {
-    ui.closeModal(modalInstanceId);
-    await invalidateAllWorkbenchQueries();
+    if (useUiStore.getState().activeProjectId === requestProjectId) ui.closeModal(modalInstanceId);
+
     ui.showToastKey("toast.acceptOverrideDone", { id: detail.state.id });
-    if (opts?.openDeliverAfter) {
+    if (opts?.openDeliverAfter && useUiStore.getState().activeProjectId === requestProjectId && useUiStore.getState().selectedId === detail.state.id && useUiStore.getState().modal === null) {
       await openDeliverModal(detail.state.id, { preferredMode: "local_merge" });
     }
   }
@@ -282,6 +280,7 @@ export async function submitLifecycle(
   reasonRaw: string,
   opts?: { preserveApproval?: boolean },
 ): Promise<void> {
+  const requestProjectId = useUiStore.getState().activeProjectId;
   const reason = reasonRaw.trim();
   const ui = useUiStore.getState();
   const modalInstanceId = ui.modalInstanceId;
@@ -291,16 +290,16 @@ export async function submitLifecycle(
   }
   if (guardRequirementRunLock(detail.state.id)) return;
   const res = await runBusy(async () => {
-    if (action === "cancel") return api.cancel(detail.state.id, { reason, expectedRevision: detail.state.revision });
+    if (action === "cancel") return api.cancel(detail.state.id, { reason, expectedRevision: detail.state.revision }, requestProjectId);
     return api.reopen(detail.state.id, {
       reason,
       ...(opts?.preserveApproval ? { preserveApproval: true } : {}),
       expectedRevision: detail.state.revision,
-    });
+    }, requestProjectId);
   });
   if (res) {
-    ui.closeModal(modalInstanceId);
-    await invalidateAllWorkbenchQueries();
+    if (useUiStore.getState().activeProjectId === requestProjectId) ui.closeModal(modalInstanceId);
+
     ui.showToastKey("toast.lifecycleUpdated");
   }
 }
@@ -311,6 +310,7 @@ export async function submitAnnotation(
   messageRaw: string,
   mode: "ask" | "refine",
 ): Promise<void> {
+  const requestProjectId = useUiStore.getState().activeProjectId;
   const msg = messageRaw.trim();
   const ui = useUiStore.getState();
   const modalInstanceId = ui.modalInstanceId;
@@ -324,38 +324,42 @@ export async function submitAnnotation(
       focusedReqId: reqId,
       anchor,
     });
-    if (started) {
-      ui.closeModal(modalInstanceId);
-      ui.setDrawerOpen(true);
-      ui.setDrawerTab("discuss");
+    if (started && useUiStore.getState().activeProjectId === requestProjectId) {
+      if (useUiStore.getState().activeProjectId === requestProjectId) ui.closeModal(modalInstanceId);
+      if (useUiStore.getState().activeProjectId === requestProjectId) {
+        ui.setDrawerOpen(true);
+        ui.setDrawerTab("discuss");
+      }
     }
   } else {
     const out = await runBusy(() =>
-      api.addDiscussion(reqId, { mode: "refine", kind: "annotation", anchor, message: msg }),
+      api.addDiscussion(reqId, { mode: "refine", kind: "annotation", anchor, message: msg }, requestProjectId),
     );
     if (out) {
-      ui.closeModal(modalInstanceId);
-      ui.setDrawerOpen(true);
-      ui.setDrawerTab("discuss");
+      if (useUiStore.getState().activeProjectId === requestProjectId) ui.closeModal(modalInstanceId);
+      if (useUiStore.getState().activeProjectId === requestProjectId) {
+        ui.setDrawerOpen(true);
+        ui.setDrawerTab("discuss");
+      }
       ui.showToastKey("toast.annotationQueued");
-      await queryClient.invalidateQueries({ queryKey: ["requirement"] });
+
     }
   }
 }
 
 export async function resolveAnnotationAction(reqId: string, ids: string[], resolved = true): Promise<void> {
+  const requestProjectId = useUiStore.getState().activeProjectId;
   if (ids.length === 0) return;
-  const out = await runBusy(() => api.resolveDiscussions(reqId, { ids, resolved }));
+  const out = await runBusy(() => api.resolveDiscussions(reqId, { ids, resolved }, requestProjectId));
   if (out) {
-    await queryClient.invalidateQueries({ queryKey: ["requirement"] });
     useUiStore.getState().showToastKey("toast.annotationResolved");
   }
 }
 
 export async function deleteAnnotationAction(reqId: string, discId: string): Promise<void> {
-  const out = await runBusy(() => api.deleteDiscussion(reqId, discId));
+  const requestProjectId = useUiStore.getState().activeProjectId;
+  const out = await runBusy(() => api.deleteDiscussion(reqId, discId, requestProjectId));
   if (out) {
-    await queryClient.invalidateQueries({ queryKey: ["requirement"] });
     useUiStore.getState().showToastKey("toast.annotationDeleted");
   }
 }

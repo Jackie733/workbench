@@ -1,3 +1,4 @@
+import { refreshQueries } from "../queries/updates.ts";
 import { AlertTriangle, GitBranch, XCircle } from "lucide-react";
 import type { SandboxRecord } from "../../core/sandbox.ts";
 import type { RequirementDetail, SandboxDriftInfo } from "../../core/types.ts";
@@ -6,7 +7,6 @@ import { t } from "../i18n.ts";
 import {
   dispatchSyncBaseWithAgent,
   guardRequirementRunLock,
-  invalidateAllWorkbenchQueries,
   openRequirement,
   queryClient,
   queryKeys,
@@ -65,19 +65,19 @@ export function WorkspaceSandbox({ d, sandbox, drift, running }: {
               : sandboxLabel;
 
   async function handleSetup(action: "retry" | "ignore") {
+    const requestProjectId = useUiStore.getState().activeProjectId;
     if (guardRequirementRunLock(id)) return;
-    const res = await runBusy(() => api.retryOrIgnoreSandboxSetup(id, action));
+    const res = await runBusy(() => api.retryOrIgnoreSandboxSetup(id, action, requestProjectId));
     if (res) {
-      await invalidateAllWorkbenchQueries();
       showToastKey(action === "retry" ? "sandbox.setupFailed.retriedToast" : "sandbox.setupFailed.ignoredToast");
     }
   }
 
   async function discardSandbox() {
+    const requestProjectId = useUiStore.getState().activeProjectId;
     if (guardRequirementRunLock(id)) return;
-    const res = await runBusy(() => api.discardSandbox(id));
+    const res = await runBusy(() => api.discardSandbox(id, requestProjectId));
     if (res) {
-      await invalidateAllWorkbenchQueries();
       showToastKey("ws.discardSandboxDone");
     }
   }
@@ -116,7 +116,7 @@ export function WorkspaceSandbox({ d, sandbox, drift, running }: {
                   queryKeys.projectSandboxes(activeProjectId),
                   fresh,
                 );
-                await queryClient.invalidateQueries({ queryKey: ["requirement"] });
+                refreshQueries({ projectId: activeProjectId, requirementIds: [id], areas: ["requirement"] }, true);
               }
             }}
           >

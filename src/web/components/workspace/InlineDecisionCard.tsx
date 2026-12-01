@@ -6,7 +6,6 @@ import { api } from "../../api.ts";
 import { t, translateRef } from "../../i18n.ts";
 import {
   guardRequirementRunLock,
-  invalidateAllWorkbenchQueries,
   reviseDecisionsAndDispatch,
   runBusy,
   triggerActiveRun,
@@ -96,12 +95,13 @@ export function InlineDecisionCard({
   const directCheck = canDirectApproveWithDecisions({ ...s, pendingDecisions: mergedPending });
 
   const persistDrafts = async (nextMap: typeof drafts) => {
+    const requestProjectId = useUiStore.getState().activeProjectId;
     if (guardRequirementRunLock(s.id)) return;
     try {
       await api.saveDecisions(s.id, {
         selections: toSelections(nextMap),
-      });
-      await invalidateAllWorkbenchQueries();
+      }, requestProjectId);
+
     } catch {
       // Passive autosave; explicit submit/approve still sends the full draft selections.
     }
@@ -129,18 +129,18 @@ export function InlineDecisionCard({
   };
 
   const handleDirectApprove = async (resetSandbox: boolean) => {
+    const requestProjectId = useUiStore.getState().activeProjectId;
     if (guardRequirementRunLock(s.id) || !directCheck.allowed) return;
     const res = await runBusy(() =>
       api.approve(s.id, {
         expectedRevision: s.revision,
         decisionSelections: toSelections(drafts),
         ...(resetSandbox ? { resetSandbox: true } : {}),
-      }),
+      }, requestProjectId),
     );
     if (res) {
-      dirtyCustomRef.current.clear();
-      await invalidateAllWorkbenchQueries();
-      await triggerActiveRun(s.id, "implement");
+      if (useUiStore.getState().activeProjectId === requestProjectId && useUiStore.getState().selectedId === s.id) dirtyCustomRef.current.clear();
+      await triggerActiveRun(s.id, "implement", { projectId: requestProjectId });
     }
   };
 

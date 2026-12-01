@@ -96,14 +96,12 @@ function buildProgressText(
 }
 
 export function toSummary(bundle: RequirementBundle, currentCodeSnapshotHash: string | null): RequirementSummary {
-  const { state } = bundle;
-  const validity = evaluateRequirement(state, currentCodeSnapshotHash, {
-    acceptanceSnapshot: bundle.acceptanceSnapshot,
-    acceptanceSnapshotStatus: bundle.acceptanceSnapshotStatus,
-    acceptanceSnapshotReason: bundle.acceptanceSnapshotReason,
-    acceptanceSnapshotReasonKey: bundle.acceptanceSnapshotReasonKey,
-    acceptanceSnapshotReasonParams: bundle.acceptanceSnapshotReasonParams,
-  });
+  return projectRequirementSummary(toDetail(bundle, currentCodeSnapshotHash));
+}
+
+/** 复用已计算的领域结果，生成写响应与列表共用的摘要，不读取磁盘或 Git。 */
+export function projectRequirementSummary(detail: Pick<RequirementDetail, "state" | "validity" | "completion">): RequirementSummary {
+  const { state, validity } = detail;
   const progress = buildProgressText(
     state,
     validity.coverage.requiredTotal,
@@ -115,7 +113,7 @@ export function toSummary(bundle: RequirementBundle, currentCodeSnapshotHash: st
     ...(state.parentId ? { parentId: state.parentId } : {}),
     title: state.title,
     stage: state.stage,
-    completion: deriveRequirementCompletion(state),
+    completion: detail.completion,
     track: state.track,
     kind: state.kind ?? "feature",
     tier: state.tier,

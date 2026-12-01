@@ -1,3 +1,5 @@
+import { compensateConnection, refreshForEvent, resolveEventProject } from "./event_updates.ts";
+import { queryRefreshQueue } from "./updates.ts";
 import { useEffect } from "react";
 import type { AgentAction, AgentRunRecord, RunTraceEvent } from "../../core/types.ts";
 import { connectUiWebSocket, type HubStateResponse } from "../api.ts";
@@ -115,13 +117,7 @@ export function useWorkbenchWsSync(enabled = true): void {
             logPath: "",
           };
           useStreamStore.getState().setRunStarted(rec);
-          if (threadId) {
-            void queryClient.invalidateQueries({ queryKey: ["threads"] });
-            void queryClient.invalidateQueries({ queryKey: ["thread"] });
-          } else {
-            void queryClient.invalidateQueries({ queryKey: ["requirement"] });
-          }
-          void queryClient.invalidateQueries({ queryKey: queryKeys.hubState });
+          refreshForEvent(ev);
           return;
         }
 
@@ -170,6 +166,7 @@ export function useWorkbenchWsSync(enabled = true): void {
           const status = ev.status as AgentRunRecord["status"] | undefined;
           const evProjectId = typeof ev.projectId === "string" ? ev.projectId : recordedPrompt?.projectId;
           const evRoot = typeof ev.root === "string" ? ev.root : recordedPrompt?.root;
+          const eventProjectId = resolveEventProject({ ...ev, projectId: evProjectId, root: evRoot }, queryClient.getQueryData<HubStateResponse>(queryKeys.hubState));
           if (threadId) {
             if (status === "failed" || status === "cancelled") {
               useStreamStore.getState().setLastThreadError(threadId, {
@@ -192,7 +189,7 @@ export function useWorkbenchWsSync(enabled = true): void {
                 ...(evRoot ? { root: evRoot } : {}),
               });
             }
-            void hydrateThreadRunTrace(threadId, runId, true);
+            if (eventProjectId !== undefined) void hydrateThreadRunTrace(threadId, runId, true, eventProjectId);
           } else if (action === "ask" && reqId) {
             if (status === "failed" || status === "cancelled") {
               useStreamStore.getState().setLastAskError(reqId, {
@@ -215,9 +212,9 @@ export function useWorkbenchWsSync(enabled = true): void {
               });
             }
           }
-          if (reqId) {
-            void hydrateRunTrace(reqId, runId, true);
-            void hydrateRunLog(reqId, runId, true);
+          if (reqId && eventProjectId !== undefined) {
+            void hydrateRunTrace(reqId, runId, true, eventProjectId);
+            void hydrateRunLog(reqId, runId, true, eventProjectId);
           }
           if (!finishedSeen.has(runId)) {
             finishedSeen.add(runId);
@@ -255,13 +252,7 @@ export function useWorkbenchWsSync(enabled = true): void {
               );
             }
           }
-          void queryClient.invalidateQueries({ queryKey: ["requirement"] });
-          void queryClient.invalidateQueries({ queryKey: ["requirements"] });
-          void queryClient.invalidateQueries({ queryKey: ["threads"] });
-          void queryClient.invalidateQueries({ queryKey: ["thread"] });
-          void queryClient.invalidateQueries({ queryKey: ["diff"] });
-          void queryClient.invalidateQueries({ queryKey: queryKeys.hubState });
-          void queryClient.invalidateQueries({ queryKey: ["hub", "insights"] });
+          refreshForEvent(ev);
           return;
         }
 
@@ -281,7 +272,7 @@ export function useWorkbenchWsSync(enabled = true): void {
         }
 
         if (type === "workbench.updated" || type === "hub.updated") {
-          void queryClient.invalidateQueries();
+          refreshForEvent(ev);
         }
       },
       {
@@ -290,13 +281,10 @@ export function useWorkbenchWsSync(enabled = true): void {
           void refreshHubStateAfterConnect().catch(() => {
             void queryClient.refetchQueries({ queryKey: queryKeys.hubState, type: "active" }, { cancelRefetch: true });
           });
-          void queryClient.refetchQueries({ queryKey: ["requirement"], type: "active" }, { cancelRefetch: true });
-          void queryClient.refetchQueries({ queryKey: ["requirements"], type: "active" }, { cancelRefetch: true });
-          void queryClient.refetchQueries({ queryKey: ["threads"], type: "active" }, { cancelRefetch: true });
-          void queryClient.refetchQueries({ queryKey: ["thread"], type: "active" }, { cancelRefetch: true });
+          compensateConnection();
         },
+        onDisconnected: () => queryRefreshQueue.clear(),
         onReconnect: () => {
-          void queryClient.invalidateQueries();
           const ui = useUiStore.getState();
           const stream = useStreamStore.getState();
           const reqId = ui.selectedId;
@@ -325,6 +313,7 @@ export function useWorkbenchWsSync(enabled = true): void {
       clearTimeout(reloadTimer);
       unsubscribeReloadDrain();
       if (typeof document !== "undefined") document.removeEventListener("focusout", onFocusOut);
+      queryRefreshQueue.clear();
       disconnect();
     };
   }, [enabled]);

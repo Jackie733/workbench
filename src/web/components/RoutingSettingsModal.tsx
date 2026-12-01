@@ -1,12 +1,9 @@
 import { AlertTriangle, Check, Folder, GitBranch, Globe, Layers, RefreshCw, Settings, ShieldCheck, Trash2 } from "lucide-react";
 import { DEFAULT_PROJECT_ROUTING, type GitRemoteProvider, type OutputLanguage } from "../../core/types.ts";
 import type { ModelTarget, RoutingConfig } from "../../hub/types.ts";
-import { api, type HubStateResponse, type ProjectInfoResponse } from "../api.ts";
+import { api } from "../api.ts";
 import { formatGiteeStatusReason, formatGitHubStatusReason, t } from "../i18n.ts";
 import {
-  invalidateAllWorkbenchQueries,
-  queryClient,
-  queryKeys,
   resolveEffectiveRouting,
   runBusy,
   useGiteeStatusQuery,
@@ -35,7 +32,6 @@ type RoutingModalData = Extract<ModalState, { kind: "routing" }>;
 
 const sectionCard = "min-w-0 space-y-4 rounded-xl border bg-background p-4 sm:p-5";
 const sectionTitle = "flex items-center gap-2 text-sm font-semibold";
-
 
 export function RoutingSettingsModal({
   modal: m,
@@ -94,35 +90,6 @@ export function RoutingSettingsModal({
   const worktreeCopyFilesValue =
     m.worktreeCopyFilesDraft ?? (project?.project?.worktree?.copyFiles ?? []).join(", ");
 
-  const syncHubStatePatch = async (
-    patch: Partial<
-      Pick<HubStateResponse, "harnesses" | "outputLanguage" | "giteeTokenConfigured" | "giteeTokenMasked">
-    >,
-  ) => {
-    await queryClient.cancelQueries({ queryKey: queryKeys.hubState });
-    queryClient.setQueryData<HubStateResponse>(queryKeys.hubState, (prev) =>
-      prev ? { ...prev, ...patch } : prev,
-    );
-    void queryClient.invalidateQueries({ queryKey: queryKeys.hubState });
-    void queryClient.invalidateQueries({ queryKey: ["project"] });
-  };
-
-  const syncProjectRoutingCache = async (nextRouting: RoutingConfig) => {
-    const projKey = queryKeys.project(activeProjectId ?? hub?.activeProjectId ?? null);
-    await queryClient.cancelQueries({ queryKey: projKey });
-    queryClient.setQueryData<ProjectInfoResponse>(projKey, (prev) =>
-      prev
-        ? {
-            ...prev,
-            routing: nextRouting,
-            project: prev.project ? { ...prev.project, routing: nextRouting } : prev.project,
-          }
-        : prev,
-    );
-    void queryClient.invalidateQueries({ queryKey: ["project"] });
-    void queryClient.invalidateQueries({ queryKey: queryKeys.hubState });
-  };
-
   const updateDraft = (updater: (base: RoutingConfig) => RoutingConfig) => {
     setModal((prev) => {
       if (prev?.kind !== "routing") return prev;
@@ -136,7 +103,6 @@ export function RoutingSettingsModal({
     const targetNodeId = hub?.activeNodeId;
     const res = await runBusy(() => api.refreshHarnesses(targetNodeId));
     if (res) {
-      await syncHubStatePatch({ harnesses: res.harnesses });
       const nodeLabel =
         hub?.nodes?.find((n) => n.nodeId === targetNodeId)?.name ??
         t(useUiStore.getState().language, "common.localNode");
@@ -145,22 +111,23 @@ export function RoutingSettingsModal({
   };
 
   const saveRouting = async () => {
+    const requestProjectId = useUiStore.getState().activeProjectId;
     const modalInstanceId = useUiStore.getState().modalInstanceId;
     const snapModal = useUiStore.getState().modal;
     const lm = snapModal?.kind === "routing" ? snapModal : m;
     const latestCfg = lm.draft ?? routing;
     if (!latestCfg) return;
-    const res = await runBusy(() => api.saveRouting(latestCfg));
+    const res = await runBusy(() => api.saveRouting(latestCfg, requestProjectId));
     if (res) {
-      useDraftStore.getState().clearRunnerOverrides();
-      await syncProjectRoutingCache(res.routing);
-      closeModal(modalInstanceId);
+      if (useUiStore.getState().activeProjectId === requestProjectId) useDraftStore.getState().clearRunnerOverrides();
+      if (useUiStore.getState().activeProjectId === requestProjectId) closeModal(modalInstanceId);
       showToastKey("routing.savedProject");
-      void invalidateAllWorkbenchQueries();
+
     }
   };
 
   const saveSettings = async () => {
+    const requestProjectId = useUiStore.getState().activeProjectId;
     const modalInstanceId = useUiStore.getState().modalInstanceId;
     const snapModal = useUiStore.getState().modal;
     const lm = snapModal?.kind === "routing" ? snapModal : m;
@@ -172,16 +139,9 @@ export function RoutingSettingsModal({
 
     const ok = await runBusy(async () => {
       if (lm.hubLangDraft !== undefined || tokenPatch !== undefined) {
-        const prefRes = await api.updateHubPreferences({
+        await api.updateHubPreferences({
           ...(lm.hubLangDraft !== undefined ? { outputLanguage: lm.hubLangDraft } : {}),
           ...(tokenPatch !== undefined ? { giteeAccessToken: tokenPatch } : {}),
-        });
-        await syncHubStatePatch({
-          outputLanguage: prefRes.outputLanguage,
-          ...(prefRes.giteeTokenConfigured !== undefined
-            ? { giteeTokenConfigured: prefRes.giteeTokenConfigured }
-            : {}),
-          ...(prefRes.giteeTokenMasked !== undefined ? { giteeTokenMasked: prefRes.giteeTokenMasked } : {}),
         });
       }
 
@@ -243,15 +203,15 @@ export function RoutingSettingsModal({
                 },
                 gitee: null,
               }),
-        });
+        }, requestProjectId);
       }
       return true;
     });
 
     if (ok) {
-      closeModal(modalInstanceId);
+      if (useUiStore.getState().activeProjectId === requestProjectId) closeModal(modalInstanceId);
       showToastKey("routing.savedProject");
-      void invalidateAllWorkbenchQueries();
+
     }
   };
 

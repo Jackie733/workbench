@@ -1,7 +1,7 @@
 import type { RequirementDetail } from "../../../core/types.ts";
 import { api, screenshotUrl } from "../../api.ts";
 import { t, translateRef } from "../../i18n.ts";
-import { guardRequirementRunLock, invalidateAllWorkbenchQueries, runBusy } from "../../queries.ts";
+import { guardRequirementRunLock, runBusy } from "../../queries.ts";
 import { COVERAGE_META, isManualChecklistCriterion } from "../../state.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
 import { BANNER_ACTION_ICONS, COVERAGE_ICONS, Icon } from "../Icon.tsx";
@@ -111,16 +111,16 @@ export function ManualChecksChecklistCard({
                   aria-pressed={passed}
                   disabled={busy || runLocked}
                   onAction={async () => {
+                    const requestProjectId = useUiStore.getState().activeProjectId;
                     if (guardRequirementRunLock(s.id)) return;
                     const out = await runBusy(() =>
                       api.setManualCheck(s.id, {
                         criterionId: item.criterion.id,
                         checked: !passed,
                         expectedRevision: s.revision,
-                      }),
+                      }, requestProjectId),
                     );
                     if (out) {
-                      await invalidateAllWorkbenchQueries();
                       showToastKey("spec.manualCheckSaved");
                     }
                   }}

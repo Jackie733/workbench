@@ -1,3 +1,4 @@
+import { AsyncButton } from "./ui/async-button.tsx";
 import {
   Activity,
   AlertTriangle,
@@ -12,7 +13,6 @@ import type { MetricsCoverage } from "../../hub/ledger.ts";
 import { api, type InsightsQueryFilter } from "../api.ts";
 import { formatAgentActionLabel, t, type MessageKey, type UiLanguage } from "../i18n.ts";
 import {
-  invalidateAllWorkbenchQueries,
   jumpToRequirementFromInsights,
   runBusy,
   useHubInsightsQuery,
@@ -630,21 +630,20 @@ export function InsightsView() {
                     </TableCell>
                     <TableCell>
                       {m.coolingUntil ? (
-                        <Button
+                        <AsyncButton
                           type="button"
                           size="xs"
                           variant="outline"
                           disabled={busy}
-                          onClick={async () => {
+                          onAction={async () => {
                             const ok = await runBusy(() => api.clearModelCooldown(m.harness, m.model));
                             if (ok) {
-                              await invalidateAllWorkbenchQueries();
                               showToastKey("evo.clearedCooldowns");
                             }
                           }}
                         >
                           {t(language, "insights.clearCooldown")}
-                        </Button>
+                        </AsyncButton>
                       ) : (
                         <Badge size="sm" variant="secondary">{t(language, "insights.healthy")}</Badge>
                       )}

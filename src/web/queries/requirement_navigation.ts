@@ -2,7 +2,7 @@ import type { RequirementDetail } from "../../core/types.ts";
 import { api, type HubStateResponse } from "../api.ts";
 import { useStreamStore } from "../stores/streamStore.ts";
 import { useUiStore } from "../stores/uiStore.ts";
-import { invalidateAllWorkbenchQueries, queryClient, queryKeys, runBusy } from "./client.ts";
+import { queryClient, queryKeys, runBusy } from "./client.ts";
 import { openRequirement, switchProject } from "./hub.ts";
 import { dispatchDesignReview, dispatchFixFromReview, executeVerify, setRequirementTierAction, syncSandboxBaseAction, triggerActiveRun } from "./requirement_execution.ts";
 import { guardRequirementRunLock, hydrateRunLog, hydrateRunTrace } from "./runs.ts";
@@ -15,6 +15,7 @@ export async function openDeliverModal(
   const ui = useUiStore.getState();
   const preview = await runBusy(() => api.getDelivery(ui.activeProjectId, reqId));
   if (!preview) return;
+  if (useUiStore.getState().activeProjectId !== ui.activeProjectId || useUiStore.getState().modalInstanceId !== ui.modalInstanceId) return;
   const candidates = preview.candidates ?? [];
   const matched = candidates.filter((c) => c.inAcceptedSnapshot).map((c) => c.path);
   const defaultSelected = matched.length > 0 ? matched : candidates.map((c) => c.path);
@@ -49,6 +50,7 @@ export async function rememberProjectLesson(
   source: "reject" | "accept" | "review_block" | "manual",
   requirementId?: string,
 ): Promise<boolean> {
+  const requestProjectId = useUiStore.getState().activeProjectId;
   const ui = useUiStore.getState();
   const clean = lesson.trim();
   if (!clean) return false;
@@ -57,7 +59,7 @@ export async function rememberProjectLesson(
       lesson: clean,
       source,
       ...(requirementId ? { requirementId } : {}),
-    }),
+    }, requestProjectId),
   );
   if (res) {
     ui.showToastKey(res.added ? "playbook.savedToast" : "playbook.duplicateToast");
@@ -71,6 +73,7 @@ export async function handleBannerAction(
   actionId: string,
   opts?: { resetSandbox?: boolean },
 ): Promise<void> {
+  const requestProjectId = useUiStore.getState().activeProjectId;
   const id = detail.state.id;
   if (guardRequirementRunLock(id)) return;
   const rev = detail.state.revision;
@@ -87,10 +90,9 @@ export async function handleBannerAction(
         api.approve(id, {
           expectedRevision: rev,
           ...(opts?.resetSandbox ? { resetSandbox: true } : {}),
-        }),
+        }, requestProjectId),
       );
       if (res) {
-        await invalidateAllWorkbenchQueries();
         ui.showToastKey("toast.approved", { id });
       }
       break;
@@ -100,11 +102,10 @@ export async function handleBannerAction(
         api.approve(id, {
           expectedRevision: rev,
           ...(opts?.resetSandbox ? { resetSandbox: true } : {}),
-        }),
+        }, requestProjectId),
       );
       if (res) {
-        await invalidateAllWorkbenchQueries();
-        await triggerActiveRun(id, "implement");
+        await triggerActiveRun(id, "implement", { projectId: requestProjectId });
       }
       break;
     }
@@ -113,16 +114,15 @@ export async function handleBannerAction(
       const res = await runBusy(() =>
         api.fastTrack(id, {
           expectedRevision: rev,
-        }),
+        }, requestProjectId),
       );
       if (res) {
-        await invalidateAllWorkbenchQueries();
-        await triggerActiveRun(id, "implement");
+        await triggerActiveRun(id, "implement", { projectId: requestProjectId });
       }
       break;
     }
     case "dispatch_implement": {
-      await triggerActiveRun(id, "implement");
+      await triggerActiveRun(id, "implement", { projectId: requestProjectId });
       break;
     }
     case "dispatch_fix": {
@@ -220,24 +220,26 @@ export async function handleBannerAction(
 }
 
 export async function openHandoff(reqId: string): Promise<void> {
+  const requestProjectId = useUiStore.getState().activeProjectId;
   const ui = useUiStore.getState();
   ui.setMoreMenuOpen(false);
   await runBusy(async () => {
-    const out = await api.getHandoff(reqId);
-    ui.setModal({ kind: "handoff_preview", markdown: out.markdown });
-    await queryClient.invalidateQueries({ queryKey: ["requirement"] });
+    const out = await api.getHandoff(reqId, requestProjectId);
+    if (useUiStore.getState().activeProjectId === requestProjectId && useUiStore.getState().selectedId === reqId) ui.setModal({ kind: "handoff_preview", markdown: out.markdown });
+
     return out;
   });
 }
 
 export async function toggleVerificationLog(reqId: string, vid: string): Promise<void> {
+  const requestProjectId = useUiStore.getState().activeProjectId;
   const ui = useUiStore.getState();
   if (ui.expandedLogs[vid] !== undefined) {
     ui.setExpandedLog(vid, null);
     return;
   }
   try {
-    const res = await api.getEvidence(reqId, vid);
+    const res = await api.getEvidence(reqId, vid, requestProjectId);
     ui.setExpandedLog(vid, res.log);
   } catch (err) {
     ui.showToastError(err);
@@ -293,6 +295,7 @@ export async function jumpToRequirementFromInsights(projectId: string | undefine
 }
 
 export async function cancelRun(reqId: string, runId: string): Promise<void> {
-  await api.cancelAgentRun(reqId, runId);
+  const requestProjectId = useUiStore.getState().activeProjectId;
+  await api.cancelAgentRun(reqId, runId, requestProjectId);
   useUiStore.getState().showToastKey("toast.cancelled");
 }

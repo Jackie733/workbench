@@ -14,7 +14,7 @@ import { activeRunnerChoice, getModelEffortCapability, getPendingRefineAnnotatio
 import { useDraftStore } from "../stores/draftStore.ts";
 import { useStreamStore } from "../stores/streamStore.ts";
 import { useUiStore } from "../stores/uiStore.ts";
-import { invalidateAllWorkbenchQueries, queryClient, queryKeys, resolveRunScope, runBusy } from "./client.ts";
+import { queryClient, queryKeys, resolveRunScope, runBusy } from "./client.ts";
 import { resolveEffectiveRouting } from "./hub.ts";
 import { triggerActiveRun } from "./requirements.ts";
 import { findActiveProjectThreadRun, guardRequirementRunLock } from "./runs.ts";
@@ -22,7 +22,7 @@ import { findActiveProjectThreadRun, guardRequirementRunLock } from "./runs.ts";
 export function useThreadsQuery(activeProjectId: string | null, enabled: boolean) {
   return useQuery({
     queryKey: queryKeys.threads(activeProjectId),
-    queryFn: ({ queryKey: [, projectId] }) => api.listThreads(projectId),
+    queryFn: ({ signal, queryKey: [, projectId] }) => api.listThreads(projectId, undefined, signal),
     enabled,
   });
 }
@@ -30,7 +30,7 @@ export function useThreadsQuery(activeProjectId: string | null, enabled: boolean
 export function useThreadQuery(activeProjectId: string | null, threadId: string | null, enabled = true) {
   return useQuery({
     queryKey: queryKeys.thread(activeProjectId, threadId),
-    queryFn: ({ queryKey: [, projectId, tid] }) => api.getThread(projectId, tid!),
+    queryFn: ({ signal, queryKey: [, projectId, tid] }) => api.getThread(projectId, tid!, signal),
     enabled: Boolean(threadId) && enabled,
   });
 }
@@ -79,22 +79,11 @@ export function startNewProjectThread(): void {
   ui.setDrawerTab("discuss");
 }
 
-function mergeThreadCache(projectId: string | null, nextThread: ProjectThread): void {
-  queryClient.setQueryData<{ thread: ProjectThread }>(
-    queryKeys.thread(projectId, nextThread.id),
-    (prev) => {
-      if (prev?.thread && prev.thread.id === nextThread.id && prev.thread.revision > nextThread.revision) {
-        return prev;
-      }
-      return { thread: nextThread };
-    },
-  );
-}
-
 export async function cancelThreadRunAction(threadId: string, runId: string): Promise<void> {
+  const requestProjectId = useUiStore.getState().activeProjectId;
   const ui = useUiStore.getState();
   try {
-    await api.cancelThreadRun(threadId, runId);
+    await api.cancelThreadRun(threadId, runId, requestProjectId);
     ui.showToastKey("toast.cancelled");
   } catch (err) {
     ui.showToastError(err);
@@ -106,29 +95,29 @@ export async function renameProjectThread(
   title: string,
   expectedRevision?: number,
 ): Promise<boolean> {
+  const requestProjectId = useUiStore.getState().activeProjectId;
   const clean = title.trim();
   if (!clean) return false;
   const ui = useUiStore.getState();
   const scope = resolveRunScope();
-  const res = await runBusy(() => api.updateThread(threadId, { title: clean, expectedRevision }));
+  const res = await runBusy(() => api.updateThread(threadId, { title: clean, expectedRevision }, requestProjectId));
   if (!res) return false;
-  mergeThreadCache(scope.projectId, res.thread);
-  await queryClient.invalidateQueries({ queryKey: ["threads"] });
-  await queryClient.invalidateQueries({ queryKey: ["thread"] });
+
   ui.showToastKey("drawer.threadRenamed");
   return true;
 }
 
 export async function deleteProjectThreadAction(threadId: string): Promise<boolean> {
+  const requestProjectId = useUiStore.getState().activeProjectId;
   const ui = useUiStore.getState();
   const scope = resolveRunScope();
-  const res = await runBusy(() => api.deleteThread(threadId));
+  const res = await runBusy(() => api.deleteThread(threadId, requestProjectId));
   if (!res) return false;
   const cached = queryClient.getQueryData<{ threads: ThreadSummary[] }>(queryKeys.threads(scope.projectId));
   const nextId = cached?.threads.find((t) => t.id !== threadId)?.id ?? null;
   ui.setActiveThreadId(scope.projectId, nextId);
   queryClient.removeQueries({ queryKey: queryKeys.thread(scope.projectId, threadId) });
-  await queryClient.invalidateQueries({ queryKey: ["threads"] });
+
   ui.showToastKey("drawer.threadDeleted");
   return true;
 }
@@ -140,6 +129,7 @@ export async function sendProjectThreadMessage(opts?: {
   forceFreshSession?: boolean;
   threadId?: string | null;
 }): Promise<boolean> {
+  const requestProjectId = useUiStore.getState().activeProjectId;
   const draft = useDraftStore.getState();
   const ui = useUiStore.getState();
   const scope = resolveRunScope();
@@ -162,7 +152,7 @@ export async function sendProjectThreadMessage(opts?: {
   let targetThreadId =
     opts?.threadId !== undefined ? opts.threadId : resolveCurrentThreadIdForProject(scope.projectId);
 
-  if (targetThreadId && findActiveProjectThreadRun(targetThreadId)) {
+  if (targetThreadId && findActiveProjectThreadRun(targetThreadId, scope.projectId)) {
     ui.showToastKey("toast.askRunning", undefined, true);
     return false;
   }
@@ -200,11 +190,11 @@ export async function sendProjectThreadMessage(opts?: {
   let requestStartedAt = 0;
   const res = await runBusy(async () => {
     if (!targetThreadId) {
-      const created = await api.createThread({});
+      const created = await api.createThread({}, scope.projectId);
       targetThreadId = created.thread.id;
       ui.setActiveThreadId(scope.projectId, targetThreadId);
     }
-    if (findActiveProjectThreadRun(targetThreadId)) {
+    if (findActiveProjectThreadRun(targetThreadId, scope.projectId)) {
       ui.showToastKey("toast.askRunning", undefined, true);
       return null;
     }
@@ -217,7 +207,7 @@ export async function sendProjectThreadMessage(opts?: {
       model: selectedRunnerKey ? choice.model : undefined,
       reasoningEffort: effectiveEffort,
       ...(opts?.forceFreshSession ? { forceFreshSession: true } : {}),
-    });
+    }, scope.projectId);
   });
 
   if (!res || !targetThreadId) return false;
@@ -243,7 +233,7 @@ export async function sendProjectThreadMessage(opts?: {
     ...(scope.projectRoot ? { root: scope.projectRoot } : {}),
   });
 
-  if (!opts?.message) {
+  if (!opts?.message && useUiStore.getState().activeProjectId === scope.projectId && useDraftStore.getState().threadDraftByProject[projectKey] === draft.threadDraftByProject[projectKey]) {
     draft.setThreadDraft(scope.projectId, "");
     draft.setThreadAnchor(scope.projectId, null);
     if (focusedReqId) {
@@ -251,14 +241,11 @@ export async function sendProjectThreadMessage(opts?: {
       draft.setDiscussAnchor(focusedReqId, null);
     }
   }
-  ui.setDrawerOpen(true);
-  ui.setDrawerTab("discuss");
-  mergeThreadCache(scope.projectId, res.thread);
-  await Promise.all([
-    queryClient.invalidateQueries({ queryKey: ["threads"] }),
-    queryClient.invalidateQueries({ queryKey: queryKeys.thread(scope.projectId, resolvedThreadId) }),
-  ]);
-  void queryClient.invalidateQueries({ queryKey: queryKeys.hubState }).catch(() => undefined);
+  if (useUiStore.getState().activeProjectId === scope.projectId) {
+    ui.setDrawerOpen(true);
+    ui.setDrawerTab("discuss");
+  }
+
   return true;
 }
 
@@ -277,14 +264,14 @@ export async function applyThreadActionAction(
   requirementId?: string;
   action?: ThreadActionProposal;
 }> {
+  const requestProjectId = useUiStore.getState().activeProjectId;
   const ui = useUiStore.getState();
   const scope = resolveRunScope();
   if (ui.busy) return { ok: false };
   ui.setBusy(true);
   try {
     const requestStartedAt = Date.now();
-    const res = await api.applyThreadAction(threadId, actionId, input);
-    mergeThreadCache(scope.projectId, res.thread);
+    const res = await api.applyThreadAction(threadId, actionId, input, requestProjectId);
     if (res.designRun && res.action.result?.requirementId) {
       useStreamStore.getState().setRunStarted(
         {
@@ -303,13 +290,7 @@ export async function applyThreadActionAction(
     } else {
       ui.showToastKey("threadAction.appliedToast");
     }
-    await Promise.all([
-      queryClient.invalidateQueries({ queryKey: ["threads"] }),
-      queryClient.invalidateQueries({ queryKey: ["thread"] }),
-      queryClient.invalidateQueries({ queryKey: ["requirements"] }),
-      queryClient.invalidateQueries({ queryKey: ["requirement"] }),
-      queryClient.invalidateQueries({ queryKey: queryKeys.hubState }),
-    ]);
+
     return { ok: true, requirementId: res.action.result?.requirementId, action: res.action };
   } catch (err) {
     if (err instanceof ApiClientError && err.details?.confirmInvalidateApprovalRequired) {
@@ -322,7 +303,7 @@ export async function applyThreadActionAction(
     }
     if (err instanceof ApiClientError && err.code === "revision_conflict") {
       ui.showToastKey("toast.revisionConflict", undefined, true);
-      await invalidateAllWorkbenchQueries();
+
       return { ok: false };
     }
     ui.showToastError(err);
@@ -344,12 +325,12 @@ export async function applyThreadActionsBatchAction(
     }>;
   },
 ): Promise<boolean> {
+  const requestProjectId = useUiStore.getState().activeProjectId;
   const ui = useUiStore.getState();
   const scope = resolveRunScope();
   const requestStartedAt = Date.now();
-  const res = await runBusy(() => api.applyThreadActionsBatch(threadId, input));
+  const res = await runBusy(() => api.applyThreadActionsBatch(threadId, input, requestProjectId));
   if (!res) return false;
-  mergeThreadCache(scope.projectId, res.thread);
   const stream = useStreamStore.getState();
   for (const item of res.results) {
     if (item.ok && item.designRun && item.action?.result?.requirementId) {
@@ -366,19 +347,14 @@ export async function applyThreadActionsBatchAction(
   }
   const okCount = res.results.filter((r) => r.ok).length;
   const failCount = res.results.length - okCount;
+  for (const item of res.results) if (item.designStartError) ui.showToast(`操作已成功，Agent 启动失败：${item.designStartError}`, true);
   if (failCount > 0) {
     const firstErr = res.results.find((r) => !r.ok)?.error?.message ?? "";
     ui.showToastKey("threadAction.batchPartialToast", { ok: okCount, fail: failCount, error: firstErr }, true);
   } else {
     ui.showToastKey("threadAction.batchAppliedToast", { count: okCount });
   }
-  await Promise.all([
-    queryClient.invalidateQueries({ queryKey: ["threads"] }),
-    queryClient.invalidateQueries({ queryKey: ["thread"] }),
-    queryClient.invalidateQueries({ queryKey: ["requirements"] }),
-    queryClient.invalidateQueries({ queryKey: ["requirement"] }),
-    queryClient.invalidateQueries({ queryKey: queryKeys.hubState }),
-  ]);
+
   return okCount > 0;
 }
 
@@ -387,12 +363,11 @@ export async function dismissThreadActionAction(
   actionId: string,
   messageId: string,
 ): Promise<boolean> {
+  const requestProjectId = useUiStore.getState().activeProjectId;
   const scope = resolveRunScope();
-  const res = await runBusy(() => api.dismissThreadAction(threadId, actionId, { messageId }));
+  const res = await runBusy(() => api.dismissThreadAction(threadId, actionId, { messageId }, requestProjectId));
   if (!res) return false;
-  mergeThreadCache(scope.projectId, res.thread);
-  await queryClient.invalidateQueries({ queryKey: ["threads"] });
-  await queryClient.invalidateQueries({ queryKey: ["thread"] });
+
   return true;
 }
 
@@ -403,6 +378,7 @@ export async function convertUpdateSpecToAnnotationAction(
   reqId: string,
   specText: string,
 ): Promise<boolean> {
+  const requestProjectId = useUiStore.getState().activeProjectId;
   const ui = useUiStore.getState();
   const maxSpecSnippetChars = 28_000;
   const trimmedSpec = specText.trim();
@@ -416,11 +392,11 @@ export async function convertUpdateSpecToAnnotationAction(
       kind: "annotation",
       anchor: "spec.md",
       message: `建议更新需求规范：\n${boundedSpec}`,
-    }),
+    }, requestProjectId),
   );
   if (!res) return false;
   await dismissThreadActionAction(threadId, actionId, messageId);
-  await queryClient.invalidateQueries({ queryKey: ["requirement"] });
+
   ui.showToastKey("toast.annotationQueued");
   return true;
 }

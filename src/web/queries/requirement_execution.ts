@@ -5,7 +5,7 @@ import { activeRunnerChoice, formatReviewFixFeedback, getModelEffortCapability, 
 import { useDraftStore } from "../stores/draftStore.ts";
 import { useStreamStore } from "../stores/streamStore.ts";
 import { useUiStore } from "../stores/uiStore.ts";
-import { invalidateAllWorkbenchQueries, queryClient, queryKeys, resolveRunScope, runBusy } from "./client.ts";
+import { queryClient, queryKeys, resolveRunScope, runBusy } from "./client.ts";
 import { resolveEffectiveRouting } from "./hub.ts";
 import { guardRequirementAskLock, guardRequirementRunLock } from "./runs.ts";
 
@@ -13,7 +13,7 @@ export function useRequirementsQuery(activeProjectId: string | null, scope: Scop
   const fetchScope = scope === "decisions" ? "all" : scope;
   return useQuery({
     queryKey: queryKeys.requirements(activeProjectId, fetchScope),
-    queryFn: ({ queryKey: [, projectId] }) => api.listRequirements(projectId, fetchScope),
+    queryFn: ({ signal, queryKey: [, projectId] }) => api.listRequirements(projectId, fetchScope, signal),
     enabled,
   });
 }
@@ -25,7 +25,7 @@ export function isRequirementNotFoundError(error: unknown): boolean {
 export function useRequirementQuery(activeProjectId: string | null, id: string | null) {
   return useQuery({
     queryKey: queryKeys.requirement(activeProjectId, id),
-    queryFn: ({ queryKey: [, projectId, requirementId] }) => api.getRequirement(projectId, requirementId!),
+    queryFn: ({ signal, queryKey: [, projectId, requirementId] }) => api.getRequirement(projectId, requirementId!, signal),
     enabled: Boolean(id),
   });
 }
@@ -33,8 +33,8 @@ export function useRequirementQuery(activeProjectId: string | null, id: string |
 export function useDiffQuery(activeProjectId: string | null, id: string | null, enabled: boolean, live = false) {
   return useQuery({
     queryKey: queryKeys.diff(activeProjectId, id, live),
-    queryFn: ({ queryKey: [, projectId, requirementId, mode] }) =>
-      api.getDiff(projectId, requirementId!, { live: mode === "live" }),
+    queryFn: ({ signal, queryKey: [, projectId, requirementId, mode] }) =>
+      api.getDiff(projectId, requirementId!, { live: mode === "live" }, signal),
     enabled: Boolean(id && enabled),
   });
 }
@@ -42,7 +42,7 @@ export function useDiffQuery(activeProjectId: string | null, id: string | null, 
 export function useDeliveryQuery(activeProjectId: string | null, id: string | null, enabled: boolean) {
   return useQuery({
     queryKey: queryKeys.delivery(activeProjectId, id),
-    queryFn: ({ queryKey: [, projectId, requirementId] }) => api.getDelivery(projectId, requirementId!),
+    queryFn: ({ signal, queryKey: [, projectId, requirementId] }) => api.getDelivery(projectId, requirementId!, signal),
     enabled: Boolean(id && enabled),
   });
 }
@@ -51,6 +51,7 @@ export async function triggerActiveRun(
   reqId: string,
   action: AgentAction,
   opts?: {
+    projectId?: string | null;
     message?: string;
     anchor?: string;
     anchorIds?: string[];
@@ -63,12 +64,13 @@ export async function triggerActiveRun(
     openDrawer?: boolean;
   },
 ): Promise<boolean> {
+  const requestProjectId = opts?.projectId !== undefined ? opts.projectId : useUiStore.getState().activeProjectId;
   const isAsk = action === "ask";
-  if (isAsk ? guardRequirementAskLock(reqId) : guardRequirementRunLock(reqId)) return false;
-  const scope = resolveRunScope();
+  if (isAsk ? guardRequirementAskLock(reqId, requestProjectId) : guardRequirementRunLock(reqId, requestProjectId)) return false;
+  const scope = resolveRunScope(requestProjectId);
   const hub = queryClient.getQueryData<HubStateResponse>(queryKeys.hubState);
   const project = queryClient.getQueryData<ProjectInfoResponse>(queryKeys.project(scope.projectId));
-  const drafts = useDraftStore.getState().runnerOverrides;
+  const drafts = useUiStore.getState().activeProjectId === requestProjectId ? useDraftStore.getState().runnerOverrides : {};
   const override =
     opts?.runnerActionKey && drafts[opts.runnerActionKey]?.key ? drafts[opts.runnerActionKey] : drafts[action];
   const selectedRunnerKey = override?.key ?? "";
@@ -96,7 +98,7 @@ export async function triggerActiveRun(
   let requestStartedAt = 0;
   const res = await runBusy(async () => {
     // 产生请求副作用前读取最新运行状态，防住延迟回调与并发入口。
-    if (isAsk ? guardRequirementAskLock(reqId) : guardRequirementRunLock(reqId)) return null;
+    if (isAsk ? guardRequirementAskLock(reqId, requestProjectId) : guardRequirementRunLock(reqId, requestProjectId)) return null;
     requestStartedAt = Date.now();
     return api.startAgentRun(reqId, {
       action,
@@ -110,7 +112,7 @@ export async function triggerActiveRun(
       mode: opts?.mode,
       useFallback: opts?.useFallback,
       forceFreshSession: opts?.forceFreshSession,
-    });
+    }, requestProjectId);
   });
 
   if (res) {
@@ -132,7 +134,7 @@ export async function triggerActiveRun(
         ...(scope.projectRoot ? { root: scope.projectRoot } : {}),
       });
     }
-    if (opts?.openDrawer !== false) {
+    if (opts?.openDrawer !== false && useUiStore.getState().activeProjectId === requestProjectId) {
       ui.setDrawerOpen(true);
       ui.setDrawerTab(isAsk ? "discuss" : "console");
     }
@@ -140,33 +142,29 @@ export async function triggerActiveRun(
       target: `${res.target.harness}/${res.target.model}${res.target.reasoningEffort ? ` [${res.target.reasoningEffort}]` : ""}`,
       action,
     });
-    await queryClient.invalidateQueries({ queryKey: ["requirement"] });
-    // Hub 快照刷新属于请求完成后的后台同步，不应继续占用按钮的局部 loading，
-    // 否则网络或远端状态挂起时，已启动运行的操作按钮会长时间保持不可用。
-    void queryClient.invalidateQueries({ queryKey: queryKeys.hubState }).catch(() => undefined);
+
     return true;
   }
   return false;
 }
 
 export async function executeVerify(id: string, body: Parameters<typeof api.verify>[1]) {
+  const requestProjectId = useUiStore.getState().activeProjectId;
   if (guardRequirementRunLock(id)) return null;
   return runBusy(async () => {
     if (guardRequirementRunLock(id)) return null;
-    const out = await api.verify(id, body);
-    await queryClient.invalidateQueries({ queryKey: ["requirement"] });
-    await queryClient.invalidateQueries({ queryKey: ["requirements"] });
+    const out = await api.verify(id, body, requestProjectId);
     return out;
   });
 }
 
 export async function captureUiScreenshots(id: string, label?: string) {
+  const requestProjectId = useUiStore.getState().activeProjectId;
   if (guardRequirementRunLock(id)) return null;
   return runBusy(async () => {
     if (guardRequirementRunLock(id)) return null;
-    const out = await api.captureScreenshots(id, label);
-    await queryClient.invalidateQueries({ queryKey: ["requirement"] });
-    await queryClient.invalidateQueries({ queryKey: ["requirements"] });
+    const out = await api.captureScreenshots(id, label, requestProjectId);
+
     return out;
   });
 }
@@ -176,12 +174,12 @@ export async function uploadScenarioScreenshots(
   id: string,
   shots: Parameters<typeof api.attachScenarioScreenshots>[1],
 ) {
+  const requestProjectId = useUiStore.getState().activeProjectId;
   if (guardRequirementRunLock(id)) return null;
   return runBusy(async () => {
     if (guardRequirementRunLock(id)) return null;
-    const out = await api.attachScenarioScreenshots(id, shots);
-    await queryClient.invalidateQueries({ queryKey: ["requirement"] });
-    await queryClient.invalidateQueries({ queryKey: ["requirements"] });
+    const out = await api.attachScenarioScreenshots(id, shots, requestProjectId);
+
     return out;
   });
 }
@@ -204,6 +202,7 @@ export async function setRequirementTierAction(
   tier: RequirementTier,
   opts?: { reason?: string; dispatchFix?: boolean },
 ): Promise<void> {
+  const requestProjectId = useUiStore.getState().activeProjectId;
   const id = detail.state.id;
   if (guardRequirementRunLock(id)) return;
   const scope = resolveRunScope();
@@ -216,7 +215,7 @@ export async function setRequirementTierAction(
       expectedRevision: detail.state.revision,
       ...(opts?.reason ? { reason: opts.reason } : {}),
       ...(opts?.dispatchFix ? { dispatchFix: true } : {}),
-    });
+    }, requestProjectId);
   });
   if (!res) return;
   if (res.run && res.target) {
@@ -238,27 +237,28 @@ export async function setRequirementTierAction(
   } else {
     ui.showToastKey(tier === "sota" ? "toast.tierSota" : "toast.tierStandard", { id });
   }
-  await invalidateAllWorkbenchQueries();
+
 }
 
 export async function syncSandboxBaseAction(
   reqId: string,
   options: { fetchRemote?: boolean } = {},
 ): Promise<boolean> {
+  const requestProjectId = useUiStore.getState().activeProjectId;
   if (guardRequirementRunLock(reqId)) return false;
   const ui = useUiStore.getState();
   const res = await runBusy(() =>
-    api.syncSandboxBase(reqId, { fetchRemote: options.fetchRemote !== false }),
+    api.syncSandboxBase(reqId, { fetchRemote: options.fetchRemote !== false }, requestProjectId),
   );
   if (!res) return false;
-  await invalidateAllWorkbenchQueries();
+
   if (res.upToDate) {
     ui.showToastKey("toast.sandboxUpToDate", { id: reqId });
     return true;
   }
   if (res.synced) {
     if (res.reopenedForReverify) {
-      if (useUiStore.getState().modal?.kind === "deliver") {
+      if (useUiStore.getState().activeProjectId === requestProjectId && useUiStore.getState().selectedId === reqId && useUiStore.getState().modal?.kind === "deliver") {
         useUiStore.getState().closeModal();
       }
       ui.showToastKey("toast.sandboxSyncedReverify", { id: reqId });
@@ -305,6 +305,7 @@ export async function dispatchSyncBaseWithAgent(
   detail: RequirementDetail,
   drift: SandboxDriftInfo,
 ): Promise<void> {
+  const requestProjectId = useUiStore.getState().activeProjectId;
   const id = detail.state.id;
   if (guardRequirementRunLock(id)) return;
   const ui = useUiStore.getState();
@@ -349,7 +350,7 @@ export async function dispatchSyncBaseWithAgent(
       model: selectedRunnerKey ? choice.model : undefined,
       reasoningEffort: effectiveEffort,
       message: msg,
-    });
+    }, requestProjectId);
   });
   if (!res) return;
   if (res.run && res.target) {
@@ -366,7 +367,7 @@ export async function dispatchSyncBaseWithAgent(
       action: "fix",
     });
   }
-  await invalidateAllWorkbenchQueries();
+
 }
 
 export async function reviseDecisionsAndDispatch(
@@ -377,13 +378,14 @@ export async function reviseDecisionsAndDispatch(
     dispatchAgent?: boolean;
   },
 ): Promise<boolean> {
+  const requestProjectId = useUiStore.getState().activeProjectId;
   if (guardRequirementRunLock(id)) return false;
   const scope = resolveRunScope();
   const ui = useUiStore.getState();
   let requestStartedAt = 0;
   const res = await runBusy(() => {
     requestStartedAt = Date.now();
-    return api.reviseDecisions(id, input);
+    return api.reviseDecisions(id, input, requestProjectId);
   });
   if (!res) return false;
   if (res.run && res.target) {
@@ -399,19 +401,20 @@ export async function reviseDecisionsAndDispatch(
     ui.setDrawerOpen(true);
     ui.setDrawerTab("console");
   }
-  await invalidateAllWorkbenchQueries();
+
   ui.showToastKey("decisions.revisedToast");
   return true;
 }
 
 export async function dispatchDesignReview(reqId: string): Promise<void> {
+  const requestProjectId = useUiStore.getState().activeProjectId;
   if (guardRequirementRunLock(reqId)) return;
   const scope = resolveRunScope();
   const ui = useUiStore.getState();
   let requestStartedAt = 0;
   const res = await runBusy(() => {
     requestStartedAt = Date.now();
-    return api.triggerDesignReview(reqId);
+    return api.triggerDesignReview(reqId, undefined, requestProjectId);
   });
   if (res) {
     useStreamStore.getState().setRunStarted(
@@ -429,11 +432,12 @@ export async function dispatchDesignReview(reqId: string): Promise<void> {
       target: `${res.target.harness}/${res.target.model}${res.target.reasoningEffort ? ` [${res.target.reasoningEffort}]` : ""}`,
       action: "review",
     });
-    await invalidateAllWorkbenchQueries();
+
   }
 }
 
 export async function reviseFromDesignReview(detail: RequirementDetail): Promise<void> {
+  const requestProjectId = useUiStore.getState().activeProjectId;
   const id = detail.state.id;
   if (guardRequirementRunLock(id)) return;
   const report = detail.state.designReviewReport;
@@ -454,10 +458,9 @@ export async function reviseFromDesignReview(detail: RequirementDetail): Promise
     api.requestChanges(id, {
       feedback,
       expectedRevision: detail.state.revision,
-    }),
+    }, requestProjectId),
   );
   if (res) {
-    await invalidateAllWorkbenchQueries();
-    await triggerActiveRun(id, "design", { message: feedback });
+    await triggerActiveRun(id, "design", { message: feedback, projectId: requestProjectId });
   }
 }

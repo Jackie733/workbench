@@ -1,9 +1,9 @@
+import { useUiStore } from "../../stores/uiStore.ts";
 import { AlertTriangle, Trash2 } from "lucide-react";
 import type { Track } from "../../../core/types.ts";
 import { api } from "../../api.ts";
 import {
   guardRequirementRunLock,
-  invalidateAllWorkbenchQueries,
   runBusy,
   submitAcceptance,
   submitAcceptOverride,
@@ -302,6 +302,7 @@ export function SpawnChildrenModal({ m, common }: { m: ModalVariant<"spawn_child
   const { language, busy, setModal, close, closeSubmitted, showToastKey, runLocked } = common;
   const validItems = m.items.filter((it) => it.title.trim().length > 0);
   const submitSpawn = async () => {
+    const requestProjectId = useUiStore.getState().activeProjectId;
     if (guardRequirementRunLock(m.parentId)) return;
     if (validItems.length === 0) {
       showToastKey("spawn.emptyError", undefined, true);
@@ -311,10 +312,9 @@ export function SpawnChildrenModal({ m, common }: { m: ModalVariant<"spawn_child
       api.spawnSubRequirements(m.parentId, {
         items: validItems.map((it) => ({ title: it.title.trim(), goal: it.goal.trim() || it.title.trim() })),
         track: m.track,
-      }),
+      }, requestProjectId),
     );
     if (res) {
-      await invalidateAllWorkbenchQueries();
       closeSubmitted();
       showToastKey("spawn.createdToast", { count: res.created.length });
     }

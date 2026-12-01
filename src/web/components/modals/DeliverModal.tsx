@@ -1,9 +1,9 @@
+import { useUiStore } from "../../stores/uiStore.ts";
 import { AlertTriangle, GitCommit, GitPullRequest, Info } from "lucide-react";
 import { api } from "../../api.ts";
 import {
   dispatchSyncBaseWithAgent,
   guardRequirementRunLock,
-  invalidateAllWorkbenchQueries,
   runBusy,
   syncSandboxBaseAction,
   notifyCascadeSyncResults,
@@ -67,6 +67,7 @@ export function DeliverModal({ m, common }: { m: ModalVariant<"deliver">; common
     setModal((prev) => (prev?.kind === "deliver" ? { ...prev, selectedFiles: files } : prev));
   };
   const submitDeliver = async () => {
+    const requestProjectId = useUiStore.getState().activeProjectId;
     if (guardRequirementRunLock(detail.state.id)) return;
     const msg = m.commitMessage.trim();
     if (isLocalMerge) {
@@ -79,11 +80,11 @@ export function DeliverModal({ m, common }: { m: ModalVariant<"deliver">; common
           commitMessage: msg,
           expectedRevision: detail.state.revision,
           note: m.note.trim() || undefined,
-        }),
+        }, requestProjectId),
       );
       if (res) {
         closeSubmitted();
-        await invalidateAllWorkbenchQueries();
+
         showToastKey(
           res.restartRecommended
             ? "deliver.mergedLocalRestart"
@@ -122,11 +123,11 @@ export function DeliverModal({ m, common }: { m: ModalVariant<"deliver">; common
               ...(m.forceWithLease || deliveryPreview?.remoteBranchDiverged ? { forceWithLease: m.forceWithLease ?? true } : {}),
             }
           : {}),
-      }),
+      }, requestProjectId),
     );
     if (res) {
       closeSubmitted();
-      await invalidateAllWorkbenchQueries();
+
       if (res.pr) {
         if (res.githubSyncWarning) {
           showToastKey(
@@ -152,10 +153,8 @@ export function DeliverModal({ m, common }: { m: ModalVariant<"deliver">; common
           { hash: res.delivery.shortHash, count: res.delivery.files.length },
         );
       }
-    } else {
-      // Commit or branch push may have already succeeded before PR creation failed; refresh preview so retry works cleanly.
-      await invalidateAllWorkbenchQueries();
     }
+    // 部分交付失败后的预览核对由 API 按原项目作用域调度。
   };
 
   return (

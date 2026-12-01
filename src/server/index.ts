@@ -1,3 +1,4 @@
+import { classifyWorkbenchFile, mergeUiFileChanges, type UiFileChanges } from "../core/ui_changes.ts";
 import packageInfo from "../../package.json";
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
@@ -149,7 +150,9 @@ export async function startWorkbenchServer(options: {
   const watchDebounces = new Map<string, ReturnType<typeof setTimeout>>();
 
   const broadcastUi = (event: Record<string, unknown>) => {
-    const payload = JSON.stringify(event);
+    const nodeId = typeof event.nodeId === "string" ? event.nodeId : LOCAL_NODE_ID;
+    const projectId = typeof event.root === "string" && hubMode ? findProjectId(readHubConfig(), nodeId, event.root) : undefined;
+    const payload = JSON.stringify({ ...event, nodeId, ...(projectId ? { projectId } : {}) });
     for (const ws of uiSockets) {
       try {
         ws.send(payload);
@@ -175,19 +178,26 @@ export async function startWorkbenchServer(options: {
     });
   });
 
+  const watchChanges = new Map<string, UiFileChanges>();
+
   const ensureWatcherFor = (projectRoot: string) => {
     if (watchers.has(projectRoot)) return;
     const wbDir = path.join(projectRoot, WORKBENCH_DIR);
     if (!fs.existsSync(wbDir)) return;
     try {
-      const w = fs.watch(wbDir, { recursive: true }, (_eventType, filename) => {
-        if (typeof filename === "string" && (filename === ".lock" || filename.endsWith("/.lock"))) return;
+      const w = fs.watch(wbDir, { recursive: true }, (eventType, filename) => {
+        const change = classifyWorkbenchFile(typeof filename === "string" ? filename : null, eventType);
+        if (!change) return;
+        watchChanges.set(projectRoot, mergeUiFileChanges(watchChanges.get(projectRoot), change));
         const prevTimer = watchDebounces.get(projectRoot);
         if (prevTimer) clearTimeout(prevTimer);
         watchDebounces.set(
           projectRoot,
           setTimeout(() => {
-            broadcastUi({ type: "workbench.updated", reason: "fs", root: projectRoot, nodeId: LOCAL_NODE_ID, at: Date.now() });
+            const changes = watchChanges.get(projectRoot);
+            watchChanges.delete(projectRoot);
+            watchDebounces.delete(projectRoot);
+            broadcastUi({ type: "workbench.updated", reason: "fs", root: projectRoot, nodeId: LOCAL_NODE_ID, changes, at: Date.now() });
           }, 60),
         );
       });

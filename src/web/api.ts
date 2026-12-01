@@ -1,3 +1,5 @@
+import { ApiClientError } from "./api_error.ts";
+import { applyApiMutation, queryRefreshQueue, refreshQueries } from "./queries/updates.ts";
 import type {
   AgentAction,
   AgentRunRecord,
@@ -154,15 +156,7 @@ export interface BrowseResponse {
   entries: BrowseEntry[];
 }
 
-export class ApiClientError extends Error {
-  readonly code: string;
-  readonly details?: Record<string, unknown>;
-  constructor(code: string, message: string, details?: Record<string, unknown>) {
-    super(message);
-    this.code = code;
-    this.details = details;
-  }
-}
+export { ApiClientError };
 
 let activeProjectScope: string | null = null;
 
@@ -191,32 +185,40 @@ export function requirementAttachmentUrl(requirementId: string, attachmentId: st
 }
 
 async function requestForm<T>(url: string, form: FormData): Promise<T> {
-  const resp = await fetch(url, { method: "POST", body: form });
-  const data = (await resp.json()) as Record<string, unknown>;
-  if (!resp.ok) {
-    const err = data.error as { code?: string; message?: string; details?: Record<string, unknown> } | undefined;
-    if (resp.status === 401 && err?.code === "unauthorized" && typeof window !== "undefined") {
-      window.dispatchEvent(new Event("wb:unauthorized"));
-    }
-    throw new ApiClientError(err?.code ?? "request_failed", err?.message ?? `HTTP ${resp.status}`, err?.details);
-  }
-  return data as T;
+  return requestJson<T>(url, { method: "POST", body: form });
 }
 
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
-  const resp = await fetch(url, {
-    ...init,
-    headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) },
-  });
-  const data = (await resp.json()) as Record<string, unknown>;
-  if (!resp.ok) {
-    const err = data.error as { code?: string; message?: string; details?: Record<string, unknown> } | undefined;
-    if (resp.status === 401 && err?.code === "unauthorized" && typeof window !== "undefined") {
-      window.dispatchEvent(new Event("wb:unauthorized"));
+  const target = new URL(url, "http://workbench.local");
+  const projectId = target.searchParams.get("project") ?? activeProjectScope;
+  const method = init?.method ?? "GET";
+  const mutation = method !== "GET" && !target.pathname.startsWith("/api/auth/");
+  const finish = mutation ? queryRefreshQueue.begin(projectId) : undefined;
+  try {
+    const resp = await fetch(url, {
+      ...init,
+      headers: { ...(init?.body instanceof FormData ? {} : { "Content-Type": "application/json" }), ...(init?.headers ?? {}) },
+    });
+    const data = (await resp.json()) as Record<string, unknown>;
+    if (!resp.ok) {
+      const err = data.error as { code?: string; message?: string; details?: Record<string, unknown> } | undefined;
+      if (resp.status === 401 && err?.code === "unauthorized" && typeof window !== "undefined") window.dispatchEvent(new Event("wb:unauthorized"));
+      if (mutation && /\/(deliver|merge-local|apply-sandbox|github\/pr-sync)$/.test(target.pathname)) {
+        const reqId = /\/(REQ-\d+)/.exec(target.pathname)?.[1];
+        refreshQueries({ projectId, ...(reqId ? { requirementIds: [reqId] } : {}), areas: ["requirement", "requirements", "sandboxes", "diff", "delivery"] });
+      }
+      if (err?.code === "revision_conflict") {
+        const reqId = /\/(REQ-\d+)/.exec(target.pathname)?.[1];
+        const threadId = /\/threads\/([^/]+)/.exec(target.pathname)?.[1];
+        refreshQueries({ projectId, ...(reqId ? { requirementIds: [reqId] } : {}), ...(threadId ? { threadIds: [threadId] } : {}), areas: threadId ? ["thread", "threads"] : ["requirement", "requirements"] });
+      }
+      throw new ApiClientError(err?.code ?? "request_failed", err?.message ?? `HTTP ${resp.status}`, err?.details);
     }
-    throw new ApiClientError(err?.code ?? "request_failed", err?.message ?? `HTTP ${resp.status}`, err?.details);
+    if (mutation || target.pathname.endsWith("/handoff")) await applyApiMutation(target, method, projectId, data);
+    return data as T;
+  } finally {
+    finish?.();
   }
-  return data as T;
 }
 
 export const api = {
@@ -224,7 +226,7 @@ export const api = {
   login: (password: string) =>
     requestJson<{ authenticated: boolean }>("/api/auth/login", { method: "POST", body: JSON.stringify({ password }) }),
   logout: () => requestJson<{ authenticated: boolean }>("/api/auth/logout", { method: "POST" }),
-  getHubState: () => requestJson<HubStateResponse>("/api/hub/state"),
+  getHubState: (signal?: AbortSignal) => requestJson<HubStateResponse>("/api/hub/state", { signal }),
   updateNode: ({ nodeId, revision }: { nodeId: string; revision: string }) =>
     requestJson<NodeUpdateStatus>(`/api/hub/nodes/${encodeURIComponent(nodeId)}/update`, { method: "POST", body: JSON.stringify({ revision }) }),
   addHubProject: (input: { root: string; name?: string; initPrivacy?: PrivacyMode; activate?: boolean; nodeId?: string }) =>
@@ -258,8 +260,8 @@ export const api = {
     const qs = nodeId && nodeId !== "local" ? `?node=${encodeURIComponent(nodeId)}` : "";
     return requestJson<{ harnesses: HarnessInfo[] }>(`/api/hub/harnesses/refresh${qs}`, { method: "POST" });
   },
-  saveRouting: (routing: RoutingConfig) =>
-    requestJson<{ routing: RoutingConfig }>(withProjectParam("/api/project/routing"), {
+  saveRouting: (routing: RoutingConfig, projectId?: string | null) =>
+    requestJson<{ routing: RoutingConfig }>(withProjectParam("/api/project/routing", projectId), {
       method: "PUT",
       body: JSON.stringify(routing),
     }),
@@ -272,10 +274,10 @@ export const api = {
       method: "PUT",
       body: JSON.stringify(input),
     }),
-  uploadAttachments: (files: File[], scope: "project" | "hub" = "project") => {
+  uploadAttachments: (files: File[], scope: "project" | "hub" = "project", projectId?: string | null) => {
     const form = new FormData();
     for (const file of files) form.append("files", file, file.name);
-    const endpoint = scope === "hub" ? "/api/uploads?scope=hub" : withProjectParam("/api/uploads");
+    const endpoint = scope === "hub" ? "/api/uploads?scope=hub" : withProjectParam("/api/uploads", projectId);
     return requestForm<{ attachments: AttachmentMeta[] }>(endpoint, form);
   },
   clearModelCooldown: (harness?: string, model?: string) =>
@@ -283,7 +285,7 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ harness, model }),
     }),
-  getHubInsights: (filter: InsightsQueryFilter = {}) => {
+  getHubInsights: (filter: InsightsQueryFilter = {}, signal?: AbortSignal) => {
     const qs = new URLSearchParams();
     if (filter.days !== undefined) qs.set("days", String(filter.days));
     if (filter.projectId) qs.set("projectId", filter.projectId);
@@ -294,9 +296,9 @@ export const api = {
     if (filter.billingMode) qs.set("billingMode", filter.billingMode);
     if (filter.status) qs.set("status", filter.status);
     const query = qs.toString();
-    return requestJson<InsightsResponse>(query ? `/api/hub/insights?${query}` : "/api/hub/insights");
+    return requestJson<InsightsResponse>(query ? `/api/hub/insights?${query}` : "/api/hub/insights", { signal });
   },
-  getHubPricing: () => requestJson<HubPricingResponse>("/api/hub/insights/pricing"),
+  getHubPricing: (signal?: AbortSignal) => requestJson<HubPricingResponse>("/api/hub/insights/pricing", { signal }),
   updateHubPricing: (patch: HubObservabilityConfig) =>
     requestJson<{ observability: HubObservabilityConfig }>("/api/hub/insights/pricing", {
       method: "PUT",
@@ -309,9 +311,9 @@ export const api = {
     }),
   reloadWebBundle: () => requestJson<{ ok: boolean; reloaded: boolean }>("/api/hub/reload-web", { method: "POST" }),
 
-  getProject: (projectId: string | null) => requestJson<ProjectInfoResponse>(withProjectParam("/api/project", projectId)),
-  initProject: (input: { name?: string; privacyMode: PrivacyMode; outputLanguage?: OutputLanguage }) =>
-    requestJson<{ initialized: boolean; project: ProjectMetadata }>(withProjectParam("/api/project/init"), {
+  getProject: (projectId: string | null, signal?: AbortSignal) => requestJson<ProjectInfoResponse>(withProjectParam("/api/project", projectId), { signal }),
+  initProject: (input: { name?: string; privacyMode: PrivacyMode; outputLanguage?: OutputLanguage }, projectId?: string | null) =>
+    requestJson<{ initialized: boolean; project: ProjectMetadata }>(withProjectParam("/api/project/init", projectId), {
       method: "POST",
       body: JSON.stringify(input),
     }),
@@ -323,21 +325,21 @@ export const api = {
     gitee?: ProjectGiteeConfig | null;
     verification?: ProjectVerificationConfig | null;
     worktree?: ProjectWorktreeConfig | null;
-  }) =>
-    requestJson<{ project: ProjectMetadata }>(withProjectParam("/api/project/settings"), {
+  }, projectId?: string | null) =>
+    requestJson<{ project: ProjectMetadata }>(withProjectParam("/api/project/settings", projectId), {
       method: "PATCH",
       body: JSON.stringify(input),
     }),
-  getGitHubStatus: (projectId: string | null) =>
-    requestJson<GitHubEnvironmentStatus>(withProjectParam("/api/github/status", projectId)),
-  getGiteeStatus: (projectId: string | null) =>
-    requestJson<GiteeEnvironmentStatus>(withProjectParam("/api/gitee/status", projectId)),
+  getGitHubStatus: (projectId: string | null, signal?: AbortSignal) =>
+    requestJson<GitHubEnvironmentStatus>(withProjectParam("/api/github/status", projectId), { signal }),
+  getGiteeStatus: (projectId: string | null, signal?: AbortSignal) =>
+    requestJson<GiteeEnvironmentStatus>(withProjectParam("/api/gitee/status", projectId), { signal }),
   listGiteeIssues: (projectId: string | null, params?: {
     filter?: GiteeIssueFilter;
     state?: "active" | "open" | "progressing" | "closed" | "all";
     q?: string;
     enterprise?: string;
-  }) => {
+  }, signal?: AbortSignal) => {
     const qs = new URLSearchParams();
     if (params?.filter) qs.set("filter", params.filter);
     if (params?.state) qs.set("state", params.state);
@@ -345,39 +347,39 @@ export const api = {
     if (params?.enterprise?.trim()) qs.set("enterprise", params.enterprise.trim());
     const suffix = qs.toString();
     return requestJson<{ account: string; enterprise: string | null; items: GiteeIssueListItem[] }>(
-      withProjectParam(suffix ? `/api/gitee/issues?${suffix}` : "/api/gitee/issues", projectId),
+      withProjectParam(suffix ? `/api/gitee/issues?${suffix}` : "/api/gitee/issues", projectId), { signal },
     );
   },
-  getProjectSandboxes: (projectId: string | null, fetchRemote = false) =>
+  getProjectSandboxes: (projectId: string | null, fetchRemote = false, signal?: AbortSignal) =>
     requestJson<ProjectSandboxesResponse>(
-      withProjectParam(fetchRemote ? "/api/project/sandboxes?fetch=1" : "/api/project/sandboxes", projectId),
+      withProjectParam(fetchRemote ? "/api/project/sandboxes?fetch=1" : "/api/project/sandboxes", projectId), { signal },
     ),
   createRequirementSandbox: (
     id: string,
-    input?: { branchPrefix?: "rsi" | "feat"; branchName?: string; stackedOnReqId?: string },
+    input?: { branchPrefix?: "rsi" | "feat"; branchName?: string; stackedOnReqId?: string }, projectId?: string | null
   ) =>
-    requestJson<{ sandbox: SandboxRecord; detail: RequirementDetail; sandboxDrift?: SandboxDriftInfo | null }>(
-      withProjectParam(`/api/requirements/${encodeURIComponent(id)}/sandbox`),
+    requestJson<{ sandbox: SandboxRecord; detail: RequirementDetail; summary?: RequirementSummary; sandboxDrift?: SandboxDriftInfo | null }>(
+      withProjectParam(`/api/requirements/${encodeURIComponent(id)}/sandbox`, projectId),
       { method: "POST", body: JSON.stringify(input ?? {}) },
     ),
-  retryOrIgnoreSandboxSetup: (id: string, action: "retry" | "ignore") =>
+  retryOrIgnoreSandboxSetup: (id: string, action: "retry" | "ignore", projectId?: string | null) =>
     requestJson<{ sandbox: SandboxRecord; detail: RequirementDetail }>(
-      withProjectParam(`/api/requirements/${encodeURIComponent(id)}/sandbox/setup`),
+      withProjectParam(`/api/requirements/${encodeURIComponent(id)}/sandbox/setup`, projectId),
       { method: "POST", body: JSON.stringify({ action }) },
     ),
-  syncSandboxBase: (id: string, input?: { fetchRemote?: boolean }) =>
+  syncSandboxBase: (id: string, input?: { fetchRemote?: boolean }, projectId?: string | null) =>
     requestJson<{
       synced: boolean;
       upToDate: boolean;
       reopenedForReverify?: boolean;
       conflictFiles: string[];
       drift: SandboxDriftInfo;
-      detail: RequirementDetail;
-    }>(withProjectParam(`/api/requirements/${encodeURIComponent(id)}/sync-base`), {
+      detail: RequirementDetail; summary?: RequirementSummary;
+    }>(withProjectParam(`/api/requirements/${encodeURIComponent(id)}/sync-base`, projectId), {
       method: "POST",
       body: JSON.stringify(input ?? {}),
     }),
-  applySandbox: (id: string) =>
+  applySandbox: (id: string, projectId?: string | null) =>
     requestJson<{
       appliedFiles: string[];
       deletedFiles: string[];
@@ -387,7 +389,7 @@ export const api = {
       webBundleRebuilt?: boolean;
       restartRecommended: boolean;
       cascadeResults?: CascadeSyncItemResult[];
-    }>(withProjectParam(`/api/requirements/${encodeURIComponent(id)}/apply-sandbox`), {
+    }>(withProjectParam(`/api/requirements/${encodeURIComponent(id)}/apply-sandbox`, projectId), {
       method: "POST",
     }),
   syncResolveSandbox: (
@@ -399,19 +401,19 @@ export const api = {
       model?: string;
       reasoningEffort?: ModelTarget["reasoningEffort"];
       message?: string;
-    },
+    }, projectId?: string | null
   ) =>
     requestJson<{
-      detail: RequirementDetail;
+      detail: RequirementDetail; summary?: RequirementSummary;
       run?: AgentRunRecord;
       target?: ModelTarget;
-    }>(withProjectParam(`/api/requirements/${encodeURIComponent(id)}/sync-resolve`), {
+    }>(withProjectParam(`/api/requirements/${encodeURIComponent(id)}/sync-resolve`, projectId), {
       method: "POST",
       body: JSON.stringify(input),
     }),
-  listRequirements: (projectId: string | null, scope: "active" | "done" | "cancelled" | "all") =>
+  listRequirements: (projectId: string | null, scope: "active" | "done" | "cancelled" | "all", signal?: AbortSignal) =>
     requestJson<{ items: RequirementSummary[]; codeSnapshotHash: string | null }>(
-      withProjectParam(`/api/requirements?scope=${encodeURIComponent(scope)}`, projectId),
+      withProjectParam(`/api/requirements?scope=${encodeURIComponent(scope)}`, projectId), { signal },
     ),
   createRequirement: (input: {
     goal: string;
@@ -424,14 +426,14 @@ export const api = {
     createSandbox?: boolean;
     stackedOnReqId?: string;
     attachmentIds?: string[];
-  }) =>
+  }, projectId?: string | null) =>
     requestJson<{
-      detail: RequirementDetail;
+      detail: RequirementDetail; summary?: RequirementSummary;
       sandbox?: SandboxRecord | null;
       githubWarning?: string;
       githubWarningRef?: StructuredMessageRef;
     }>(
-      withProjectParam("/api/requirements"),
+      withProjectParam("/api/requirements", projectId),
       {
         method: "POST",
         body: JSON.stringify(input),
@@ -439,10 +441,10 @@ export const api = {
     ),
   spawnSubRequirements: (
     id: string,
-    input?: { items?: Array<{ title: string; goal?: string; track?: Track }>; track?: Track },
+    input?: { items?: Array<{ title: string; goal?: string; track?: Track }>; track?: Track }, projectId?: string | null
   ) =>
     requestJson<{ parent: RequirementDetail; created: RequirementDetail[] }>(
-      withProjectParam(`/api/requirements/${encodeURIComponent(id)}/spawn`),
+      withProjectParam(`/api/requirements/${encodeURIComponent(id)}/spawn`, projectId),
       { method: "POST", body: JSON.stringify(input ?? {}) },
     ),
   importGitHubIssue: (input: {
@@ -450,52 +452,52 @@ export const api = {
     provider?: GitRemoteProvider;
     giteeIssue?: GiteeIssueItem;
     enterprise?: string;
-  }) =>
+  }, projectId?: string | null) =>
     requestJson<{
-      detail: RequirementDetail;
+      detail: RequirementDetail; summary?: RequirementSummary;
       alreadyExisted: boolean;
       issue: ImportedGitHubIssue | GiteeIssueItem;
       provider?: GitRemoteProvider;
-    }>(withProjectParam("/api/requirements/import-issue"), {
+    }>(withProjectParam("/api/requirements/import-issue", projectId), {
       method: "POST",
       body: JSON.stringify(input),
     }),
-  getRequirement: (projectId: string | null, id: string) =>
+  getRequirement: (projectId: string | null, id: string, signal?: AbortSignal) =>
     requestJson<{
-      detail: RequirementDetail;
-      codeSnapshotHash: string | null;
+      detail: RequirementDetail; summary?: RequirementSummary;
+      codeSnapshotHash?: string | null;
       sandbox?: SandboxRecord | null;
       sandboxDrift?: SandboxDriftInfo | null;
     }>(
-      withProjectParam(`/api/requirements/${encodeURIComponent(id)}`, projectId),
+      withProjectParam(`/api/requirements/${encodeURIComponent(id)}`, projectId), { signal },
     ),
-  getDiff: (projectId: string | null, id: string, options: { live?: boolean } = {}) =>
+  getDiff: (projectId: string | null, id: string, options: { live?: boolean } = {}, signal?: AbortSignal) =>
     requestJson<RequirementDiffView & { changes: GitObservation | null }>(
-      withProjectParam(`/api/requirements/${encodeURIComponent(id)}/diff${options.live ? "?live=1" : ""}`, projectId),
+      withProjectParam(`/api/requirements/${encodeURIComponent(id)}/diff${options.live ? "?live=1" : ""}`, projectId), { signal },
     ),
-  getDesignHistory: (id: string, version: number) =>
+  getDesignHistory: (id: string, version: number, projectId?: string | null) =>
     requestJson<{ version: number; markdown: string }>(
-      withProjectParam(`/api/requirements/${encodeURIComponent(id)}/history/${version}`),
+      withProjectParam(`/api/requirements/${encodeURIComponent(id)}/history/${version}`, projectId),
     ),
-  addRequirementAttachments: (id: string, input: { attachmentIds: string[]; expectedRevision?: number }) =>
+  addRequirementAttachments: (id: string, input: { attachmentIds: string[]; expectedRevision?: number }, projectId?: string | null) =>
     requestJson<{ detail: RequirementDetail }>(
-      withProjectParam(`/api/requirements/${encodeURIComponent(id)}/attachments`),
+      withProjectParam(`/api/requirements/${encodeURIComponent(id)}/attachments`, projectId),
       { method: "POST", body: JSON.stringify(input) },
     ),
-  deleteRequirementAttachment: (id: string, attachmentId: string) =>
+  deleteRequirementAttachment: (id: string, attachmentId: string, projectId?: string | null) =>
     requestJson<{ detail: RequirementDetail }>(
       withProjectParam(
-        `/api/requirements/${encodeURIComponent(id)}/attachments/${encodeURIComponent(attachmentId)}`,
+        `/api/requirements/${encodeURIComponent(id)}/attachments/${encodeURIComponent(attachmentId)}`, projectId
       ),
       { method: "DELETE" },
     ),
-  getEvidence: (id: string, verificationId: string) =>
+  getEvidence: (id: string, verificationId: string, projectId?: string | null) =>
     requestJson<{ record: VerificationRecord; log: string }>(
-      withProjectParam(`/api/requirements/${encodeURIComponent(id)}/evidence/${encodeURIComponent(verificationId)}`),
+      withProjectParam(`/api/requirements/${encodeURIComponent(id)}/evidence/${encodeURIComponent(verificationId)}`, projectId),
     ),
-  captureScreenshots: (id: string, label?: string) =>
-    requestJson<{ detail: RequirementDetail; screenshotCapture: ScreenshotCaptureResult }>(
-      withProjectParam(`/api/requirements/${encodeURIComponent(id)}/screenshots/capture`),
+  captureScreenshots: (id: string, label?: string, projectId?: string | null) =>
+    requestJson<{ detail: RequirementDetail; summary?: RequirementSummary; screenshotCapture: ScreenshotCaptureResult }>(
+      withProjectParam(`/api/requirements/${encodeURIComponent(id)}/screenshots/capture`, projectId),
       { method: "POST", body: JSON.stringify({ ...(label?.trim() ? { label: label.trim() } : {}) }) },
     ),
   attachScenarioScreenshots: (
@@ -509,35 +511,35 @@ export const api = {
       theme?: "light" | "dark";
       urlPath?: string;
       criterionIds?: string[];
-    }>,
+    }>, projectId?: string | null
   ) =>
-    requestJson<{ detail: RequirementDetail; screenshotCapture: ScreenshotCaptureResult }>(
-      withProjectParam(`/api/requirements/${encodeURIComponent(id)}/screenshots/attach`),
+    requestJson<{ detail: RequirementDetail; summary?: RequirementSummary; screenshotCapture: ScreenshotCaptureResult }>(
+      withProjectParam(`/api/requirements/${encodeURIComponent(id)}/screenshots/attach`, projectId),
       { method: "POST", body: JSON.stringify({ shots }) },
     ),
-  getHandoff: (id: string) =>
+  getHandoff: (id: string, projectId?: string | null) =>
     requestJson<{ markdown: string; detail: RequirementDetail }>(
-      withProjectParam(`/api/requirements/${encodeURIComponent(id)}/handoff`),
+      withProjectParam(`/api/requirements/${encodeURIComponent(id)}/handoff`, projectId),
     ),
   updateSpec: (
     id: string,
-    input: { title?: string; specMarkdown?: string; criteria?: CriterionInput[]; expectedRevision?: number },
+    input: { title?: string; specMarkdown?: string; criteria?: CriterionInput[]; expectedRevision?: number }, projectId?: string | null
   ) =>
-    requestJson<{ detail: RequirementDetail }>(withProjectParam(`/api/requirements/${encodeURIComponent(id)}/spec`), {
+    requestJson<{ detail: RequirementDetail }>(withProjectParam(`/api/requirements/${encodeURIComponent(id)}/spec`, projectId), {
       method: "PATCH",
       body: JSON.stringify(input),
     }),
-  updateDesign: (id: string, input: { designMarkdown: string; expectedRevision?: number }) =>
-    requestJson<{ detail: RequirementDetail }>(withProjectParam(`/api/requirements/${encodeURIComponent(id)}/design`), {
+  updateDesign: (id: string, input: { designMarkdown: string; expectedRevision?: number }, projectId?: string | null) =>
+    requestJson<{ detail: RequirementDetail }>(withProjectParam(`/api/requirements/${encodeURIComponent(id)}/design`, projectId), {
       method: "PATCH",
       body: JSON.stringify(input),
     }),
   setRequirementTier: (
     id: string,
-    input: { tier: RequirementTier; expectedRevision?: number; reason?: string; dispatchFix?: boolean },
+    input: { tier: RequirementTier; expectedRevision?: number; reason?: string; dispatchFix?: boolean }, projectId?: string | null
   ) =>
-    requestJson<{ detail: RequirementDetail; run?: AgentRunRecord; target?: ModelTarget }>(
-      withProjectParam(`/api/requirements/${encodeURIComponent(id)}/tier`),
+    requestJson<{ detail: RequirementDetail; summary?: RequirementSummary; run?: AgentRunRecord; target?: ModelTarget }>(
+      withProjectParam(`/api/requirements/${encodeURIComponent(id)}/tier`, projectId),
       { method: "PATCH", body: JSON.stringify(input) },
     ),
   addDiscussion: (
@@ -548,20 +550,20 @@ export const api = {
       anchor?: string;
       message: string;
       resolved?: boolean;
-    },
+    }, projectId?: string | null
   ) =>
-    requestJson<{ detail: RequirementDetail; entry: DiscussionEntry }>(
-      withProjectParam(`/api/requirements/${encodeURIComponent(id)}/discussions`),
+    requestJson<{ detail: RequirementDetail; summary?: RequirementSummary; entry: DiscussionEntry }>(
+      withProjectParam(`/api/requirements/${encodeURIComponent(id)}/discussions`, projectId),
       { method: "POST", body: JSON.stringify(input) },
     ),
-  resolveDiscussions: (id: string, input: { ids?: string[]; resolved?: boolean; adopted?: boolean }) =>
+  resolveDiscussions: (id: string, input: { ids?: string[]; resolved?: boolean; adopted?: boolean }, projectId?: string | null) =>
     requestJson<{ detail: RequirementDetail }>(
-      withProjectParam(`/api/requirements/${encodeURIComponent(id)}/discussions/resolve`),
+      withProjectParam(`/api/requirements/${encodeURIComponent(id)}/discussions/resolve`, projectId),
       { method: "POST", body: JSON.stringify(input) },
     ),
-  deleteDiscussion: (id: string, discId: string) =>
+  deleteDiscussion: (id: string, discId: string, projectId?: string | null) =>
     requestJson<{ detail: RequirementDetail }>(
-      withProjectParam(`/api/requirements/${encodeURIComponent(id)}/discussions/${encodeURIComponent(discId)}`),
+      withProjectParam(`/api/requirements/${encodeURIComponent(id)}/discussions/${encodeURIComponent(discId)}`, projectId),
       { method: "DELETE" },
     ),
   startAgentRun: (
@@ -579,39 +581,39 @@ export const api = {
       useFallback?: boolean;
       forceFreshSession?: boolean;
       resolveConflict?: boolean;
-    },
+    }, projectId?: string | null
   ) =>
-    requestJson<{ run: AgentRunRecord; detail: RequirementDetail; target: ModelTarget }>(
-      withProjectParam(`/api/requirements/${encodeURIComponent(id)}/run`),
+    requestJson<{ run: AgentRunRecord; detail: RequirementDetail; summary?: RequirementSummary; target: ModelTarget }>(
+      withProjectParam(`/api/requirements/${encodeURIComponent(id)}/run`, projectId),
       { method: "POST", body: JSON.stringify(input) },
     ),
-  cancelAgentRun: (id: string, runId: string) =>
+  cancelAgentRun: (id: string, runId: string, projectId?: string | null) =>
     requestJson<{ cancelled: boolean; runId: string }>(
-      withProjectParam(`/api/requirements/${encodeURIComponent(id)}/runs/${encodeURIComponent(runId)}/cancel`),
+      withProjectParam(`/api/requirements/${encodeURIComponent(id)}/runs/${encodeURIComponent(runId)}/cancel`, projectId),
       { method: "POST" },
     ),
-  listRequirementRuns: (projectId: string | null, id: string) =>
+  listRequirementRuns: (projectId: string | null, id: string, signal?: AbortSignal) =>
     requestJson<{ runs: AgentRunRecord[] }>(
-      withProjectParam(`/api/requirements/${encodeURIComponent(id)}/runs`, projectId),
+      withProjectParam(`/api/requirements/${encodeURIComponent(id)}/runs`, projectId), { signal },
     ),
-  getAgentRunTrace: (id: string, runId: string, afterSeq = 0, limit = 2000) =>
+  getAgentRunTrace: (id: string, runId: string, afterSeq = 0, limit = 2000, projectId?: string | null) =>
     requestJson<RunTraceResponse>(
       withProjectParam(
-        `/api/requirements/${encodeURIComponent(id)}/runs/${encodeURIComponent(runId)}/trace?afterSeq=${afterSeq}&limit=${limit}`,
+        `/api/requirements/${encodeURIComponent(id)}/runs/${encodeURIComponent(runId)}/trace?afterSeq=${afterSeq}&limit=${limit}`, projectId
       ),
     ),
-  getAgentRunContext: (projectId: string | null, id: string, runId: string) =>
+  getAgentRunContext: (projectId: string | null, id: string, runId: string, signal?: AbortSignal) =>
     requestJson<RunContextResponse>(
-      withProjectParam(`/api/requirements/${encodeURIComponent(id)}/runs/${encodeURIComponent(runId)}/context`, projectId),
+      withProjectParam(`/api/requirements/${encodeURIComponent(id)}/runs/${encodeURIComponent(runId)}/context`, projectId), { signal },
     ),
-  pruneProjectRunTraces: (retentionDays?: number) =>
-    requestJson<{ result: PruneTracesResult }>(withProjectParam("/api/project/runs/prune"), {
+  pruneProjectRunTraces: (retentionDays?: number, projectId?: string | null) =>
+    requestJson<{ result: PruneTracesResult }>(withProjectParam("/api/project/runs/prune", projectId), {
       method: "POST",
       body: JSON.stringify({ ...(retentionDays !== undefined ? { retentionDays } : {}) }),
     }),
-  getAgentRunLog: (id: string, runId: string) =>
+  getAgentRunLog: (id: string, runId: string, projectId?: string | null) =>
     requestJson<{ record: AgentRunRecord; log: string }>(
-      withProjectParam(`/api/requirements/${encodeURIComponent(id)}/runs/${encodeURIComponent(runId)}`),
+      withProjectParam(`/api/requirements/${encodeURIComponent(id)}/runs/${encodeURIComponent(runId)}`, projectId),
     ),
   approve: (
     id: string,
@@ -622,18 +624,18 @@ export const api = {
       stackedOnReqId?: string;
       resetSandbox?: boolean;
       decisionSelections?: Array<{ id: string; selectedOptionId?: string | null; customAnswer?: string | null }>;
-    },
+    }, projectId?: string | null
   ) =>
-    requestJson<{ detail: RequirementDetail; sandbox?: SandboxRecord }>(
-      withProjectParam(`/api/requirements/${encodeURIComponent(id)}/approve`),
+    requestJson<{ detail: RequirementDetail; summary?: RequirementSummary; sandbox?: SandboxRecord }>(
+      withProjectParam(`/api/requirements/${encodeURIComponent(id)}/approve`, projectId),
       { method: "POST", body: JSON.stringify(input) },
     ),
   setManualCheck: (
     id: string,
-    input: { criterionId: string; checked: boolean; note?: string; expectedRevision?: number },
+    input: { criterionId: string; checked: boolean; note?: string; expectedRevision?: number }, projectId?: string | null
   ) =>
     requestJson<{ detail: RequirementDetail }>(
-      withProjectParam(`/api/requirements/${encodeURIComponent(id)}/manual-check`),
+      withProjectParam(`/api/requirements/${encodeURIComponent(id)}/manual-check`, projectId),
       { method: "POST", body: JSON.stringify(input) },
     ),
   saveDecisions: (
@@ -641,10 +643,10 @@ export const api = {
     input: {
       selections: Array<{ id: string; selectedOptionId?: string | null; customAnswer?: string | null }>;
       expectedRevision?: number;
-    },
+    }, projectId?: string | null
   ) =>
     requestJson<{ detail: RequirementDetail }>(
-      withProjectParam(`/api/requirements/${encodeURIComponent(id)}/decisions`),
+      withProjectParam(`/api/requirements/${encodeURIComponent(id)}/decisions`, projectId),
       { method: "PATCH", body: JSON.stringify(input) },
     ),
   reviseDecisions: (
@@ -654,29 +656,29 @@ export const api = {
       note?: string;
       expectedRevision?: number;
       dispatchAgent?: boolean;
-    },
+    }, projectId?: string | null
   ) =>
     requestJson<{
-      detail: RequirementDetail;
+      detail: RequirementDetail; summary?: RequirementSummary;
       feedback: string;
       unresolvedAnnotationIds: string[];
       run?: AgentRunRecord;
       target?: ModelTarget;
-    }>(withProjectParam(`/api/requirements/${encodeURIComponent(id)}/decisions/revise`), {
+    }>(withProjectParam(`/api/requirements/${encodeURIComponent(id)}/decisions/revise`, projectId), {
       method: "POST",
       body: JSON.stringify(input),
     }),
-  revisePlan: (id: string, input: { reason: string; expectedRevision?: number }) =>
+  revisePlan: (id: string, input: { reason: string; expectedRevision?: number }, projectId?: string | null) =>
     requestJson<{ detail: RequirementDetail }>(
-      withProjectParam(`/api/requirements/${encodeURIComponent(id)}/revise-plan`),
+      withProjectParam(`/api/requirements/${encodeURIComponent(id)}/revise-plan`, projectId),
       { method: "POST", body: JSON.stringify(input) },
     ),
   mergeSandboxLocal: (
     id: string,
-    input: { commitMessage?: string; note?: string; expectedRevision?: number },
+    input: { commitMessage?: string; note?: string; expectedRevision?: number }, projectId?: string | null
   ) =>
     requestJson<{
-      detail: RequirementDetail;
+      detail: RequirementDetail; summary?: RequirementSummary;
       delivery: DeliveryRecord;
       squashedCount: number;
       touchesWeb: boolean;
@@ -685,65 +687,65 @@ export const api = {
       webBundleRebuilt?: boolean;
       restartRecommended: boolean;
       cascadeResults?: CascadeSyncItemResult[];
-    }>(withProjectParam(`/api/requirements/${encodeURIComponent(id)}/merge-local`), {
+    }>(withProjectParam(`/api/requirements/${encodeURIComponent(id)}/merge-local`, projectId), {
       method: "POST",
       body: JSON.stringify(input),
     }),
-  reconcileRequirementDelivery: (id: string, input: { expectedRevision?: number } = {}) =>
+  reconcileRequirementDelivery: (id: string, input: { expectedRevision?: number } = {}, projectId?: string | null) =>
     requestJson<{ detail: RequirementDetail }>(
-      withProjectParam(`/api/requirements/${encodeURIComponent(id)}/delivery/reconcile`),
+      withProjectParam(`/api/requirements/${encodeURIComponent(id)}/delivery/reconcile`, projectId),
       { method: "POST", body: JSON.stringify(input) },
     ),
-  discardSandbox: (id: string) =>
+  discardSandbox: (id: string, projectId?: string | null) =>
     requestJson<{ discarded: boolean; branch: string | null; detail: RequirementDetail }>(
-      withProjectParam(`/api/requirements/${encodeURIComponent(id)}/sandbox`),
+      withProjectParam(`/api/requirements/${encodeURIComponent(id)}/sandbox`, projectId),
       { method: "DELETE" },
     ),
-  fastTrack: (id: string, input: { expectedRevision?: number; note?: string }) =>
+  fastTrack: (id: string, input: { expectedRevision?: number; note?: string }, projectId?: string | null) =>
     requestJson<{ detail: RequirementDetail }>(
-      withProjectParam(`/api/requirements/${encodeURIComponent(id)}/fast-track`),
+      withProjectParam(`/api/requirements/${encodeURIComponent(id)}/fast-track`, projectId),
       { method: "POST", body: JSON.stringify(input) },
     ),
   requestChanges: (
     id: string,
-    input: { feedback: string; expectedRevision?: number; rememberLesson?: boolean; lessonText?: string },
+    input: { feedback: string; expectedRevision?: number; rememberLesson?: boolean; lessonText?: string }, projectId?: string | null
   ) =>
     requestJson<{ detail: RequirementDetail }>(
-      withProjectParam(`/api/requirements/${encodeURIComponent(id)}/request-changes`),
+      withProjectParam(`/api/requirements/${encodeURIComponent(id)}/request-changes`, projectId),
       { method: "POST", body: JSON.stringify(input) },
     ),
-  appendBugCriteria: (id: string, input: { criteria: CriterionInput[]; expectedRevision?: number }) =>
+  appendBugCriteria: (id: string, input: { criteria: CriterionInput[]; expectedRevision?: number }, projectId?: string | null) =>
     requestJson<{ detail: RequirementDetail }>(
-      withProjectParam(`/api/requirements/${encodeURIComponent(id)}/bug-criteria`),
+      withProjectParam(`/api/requirements/${encodeURIComponent(id)}/bug-criteria`, projectId),
       { method: "POST", body: JSON.stringify(input) },
     ),
-  reportBugPause: (id: string, input: { reason: string }) =>
+  reportBugPause: (id: string, input: { reason: string }, projectId?: string | null) =>
     requestJson<{ detail: RequirementDetail }>(
-      withProjectParam(`/api/requirements/${encodeURIComponent(id)}/bug-pause`),
+      withProjectParam(`/api/requirements/${encodeURIComponent(id)}/bug-pause`, projectId),
       { method: "POST", body: JSON.stringify(input) },
     ),
-  triggerDesignReview: (id: string, input?: { harness?: string; model?: string }) =>
-    requestJson<{ run: AgentRunRecord; detail: RequirementDetail; target: ModelTarget }>(
-      withProjectParam(`/api/requirements/${encodeURIComponent(id)}/design-review`),
+  triggerDesignReview: (id: string, input?: { harness?: string; model?: string }, projectId?: string | null) =>
+    requestJson<{ run: AgentRunRecord; detail: RequirementDetail; summary?: RequirementSummary; target: ModelTarget }>(
+      withProjectParam(`/api/requirements/${encodeURIComponent(id)}/design-review`, projectId),
       { method: "POST", body: JSON.stringify(input ?? {}) },
     ),
-  getProjectPlaybook: () =>
-    requestJson<{ markdown: string; lessons: string[]; path: string }>(withProjectParam("/api/project/playbook")),
+  getProjectPlaybook: (projectId?: string | null) =>
+    requestJson<{ markdown: string; lessons: string[]; path: string }>(withProjectParam("/api/project/playbook", projectId)),
   appendPlaybookLesson: (input: {
     lesson: string;
     source?: "reject" | "accept" | "review_block" | "manual";
     requirementId?: string;
-  }) =>
+  }, projectId?: string | null) =>
     requestJson<{ added: boolean; line: string; totalLessons: number; markdown: string; path: string }>(
-      withProjectParam("/api/project/playbook/lessons"),
+      withProjectParam("/api/project/playbook/lessons", projectId),
       { method: "POST", body: JSON.stringify(input) },
     ),
   verify: (
     id: string,
-    input: { command?: string; criterionIds?: string[]; all?: boolean; timeoutMs?: number },
+    input: { command?: string; criterionIds?: string[]; all?: boolean; timeoutMs?: number }, projectId?: string | null
   ) =>
-    requestJson<{ detail: RequirementDetail; runs: VerificationRecord[] }>(
-      withProjectParam(`/api/requirements/${encodeURIComponent(id)}/verify`),
+    requestJson<{ detail: RequirementDetail; summary?: RequirementSummary; runs: VerificationRecord[] }>(
+      withProjectParam(`/api/requirements/${encodeURIComponent(id)}/verify`, projectId),
       { method: "POST", body: JSON.stringify(input) },
     ),
   accept: (
@@ -755,17 +757,17 @@ export const api = {
       acceptedRisks?: string[];
       rememberLesson?: boolean;
       lessonText?: string;
-    },
+    }, projectId?: string | null
   ) =>
-    requestJson<{ detail: RequirementDetail; githubSyncWarning?: string; githubSyncWarningRef?: StructuredMessageRef }>(
-      withProjectParam(`/api/requirements/${encodeURIComponent(id)}/accept`),
+    requestJson<{ detail: RequirementDetail; summary?: RequirementSummary; githubSyncWarning?: string; githubSyncWarningRef?: StructuredMessageRef }>(
+      withProjectParam(`/api/requirements/${encodeURIComponent(id)}/accept`, projectId),
       {
         method: "POST",
         body: JSON.stringify(input),
       },
     ),
-  getDelivery: (projectId: string | null, id: string) =>
-    requestJson<DeliveryPreview>(withProjectParam(`/api/requirements/${encodeURIComponent(id)}/delivery`, projectId)),
+  getDelivery: (projectId: string | null, id: string, signal?: AbortSignal) =>
+    requestJson<DeliveryPreview>(withProjectParam(`/api/requirements/${encodeURIComponent(id)}/delivery`, projectId), { signal }),
   deliver: (
     id: string,
     input: {
@@ -779,10 +781,10 @@ export const api = {
       prTitle?: string;
       prBody?: string;
       forceWithLease?: boolean;
-    },
+    }, projectId?: string | null
   ) =>
     requestJson<{
-      detail: RequirementDetail;
+      detail: RequirementDetail; summary?: RequirementSummary;
       delivery: DeliveryRecord;
       pr?: RequirementGitHubPrLink;
       githubSyncWarning?: string;
@@ -790,26 +792,26 @@ export const api = {
       webReloaded: boolean;
       webBundleRebuilt?: boolean;
       restartRecommended: boolean;
-    }>(withProjectParam(`/api/requirements/${encodeURIComponent(id)}/deliver`), {
+    }>(withProjectParam(`/api/requirements/${encodeURIComponent(id)}/deliver`, projectId), {
       method: "POST",
       body: JSON.stringify(input),
     }),
   linkRequirementIssue: (
     id: string,
-    input?: { issueRef?: string; provider?: GitRemoteProvider; title?: string; body?: string },
+    input?: { issueRef?: string; provider?: GitRemoteProvider; title?: string; body?: string }, projectId?: string | null
   ) =>
-    requestJson<{ detail: RequirementDetail }>(withProjectParam(`/api/requirements/${encodeURIComponent(id)}/github/issue`), {
+    requestJson<{ detail: RequirementDetail }>(withProjectParam(`/api/requirements/${encodeURIComponent(id)}/github/issue`, projectId), {
       method: "POST",
       body: JSON.stringify(input ?? {}),
     }),
-  syncRequirementIssue: (id: string, input?: { comment?: string; state?: "open" | "closed" }) =>
-    requestJson<{ detail: RequirementDetail }>(withProjectParam(`/api/requirements/${encodeURIComponent(id)}/github/sync-issue`), {
+  syncRequirementIssue: (id: string, input?: { comment?: string; state?: "open" | "closed" }, projectId?: string | null) =>
+    requestJson<{ detail: RequirementDetail }>(withProjectParam(`/api/requirements/${encodeURIComponent(id)}/github/sync-issue`, projectId), {
       method: "POST",
       body: JSON.stringify(input ?? {}),
     }),
-  syncRequirementPr: (id: string, input?: { forceCleanup?: boolean }) =>
+  syncRequirementPr: (id: string, input?: { forceCleanup?: boolean }, projectId?: string | null) =>
     requestJson<{
-      detail: RequirementDetail;
+      detail: RequirementDetail; summary?: RequirementSummary;
       pr: RequirementGitHubPrLink;
       cleanedSandbox: boolean;
       mainUpdated: boolean;
@@ -819,13 +821,13 @@ export const api = {
       webBundleRebuilt?: boolean;
       restartRecommended?: boolean;
       cascadeResults?: CascadeSyncItemResult[];
-    }>(withProjectParam(`/api/requirements/${encodeURIComponent(id)}/github/pr-sync`), {
+    }>(withProjectParam(`/api/requirements/${encodeURIComponent(id)}/github/pr-sync`, projectId), {
       method: "POST",
       body: JSON.stringify(input ?? {}),
     }),
-  cancel: (id: string, input: { reason: string; expectedRevision?: number; discardSandbox?: boolean }) =>
+  cancel: (id: string, input: { reason: string; expectedRevision?: number; discardSandbox?: boolean }, projectId?: string | null) =>
     requestJson<{
-      detail: RequirementDetail;
+      detail: RequirementDetail; summary?: RequirementSummary;
       sandboxCleanup?: {
         cleaned: boolean;
         retained: boolean;
@@ -833,36 +835,36 @@ export const api = {
         dirtyFiles: string[];
         branch: string | null;
       };
-    }>(withProjectParam(`/api/requirements/${encodeURIComponent(id)}/cancel`), {
+    }>(withProjectParam(`/api/requirements/${encodeURIComponent(id)}/cancel`, projectId), {
       method: "POST",
       body: JSON.stringify(input),
     }),
-  reopen: (id: string, input: { reason: string; preserveApproval?: boolean; expectedRevision?: number }) =>
-    requestJson<{ detail: RequirementDetail }>(withProjectParam(`/api/requirements/${encodeURIComponent(id)}/reopen`), {
+  reopen: (id: string, input: { reason: string; preserveApproval?: boolean; expectedRevision?: number }, projectId?: string | null) =>
+    requestJson<{ detail: RequirementDetail }>(withProjectParam(`/api/requirements/${encodeURIComponent(id)}/reopen`, projectId), {
       method: "POST",
       body: JSON.stringify(input),
     }),
-  listThreads: (projectId: string | null, includeArchived = false) =>
+  listThreads: (projectId: string | null, includeArchived = false, signal?: AbortSignal) =>
     requestJson<{ threads: ThreadSummary[] }>(
-      withProjectParam(`/api/project/threads${includeArchived ? "?includeArchived=1" : ""}`, projectId),
+      withProjectParam(`/api/project/threads${includeArchived ? "?includeArchived=1" : ""}`, projectId), { signal },
     ),
-  createThread: (input: { title?: string } = {}) =>
-    requestJson<{ thread: ProjectThread }>(withProjectParam("/api/project/threads"), {
+  createThread: (input: { title?: string } = {}, projectId?: string | null) =>
+    requestJson<{ thread: ProjectThread }>(withProjectParam("/api/project/threads", projectId), {
       method: "POST",
       body: JSON.stringify(input),
     }),
-  getThread: (projectId: string | null, threadId: string) =>
+  getThread: (projectId: string | null, threadId: string, signal?: AbortSignal) =>
+    requestJson<{ thread: ProjectThread }>(
+      withProjectParam(`/api/project/threads/${encodeURIComponent(threadId)}`, projectId), { signal },
+    ),
+  updateThread: (threadId: string, input: { title?: string; archived?: boolean; expectedRevision?: number }, projectId?: string | null) =>
     requestJson<{ thread: ProjectThread }>(
       withProjectParam(`/api/project/threads/${encodeURIComponent(threadId)}`, projectId),
-    ),
-  updateThread: (threadId: string, input: { title?: string; archived?: boolean; expectedRevision?: number }) =>
-    requestJson<{ thread: ProjectThread }>(
-      withProjectParam(`/api/project/threads/${encodeURIComponent(threadId)}`),
       { method: "PATCH", body: JSON.stringify(input) },
     ),
-  deleteThread: (threadId: string) =>
+  deleteThread: (threadId: string, projectId?: string | null) =>
     requestJson<{ ok: boolean; threadId: string }>(
-      withProjectParam(`/api/project/threads/${encodeURIComponent(threadId)}`),
+      withProjectParam(`/api/project/threads/${encodeURIComponent(threadId)}`, projectId),
       { method: "DELETE" },
     ),
   sendThreadMessage: (
@@ -875,10 +877,10 @@ export const api = {
       model?: string;
       reasoningEffort?: ModelTarget["reasoningEffort"];
       forceFreshSession?: boolean;
-    },
+    }, projectId?: string | null
   ) =>
     requestJson<{ run: AgentRunRecord; thread: ProjectThread; target: ModelTarget }>(
-      withProjectParam(`/api/project/threads/${encodeURIComponent(threadId)}/messages`),
+      withProjectParam(`/api/project/threads/${encodeURIComponent(threadId)}/messages`, projectId),
       { method: "POST", body: JSON.stringify(input) },
     ),
   applyThreadAction: (
@@ -889,7 +891,7 @@ export const api = {
       payload?: ThreadActionPayload;
       startDesign?: boolean;
       confirmInvalidateApproval?: boolean;
-    },
+    }, projectId?: string | null
   ) =>
     requestJson<{
       thread: ProjectThread;
@@ -899,7 +901,7 @@ export const api = {
       designStartError?: string;
     }>(
       withProjectParam(
-        `/api/project/threads/${encodeURIComponent(threadId)}/actions/${encodeURIComponent(actionId)}/apply`,
+        `/api/project/threads/${encodeURIComponent(threadId)}/actions/${encodeURIComponent(actionId)}/apply`, projectId
       ),
       { method: "POST", body: JSON.stringify(input) },
     ),
@@ -913,7 +915,7 @@ export const api = {
         startDesign?: boolean;
         confirmInvalidateApproval?: boolean;
       }>;
-    },
+    }, projectId?: string | null
   ) =>
     requestJson<{
       thread: ProjectThread;
@@ -926,28 +928,28 @@ export const api = {
         designStartError?: string;
         error?: { code: string; message: string; details?: Record<string, unknown> };
       }>;
-    }>(withProjectParam(`/api/project/threads/${encodeURIComponent(threadId)}/actions/apply-batch`), {
+    }>(withProjectParam(`/api/project/threads/${encodeURIComponent(threadId)}/actions/apply-batch`, projectId), {
       method: "POST",
       body: JSON.stringify(input),
     }),
-  dismissThreadAction: (threadId: string, actionId: string, input: { messageId: string }) =>
+  dismissThreadAction: (threadId: string, actionId: string, input: { messageId: string }, projectId?: string | null) =>
     requestJson<{ thread: ProjectThread }>(
       withProjectParam(
-        `/api/project/threads/${encodeURIComponent(threadId)}/actions/${encodeURIComponent(actionId)}/dismiss`,
+        `/api/project/threads/${encodeURIComponent(threadId)}/actions/${encodeURIComponent(actionId)}/dismiss`, projectId
       ),
       { method: "POST", body: JSON.stringify(input) },
     ),
-  cancelThreadRun: (threadId: string, runId: string) =>
+  cancelThreadRun: (threadId: string, runId: string, projectId?: string | null) =>
     requestJson<{ cancelled: boolean; runId: string }>(
       withProjectParam(
-        `/api/project/threads/${encodeURIComponent(threadId)}/runs/${encodeURIComponent(runId)}/cancel`,
+        `/api/project/threads/${encodeURIComponent(threadId)}/runs/${encodeURIComponent(runId)}/cancel`, projectId
       ),
       { method: "POST" },
     ),
-  getThreadRunTrace: (threadId: string, runId: string, afterSeq = 0, limit = 2000) =>
+  getThreadRunTrace: (threadId: string, runId: string, afterSeq = 0, limit = 2000, projectId?: string | null) =>
     requestJson<RunTraceResponse>(
       withProjectParam(
-        `/api/project/threads/${encodeURIComponent(threadId)}/runs/${encodeURIComponent(runId)}/trace?afterSeq=${afterSeq}&limit=${limit}`,
+        `/api/project/threads/${encodeURIComponent(threadId)}/runs/${encodeURIComponent(runId)}/trace?afterSeq=${afterSeq}&limit=${limit}`, projectId
       ),
     ),
 };
@@ -956,6 +958,7 @@ export function connectUiWebSocket(
   onEvent: (event: Record<string, unknown>) => void,
   options?: {
     onReconnect?: () => void;
+    onDisconnected?: () => void;
     onConnected?: (info: { reconnected: boolean }) => void;
   },
 ): () => void {
@@ -985,6 +988,7 @@ export function connectUiWebSocket(
       }
     });
     ws.addEventListener("close", () => {
+      options?.onDisconnected?.();
       if (!closed) {
         retryTimer = setTimeout(connect, 1500);
       }

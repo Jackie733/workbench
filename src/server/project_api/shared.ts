@@ -1,3 +1,5 @@
+import { projectRequirementSummary } from "../../core/engine/shared.ts";
+import { computeThreadSummary } from "../../core/threads.ts";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import {
@@ -19,7 +21,7 @@ import {
   type GitHubCommandDeps,
 } from "../../core/github.ts";
 import { type ScreenshotAttachShotInput } from "../../core/screenshots.ts";
-import { type OutputLanguage, type RequirementDetail } from "../../core/types.ts";
+import { type OutputLanguage, type ProjectThread, type RequirementDetail } from "../../core/types.ts";
 import { isRecord } from "../../core/validate.ts";
 import type { HubExecutor } from "../../hub/executor.ts";
 import { normalizeRoutingConfig } from "../../hub/routing.ts";
@@ -59,8 +61,29 @@ export function httpStatusForError(code: WorkbenchErrorCode): number {
   }
 }
 
+/** 在现有返回结构上补齐投影，多实体结果保持逐项对应。 */
+export function withUiSummaries(data: unknown): unknown {
+  if (Array.isArray(data)) return data.map(withUiSummaries);
+  if (!isRecord(data)) return data;
+  const result = { ...data };
+  for (const key of ["detail", "requirement", "parent"] as const) {
+    const value = data[key];
+    if (isRecord(value) && isRecord(value.state) && isRecord(value.validity)) {
+      result[key === "detail" ? "summary" : `${key}Summary`] = projectRequirementSummary(value as unknown as RequirementDetail);
+    }
+  }
+  if (Array.isArray(data.created)) {
+    result.createdSummaries = (data.created as RequirementDetail[]).map(projectRequirementSummary);
+  }
+  if (isRecord(data.thread) && Array.isArray(data.thread.messages)) {
+    result.threadSummary = computeThreadSummary(data.thread as unknown as ProjectThread);
+  }
+  if (Array.isArray(data.results)) result.results = data.results.map(withUiSummaries);
+  return result;
+}
+
 export function jsonResponse(data: unknown, status = 200): Response {
-  return new Response(JSON.stringify(data), {
+  return new Response(JSON.stringify(withUiSummaries(data)), {
     status,
     headers: {
       "Content-Type": "application/json; charset=utf-8",

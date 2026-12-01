@@ -11,7 +11,7 @@ import {
 import { useDraftStore } from "../stores/draftStore.ts";
 import { useStreamStore } from "../stores/streamStore.ts";
 import { useUiStore } from "../stores/uiStore.ts";
-import { invalidateAllWorkbenchQueries, queryClient, queryKeys, runBusy } from "./client.ts";
+import { queryClient, queryKeys, runBusy } from "./client.ts";
 
 export function useAuthStatusQuery() {
   return useQuery({
@@ -24,7 +24,7 @@ export function useAuthStatusQuery() {
 export function useGitHubStatusQuery(activeProjectId: string | null, enabled: boolean) {
   return useQuery({
     queryKey: queryKeys.githubStatus(activeProjectId),
-    queryFn: ({ queryKey: [, , projectId] }) => api.getGitHubStatus(projectId),
+    queryFn: ({ signal, queryKey: [, , projectId] }) => api.getGitHubStatus(projectId, signal),
     enabled,
   });
 }
@@ -32,7 +32,7 @@ export function useGitHubStatusQuery(activeProjectId: string | null, enabled: bo
 export function useGiteeStatusQuery(activeProjectId: string | null, enabled: boolean) {
   return useQuery({
     queryKey: queryKeys.giteeStatus(activeProjectId),
-    queryFn: ({ queryKey: [, , projectId] }) => api.getGiteeStatus(projectId),
+    queryFn: ({ signal, queryKey: [, , projectId] }) => api.getGiteeStatus(projectId, signal),
     enabled,
   });
 }
@@ -47,7 +47,7 @@ export function useGiteeIssuesQuery(
 ) {
   return useQuery({
     queryKey: queryKeys.giteeIssues(activeProjectId, params.filter, "all", params.q),
-    queryFn: ({ queryKey: [, , projectId] }) => api.listGiteeIssues(projectId, { filter: params.filter, state: "all", q: params.q }),
+    queryFn: ({ signal, queryKey: [, , projectId] }) => api.listGiteeIssues(projectId, { filter: params.filter, state: "all", q: params.q }, signal),
     enabled,
   });
 }
@@ -55,9 +55,9 @@ export function useGiteeIssuesQuery(
 export function useRequirementRunsQuery(activeProjectId: string | null, id: string | null, enabled: boolean) {
   return useQuery({
     queryKey: queryKeys.requirementRuns(activeProjectId, id),
-    queryFn: async ({ queryKey: [, , projectId, requirementId] }) => {
+    queryFn: async ({ signal, queryKey: [, , projectId, requirementId] }) => {
       if (!requirementId) return [];
-      const res = await api.listRequirementRuns(projectId, requirementId);
+      const res = await api.listRequirementRuns(projectId, requirementId, signal);
       return res.runs;
     },
     enabled: Boolean(id) && enabled,
@@ -72,9 +72,9 @@ export function useRunContextQuery(
 ) {
   return useQuery({
     queryKey: queryKeys.runContext(activeProjectId, id, runId),
-    queryFn: ({ queryKey: [, , projectId, requirementId, contextRunId] }) =>
+    queryFn: ({ signal, queryKey: [, , projectId, requirementId, contextRunId] }) =>
       requirementId && contextRunId
-        ? api.getAgentRunContext(projectId, requirementId, contextRunId)
+        ? api.getAgentRunContext(projectId, requirementId, contextRunId, signal)
         : Promise.resolve({ runId: "", hasContext: false, context: null }),
     enabled: Boolean(id && runId) && enabled,
     staleTime: 15_000,
@@ -84,7 +84,7 @@ export function useRunContextQuery(
 export function useHubInsightsQuery(filter: InsightsQueryFilter, enabled: boolean) {
   return useQuery({
     queryKey: queryKeys.hubInsights(filter),
-    queryFn: () => api.getHubInsights(filter),
+    queryFn: ({ signal }) => api.getHubInsights(filter, signal),
     enabled,
     staleTime: 10_000,
   });
@@ -93,7 +93,7 @@ export function useHubInsightsQuery(filter: InsightsQueryFilter, enabled: boolea
 export function useHubPricingQuery(enabled: boolean) {
   return useQuery({
     queryKey: queryKeys.hubPricing,
-    queryFn: () => api.getHubPricing(),
+    queryFn: ({ signal }) => api.getHubPricing(signal),
     enabled,
     staleTime: 15_000,
   });
@@ -141,10 +141,10 @@ export async function refreshHubStateAfterConnect(): Promise<void> {
 export function useHubStateQuery(enabled = true) {
   return useQuery({
     queryKey: queryKeys.hubState,
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       // 记录请求发出时间：比它更晚到达的运行事件不能被这份快照回滚。
       const snapshotStartedAt = Date.now();
-      const hub = await api.getHubState();
+      const hub = await api.getHubState(signal);
       applyHubState(hub, snapshotStartedAt);
       return hub;
     },
@@ -161,8 +161,8 @@ export function useProjectQuery(activeProjectId: string | null) {
   const enabled = hub !== undefined && (!hub.hubMode || hub.projects.length > 0) && !nodeOffline;
   return useQuery({
     queryKey: queryKeys.project(projectId),
-    queryFn: async ({ queryKey: [, requestProjectId] }) => {
-      const proj = await api.getProject(requestProjectId);
+    queryFn: async ({ signal, queryKey: [, requestProjectId] }) => {
+      const proj = await api.getProject(requestProjectId, signal);
       const ui = useUiStore.getState();
       if (ui.activeProjectId === requestProjectId && !proj.initialized && !ui.initName) {
         ui.setInitName(proj.root.split("/").pop() || "workbench");
@@ -176,7 +176,7 @@ export function useProjectQuery(activeProjectId: string | null) {
 export function useProjectSandboxesQuery(activeProjectId: string | null, enabled: boolean) {
   return useQuery({
     queryKey: queryKeys.projectSandboxes(activeProjectId),
-    queryFn: ({ queryKey: [, , projectId] }) => api.getProjectSandboxes(projectId),
+    queryFn: ({ signal, queryKey: [, , projectId] }) => api.getProjectSandboxes(projectId, undefined, signal),
     enabled,
   });
 }
@@ -212,7 +212,7 @@ export function backHome(): void {
   } else {
     ui.setDesktopSidebarOpen(true);
   }
-  void queryClient.invalidateQueries({ queryKey: ["requirements"] });
+  void queryClient.invalidateQueries({ queryKey: ["requirements", ui.activeProjectId] });
   requestAnimationFrame(() => {
     const scrollEl = typeof document !== "undefined" ? document.querySelector(".sb-req-scroll") : null;
     if (scrollEl && savedY > 0) scrollEl.scrollTop = savedY;
@@ -274,16 +274,16 @@ export async function logoutSession(): Promise<void> {
 }
 
 export async function initProjectSubmit(): Promise<void> {
+  const requestProjectId = useUiStore.getState().activeProjectId;
   const ui = useUiStore.getState();
   const res = await runBusy(() =>
     api.initProject({
       name: ui.initName.trim() || undefined,
       privacyMode: ui.initPrivacy,
       ...(ui.initOutputLanguage !== "inherit" ? { outputLanguage: ui.initOutputLanguage } : {}),
-    }),
+    }, requestProjectId),
   );
   if (res) {
-    await invalidateAllWorkbenchQueries();
     ui.showToastKey("toast.initialized");
   }
 }
