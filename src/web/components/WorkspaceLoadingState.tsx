@@ -4,10 +4,7 @@ import { t, type UiLanguage } from "../i18n.ts";
 import { Icon } from "./Icon.tsx";
 import { AsyncButton } from "./ui/async-button.tsx";
 import { Skeleton } from "./ui/skeleton.tsx";
-import { Spinner } from "./ui/spinner.tsx";
 import { ScrollArea } from "./ui/scroll-area.tsx";
-
-export type WorkspaceLoadingVariant = "detail" | "workspace";
 
 export interface WorkspaceLoadingStateProps {
   selectedId: string | null;
@@ -15,7 +12,6 @@ export interface WorkspaceLoadingStateProps {
   isError?: boolean;
   errorMessage?: string;
   onRetry?: () => Promise<unknown>;
-  variant?: WorkspaceLoadingVariant;
 }
 
 const STEPPER_COUNT = 4;
@@ -33,10 +29,8 @@ export function WorkspaceLoadingState({
   isError = false,
   errorMessage,
   onRetry,
-  variant = "detail",
 }: WorkspaceLoadingStateProps): React.ReactElement {
-  const isWorkspaceBoot = variant === "workspace";
-  const showRequirementId = !isWorkspaceBoot && Boolean(selectedId);
+  const showRequirementId = Boolean(selectedId);
 
   if (isError) {
     return (
@@ -90,6 +84,7 @@ export function WorkspaceLoadingState({
       aria-live="polite"
       aria-busy="true"
     >
+      <span className="sr-only">{t(language, "app.loading")}</span>
       <div className="ws-loading-pinned" aria-hidden="true">
         <div className="ws-loading-stepper">
           {Array.from({ length: STEPPER_COUNT }, (_, idx) => (
@@ -141,27 +136,6 @@ export function WorkspaceLoadingState({
             <Skeleton className="ws-skel-line ws-skel-line-100" />
             <Skeleton className="ws-skel-line ws-skel-line-92" />
             <Skeleton className="ws-skel-line ws-skel-line-78" />
-          </div>
-        </div>
-
-        <div className="ws-loading-overlay">
-          <div className="ws-loading-card" data-testid="workspace-loading-card">
-            <div className="ws-loading-orbit" aria-hidden="true">
-              <Spinner
-                aria-hidden="true"
-                aria-label={undefined}
-                role={undefined}
-                className="ws-loading-spinner size-5"
-              />
-            </div>
-            <p className="ws-loading-title">{t(language, isWorkspaceBoot ? "app.loading" : "ws.loading")}</p>
-            {showRequirementId && (
-              <div className="ws-loading-meta">
-                <span className="req-id ws-loading-req-id" data-testid="workspace-loading-id">
-                  {selectedId}
-                </span>
-              </div>
-            )}
           </div>
         </div>
       </div>

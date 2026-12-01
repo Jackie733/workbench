@@ -40,7 +40,7 @@ import {
 } from "./state.ts";
 import { useStreamStore } from "./stores/streamStore.ts";
 import { useUiStore } from "./stores/uiStore.ts";
-import { applyDocumentLanguage, t } from "./i18n.ts";
+import { applyDocumentLanguage, describeClientError, t } from "./i18n.ts";
 import { countHubAttention, formatAttentionDocumentTitle } from "./notifications/attention.ts";
 
 class RootErrorBoundary extends Component<
@@ -165,17 +165,27 @@ function WorkbenchShell() {
     hub?.projects.find((p) => p.id === (activeProjectId ?? hub.activeProjectId)) ?? hub?.projects[0];
   const remoteOffline = Boolean(hub?.hubMode && activeSummary && activeSummary.nodeOnline === false);
   const projectReady = Boolean(project?.initialized && !noHubProject && !remoteOffline);
-  const showSidebar = Boolean(hub?.hubMode || project?.initialized);
-  const canShowDrawer = Boolean(projectReady && mainView !== "insights");
+  const workspacePending = (hubLoading && !hub) ||
+    (!noHubProject && !remoteOffline && projectLoading && !project);
+  // Reserve the final workspace geometry before project data arrives.
+  const workspaceLayout = projectReady || (mainView !== "insights" && workspacePending);
+  const showSidebar = Boolean(hub?.hubMode || project?.initialized || (mainView !== "insights" && workspacePending));
+  const canShowDrawer = Boolean(workspaceLayout && mainView !== "insights");
   const showDrawer = canShowDrawer && drawerOpen;
   const shellWide = mainView === "insights";
 
   const { data: allReqList, isError: reqListError } = useRequirementsQuery(activeProjectId, "all", projectReady);
-  const { isError: selectedReqIsError, error: selectedReqError } = useRequirementQuery(
+  const {
+    data: selectedReqData,
+    isError: selectedReqIsError,
+    error: selectedReqError,
+    refetch: refetchSelectedReq,
+  } = useRequirementQuery(
     activeProjectId,
     projectReady ? selectedId : null,
   );
   const selectedReqNotFound = selectedReqIsError && isRequirementNotFoundError(selectedReqError);
+  const selectedReqLoadError = selectedReqIsError && !selectedReqNotFound;
 
   const attentionCount = hub?.hubMode
     ? countHubAttention(hub.projects ?? [])
@@ -232,7 +242,7 @@ function WorkbenchShell() {
 
   return (
     <>
-      <div id="main-root" className={`app-shell isolate ${projectReady ? "detail-mode" : ""} ${mainView === "insights" ? "insights-mode" : ""}`}>
+      <div id="main-root" className={`app-shell isolate ${workspaceLayout ? "detail-mode" : ""} ${mainView === "insights" ? "insights-mode" : ""}`}>
         <Topbar />
         <div
           ref={layoutRef}
@@ -242,19 +252,21 @@ function WorkbenchShell() {
           <div className="hub-workspace" ref={workspaceRef}>
             <div className="main-stage">
               <ScrollArea
-                className={`shell-scroll ${mainView === "insights" || !projectReady ? "is-page-scroll" : ""}`}
+                className={`shell-scroll ${mainView === "insights" || !workspaceLayout ? "is-page-scroll" : ""}`}
                 overscrollContain
-                fill={mainView !== "insights" && projectReady}
+                fill={mainView !== "insights" && workspaceLayout}
               >
               <div className={`shell ${shellWide ? "shell-wide" : ""}`}>
                 <QueryRefreshNotice projectId={activeProjectId} />
                 {mainView === "insights" ? (
                   <InsightsView />
-                ) : (hubLoading && !hub) || (!noHubProject && !remoteOffline && projectLoading && !project) ? (
+                ) : workspacePending || (projectReady && selectedId && !selectedReqData?.detail) ? (
                   <WorkspaceLoadingState
-                    variant="workspace"
-                    selectedId={null}
+                    selectedId={selectedId}
                     language={language}
+                    isError={selectedReqLoadError}
+                    errorMessage={selectedReqLoadError ? describeClientError(language, selectedReqError) : undefined}
+                    onRetry={selectedReqLoadError ? () => refetchSelectedReq() : undefined}
                   />
                 ) : noHubProject ? (
                   <EmptyHubCard />
@@ -273,7 +285,6 @@ function WorkbenchShell() {
                     </p>
                   ) : (
                     <WorkspaceLoadingState
-                      variant="workspace"
                       selectedId={null}
                       language={language}
                     />

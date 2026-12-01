@@ -33,7 +33,7 @@ export const messages: Record<keyof typeof zhCN, string> = {
   "notification.control.hint.default": "Click \"Enable desktop notifications\" and the browser will request permission.",
   "notification.control.hint.limits": "Keep the browser running; system Do Not Disturb may suppress notifications; the tab title still shows the pending count.",
   "notification.control.browserSettings": "Notification permission can only be changed in your browser's site settings.",
-  "app.loading": "Loading workspace…",
+  "app.loading": "Loading…",
   "app.authChecking": "Checking workspace access…",
   "app.dialogTitle": "Dialog",
   "app.languageLabel": "Interface language",

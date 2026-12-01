@@ -1419,7 +1419,6 @@
   height: 100%;
   min-width: 0;
   padding-bottom: 16px;
-  animation: ws-loading-enter 180ms cubic-bezier(0.215, 0.61, 0.355, 1) both;
 }
 
 .app-shell.detail-mode .workspace-loading {
@@ -1704,16 +1703,6 @@
   line-height: 1.4;
   max-width: 100%;
   overflow-wrap: anywhere;
-}
-
-.ws-loading-meta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  max-width: 100%;
-  min-width: 0;
 }
 
 .ws-loading-req-id {

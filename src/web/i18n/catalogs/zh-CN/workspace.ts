@@ -1,5 +1,4 @@
 export const messages = {
-  "ws.loading": "正在加载需求详情…",
   "ws.loadFailedTitle": "加载需求详情失败",
   "ws.loadRetry": "重新加载",
   "ws.step.draft": "1. 需求草稿",

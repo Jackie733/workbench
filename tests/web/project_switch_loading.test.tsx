@@ -3,7 +3,6 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { renderToStaticMarkup } from "react-dom/server";
 import { RequirementListLoadingState } from "../../src/web/components/RequirementListLoadingState.tsx";
-import { WorkspaceLoadingState } from "../../src/web/components/WorkspaceLoadingState.tsx";
 
 const ROOT = path.resolve(import.meta.dir, "../..");
 
@@ -25,47 +24,6 @@ function extractBalancedBlock(source: string, headerIndex: number): string {
   }
   return "";
 }
-
-describe("REQ-027 工作区加载变体", () => {
-  test("workspace 变体渲染工作区骨架与加载卡片，且隐藏需求 ID 胶囊", () => {
-    const html = renderToStaticMarkup(
-      <WorkspaceLoadingState variant="workspace" selectedId="REQ-027" language="zh-CN" />,
-    );
-
-    expect(html).toContain('data-testid="workspace-loading"');
-    expect(html).toContain('data-testid="workspace-loading-card"');
-    expect(html).toContain("正在加载工作台…");
-    expect(html).not.toContain('data-testid="workspace-loading-id"');
-    expect(html).not.toContain('data-testid="workspace-load-error"');
-
-    expect(html).toContain('role="status"');
-    expect(html).toContain('aria-live="polite"');
-    expect(html).toContain('aria-busy="true"');
-    expect((html.match(/role="status"/g) ?? []).length).toBe(1);
-    expect((html.match(/data-slot="skeleton"/g) ?? []).length).toBeGreaterThanOrEqual(8);
-  });
-
-  test("workspace 变体输出英文文案并保持装饰骨架对读屏隐藏", () => {
-    const html = renderToStaticMarkup(
-      <WorkspaceLoadingState variant="workspace" selectedId={null} language="en" />,
-    );
-
-    expect(html).toContain("Loading workspace…");
-    expect(html).toContain('class="ws-loading-pinned" aria-hidden="true"');
-    expect(html).toContain('class="ws-loading-cards" aria-hidden="true"');
-    expect(html).not.toContain('data-testid="workspace-loading-id"');
-  });
-
-  test("默认 detail 变体显示需求详情标题与需求 ID", () => {
-    const html = renderToStaticMarkup(
-      <WorkspaceLoadingState selectedId="REQ-026" language="zh-CN" />,
-    );
-
-    expect(html).toContain("正在加载需求详情…");
-    expect(html).toContain('data-testid="workspace-loading-id"');
-    expect(html).toContain(">REQ-026<");
-  });
-});
 
 describe("REQ-027 需求列表骨架", () => {
   test("骨架行与真实需求卡片同构，忙碌语义只播报一次", () => {
@@ -114,16 +72,6 @@ describe("REQ-027 需求列表骨架", () => {
 });
 
 describe("REQ-027 源码接入契约", () => {
-  test("中间工作区两处过渡分支均改用 workspace 骨架，不再输出纯文本加载提示", () => {
-    const app = read("src/web/app.tsx");
-
-    expect(app).toContain('import { WorkspaceLoadingState } from "./components/WorkspaceLoadingState.tsx";');
-    expect((app.match(/variant="workspace"/g) ?? []).length).toBe(2);
-    expect(app).not.toContain('"app.loading"');
-    expect(app).not.toContain('t(language, "app.loading")');
-    expect(app).toContain('t(language, "home.loadFailed")');
-  });
-
   test("需求列表接入骨架并保留错误提示优先", () => {
     const home = read("src/web/components/HomeView.tsx");
 

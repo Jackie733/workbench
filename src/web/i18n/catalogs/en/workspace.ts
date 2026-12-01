@@ -1,7 +1,6 @@
 import type { messages as zhCN } from "../zh-CN/workspace.ts";
 
 export const messages: Record<keyof typeof zhCN, string> = {
-  "ws.loading": "Loading requirement details…",
   "ws.loadFailedTitle": "Failed to load requirement details",
   "ws.loadRetry": "Retry",
   "ws.step.draft": "1. Requirement draft",

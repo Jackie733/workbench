@@ -31,7 +31,7 @@ export const messages = {
   "notification.control.hint.default": "点击「开启桌面提醒」后，浏览器会请求通知权限。",
   "notification.control.hint.limits": "浏览器需保持运行；系统勿扰可能拦截通知；标签页标题仍会显示待介入数量。",
   "notification.control.browserSettings": "通知权限需在浏览器的站点设置中修改。",
-  "app.loading": "正在加载工作台…",
+  "app.loading": "正在加载…",
   "app.authChecking": "正在检查工作台访问状态…",
   "app.dialogTitle": "对话框",
   "app.languageLabel": "界面语言",

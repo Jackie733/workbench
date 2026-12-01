@@ -111,7 +111,6 @@ describe.skipIf(!HAS_BROWSER)("REQ-027 项目切换加载态浏览器验证", ()
         const mainStage = document.querySelector(".main-stage") as HTMLElement | null;
         const listSkeleton = document.querySelector('[data-testid="req-list-loading"]') as HTMLElement | null;
         const workspaceSkeleton = document.querySelector('[data-testid="workspace-loading"]') as HTMLElement | null;
-        const loadingCard = document.querySelector('[data-testid="workspace-loading-card"]') as HTMLElement | null;
         const sidebarText = document.querySelector('[data-testid="home-view"]')?.textContent ?? "";
         return {
           mainStageText: mainStage?.textContent ?? "",
@@ -120,7 +119,7 @@ describe.skipIf(!HAS_BROWSER)("REQ-027 项目切换加载态浏览器验证", ()
           listRows: listSkeleton?.querySelectorAll('[data-testid="req-row-skeleton"]').length ?? 0,
           listActionRows: listSkeleton?.querySelectorAll('[data-action="open-req"]').length ?? -1,
           workspaceBusy: workspaceSkeleton?.getAttribute("aria-busy") ?? "",
-          loadingCardText: loadingCard?.textContent ?? "",
+          hasLoadingCard: Boolean(workspaceSkeleton?.querySelector('[data-testid="workspace-loading-card"]')),
           oldRequirementVisible: sidebarText.includes(alphaTitle),
           docOverflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
         };
@@ -131,7 +130,7 @@ describe.skipIf(!HAS_BROWSER)("REQ-027 项目切换加载态浏览器验证", ()
       expect(loading.listRows).toBeGreaterThanOrEqual(3);
       expect(loading.listActionRows).toBe(0);
       expect(loading.workspaceBusy).toBe("true");
-      expect(loading.loadingCardText).toContain("正在加载工作台…");
+      expect(loading.hasLoadingCard).toBe(false);
       expect(loading.oldRequirementVisible).toBe(false);
       expect(loading.docOverflowX).toBeLessThanOrEqual(1);
 

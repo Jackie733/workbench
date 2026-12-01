@@ -20,41 +20,31 @@ describe("Skeleton primitive", () => {
 });
 
 describe("WorkspaceLoadingState", () => {
-  test("renders structured skeleton and centered loading card with accessibility semantics in zh-CN", () => {
+  test("renders a decorative skeleton with one accessible loading announcement and no loading card", () => {
     const html = renderToStaticMarkup(
       <WorkspaceLoadingState selectedId="REQ-026" language="zh-CN" />,
     );
 
     expect(html).toContain('data-testid="workspace-loading"');
-    expect(html).toContain('data-testid="workspace-loading-card"');
+    expect(html).not.toContain('data-testid="workspace-loading-card"');
     expect(html).not.toContain('data-testid="workspace-detail"');
     expect(html).not.toContain('data-testid="workspace-load-error"');
 
-    // Live region & busy semantics on root; no duplicate role="status" inside Spinner.
+    // Announce loading once without adding visible status text.
     expect(html).toContain('role="status"');
     expect(html).toContain('aria-live="polite"');
     expect(html).toContain('aria-busy="true"');
     expect((html.match(/role="status"/g) ?? []).length).toBe(1);
+    expect(html).toContain('<span class="sr-only">正在加载…</span>');
 
     // Decorative structure & progress visuals hidden from assistive tech.
     expect(html).toContain('class="ws-loading-pinned" aria-hidden="true"');
     expect(html).toContain('class="ws-loading-cards" aria-hidden="true"');
-    expect(html).toContain('class="ws-loading-orbit" aria-hidden="true"');
     expect(html).toContain('data-slot="skeleton"');
 
-    // Bilingual copy & requirement ID pill.
-    expect(html).toContain("正在加载需求详情…");
-    expect(html).toContain('data-testid="workspace-loading-id"');
-    expect(html).toContain(">REQ-026<");
-  });
-
-  test("renders English copy and omits ID pill when selectedId is null", () => {
-    const html = renderToStaticMarkup(
-      <WorkspaceLoadingState selectedId={null} language="en" />,
-    );
-
-    expect(html).toContain("Loading requirement details…");
+    // Selection does not expose internal loading stages.
     expect(html).not.toContain('data-testid="workspace-loading-id"');
+    expect(html).not.toContain("REQ-026");
   });
 
   test("renders centered alert error fallback with retry action and without shimmer skeletons", () => {

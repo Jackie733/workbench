@@ -11,6 +11,7 @@ import {
   clickReady,
   closeE2eBrowser,
   initGitRepoIn,
+  installHeldHubState,
   launchE2eBrowser,
   type BrowserInstance,
   type BrowserPage,
@@ -104,55 +105,69 @@ describe.skipIf(!HAS_BROWSER)("workspace detail loading state browser E2E", () =
     await closeE2eBrowser(browser);
   });
 
-  test("renders centered loading card with skeleton during slow fetch and switches seamlessly to detail", async () => {
+  test("keeps only the skeleton visible across boot and detail loading, then switches to detail", async () => {
     const server = await startProjectServer();
     const page = await browser!.newPage();
     try {
       await page.setViewport({ width: 1280, height: 800 });
       await installDetailFetchInterceptor(page, { kind: "hold" });
+      await installHeldHubState(page);
 
-      await page.goto(server.url, { waitUntil: "domcontentloaded" });
+      await page.goto(`${server.url}/?req=REQ-001`, { waitUntil: "domcontentloaded" });
       await page.waitForSelector('[data-testid="workspace-loading"]', { timeout: 10_000 });
-      await page.waitForSelector('[data-testid="workspace-loading-card"]', { timeout: 5_000 });
 
-      const loadingMetrics = await page.evaluate(() => {
-        const loadingEl = document.querySelector('[data-testid="workspace-loading"]') as HTMLElement | null;
-        const cardEl = document.querySelector('[data-testid="workspace-loading-card"]') as HTMLElement | null;
-        const idEl = document.querySelector('[data-testid="workspace-loading-id"]') as HTMLElement | null;
-        const detailEl = document.querySelector('[data-testid="workspace-detail"]');
-        if (!loadingEl || !cardEl) return null;
-        const containerRect = loadingEl.getBoundingClientRect();
-        const cardRect = cardEl.getBoundingClientRect();
+      const measureLoading = () => {
+        const loadingEl = document.querySelector<HTMLElement>('[data-testid="workspace-loading"]');
+        if (!loadingEl) return null;
+        const rect = loadingEl.getBoundingClientRect();
+        const statusRect = loadingEl.querySelector(".sr-only")?.getBoundingClientRect();
         return {
-          hasDetail: Boolean(detailEl),
+          x: rect.x,
+          y: rect.y,
+          width: rect.width,
+          height: rect.height,
+          hasDetail: Boolean(document.querySelector('[data-testid="workspace-detail"]')),
           role: loadingEl.getAttribute("role"),
           ariaBusy: loadingEl.getAttribute("aria-busy"),
-          idText: idEl?.textContent?.trim() ?? "",
-          cardText: cardEl.textContent?.trim() ?? "",
+          statusText: loadingEl.textContent?.trim(),
+          statusWidth: statusRect?.width ?? Infinity,
+          statusHeight: statusRect?.height ?? Infinity,
+          hasLoadingCard: Boolean(loadingEl.querySelector('[data-testid="workspace-loading-card"]')),
           skeletonCount: loadingEl.querySelectorAll('[data-slot="skeleton"]').length,
-          containerLeft: containerRect.left,
-          containerTop: containerRect.top,
-          containerCenterX: containerRect.left + containerRect.width / 2,
-          cardLeft: cardRect.left,
-          cardTop: cardRect.top,
-          cardCenterX: cardRect.left + cardRect.width / 2,
           docOverflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
           loadingOverflowX: loadingEl.scrollWidth - loadingEl.clientWidth,
         };
+      };
+      const bootMetrics = await page.evaluate(measureLoading);
+      expect(bootMetrics).not.toBeNull();
+      expect(bootMetrics!.statusText).toBe("正在加载…");
+      expect(bootMetrics!.statusWidth).toBeLessThanOrEqual(1);
+      expect(bootMetrics!.statusHeight).toBeLessThanOrEqual(1);
+      expect(bootMetrics!.hasLoadingCard).toBe(false);
+      await page.evaluate(() => {
+        if ("__wbReleaseHubState" in window && typeof window.__wbReleaseHubState === "function") {
+          window.__wbReleaseHubState();
+        }
       });
+      await page.waitForFunction(
+        () => "__wbDetailCalls" in window && typeof window.__wbDetailCalls === "number" && window.__wbDetailCalls > 0,
+        { timeout: 10_000 },
+      );
 
+      const loadingMetrics = await page.evaluate(measureLoading);
       expect(loadingMetrics).not.toBeNull();
       expect(loadingMetrics!.hasDetail).toBe(false);
       expect(loadingMetrics!.role).toBe("status");
       expect(loadingMetrics!.ariaBusy).toBe("true");
-      expect(loadingMetrics!.idText).toBe("REQ-001");
-      expect(loadingMetrics!.cardText).toContain("正在加载需求详情…");
+      expect(loadingMetrics!.statusText).toBe(bootMetrics!.statusText);
+      expect(loadingMetrics!.statusWidth).toBeLessThanOrEqual(1);
+      expect(loadingMetrics!.statusHeight).toBeLessThanOrEqual(1);
+      expect(loadingMetrics!.hasLoadingCard).toBe(false);
+      expect(Math.abs(loadingMetrics!.x - bootMetrics!.x)).toBeLessThanOrEqual(1);
+      expect(Math.abs(loadingMetrics!.y - bootMetrics!.y)).toBeLessThanOrEqual(1);
+      expect(Math.abs(loadingMetrics!.width - bootMetrics!.width)).toBeLessThanOrEqual(1);
+      expect(Math.abs(loadingMetrics!.height - bootMetrics!.height)).toBeLessThanOrEqual(1);
       expect(loadingMetrics!.skeletonCount).toBeGreaterThanOrEqual(8);
-
-      // Centered horizontally and clearly detached from the top-left corner.
-      expect(Math.abs(loadingMetrics!.cardCenterX - loadingMetrics!.containerCenterX)).toBeLessThanOrEqual(16);
-      expect(loadingMetrics!.cardLeft - loadingMetrics!.containerLeft).toBeGreaterThan(40);
-      expect(loadingMetrics!.cardTop - loadingMetrics!.containerTop).toBeGreaterThan(80);
       expect(loadingMetrics!.docOverflowX).toBeLessThanOrEqual(1);
       expect(loadingMetrics!.loadingOverflowX).toBeLessThanOrEqual(1);
 
@@ -161,20 +176,8 @@ describe.skipIf(!HAS_BROWSER)("workspace detail loading state browser E2E", () =
         document.documentElement.setAttribute("data-theme", "dark");
       });
       await page.setViewport({ width: 480, height: 720 });
-      const narrowMetrics = await page.evaluate(() => {
-        const loadingEl = document.querySelector('[data-testid="workspace-loading"]') as HTMLElement | null;
-        const cardEl = document.querySelector('[data-testid="workspace-loading-card"]') as HTMLElement | null;
-        if (!loadingEl || !cardEl) return null;
-        const containerRect = loadingEl.getBoundingClientRect();
-        const cardRect = cardEl.getBoundingClientRect();
-        return {
-          centerDelta: Math.abs((cardRect.left + cardRect.width / 2) - (containerRect.left + containerRect.width / 2)),
-          docOverflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
-          loadingOverflowX: loadingEl.scrollWidth - loadingEl.clientWidth,
-        };
-      });
+      const narrowMetrics = await page.evaluate(measureLoading);
       expect(narrowMetrics).not.toBeNull();
-      expect(narrowMetrics!.centerDelta).toBeLessThanOrEqual(16);
       expect(narrowMetrics!.docOverflowX).toBeLessThanOrEqual(1);
       expect(narrowMetrics!.loadingOverflowX).toBeLessThanOrEqual(1);
 
@@ -214,7 +217,10 @@ describe.skipIf(!HAS_BROWSER)("workspace detail loading state browser E2E", () =
       await page.setViewport({ width: 1280, height: 800 });
       await installDetailFetchInterceptor(page, { kind: "hold", projectId: alpha.id });
       await page.goto(server.url, { waitUntil: "domcontentloaded" });
-      await page.waitForSelector('[data-testid="workspace-loading-id"]', { timeout: 5000 });
+      await page.waitForFunction(
+        () => "__wbDetailCalls" in window && typeof window.__wbDetailCalls === "number" && window.__wbDetailCalls > 0,
+        { timeout: 5000 },
+      );
 
       const waitForTitle = (title: string) => page.waitForFunction(
         (expected: unknown) => document.querySelector(".ws-title")?.textContent === expected,
@@ -289,34 +295,34 @@ describe.skipIf(!HAS_BROWSER)("workspace detail loading state browser E2E", () =
     }
   }, 30_000);
 
-  test("keeps loading card visible and retry button reachable on low-height viewports with enlarged text and long errors", async () => {
+  test("keeps skeletons visible and retry reachable on low-height viewports with enlarged text and long errors", async () => {
     const server = await startProjectServer();
 
-    // Part A: short viewport during slow loading collapses top decorative skeleton and keeps status card visible.
+    // Part A: the skeleton stays visible on a short viewport without a status overlay.
     const loadingPage = await browser!.newPage();
     try {
       await loadingPage.setViewport({ width: 844, height: 390 });
       await installDetailFetchInterceptor(loadingPage, { kind: "hold" });
       await loadingPage.goto(server.url, { waitUntil: "domcontentloaded" });
-      await loadingPage.waitForSelector('[data-testid="workspace-loading-card"]', { timeout: 10_000 });
+      await loadingPage.waitForSelector('[data-testid="workspace-loading"]', { timeout: 10_000 });
 
       const shortLoading = await loadingPage.evaluate(() => {
         const pinned = document.querySelector(".ws-loading-pinned") as HTMLElement | null;
-        const card = document.querySelector('[data-testid="workspace-loading-card"]') as HTMLElement | null;
-        if (!pinned || !card) return null;
-        const rect = card.getBoundingClientRect();
+        const skeleton = document.querySelector<HTMLElement>(".ws-loading-skel-card");
+        if (!pinned || !skeleton) return null;
+        const rect = skeleton.getBoundingClientRect();
         return {
           pinnedDisplay: getComputedStyle(pinned).display,
-          cardTop: rect.top,
-          cardBottom: rect.bottom,
+          skeletonTop: rect.top,
+          skeletonBottom: rect.bottom,
           viewportHeight: window.innerHeight,
           docOverflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
         };
       });
       expect(shortLoading).not.toBeNull();
       expect(shortLoading!.pinnedDisplay).toBe("none");
-      expect(shortLoading!.cardTop).toBeGreaterThanOrEqual(0);
-      expect(shortLoading!.cardBottom).toBeLessThanOrEqual(shortLoading!.viewportHeight);
+      expect(shortLoading!.skeletonTop).toBeGreaterThanOrEqual(0);
+      expect(shortLoading!.skeletonBottom).toBeLessThanOrEqual(shortLoading!.viewportHeight);
       expect(shortLoading!.docOverflowX).toBeLessThanOrEqual(1);
     } finally {
       await loadingPage.close();
@@ -375,31 +381,23 @@ describe.skipIf(!HAS_BROWSER)("workspace detail loading state browser E2E", () =
       await installDetailFetchInterceptor(page, { kind: "hold" });
 
       await page.goto(server.url, { waitUntil: "domcontentloaded" });
-      await page.waitForSelector('[data-testid="workspace-loading-card"]', { timeout: 10_000 });
+      await page.waitForSelector('[data-testid="workspace-loading"]', { timeout: 10_000 });
 
       const motion = await page.evaluate(() => {
         const root = document.querySelector('[data-testid="workspace-loading"]') as HTMLElement | null;
-        const spinner = document.querySelector(".ws-loading-spinner") as HTMLElement | null;
         const skel = document.querySelector(".ws-skeleton") as HTMLElement | null;
-        const orbit = document.querySelector(".ws-loading-orbit") as HTMLElement | null;
-        if (!root || !spinner || !skel || !orbit) return null;
+        if (!root || !skel) return null;
         return {
           rootAnim: getComputedStyle(root).animationName,
-          spinnerAnim: getComputedStyle(spinner).animationName,
           skelAfterAnim: getComputedStyle(skel, "::after").animationName,
           skelAfterOpacity: getComputedStyle(skel, "::after").opacity,
-          orbitBeforeAnim: getComputedStyle(orbit, "::before").animationName,
-          orbitBeforeOpacity: getComputedStyle(orbit, "::before").opacity,
         };
       });
 
       expect(motion).not.toBeNull();
       expect(motion!.rootAnim).toBe("none");
-      expect(motion!.spinnerAnim).toBe("none");
       expect(motion!.skelAfterAnim).toBe("none");
       expect(motion!.skelAfterOpacity).toBe("0");
-      expect(motion!.orbitBeforeAnim).toBe("none");
-      expect(motion!.orbitBeforeOpacity).toBe("0");
     } finally {
       await page.close();
     }
