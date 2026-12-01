@@ -83,7 +83,7 @@ export function cleanupE2eResources(
 export async function clickReady(page: BrowserPage, selector: string, timeout = 5000): Promise<void> {
   const readySel = `${selector}:not([disabled])`;
   await page.waitForSelector(readySel, { timeout });
-  // 右下角 Sonner 提示可能短暂遮挡按钮中心；元素已在视口内时等待其真正可命中。
+  // 短暂提示可能遮挡按钮中心；元素已在视口内时等待其真正可命中。
   // Radix 弹窗/菜单打开时 body 为 pointer-events:none，命中检测不适用，直接放行。
   await page.waitForFunction(
     (sel: unknown) => {

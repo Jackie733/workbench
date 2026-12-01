@@ -238,7 +238,7 @@ suite("WB-05 & WB-06 real Chromium E2E flows", () => {
       await page.waitForSelector('[data-testid="action-approve_and_implement"]', { timeout: 5000 });
 
       // Verify design version diff toggle works
-      // 初始化/创建提示会在右下角短暂堆叠，等其自动消失后再点击底部按钮，避免被提示遮挡。
+      // 初始化/创建提示会短暂堆叠，等其自动消失后再点击底部按钮，避免被提示遮挡。
       await page.waitForFunction(() => !document.querySelector('[data-slot="toast-root"]'), { timeout: 15000 });
       await clickReady(page, '[data-action="toggle-design-diff"]', 10000);
       await page.waitForSelector(".diff-code", { timeout: 10000 });

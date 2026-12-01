@@ -310,7 +310,7 @@ if (rootEl) {
   createRoot(rootEl).render(
     <RootErrorBoundary>
       <QueryClientProvider client={queryClient}>
-        <ToastProvider position="bottom-right" timeout={4000} limit={4}>
+        <ToastProvider position="top-right" timeout={4000} limit={4}>
           <AnchoredToastProvider>
             <AuthGate />
           </AnchoredToastProvider>

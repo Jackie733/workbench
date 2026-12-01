@@ -327,6 +327,59 @@ suite("REQ-001 coss UI 消息提示真实浏览器回归", () => {
     }
   }, 40_000);
 
+  test("普通提示固定于视口右上角且不越界", async () => {
+    const server = await startServer(true);
+    const page = await newPage(server);
+    const pageErrors: string[] = [];
+    page.on("pageerror", (err: Error) => pageErrors.push(err.message));
+
+    try {
+      await triggerErrorToast(page);
+      // 等待进入动画落定：提示完整位于视口内后再额外等待 0.5s 过渡结束。
+      await page.waitForFunction(
+        (sel: unknown) => {
+          const el = document.querySelector(String(sel));
+          if (!el) return false;
+          const r = el.getBoundingClientRect();
+          return r.top >= 0 && r.bottom <= window.innerHeight;
+        },
+        { timeout: 5000 },
+        TOAST_SEL,
+      );
+      await Bun.sleep(600);
+
+      const geo = await page.evaluate((sel: string) => {
+        const viewport = document.querySelector('[data-slot="toast-viewport"]')!;
+        const toast = document.querySelector(sel)!;
+        const vp = viewport.getBoundingClientRect();
+        const r = toast.getBoundingClientRect();
+        return {
+          position: viewport.getAttribute("data-position"),
+          toastPosition: toast.getAttribute("data-position"),
+          viewportTop: vp.top,
+          viewportRightGap: window.innerWidth - vp.right,
+          toastTop: r.top,
+          toastRightGap: window.innerWidth - r.right,
+          toastCenterX: r.left + r.width / 2,
+          innerWidth: window.innerWidth,
+          overflow: document.documentElement.scrollWidth > window.innerWidth,
+        };
+      }, TOAST_SEL);
+
+      expect(geo.position).toBe("top-right");
+      expect(geo.toastPosition).toBe("top-right");
+      expect(Math.abs(geo.viewportTop - 16)).toBeLessThanOrEqual(2);
+      expect(Math.abs(geo.viewportRightGap - 16)).toBeLessThanOrEqual(2);
+      expect(geo.toastTop).toBeGreaterThanOrEqual(0);
+      expect(Math.abs(geo.toastRightGap - 16)).toBeLessThanOrEqual(2);
+      expect(geo.toastCenterX).toBeGreaterThan(geo.innerWidth / 2);
+      expect(geo.overflow).toBe(false);
+      expect(pageErrors).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  }, 30_000);
+
   test("窄屏无横向溢出、提示位于弹窗之上且弹窗仍可操作", async () => {
     const server = await startServer(true);
     const page = await newPage(server, 375, 720);

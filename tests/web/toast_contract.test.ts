@@ -55,11 +55,12 @@ describe("REQ-001 coss UI 统一提示契约（无浏览器环境）", () => {
     }
   });
 
-  test("应用根部挂载单个 ToastProvider：右下角、四秒、最多四条并带关闭按钮", () => {
+  test("应用根部挂载单个 ToastProvider：右上角、四秒、最多四条并带关闭按钮", () => {
     const app = read("src/web/app.tsx");
     expect(app).toContain('import { AnchoredToastProvider, ToastProvider } from "./components/ui/toast.tsx"');
     expect(app.match(/<ToastProvider/g)).toHaveLength(1);
-    expect(app).toContain('position="bottom-right"');
+    expect(app).toContain('position="top-right"');
+    expect(app).not.toContain('position="bottom-right"');
     expect(app).toContain("timeout={4000}");
     expect(app).toContain("limit={4}");
   });
