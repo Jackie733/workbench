@@ -178,6 +178,8 @@ export const messages: Record<keyof typeof zhCN, string> = {
   "home.emptyDone": "No completed requirements yet",
   "home.emptyDesc": "Describe what you want to build or fix.",
   "home.emptyNew": "Create the first requirement",
+  "home.listHomeTitle": "Requirement created",
+  "home.listHomeDesc": "Pick it from the requirement list on the left to view details.",
   "home.viewAll": "View all requirements",
   "home.loadFailed": "Couldn't load requirements. Refresh the page to try again.",
   "home.listLoading": "Loading requirements…",

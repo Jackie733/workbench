@@ -312,7 +312,6 @@ suite("REQ-001 coss UI 消息提示真实浏览器回归", () => {
       await waitToastsGone(page);
 
       // 深色主题下错误提示与普通提示背景可区分。
-      await page.click('[data-testid="back-home-btn"]');
       await page.waitForSelector('[data-testid="new-req-btn"]', { timeout: 5000 });
       await triggerErrorToast(page);
       const darkError = await page.evaluate((sel: string) => {
@@ -435,7 +434,7 @@ suite("REQ-001 coss UI 消息提示真实浏览器回归", () => {
       await page.evaluate(() => {
         (document.querySelector('[data-testid="save-draft-btn"]') as HTMLButtonElement | null)?.click();
       });
-      await page.waitForSelector('[data-testid="ws-stage-badge"]', { timeout: 10_000 });
+      await page.waitForSelector('[data-testid="req-row-REQ-001"]', { timeout: 10_000 });
       await page.waitForFunction(
         (sel: unknown) => document.querySelectorAll(String(sel)).length === 2,
         { timeout: 10_000 },

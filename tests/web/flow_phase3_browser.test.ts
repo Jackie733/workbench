@@ -188,8 +188,10 @@ describe("Flow Phase 3 real Chromium E2E (WB-21 – WB-24)", () => {
       expect(labels.startText).toContain("创建并开始修复");
 
       await page.click('[data-testid="save-draft-btn"]');
-      await page.waitForSelector('[data-testid="bug-kind-badge"]', { timeout: 10_000 });
+      await page.waitForSelector('[data-testid="req-row-REQ-002"]', { timeout: 10_000 });
       await page.waitForSelector('[data-testid="req-bug-badge-REQ-002"]', { timeout: 10_000 });
+      await page.click('[data-testid="req-row-REQ-002"]');
+      await page.waitForSelector('[data-testid="bug-kind-badge"]', { timeout: 10_000 });
       expect(getRequirement(repo, "REQ-002").state.kind).toBe("bug");
       expect(getRequirement(repo, "REQ-002").state.stage).toBe("planning");
 

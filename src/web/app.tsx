@@ -2,7 +2,13 @@ import { Component, useEffect, useMemo, useRef, type ErrorInfo, type ReactNode }
 import { QueryClientProvider } from "@tanstack/react-query";
 import { createRoot } from "react-dom/client";
 import { AnchoredToastProvider, ToastProvider } from "./components/ui/toast.tsx";
-import { EmptyHubCard, EmptyRequirementsCard, InitCard, RemoteNodeOfflineCard } from "./components/HomeView.tsx";
+import {
+  EmptyHubCard,
+  EmptyRequirementsCard,
+  InitCard,
+  RemoteNodeOfflineCard,
+  RequirementListHomeCard,
+} from "./components/HomeView.tsx";
 import { HubSidebar } from "./components/HubSidebar.tsx";
 import { LoginView } from "./components/LoginView.tsx";
 import { Modals } from "./components/Modals.tsx";
@@ -27,6 +33,7 @@ import {
   filterRequirementsByScope,
   partitionPendingDecisions,
   pickDefaultRequirementId,
+  shouldAutoSelectRequirement,
   type WorkspaceTab,
 } from "./state.ts";
 import { useStreamStore } from "./stores/streamStore.ts";
@@ -85,6 +92,7 @@ function WorkbenchShell() {
   const activeProjectId = useUiStore((s) => s.activeProjectId);
   const mainView = useUiStore((s) => s.mainView);
   const selectedId = useUiStore((s) => s.selectedId);
+  const suppressDefaultSelection = useUiStore((s) => s.suppressDefaultSelection);
   const scope = useUiStore((s) => s.scope);
   const drawerOpen = useUiStore((s) => s.drawerOpen);
   const desktopSidebarOpen = useUiStore((s) => s.desktopSidebarOpen);
@@ -195,10 +203,20 @@ function WorkbenchShell() {
 
   useEffect(() => {
     const ui = useUiStore.getState();
-    if (defaultId && ui.activeProjectId === activeProjectId && ui.scope === scope && ui.selectedId === null) {
+    if (
+      ui.activeProjectId === activeProjectId &&
+      ui.scope === scope &&
+      shouldAutoSelectRequirement({
+        projectReady,
+        selectedId: ui.selectedId,
+        defaultId,
+        suppressDefaultSelection,
+      }) &&
+      defaultId
+    ) {
       ui.setSelectedId(defaultId);
     }
-  }, [activeProjectId, defaultId, scope]);
+  }, [activeProjectId, defaultId, projectReady, scope, selectedId, suppressDefaultSelection]);
 
   return (
     <>
@@ -233,6 +251,8 @@ function WorkbenchShell() {
                   <InitCard />
                 ) : selectedId ? (
                   <WorkspaceView />
+                ) : suppressDefaultSelection ? (
+                  <RequirementListHomeCard />
                 ) : !allReqList || defaultId ? (
                   reqListError && !allReqList ? (
                     <p className="muted" role="alert">

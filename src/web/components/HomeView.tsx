@@ -196,6 +196,24 @@ export function EmptyRequirementsCard({ hasHistory }: { hasHistory: boolean }) {
   );
 }
 
+/**
+ * 刚创建需求/Bug 且当前没有选中项时的列表引导态。
+ * 不自动进入新需求详情，用户可点击左侧列表中的新行继续。
+ */
+export function RequirementListHomeCard() {
+  const language = useUiStore((s) => s.language);
+  return (
+    <div className="mx-auto my-12 max-w-lg" data-testid="list-home-card">
+      <Empty className="py-10 md:py-12">
+        <EmptyHeader>
+          <EmptyTitle>{t(language, "home.listHomeTitle")}</EmptyTitle>
+          <EmptyDescription>{t(language, "home.listHomeDesc")}</EmptyDescription>
+        </EmptyHeader>
+      </Empty>
+    </div>
+  );
+}
+
 export function InitCard() {
   const language = useUiStore((s) => s.language);
   const activeProjectId = useUiStore((s) => s.activeProjectId);

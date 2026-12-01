@@ -23,12 +23,17 @@ export async function submitNewRequirement(
   },
 ): Promise<void> {
   const goal = goalRaw.trim();
-  const ui = useUiStore.getState();
-  const modalInstanceId = ui.modalInstanceId;
+  const before = useUiStore.getState();
+  const modalInstanceId = before.modalInstanceId;
   if (!goal) {
-    ui.showToastKey("toast.needGoal", undefined, true);
+    before.showToastKey("toast.needGoal", undefined, true);
     return;
   }
+  const hadSelection = before.selectedId !== null;
+  const previousSuppress = before.suppressDefaultSelection;
+  // WebSocket 的 requirement.created 广播可能早于 HTTP 响应，因此在发请求前就抑制默认选中，
+  // 避免列表刷新先触发 app.tsx 的默认选中逻辑；失败时恢复原值。
+  if (!hadSelection) before.setSuppressDefaultSelection(true);
   const isBugStart = sandboxOpts?.reqKind === "bug" && sandboxOpts?.startImmediately === true;
   const res = await runBusy(() =>
     api.createRequirement({
@@ -42,33 +47,39 @@ export async function submitNewRequirement(
       ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
     }),
   );
-  if (res) {
-    ui.closeModal(modalInstanceId);
-    ui.setSelectedId(res.detail.state.id);
-    ui.setWorkspaceTab("spec");
-    if (res.githubWarning) {
-      ui.showToastKey(
-        "toast.createdWithIssueWarn",
-        {
-          id: res.detail.state.id,
-          warning: resolveWarningParam(res.githubWarning, res.githubWarningRef),
-        },
-        true,
-      );
-    } else if (!dispatchAgent) {
-      if (res.detail.state.github?.issue) {
-        ui.showToastKey("toast.createdIssue", {
-          id: res.detail.state.id,
-          number: res.detail.state.github.issue.number,
-        });
-      } else {
-        ui.showToastKey("toast.created", { id: res.detail.state.id });
-      }
+  if (!res) {
+    if (!hadSelection) {
+      useUiStore.getState().setSuppressDefaultSelection(previousSuppress);
     }
-    await invalidateAllWorkbenchQueries();
-    if (dispatchAgent) {
-      await triggerActiveRun(res.detail.state.id, isBugStart ? "implement" : "design");
-    }
+    return;
+  }
+  const ui = useUiStore.getState();
+  ui.closeModal(modalInstanceId);
+  // 不在创建后切换选中项或页签：已有选中项时保持原详情，没有选中项时停留在列表引导态。
+  if (res.githubWarning) {
+    ui.showToastKey(
+      "toast.createdWithIssueWarn",
+      {
+        id: res.detail.state.id,
+        warning: resolveWarningParam(res.githubWarning, res.githubWarningRef),
+      },
+      true,
+    );
+  } else if (res.detail.state.github?.issue) {
+    ui.showToastKey("toast.createdIssue", {
+      id: res.detail.state.id,
+      number: res.detail.state.github.issue.number,
+    });
+  } else {
+    ui.showToastKey("toast.created", { id: res.detail.state.id });
+  }
+  await invalidateAllWorkbenchQueries();
+  if (dispatchAgent) {
+    // 创建动作不应抢占右侧抽屉：控制台始终围绕当前选中项渲染，
+    // 保持旧选中项时自动打开会展示与新需求不匹配的内容。
+    await triggerActiveRun(res.detail.state.id, isBugStart ? "implement" : "design", {
+      openDrawer: false,
+    });
   }
 }
 

@@ -104,6 +104,23 @@ export function isBlockingDecisionRequirement(item: RequirementSummary): boolean
   return false;
 }
 
+/**
+ * 默认选中条件：项目就绪、当前无选中项、存在默认候选，且未被“刚创建需求”的抑制标志拦截。
+ */
+export function shouldAutoSelectRequirement(input: {
+  projectReady: boolean;
+  selectedId: string | null;
+  defaultId: string | null;
+  suppressDefaultSelection: boolean;
+}): boolean {
+  return Boolean(
+    input.projectReady &&
+      input.selectedId === null &&
+      input.defaultId &&
+      !input.suppressDefaultSelection,
+  );
+}
+
 export function pickDefaultRequirementId(
   items: RequirementSummary[],
   runs: Iterable<RequirementRunLike>,

@@ -59,6 +59,8 @@ export async function triggerActiveRun(
     useFallback?: boolean;
     forceFreshSession?: boolean;
     runnerActionKey?: AgentAction;
+    /** 默认 true；创建后启动运行时可传 false，避免抽屉展示当前选中项而非新需求。 */
+    openDrawer?: boolean;
   },
 ): Promise<boolean> {
   const isAsk = action === "ask";
@@ -130,8 +132,10 @@ export async function triggerActiveRun(
         ...(scope.projectRoot ? { root: scope.projectRoot } : {}),
       });
     }
-    ui.setDrawerOpen(true);
-    ui.setDrawerTab(isAsk ? "discuss" : "console");
+    if (opts?.openDrawer !== false) {
+      ui.setDrawerOpen(true);
+      ui.setDrawerTab(isAsk ? "discuss" : "console");
+    }
     ui.showToastKey("toast.runStarted", {
       target: `${res.target.harness}/${res.target.model}${res.target.reasoningEffort ? ` [${res.target.reasoningEffort}]` : ""}`,
       action,

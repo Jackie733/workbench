@@ -39,6 +39,7 @@ export {
   filteredItems,
   partitionPendingDecisions,
   isBlockingDecisionRequirement,
+  shouldAutoSelectRequirement,
   pickDefaultRequirementId,
   isManualChecklistCriterion,
   defaultActionForRequirement,

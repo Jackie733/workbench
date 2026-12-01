@@ -97,7 +97,7 @@ suite("WB-05 & WB-06 real Chromium E2E flows", () => {
         await page.waitForSelector('[data-testid="new-req-goal"]', { timeout: 5000 });
         await page.type('[data-testid="new-req-goal"]', `需求条目 ${i}：测试 UI 创建`);
         await clickReady(page, '[data-testid="save-draft-btn"]');
-        await clickReady(page, '[data-testid="back-home-btn"]');
+        await page.waitForSelector(`[data-testid="req-row-REQ-00${i}"]`, { timeout: 5000 });
         await page.waitForSelector('[data-testid="req-list"]', { timeout: 5000 });
       }
       for (let i = 4; i <= 22; i++) {
@@ -170,7 +170,8 @@ suite("WB-05 & WB-06 real Chromium E2E flows", () => {
       await clickReady(page, '[data-testid="toggle-drawer-btn"]');
 
       // Toggle dark theme and verify 375px narrow width has no horizontal page overflow
-      await page.click('[data-action="toggle-theme"]');
+      // 创建提示可能在右上角短暂遮挡主题按钮，使用 clickReady 等待其可命中。
+      await clickReady(page, '[data-action="toggle-theme"]');
       const themeAttr = await page.evaluate(() => document.documentElement.getAttribute("data-theme"));
       expect(themeAttr).toBe("dark");
       await page.setViewport({ width: 375, height: 720 });
@@ -221,6 +222,8 @@ suite("WB-05 & WB-06 real Chromium E2E flows", () => {
       await page.waitForSelector('[data-testid="new-req-goal"]');
       await page.type('[data-testid="new-req-goal"]', "为 calc.ts 增加减法函数并验证");
       await page.click('[data-testid="save-draft-btn"]');
+      await page.waitForSelector('[data-testid="req-row-REQ-001"]', { timeout: 5000 });
+      await clickReady(page, '[data-testid="req-row-REQ-001"]');
       await page.waitForSelector('[data-testid="ws-stage-badge"]');
 
       // Agent submits design v1, then v2 with required criterion
@@ -381,6 +384,8 @@ suite("WB-05 & WB-06 real Chromium E2E flows", () => {
       await page.waitForSelector('[data-testid="new-req-goal"]', { timeout: 5000 });
       await page.type('[data-testid="new-req-goal"]', "快速通道直接修复常量");
       await page.click('[data-testid="save-draft-btn"]');
+      await page.waitForSelector('[data-testid="req-row-REQ-002"]', { timeout: 5000 });
+      await clickReady(page, '[data-testid="req-row-REQ-002"]');
       await page.waitForSelector('[data-testid="action-authorize_fast_track"]', { timeout: 5000 });
 
       // Authorize fast-track with zero criteria -> wait for initial run to settle, verify cannot accept (0/0 blocked!)
@@ -981,6 +986,8 @@ suite("WB-05 & WB-06 real Chromium E2E flows", () => {
       await page.waitForSelector('[data-testid="attachment-pending-list"]', { timeout: 5000 });
       await clickReady(page, '[data-testid="save-draft-btn"]');
       await page.waitForFunction(() => !document.querySelector('[data-testid="new-req-modal"]'), { timeout: 8000 });
+      await page.waitForSelector('[data-testid="req-row-REQ-001"]', { timeout: 8000 });
+      await clickReady(page, '[data-testid="req-row-REQ-001"]');
       await page.waitForSelector('[data-testid="requirement-attachments-card"]', { timeout: 8000 });
       await page.waitForSelector('[data-testid="attachment-image"] img', { timeout: 8000 });
       const imageSrc = await page.evaluate(

@@ -519,10 +519,10 @@ describe("post-acceptance delivery wrap-up UI", () => {
             .find((txt) => txt.includes("GitHub issue sync warning")) ?? "",
       );
       expect(/[\u4e00-\u9fff]/.test(createWarnToast)).toBe(false);
+      // 创建提示位于右上角，等其自动消失后再打开「更多」菜单，避免遮挡点击。
+      await page.waitForFunction(() => !document.querySelector('[data-slot="toast-root"]'), { timeout: 8000 });
 
       // 2. Manual "Sync current status to issue #12" failure on REQ-001 -> localized comment error toast.
-      await page.waitForSelector('[data-testid="back-home-btn"]', { timeout: 10_000 });
-      await page.click('[data-testid="back-home-btn"]');
       await page.waitForSelector('[data-action="set-scope"][data-value="active"]', { timeout: 10_000 });
       await page.click('[data-action="set-scope"][data-value="active"]');
       await page.waitForSelector('[data-testid="req-row-REQ-001"]', { timeout: 10_000 });

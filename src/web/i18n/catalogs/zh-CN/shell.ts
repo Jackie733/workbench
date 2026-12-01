@@ -176,6 +176,8 @@ export const messages = {
   "home.emptyDone": "暂无已完成需求",
   "home.emptyDesc": "描述你想实现或修复的内容。",
   "home.emptyNew": "新建第一条需求",
+  "home.listHomeTitle": "需求已创建",
+  "home.listHomeDesc": "可在左侧需求列表中选择查看详情。",
   "home.viewAll": "查看全部需求",
   "home.loadFailed": "需求加载失败，请刷新页面重试。",
   "home.listLoading": "正在加载需求列表…",

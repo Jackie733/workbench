@@ -94,6 +94,11 @@ export interface UiStoreState {
   homeScrollY: number;
   /** 有热刷新被暂缓（弹窗/忙碌/输入中），等待空闲后补刷；仅内存态。 */
   pendingWebReload: boolean;
+  /**
+   * 创建需求/Bug 后没有既有选中项时，短暂抑制默认选中逻辑，
+   * 让用户停留在列表引导态；手动选中或切换项目后自动清除。
+   */
+  suppressDefaultSelection: boolean;
 
   selectedId: string | null;
   mainView: MainView;
@@ -138,6 +143,7 @@ export interface UiStoreState {
   setQuery: (query: string) => void;
   setHomeScrollY: (y: number) => void;
   setPendingWebReload: (pending: boolean) => void;
+  setSuppressDefaultSelection: (next: boolean) => void;
   setSelectedId: (id: string | null) => void;
   setMainView: (view: MainView) => void;
   setWorkspaceTab: (tab: WorkspaceTab) => void;
@@ -185,6 +191,7 @@ export const useUiStore = create<UiStoreState>((set) => ({
   query: "",
   homeScrollY: 0,
   pendingWebReload: false,
+  suppressDefaultSelection: false,
 
   selectedId: null,
   mainView: "workspace",
@@ -245,7 +252,8 @@ export const useUiStore = create<UiStoreState>((set) => ({
     writeStorageItem("wb-projects-collapsed", String(projectsCollapsed));
     set({ projectsCollapsed });
   },
-  setActiveProjectId: (activeProjectId) => set({ activeProjectId }),
+  setActiveProjectId: (activeProjectId) =>
+    set({ activeProjectId, suppressDefaultSelection: false }),
   setInitPrivacy: (initPrivacy) => set({ initPrivacy }),
   setInitName: (initName) => set({ initName }),
   setInitOutputLanguage: (initOutputLanguage) => set({ initOutputLanguage }),
@@ -253,7 +261,14 @@ export const useUiStore = create<UiStoreState>((set) => ({
   setQuery: (query) => set({ query }),
   setHomeScrollY: (homeScrollY) => set({ homeScrollY }),
   setPendingWebReload: (pendingWebReload) => set({ pendingWebReload }),
-  setSelectedId: (selectedId) => set({ selectedId, inspectedRunId: null, diffFileQuery: "" }),
+  setSuppressDefaultSelection: (suppressDefaultSelection) => set({ suppressDefaultSelection }),
+  setSelectedId: (selectedId) =>
+    set({
+      selectedId,
+      inspectedRunId: null,
+      diffFileQuery: "",
+      ...(selectedId !== null ? { suppressDefaultSelection: false } : {}),
+    }),
   setMainView: (mainView) => set({ mainView }),
   setWorkspaceTab: (workspaceTab) => set({ workspaceTab }),
   setInspectedRunId: (inspectedRunId) => set({ inspectedRunId }),
