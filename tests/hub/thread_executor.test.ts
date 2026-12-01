@@ -467,4 +467,126 @@ describe("hub/thread_executor", () => {
       await delay(20);
     }
   });
+
+  test("switching model on the same harness degrades to fresh_handoff instead of native_resume", async () => {
+    const hubDir = makeTempDir("wb-model-switch-hub-");
+    process.env.WORKBENCH_HUB_DIR = hubDir;
+    const repo = makeGitRepo();
+    await initProject(repo, {
+      name: "ModelSwitchDemo",
+      privacyMode: "local",
+      routing: {
+        defaultLead: { primary: { harness: "agy", model: "gemini-4-argon" }, fallbacks: [] },
+        sotaLead: { primary: { harness: "agy", model: "gemini-4-neon" }, fallbacks: [] },
+        reviewer: { primary: { harness: "codex", model: "gpt-6-astra" }, fallbacks: [] },
+        autoReview: false,
+        autoHeal: false,
+      },
+    });
+    await createRequirement(repo, {
+      title: "同 CLI 换模型",
+      goal: "验证同 harness 切换模型时不复用旧 nativeSessionId",
+      criteria: [{ id: "AC-1", description: "ok", required: true, command: "echo ok" }],
+    });
+    await propose(repo, "REQ-001", { designMarkdown: "# 设计\n\n方案", actor: "agent" });
+    await approveDesign(repo, "REQ-001");
+    const thr = await createProjectThread(repo, { title: "换模型测试" });
+
+    const seen: Array<{ action: string; model: string; nativeSessionId?: string; prompt: string }> = [];
+    const executor = new HubExecutor({
+      initialHarnesses: [
+        {
+          id: "agy",
+          label: "AGY",
+          subscription: "Pro",
+          installed: true,
+          executable: "agy",
+          models: [
+            { id: "gemini-4-argon", tier: "balanced", source: "detected" },
+            { id: "gemini-4-neon", tier: "sota", source: "detected" },
+          ],
+          defaultModel: "gemini-4-argon",
+          detectedAt: Date.now(),
+        },
+      ],
+      commandBuilder: (target, ctx) => {
+        seen.push({
+          action: ctx.action,
+          model: target.model,
+          nativeSessionId: ctx.nativeSessionId,
+          prompt: ctx.prompt,
+        });
+        const sid = `ses-${ctx.action}-${target.model}`;
+        return {
+          command: process.execPath,
+          args: [
+            "-e",
+            [
+              `console.log(JSON.stringify({event:"step_update",step_update:{conversation_id:${JSON.stringify(sid)},step_index:1,state:"ACTIVE",step_type:"agent_response",text_delta:"ok"}}));`,
+              `console.log(JSON.stringify({event:"step_update",step_update:{conversation_id:${JSON.stringify(sid)},step_index:1,state:"DONE",step_type:"agent_response",duration_seconds:0.1}}));`,
+            ].join(""),
+          ],
+          displayCommand: `mock-${ctx.action}-${target.model}`,
+        };
+      },
+    });
+
+    const waitIdle = async () => {
+      for (let i = 0; i < 100; i++) {
+        if (executor.getActiveRuns(repo).length === 0) return;
+        await delay(20);
+      }
+    };
+
+    // 1. Thread: turn 1 on gemini-4-argon -> turn 2 on same harness but gemini-4-neon must NOT resume
+    await executor.startThreadRun({
+      root: repo,
+      threadId: thr.id,
+      message: "第一轮",
+      harness: "agy",
+      model: "gemini-4-argon",
+    });
+    await waitIdle();
+
+    await executor.startThreadRun({
+      root: repo,
+      threadId: thr.id,
+      message: "同 CLI 切模型续聊",
+      harness: "agy",
+      model: "gemini-4-neon",
+    });
+    await waitIdle();
+
+    const updatedThread = getProjectThread(repo, thr.id);
+    expect(updatedThread.agentRuns).toHaveLength(2);
+    expect(updatedThread.agentRuns[0]!.handoffMode).toBe("first_run");
+    expect(updatedThread.agentRuns[1]!.handoffMode).toBe("fresh_handoff");
+    expect(seen[1]!.nativeSessionId).toBeUndefined();
+    expect(seen[1]!.prompt).toContain("历史对话上下文摘要");
+
+    // 2. Requirement: implement on gemini-4-argon -> fix on same harness but gemini-4-neon must NOT resume
+    await executor.startRun({
+      root: repo,
+      requirementId: "REQ-001",
+      action: "implement",
+      harness: "agy",
+      model: "gemini-4-argon",
+    });
+    await waitIdle();
+
+    await executor.startRun({
+      root: repo,
+      requirementId: "REQ-001",
+      action: "fix",
+      harness: "agy",
+      model: "gemini-4-neon",
+    });
+    await waitIdle();
+
+    const reqRuns = getRequirement(repo, "REQ-001").state.agentRuns ?? [];
+    expect(reqRuns).toHaveLength(2);
+    expect(reqRuns[0]!.handoffMode).toBe("first_run");
+    expect(reqRuns[1]!.handoffMode).toBe("fresh_handoff");
+    expect(seen[3]!.nativeSessionId).toBeUndefined();
+  });
 });

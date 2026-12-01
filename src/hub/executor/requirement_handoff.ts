@@ -205,6 +205,7 @@ export async function prepareRequirementHandoff({
         !input.forceFreshSession &&
         prevLeadRun &&
         prevLeadRun.harness === target.harness &&
+        prevLeadRun.model === target.model &&
         isHealthyForNativeResume(prevLeadRun) &&
         (!prevLeadRun.nativeSessionId || !inUseSessionIds.has(prevLeadRun.nativeSessionId)) &&
         input.action !== "review"),

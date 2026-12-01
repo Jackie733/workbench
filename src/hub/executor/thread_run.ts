@@ -118,6 +118,7 @@ export async function executeThreadRun(
       !input.disableRpcStdio &&
       prevRun &&
       prevRun.harness === target.harness &&
+      prevRun.model === target.model &&
       isHealthyForNativeResume(prevRun),
   );
   const resumedSessionId = canResumeSameHarness ? prevRun!.nativeSessionId : undefined;
