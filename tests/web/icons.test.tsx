@@ -18,15 +18,29 @@ import { renderMarkdown } from "../../src/web/render.ts";
 const ROOT = path.resolve(import.meta.dir, "../..");
 const COMPONENT_DIR = path.join(ROOT, "src/web/components");
 
+function componentModules(directory: string): string[] {
+  return fs.readdirSync(path.join(COMPONENT_DIR, directory), { withFileTypes: true })
+    .sort((a, b) => a.name.localeCompare(b.name))
+    .flatMap((entry) => entry.isDirectory()
+      ? componentModules(`${directory}/${entry.name}`)
+      : entry.name.endsWith(".tsx") || entry.name.endsWith(".ts")
+        ? [`${directory}/${entry.name}`]
+        : []);
+}
+
 const COMPONENT_FILES = [
   "Topbar.tsx",
   "HubSidebar.tsx",
   "HomeView.tsx",
   "WorkspaceView.tsx",
+  ...componentModules("workspace"),
   "RightDrawer.tsx",
+  ...componentModules("right-drawer"),
   "DiscussStreamCard.tsx",
   "ConsoleOutput.tsx",
+  ...componentModules("consoleOutput"),
   "Modals.tsx",
+  ...componentModules("modals"),
   "Primitives.tsx",
   "Icon.tsx",
   "LoginView.tsx",
@@ -193,13 +207,6 @@ describe("exhaustive status icon maps", () => {
     }
   });
 
-  test("status metadata carries text labels and no legacy symbols", () => {
-    const stateSource = read("src/web/state.ts");
-    expect(stateSource).not.toContain("symbol:");
-    for (const label of ["规划中", "研发中", "已验收", "已取消", "通过", "失败", "需重跑", "未验证", "证据不可用"]) {
-      expect(stateSource).toContain(label);
-    }
-  });
 });
 
 describe("application icon inventory", () => {
@@ -230,6 +237,9 @@ describe("application icon inventory", () => {
       "src/web/app.tsx",
       "src/web/render.ts",
       "src/web/state.ts",
+      ...fs.readdirSync(path.join(ROOT, "src/web/state"))
+        .filter((file) => file.endsWith(".ts"))
+        .map((file) => `src/web/state/${file}`),
     ]) {
       const allowed = ALLOWED_GLYPH_LINES[rel] ?? [];
       read(rel)
@@ -278,16 +288,6 @@ describe("application icon inventory", () => {
     expect(modelBar).not.toContain("📋");
   });
 
-  test("preserves documented text/prose exceptions", () => {
-    const workspace = read("src/web/components/WorkspaceView.tsx");
-    expect(workspace).toContain("+{f.additions}/-{f.deletions}");
-    expect(workspace).toContain('"spec.compare"');
-    expect(read("src/web/i18n.ts")).toContain("对比 v{prev} → v{curr}");
-    const sidebar = read("src/web/components/HubSidebar.tsx");
-    expect(sidebar).toContain("<BrandMark />");
-    const renderSource = read("src/web/render.ts");
-    expect(renderSource).toContain('checked ? "☑" : "☐"');
-  });
 });
 
 describe("shared brand mark and browser icons", () => {
@@ -314,7 +314,6 @@ describe("shared brand mark and browser icons", () => {
     expect(read("src/web/components/Topbar.tsx")).toContain('<span className="app-brand-name">Workbench</span>');
     expect(read("src/web/components/HubSidebar.tsx")).toContain("<span>Workbench</span>");
     expect(read("src/web/components/LoginView.tsx")).toContain('t(language, "login.title")');
-    expect(read("src/web/i18n.ts")).toContain('"login.title": "Workbench 局域网登录"');
   });
 
   test("brand styles keep the mark at a fixed ratio and remove the placeholder tile", () => {

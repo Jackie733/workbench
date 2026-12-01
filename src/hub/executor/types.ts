@@ -1,0 +1,194 @@
+import { type ChildProcess } from "node:child_process";
+import { type CodeRootLockLease } from "../../core/code_lock.ts";
+import {
+  type AgentAction,
+  type AgentRunRecord,
+  type OutputLanguage,
+  type ProjectThread,
+  type RequirementDetail,
+  type RunBillingMode,
+  type RunDispatchReason,
+  type RunHandoffMode,
+  type RunTraceEvent,
+} from "../../core/types.ts";
+import { type CustomCommandBuilder, type TimeoutReason } from "../harness_cmd.ts";
+import { type RunLedgerEntry } from "../ledger.ts";
+import { recordModelRunOutcome } from "../telemetry.ts";
+import { RunTraceCollector } from "../trace_collector.ts";
+import type { HarnessId, HarnessInfo, HubObservabilityConfig, ModelTarget, RoutingConfig } from "../types.ts";
+
+export interface RunExecutorEvent {
+  type:
+    | "agent.run.started"
+    | "agent.run.output"
+    | "agent.run.delta"
+    | "agent.run.event"
+    | "agent.run.metrics"
+    | "agent.run.finished"
+    | "workbench.updated"
+    | "hub.updated";
+  root: string;
+  requirementId: string;
+  threadId?: string;
+  runId: string;
+  reason?: string;
+  action?: AgentAction;
+  harness?: string;
+  model?: string;
+  reasoningEffort?: ModelTarget["reasoningEffort"];
+  quotaPool?: string;
+  billingMode?: RunBillingMode;
+  dispatchReason?: RunDispatchReason;
+  handoffMode?: RunHandoffMode;
+  parentRunId?: string;
+  contextWindow?: number;
+  tracePath?: string;
+  contextPath?: string;
+  effectiveModel?: string;
+  modelFallback?: boolean;
+  chunk?: string;
+  channel?: "text" | "thinking";
+  delta?: string;
+  event?: RunTraceEvent;
+  metrics?: Partial<AgentRunRecord>;
+  status?: AgentRunRecord["status"];
+  rateLimited?: boolean;
+  errorSummary?: string;
+  exitCode?: number | null;
+  durationMs?: number;
+  at: number;
+}
+
+export interface StartRunInput {
+  root: string;
+  requirementId: string;
+  action: AgentAction;
+  harness?: string;
+  model?: string;
+  reasoningEffort?: ModelTarget["reasoningEffort"];
+  message?: string;
+  anchor?: string;
+  anchorIds?: string[];
+  adoptDiscussionId?: string;
+  mode?: "ask" | "refine";
+  useFallback?: boolean;
+  autoFallbackAttempt?: number;
+  failedTargets?: string[];
+  failedQuotaPools?: string[];
+  autoHealAttempt?: number;
+  /** Tracks the bounded 1-round automatic `block -> fix -> verify -> re-review` cycle (0 or 1). */
+  reviewFixCycle?: number;
+  forcePlainText?: boolean;
+  disableRpcStdio?: boolean;
+  forceFreshSession?: boolean;
+  isInternalRetry?: boolean;
+  reviewFormatRescue?: { sessionId: string; harness: HarnessId; model: string; reasoningEffort?: ModelTarget["reasoningEffort"] };
+  dispatchReasonOverride?: RunDispatchReason;
+  isAutoReview?: boolean;
+  timeoutMs?: number;
+  idleTimeoutMs?: number;
+  resolveConflict?: boolean;
+}
+
+export interface StartThreadRunInput {
+  root: string;
+  threadId: string;
+  message: string;
+  focusedReqId?: string;
+  anchor?: string;
+  harness?: string;
+  model?: string;
+  reasoningEffort?: ModelTarget["reasoningEffort"];
+  forceFreshSession?: boolean;
+  useFallback?: boolean;
+  autoFallbackAttempt?: number;
+  failedTargets?: string[];
+  failedQuotaPools?: string[];
+  forcePlainText?: boolean;
+  disableRpcStdio?: boolean;
+  isInternalRetry?: boolean;
+  timeoutMs?: number;
+  idleTimeoutMs?: number;
+}
+
+export interface ActiveJob {
+  runId: string;
+  root: string;
+  requirementId: string;
+  threadId?: string;
+  action: AgentAction;
+  target: ModelTarget;
+  effectiveModel?: string;
+  modelFallback?: boolean;
+  quotaPool: string;
+  billingMode: RunBillingMode;
+  dispatchReason: RunDispatchReason;
+  handoffMode: RunHandoffMode;
+  parentRunId?: string;
+  resumedSessionId?: string;
+  contextWindow?: number;
+  tracePath: string;
+  contextPath: string;
+  child: ChildProcess;
+  startedAt: number;
+  cancelled: boolean;
+  timedOut: boolean;
+  timeoutReason: TimeoutReason | null;
+  killTimer?: ReturnType<typeof setTimeout>;
+  lockLease?: CodeRootLockLease;
+  onCancel?: () => void;
+}
+
+export const ORPHAN_LEGACY_GRACE_MS = 5_000;
+export const MAX_AUTO_HEAL_ATTEMPTS = 2;
+export const MAX_AUTO_FALLBACK_ATTEMPTS = 3;
+export const MAX_RESUME_CONTEXT_TOKENS = 100_000;
+export const globalActiveRunIds = new Set<string>();
+
+export type TelemetryOutcomeInput = Parameters<typeof recordModelRunOutcome>[0];
+
+export interface ExecutorHost {
+  readonly activeJobs: Map<string, ActiveJob>;
+  readonly startingThreads: Set<string>;
+  readonly runLogs: Map<string, string>;
+  readonly traceCollectors: Map<string, RunTraceCollector>;
+  readonly plainTextFallbackHarnesses: Set<HarnessId>;
+  readonly rpcFallbackHarnesses: Set<HarnessId>;
+  readonly cliEntryPath: string;
+  readonly commandBuilder?: CustomCommandBuilder;
+  readonly getHubPreferences?: () => {
+    outputLanguage?: OutputLanguage;
+    observability?: HubObservabilityConfig;
+  };
+  readonly nodeId?: string;
+  emit(ev: RunExecutorEvent): void;
+  resolveSpawnCommand(opts: {
+    target: ModelTarget;
+    action: AgentAction;
+    structuredJsonEnabled: boolean;
+    disableRpcStdio?: boolean;
+    resumedSessionId?: string;
+    targetHarnessInfo?: HarnessInfo;
+    built: { command: string; args: string[]; displayCommand: string };
+  }): {
+    useOpencodeAcp: boolean;
+    useCodexAppServer: boolean;
+    useRpcStdio: boolean;
+    spawnCommand: string;
+    spawnArgs: string[];
+    displayCommand: string;
+  };
+  createRunTimeoutController(
+    job: ActiveJob,
+    idleTimeoutMs: number,
+    maxDurationMs: number,
+    isFinalized: () => boolean,
+  ): { resetIdleTimer: () => void; clearTimers: () => void };
+  dispatchRunSidecars(outcome: TelemetryOutcomeInput, ledgerEntry: RunLedgerEntry): void;
+  getHarnesses(forceRefresh?: boolean, quickOnly?: boolean): Promise<HarnessInfo[]>;
+  resolveProjectRouting(projectRoot: string): RoutingConfig;
+  getActiveRuns(root?: string): Array<AgentRunRecord & { requirementId: string; threadId?: string; root?: string }>;
+  killProcessGroup(job: ActiveJob): void;
+  startRun(input: StartRunInput): Promise<{ run: AgentRunRecord; detail: RequirementDetail; target: ModelTarget }>;
+  startThreadRun(input: StartThreadRunInput): Promise<{ run: AgentRunRecord; thread: ProjectThread; target: ModelTarget }>;
+}

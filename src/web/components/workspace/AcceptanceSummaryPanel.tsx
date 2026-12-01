@@ -1,0 +1,246 @@
+import { AlertTriangle, ShieldCheck } from "lucide-react";
+import type { RequirementDetail } from "../../../core/types.ts";
+import { screenshotUrl } from "../../api.ts";
+import { t } from "../../i18n.ts";
+import { handleBannerAction, useDiffQuery } from "../../queries.ts";
+import { isManualChecklistCriterion } from "../../state.ts";
+import { useUiStore } from "../../stores/uiStore.ts";
+import { Icon } from "../Icon.tsx";
+import { AsyncButton } from "../ui/async-button.tsx";
+import { Badge } from "../ui/badge.tsx";
+import { Button } from "../ui/button.tsx";
+import { ManualChecksChecklistCard } from "./ManualChecksChecklistCard.tsx";
+import { latestScenarioScreenshotBatch, screenshotBatchSource, screenshotPhaseBadge } from "./ScreenshotEvidenceSection.tsx";
+
+export function AcceptanceSummaryPanel({
+  d,
+  runLocked,
+  onOpenDiff,
+}: {
+  d: RequirementDetail;
+  runLocked: boolean;
+  onOpenDiff: () => void;
+}) {
+  const language = useUiStore((st) => st.language);
+  const activeProjectId = useUiStore((st) => st.activeProjectId);
+  const busy = useUiStore((st) => st.busy);
+  const { data: diffData } = useDiffQuery(activeProjectId, d.state.id, true, false);
+  const s = d.state;
+  const cov = d.validity.coverage;
+  const rev = s.reviewReport;
+  const revState = d.validity.reviewValidity.effectiveState;
+  const tamperingSignals = diffData?.testTamperingSignals ?? [];
+  const fileCount = diffData?.observation?.files.length ?? 0;
+  const latestScenarioBatch = latestScenarioScreenshotBatch(
+    s.screenshotBatches,
+    d.validity.provenance.codeSnapshotHash,
+  );
+  const latestShotBatch =
+    latestScenarioBatch ??
+    (s.screenshotBatches && s.screenshotBatches.length > 0
+      ? s.screenshotBatches[s.screenshotBatches.length - 1]
+      : null);
+  const showScreenshots = Boolean(s.uiRelated || (latestShotBatch && latestShotBatch.shots.length > 0));
+  const manualItems = cov.items.filter((item) => isManualChecklistCriterion(item.criterion));
+  const manualPending = d.validity.manualCheckPending ?? null;
+  const blockingReview = rev?.verdict === "block" && (revState === "current" || revState === "stale");
+  const reviewNeedsAttention = revState === "stale" || (revState === "current" && rev?.verdict !== "pass");
+  const hasDanger = tamperingSignals.length > 0 || blockingReview;
+  const readyForAcceptance = d.validity.acceptanceGate.ok && !manualPending && !reviewNeedsAttention && !hasDanger;
+  const gateToneClass = hasDanger ? "is-danger" : readyForAcceptance ? "is-ready" : "is-warn";
+  const manualPendingHint = manualPending
+    ? t(language, "accept.manualChecksPendingHint", {
+        count: manualPending.pendingItems.length,
+        ids: manualPending.pendingIds.join(", "),
+      })
+    : null;
+
+  const reviewLabel =
+    rev && revState === "current"
+      ? rev.verdict === "pass"
+        ? t(language, "accept.reviewPassed")
+        : rev.verdict === "block"
+          ? t(language, "accept.reviewBlock")
+          : t(language, "accept.reviewConcern")
+      : revState === "stale"
+        ? t(language, "accept.reviewStale")
+        : t(language, "accept.reviewMissing");
+
+  const reviewDotTone =
+    rev && revState === "current"
+      ? rev.verdict === "pass"
+        ? "success"
+        : rev.verdict === "block"
+          ? "error"
+          : "warning"
+      : revState === "stale"
+        ? "warning"
+        : "";
+
+  const covDotTone = d.validity.acceptanceGate.ok ? "success" : "warning";
+  const diffDotTone = tamperingSignals.length > 0 ? "error" : fileCount > 0 ? "info" : "";
+
+  return (
+    <section
+      className={`acceptance-gate ${gateToneClass}`}
+      aria-label={t(language, "accept.panelTitle")}
+      data-testid="acceptance-summary-panel"
+    >
+      <div className="acceptance-gate-head">
+        <div className="flex items-center gap-2 min-w-0 flex-wrap">
+          <Icon icon={ShieldCheck} size={14} className="text-foreground shrink-0" />
+          <h3 className="m-0 text-[13.5px] font-semibold tracking-tight">{t(language, "accept.panelTitle")}</h3>
+          <Badge variant={hasDanger ? "error" : readyForAcceptance ? "success" : "warning"} size="sm">
+            {t(language, blockingReview ? "accept.overrideRequired" : readyForAcceptance ? "accept.ready" : "accept.needsReview")}
+          </Badge>
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Button size="xs" variant="ghost" type="button" onClick={onOpenDiff} data-testid="acceptance-view-diff-btn">
+            {t(language, "accept.viewDiffBtn")}
+          </Button>
+          <AsyncButton
+            size="xs"
+            type="button"
+            data-testid="acceptance-summary-accept-btn"
+            disabled={busy || runLocked || !d.validity.acceptanceGate.ok || Boolean(manualPending)}
+            aria-describedby={manualPendingHint ? "acceptance-manual-pending-hint" : undefined}
+            onAction={() => handleBannerAction(d, "accept")}
+          >
+            {t(language, "accept.exitAccept")}
+          </AsyncButton>
+        </div>
+      </div>
+
+      <div className="acceptance-metrics">
+        <div className="acceptance-metric" data-testid="acceptance-credibility-card">
+          <div className="text-[11.5px] text-muted-foreground">{t(language, "accept.credibilityTitle")}</div>
+          <div className="flex items-start gap-1.5 text-[13px] font-semibold leading-snug tabular-nums">
+            <span className={`status-dot mt-[5px] ${covDotTone}`} aria-hidden="true" />
+            <span>{t(language, "accept.coverageLine", { passed: cov.requiredPassed, total: cov.requiredTotal })}</span>
+          </div>
+          {d.validity.baselineOnlyWarning && (
+            <div data-testid="fast-track-baseline-warning" className="mt-1 flex items-start gap-1.5 text-[11.5px] leading-snug text-warning-foreground">
+              <Icon icon={AlertTriangle} size={14} className="mt-0.5 shrink-0" />
+              <span>{t(language, "accept.fastTrackBaselineWarn")}</span>
+            </div>
+          )}
+        </div>
+
+        <div className="acceptance-metric">
+          <div className="text-[11.5px] text-muted-foreground">{t(language, "accept.reviewTitle")}</div>
+          <div className="flex items-start gap-1.5 text-[13px] font-semibold leading-snug">
+            <span className={`status-dot mt-[5px] ${reviewDotTone}`} aria-hidden="true" />
+            <span>{reviewLabel}</span>
+          </div>
+          {rev && (
+            <div className="text-[11.5px] text-muted-foreground font-mono truncate">
+              {rev.reviewerHarness}/{rev.reviewerModel}
+            </div>
+          )}
+        </div>
+
+        <div className="acceptance-metric" data-testid="acceptance-diff-card">
+          <div className="text-[11.5px] text-muted-foreground">{t(language, "accept.diffTitle")}</div>
+          <div className="flex items-start gap-1.5 text-[13px] font-semibold leading-snug tabular-nums">
+            <span className={`status-dot mt-[5px] ${diffDotTone}`} aria-hidden="true" />
+            <span>{t(language, "accept.diffFilesCount", { count: fileCount })}</span>
+          </div>
+          {tamperingSignals.length > 0 && (
+            <div data-testid="acceptance-tampering-warning" className="mt-1 flex items-start gap-1.5 text-[11.5px] leading-snug text-destructive-foreground">
+              <Icon icon={AlertTriangle} size={14} className="mt-0.5 shrink-0" />
+              <span>{t(language, "accept.tamperingWarn", { detail: tamperingSignals.join("；") })}</span>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {showScreenshots && (
+        <div className="acceptance-subband space-y-2" data-testid="acceptance-screenshots-card">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-semibold">{t(language, "accept.screenshotsTitle")}</span>
+              {latestShotBatch && (
+                <Badge
+                  variant={screenshotBatchSource(latestShotBatch) === "scenario" ? "success" : "secondary"}
+                  size="sm"
+                  data-testid="acceptance-screenshot-source-badge"
+                >
+                  {t(
+                    language,
+                    screenshotBatchSource(latestShotBatch) === "scenario"
+                      ? "shot.source.scenario"
+                      : "shot.source.matrix",
+                  )}
+                </Badge>
+              )}
+              <span className="text-[11.5px] text-muted-foreground">
+                {t(language, "accept.screenshotsCount", { count: latestShotBatch?.shots.length ?? 0 })}
+              </span>
+            </div>
+          </div>
+          {latestShotBatch && latestShotBatch.shots.length > 0 ? (
+            <div className="flex flex-wrap gap-2.5">
+              {latestShotBatch.shots.slice(0, 4).map((shot) => {
+                const phaseLabel = screenshotPhaseBadge(language, shot.phase);
+                return (
+                  <a
+                    key={shot.id}
+                    href={screenshotUrl(s.id, shot.id)}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="group relative block w-32 overflow-hidden rounded-md border border-border bg-muted/30 transition-colors hover:border-primary/50"
+                    data-testid={`acceptance-screenshot-${shot.id}`}
+                    title={shot.label}
+                  >
+                    <img
+                      src={screenshotUrl(s.id, shot.id)}
+                      alt={shot.label}
+                      className="h-[72px] w-full object-cover object-top"
+                    />
+                    {phaseLabel && (
+                      <Badge
+                        variant={shot.phase === "before" ? "secondary" : "success"}
+                        size="sm"
+                        className="absolute left-1 top-1"
+                        data-testid={`acceptance-shot-phase-${shot.id}`}
+                      >
+                        {phaseLabel}
+                      </Badge>
+                    )}
+                    <div className="truncate px-1.5 py-1 text-[11px] text-muted-foreground group-hover:text-foreground">
+                      {shot.label}
+                    </div>
+                  </a>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="text-xs text-muted-foreground" data-testid="acceptance-screenshot-empty">
+              {t(language, "shot.scenarioEmpty")}
+            </div>
+          )}
+        </div>
+      )}
+
+      {manualItems.length > 0 && (
+        <ManualChecksChecklistCard
+          d={d}
+          runLocked={runLocked}
+          testId="acceptance-manual-checks-card"
+          compact
+        />
+      )}
+
+      {manualPendingHint && (
+        <div
+          className="acceptance-subband flex items-center gap-1.5 py-2 text-xs text-warning-foreground bg-warning/5"
+          id="acceptance-manual-pending-hint"
+          data-testid="acceptance-manual-pending-hint"
+        >
+          <Icon icon={AlertTriangle} size={14} className="shrink-0" />
+          <span>{manualPendingHint}</span>
+        </div>
+      )}
+    </section>
+  );
+}

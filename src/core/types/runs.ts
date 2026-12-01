@@ -1,0 +1,296 @@
+export const AGENT_ACTIONS = ["ask", "design", "implement", "fix", "review"] as const;
+
+export type AgentAction = (typeof AGENT_ACTIONS)[number];
+
+export type RunBillingMode = "subscription" | "api" | "free";
+
+export type RunCostSource = "reported" | "estimated" | "free" | "unknown";
+
+export type RunHandoffMode = "first_run" | "native_resume" | "fresh_handoff";
+
+export type RunDispatchReason =
+  | "user"
+  | "route_primary"
+  | "session_affinity"
+  | "manual_fallback"
+  | "auto_fallback"
+  | "auto_heal"
+  | "auto_review"
+  | "auto_review_fix"
+  | "auto_re_review"
+  | "auto_design_review"
+  | "design_review"
+  | "sota_escalate"
+  | "conflict_resolve"
+  | "refine"
+  | "ask";
+
+export type RunToolCategory =
+  | "read"
+  | "write"
+  | "bash"
+  | "search"
+  | "mcp"
+  | "wb_cli"
+  | "subagent"
+  | "web"
+  | "other";
+
+export interface RunTokenUsage {
+  inputTokens: number;
+  uncachedInputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  outputTokens: number;
+  reasoningTokens: number;
+  totalTokens: number;
+}
+
+export interface RunCostSummary {
+  apiCostUsd: number;
+  equivalentCostUsd: number;
+  billingMode: RunBillingMode;
+  costSource: RunCostSource;
+  quotaPool: string;
+  currency: "USD";
+}
+
+export interface HandoffSectionMetric {
+  key: string;
+  label: string;
+  priority: number;
+  rawBytes: number;
+  finalBytes: number;
+  estTokens: number;
+  truncated: boolean;
+}
+
+export interface RunContextSnapshot {
+  schemaVersion: 1;
+  runId: string;
+  requirementId: string;
+  action: AgentAction;
+  capturedAt: number;
+  handoffMode: RunHandoffMode;
+  parentRunId?: string;
+  resumedSessionId?: string;
+  dispatchReason: RunDispatchReason;
+  selectedTarget: { harness: string; model: string; reasoningEffort?: string };
+  routeCandidates: Array<{ harness: string; model: string; reasoningEffort?: string; skippedReason?: string }>;
+  specHashBefore: string;
+  codeSnapshotHashBefore: string | null;
+  handoffTotalBytes: number;
+  handoffBudgetBytes: number;
+  handoffEstTokens: number;
+  promptBytes: number;
+  promptEstTokens: number;
+  sections: HandoffSectionMetric[];
+  truncatedSections: string[];
+  handoffMarkdown: string;
+  promptText: string;
+}
+
+export type RunTraceEvent =
+  | {
+      seq: number;
+      ts: number;
+      type: "run.init";
+      action: AgentAction;
+      harness: string;
+      model: string;
+      effectiveModel?: string;
+      modelFallback?: boolean;
+      reasoningEffort?: string;
+      quotaPool: string;
+      billingMode: RunBillingMode;
+      dispatchReason: RunDispatchReason;
+      handoffMode: RunHandoffMode;
+      parentRunId?: string;
+      resumedSessionId?: string;
+      structuredJson: boolean;
+    }
+  | {
+      seq: number;
+      ts: number;
+      type: "handoff.snapshot";
+      handoffMode: RunHandoffMode;
+      contextPath: string;
+      handoffTotalBytes: number;
+      handoffBudgetBytes: number;
+      handoffEstTokens: number;
+      promptBytes: number;
+      promptEstTokens: number;
+      sections: HandoffSectionMetric[];
+      truncatedSections: string[];
+    }
+  | {
+      seq: number;
+      ts: number;
+      type: "turn.start";
+      turnIndex: number;
+    }
+  | {
+      seq: number;
+      ts: number;
+      type: "turn.end";
+      turnIndex: number;
+      durationMs?: number;
+      contextTokens?: number;
+      usage?: RunTokenUsage;
+      costUsd?: number;
+    }
+  | {
+      seq: number;
+      ts: number;
+      type: "thinking";
+      turnIndex: number;
+      text: string;
+      truncated?: boolean;
+    }
+  | {
+      seq: number;
+      ts: number;
+      type: "tool.start";
+      turnIndex: number;
+      callId: string;
+      parentCallId?: string;
+      toolName: string;
+      category: RunToolCategory;
+      summary: string;
+      inputText?: string;
+      inputTruncated?: boolean;
+      filesTouched?: string[];
+      wbCommand?: string;
+    }
+  | {
+      seq: number;
+      ts: number;
+      type: "tool.end";
+      turnIndex: number;
+      callId: string;
+      parentCallId?: string;
+      toolName: string;
+      category: RunToolCategory;
+      summary: string;
+      output?: string;
+      outputBytes?: number;
+      outputTruncated?: boolean;
+      isError?: boolean;
+      exitCode?: number | null;
+      durationMs?: number;
+      filesTouched?: string[];
+      wbCommand?: string;
+    }
+  | {
+      seq: number;
+      ts: number;
+      type: "context.compaction";
+      turnIndex: number;
+      mode: "explicit" | "inferred";
+      beforeTokens?: number;
+      afterTokens?: number;
+      reclaimedTokens?: number;
+      summary?: string;
+    }
+  | {
+      seq: number;
+      ts: number;
+      type: "assistant.message";
+      turnIndex: number;
+      text: string;
+      truncated?: boolean;
+    }
+  | {
+      seq: number;
+      ts: number;
+      type: "raw.line";
+      stream: "stdout" | "stderr" | "system";
+      text: string;
+    }
+  | {
+      seq: number;
+      ts: number;
+      type: "run.error";
+      message: string;
+      code?: string;
+    }
+  | {
+      seq: number;
+      ts: number;
+      type: "trace.truncated";
+      maxBytes: number;
+    }
+  | {
+      seq: number;
+      ts: number;
+      type: "run.end";
+      status: "succeeded" | "failed" | "cancelled";
+      exitCode: number | null;
+      durationMs: number;
+      llmDurationMs?: number;
+      toolDurationMs?: number;
+      ttftMs?: number;
+      turnsCount?: number;
+      toolCallsCount?: number;
+      toolErrorCount?: number;
+      compactionCount?: number;
+      peakContextTokens?: number;
+      contextWindow?: number;
+      usage?: RunTokenUsage;
+      cost?: RunCostSummary;
+      specChanged?: boolean;
+      codeChanged?: boolean;
+      errorSummary?: string;
+    };
+
+export interface AgentRunRecord {
+  id: string;
+  threadId?: string;
+  action: AgentAction;
+  harness: string;
+  model: string;
+  /** Model the CLI reported for the session, when it differs from the requested model. */
+  effectiveModel?: string;
+  /** True when the CLI silently downgraded the requested model (e.g. requested model -> auto). */
+  modelFallback?: boolean;
+  reasoningEffort?: string;
+  nativeSessionId?: string;
+  hubPid?: number;
+  status: "running" | "succeeded" | "failed" | "cancelled";
+  startedAt: number;
+  endedAt: number | null;
+  exitCode: number | null;
+  durationMs: number;
+  rateLimited?: boolean;
+  errorSummary?: string;
+  logPath: string;
+  quotaPool?: string;
+  billingMode?: RunBillingMode;
+  dispatchReason?: RunDispatchReason;
+  handoffMode?: RunHandoffMode;
+  parentRunId?: string;
+  usage?: RunTokenUsage;
+  /** Whether usage was reported by the harness or inferred from unstructured output. */
+  usageSource?: "reported" | "estimated";
+  cost?: RunCostSummary;
+  turnsCount?: number;
+  toolCallsCount?: number;
+  toolErrorCount?: number;
+  compactionCount?: number;
+  peakContextTokens?: number;
+  contextWindow?: number;
+  llmDurationMs?: number;
+  toolDurationMs?: number;
+  ttftMs?: number;
+  specChanged?: boolean;
+  specHashAfter?: string;
+  codeChanged?: boolean;
+  /** True when an implement run exited cleanly with zero changes relative to baseline (zero-change guard). */
+  noCodeChange?: boolean;
+  /** Commit SHA of the automatic WIP checkpoint created at run end, when applicable. */
+  wipCommitHash?: string;
+  tracePath?: string;
+  contextPath?: string;
+  traceTruncated?: boolean;
+  healthWarnings?: string[];
+}

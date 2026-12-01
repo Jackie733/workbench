@@ -8,6 +8,14 @@ function read(rel: string): string {
   return fs.readFileSync(path.join(ROOT, rel), "utf8");
 }
 
+function sourceFiles(rel: string): string[] {
+  const absolute = path.join(ROOT, rel);
+  if (!fs.statSync(absolute).isDirectory()) return [rel];
+  return fs.readdirSync(absolute).sort()
+    .flatMap((file) => sourceFiles(`${rel}/${file}`))
+    .filter((file) => file.endsWith(".ts") || file.endsWith(".tsx"));
+}
+
 describe("REQ-001 coss UI 统一提示契约（无浏览器环境）", () => {
   test("showToast 兼容入口保留并映射到 coss toastManager 普通/错误提示", () => {
     const store = read("src/web/stores/uiStore.ts");
@@ -33,7 +41,14 @@ describe("REQ-001 coss UI 统一提示契约（无浏览器环境）", () => {
     const css = read("src/web/styles.css");
     expect(css).not.toMatch(/^\.toast\b/m);
 
-    for (const rel of ["src/web/queries.ts", "src/web/components/Modals.tsx", "src/web/components/WorkspaceView.tsx"]) {
+    for (const rel of [
+      "src/web/queries.ts",
+      "src/web/queries",
+      "src/web/components/Modals.tsx",
+      "src/web/components/modals",
+      "src/web/components/WorkspaceView.tsx",
+      "src/web/components/workspace",
+    ].flatMap(sourceFiles)) {
       const src = read(rel);
       expect(src).not.toContain("ToastBanner");
       expect(src).not.toMatch(/useUiStore\(\(s\) => s\.toast\)/);

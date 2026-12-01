@@ -1,0 +1,130 @@
+import { execFile, execFileSync } from "node:child_process";
+import * as fs from "node:fs";
+import { canonicalRoot } from "../fs.ts";
+
+export const GIT_TIMEOUT_MS = 10_000;
+export const EXCLUDE_PATHSPECS = [":(exclude).workbench", ":(exclude).omp/workbench"];
+export const GIT_REF_RE = /^[0-9a-zA-Z._/-]{2,128}$/;
+
+/**
+ * Resolves commit environment variables, preserving the repository's configured `user.name` / `user.email`
+ * and only injecting `Workbench <workbench@local>` as fallback when Git identity is unset.
+ */
+export function resolveGitCommitEnv(repoDir: string): NodeJS.ProcessEnv {
+  const readCfg = (key: string): string => {
+    try {
+      return execFileSync("git", ["-C", repoDir, "config", "--get", key], {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+      }).trim();
+    } catch {
+      return "";
+    }
+  };
+  const cfgName = readCfg("user.name");
+  const cfgEmail = readCfg("user.email");
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  if (!env.GIT_AUTHOR_NAME && !cfgName) env.GIT_AUTHOR_NAME = "Workbench";
+  if (!env.GIT_COMMITTER_NAME && !cfgName) env.GIT_COMMITTER_NAME = env.GIT_AUTHOR_NAME || "Workbench";
+  if (!env.GIT_AUTHOR_EMAIL && !cfgEmail) env.GIT_AUTHOR_EMAIL = "workbench@local";
+  if (!env.GIT_COMMITTER_EMAIL && !cfgEmail) env.GIT_COMMITTER_EMAIL = env.GIT_AUTHOR_EMAIL || "workbench@local";
+  return env;
+}
+
+export interface ExecResult {
+  code: number;
+  stdout: Buffer;
+  stderr: Buffer;
+}
+
+export function execGit(
+  cwd: string,
+  args: string[],
+  timeoutMs = GIT_TIMEOUT_MS,
+  stdinText?: string,
+  env?: NodeJS.ProcessEnv,
+): Promise<ExecResult> {
+  return new Promise((resolve, reject) => {
+    if (!fs.existsSync(cwd)) {
+      reject(Object.assign(new Error(`cwd no longer exists: ${cwd}`), { code: "ENOENT" }));
+      return;
+    }
+    try {
+      const child = execFile(
+        "git",
+        args,
+        {
+          cwd,
+          timeout: timeoutMs,
+          maxBuffer: 16 * 1024 * 1024,
+          encoding: "buffer",
+          ...(env ? { env } : {}),
+        },
+        (error, stdout, stderr) => {
+          if (error && typeof (error as NodeJS.ErrnoException).code === "string") {
+            reject(error);
+            return;
+          }
+          const exitCode =
+            error && typeof (error as { code?: unknown }).code === "number"
+              ? ((error as { code: number }).code ?? 1)
+              : 0;
+          resolve({
+            code: exitCode,
+            stdout: Buffer.isBuffer(stdout) ? stdout : Buffer.from(stdout ?? ""),
+            stderr: Buffer.isBuffer(stderr) ? stderr : Buffer.from(stderr ?? ""),
+          });
+        },
+      );
+      if (stdinText !== undefined) {
+        child.stdin?.end(stdinText, "utf8");
+      }
+    } catch (err) {
+      reject(err);
+    }
+  });
+}
+
+/** Resolves the enclosing Git repository toplevel so repo-root-relative porcelain paths work inside monorepo subdirectories. */
+export async function resolveGitToplevel(dir: string): Promise<string> {
+  const res = await execGit(dir, ["rev-parse", "--show-toplevel"]);
+  if (res.code === 0) {
+    const top = res.stdout.toString("utf8").trim();
+    if (top) return canonicalRoot(top);
+  }
+  return dir;
+}
+
+export function parsePorcelainZ(buf: Buffer): Array<{ xy: string; path: string; origPath?: string }> {
+  const entries: Array<{ xy: string; path: string; origPath?: string }> = [];
+  const raw = buf.toString("utf8");
+  const tokens = raw.split("\0");
+  let i = 0;
+  while (i < tokens.length) {
+    const entry = tokens[i]!;
+    i += 1;
+    if (!entry) continue;
+    const xy = entry.slice(0, 2);
+    const filePath = entry.slice(3);
+    if (!filePath) continue;
+    if (xy[0] === "R" || xy[0] === "C") {
+      const origPath = tokens[i] ?? "";
+      i += 1;
+      entries.push({ xy, path: filePath, origPath });
+    } else {
+      entries.push({ xy, path: filePath });
+    }
+  }
+  return entries;
+}
+
+export async function revParseCommit(repoDir: string, ref: string): Promise<string | null> {
+  try {
+    const res = await execGit(repoDir, ["rev-parse", "--verify", `${ref}^{commit}`]);
+    if (res.code !== 0) return null;
+    const oid = res.stdout.toString("utf8").trim();
+    return /^[0-9a-f]{7,64}$/i.test(oid) ? oid : null;
+  } catch {
+    return null;
+  }
+}

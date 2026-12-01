@@ -1,0 +1,364 @@
+import { createHash } from "node:crypto";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { canonicalRoot } from "../fs.ts";
+import { listProjectSandboxes } from "../sandbox.ts";
+import type { BaselineSnapshot, ChangedFile } from "../types.ts";
+import { EXCLUDE_PATHSPECS, GIT_TIMEOUT_MS, execGit, parsePorcelainZ, resolveGitToplevel, revParseCommit, type ExecResult } from "./commands.ts";
+
+const MAX_HASHED_FILES = 2000;
+const MAX_SINGLE_FILE_HASH_BYTES = 2 * 1024 * 1024;
+
+function hashWorkingEntry(base: string, relPath: string): string {
+  const full = path.join(base, relPath);
+  try {
+    const stat = fs.lstatSync(full);
+    if (stat.isSymbolicLink()) {
+      return `symlink:${fs.readlinkSync(full)}`;
+    }
+    if (stat.isDirectory()) {
+      return "dir";
+    }
+    if (!stat.isFile()) {
+      return "other";
+    }
+    if (stat.size > MAX_SINGLE_FILE_HASH_BYTES) {
+      return `large:${stat.size}:${stat.mtimeMs}`;
+    }
+    const bytes = fs.readFileSync(full);
+    return createHash("sha256").update(bytes).digest("hex");
+  } catch {
+    return "missing";
+  }
+}
+
+function isExcludedSnapshotPath(relPath: string, excludedPrefixes: string[]): boolean {
+  if (!relPath || relPath.endsWith("/")) return true;
+  if (relPath === "node_modules" || relPath.startsWith("node_modules/")) return true;
+  for (const prefix of excludedPrefixes) {
+    if (relPath === prefix || relPath.startsWith(`${prefix}/`)) return true;
+  }
+  return false;
+}
+
+/**
+ * Computes a deterministic Git content-tree OID for the working tree (HEAD + dirty/untracked edits,
+ * excluding .workbench, .omp/workbench, and node_modules) without mutating the real index.
+ * Identical file contents before and after a WIP commit or history squash produce the exact same tree OID.
+ */
+async function computeWorkingTreeContentTreeOid(
+  base: string,
+  gitRoot: string,
+  head: string,
+  entries: Array<{ xy: string; path: string; origPath?: string }>,
+): Promise<string | null> {
+  const relBase = base !== gitRoot ? path.relative(gitRoot, base).split(path.sep).join("/") : "";
+  const excludedDirs = [
+    ".workbench",
+    ".omp/workbench",
+    "node_modules",
+    ...(relBase && !relBase.startsWith("..") ? [`${relBase}/.workbench`, `${relBase}/.omp/workbench`] : []),
+  ];
+
+  const dirtyPaths: string[] = [];
+  for (const entry of entries) {
+    if (!isExcludedSnapshotPath(entry.path, excludedDirs)) {
+      dirtyPaths.push(entry.path);
+    }
+    if (entry.origPath && !isExcludedSnapshotPath(entry.origPath, excludedDirs)) {
+      dirtyPaths.push(entry.origPath);
+    }
+  }
+  const uniqueDirtyPaths = Array.from(new Set(dirtyPaths));
+
+  // Fast path: clean working tree with valid HEAD and no tracked workbench metadata in HEAD.
+  if (head && uniqueDirtyPaths.length === 0) {
+    const trackedExcluded = await execGit(gitRoot, ["ls-tree", "-d", "--name-only", head, "--", ...excludedDirs]);
+    if (trackedExcluded.code === 0 && trackedExcluded.stdout.toString("utf8").trim().length === 0) {
+      const treeRes = await execGit(gitRoot, ["rev-parse", "--verify", `${head}^{tree}`]);
+      if (treeRes.code === 0) {
+        const oid = treeRes.stdout.toString("utf8").trim();
+        if (/^[0-9a-f]{7,64}$/i.test(oid)) return oid;
+      }
+    }
+  }
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "wb-snap-idx-"));
+  const tmpIndex = path.join(tmpDir, "index");
+  const env: NodeJS.ProcessEnv = { ...process.env, GIT_INDEX_FILE: tmpIndex };
+  try {
+    if (head) {
+      const readRes = await execGit(gitRoot, ["read-tree", head], GIT_TIMEOUT_MS, undefined, env);
+      if (readRes.code !== 0) return null;
+      await execGit(gitRoot, ["rm", "-r", "--cached", "--ignore-unmatch", "--", ...excludedDirs], GIT_TIMEOUT_MS, undefined, env);
+    }
+    for (let i = 0; i < uniqueDirtyPaths.length; i += 100) {
+      const chunk = uniqueDirtyPaths.slice(i, i + 100);
+      const addRes = await execGit(gitRoot, ["--literal-pathspecs", "add", "-A", "--", ...chunk], 30_000, undefined, env);
+      if (addRes.code !== 0) {
+        for (const p of chunk) {
+          const fullP = path.join(gitRoot, p);
+          let existsOnDisk = false;
+          try {
+            fs.lstatSync(fullP);
+            existsOnDisk = true;
+          } catch {
+            existsOnDisk = false;
+          }
+          if (existsOnDisk) {
+            const singleRes = await execGit(gitRoot, ["--literal-pathspecs", "add", "-A", "--", p], 30_000, undefined, env);
+            if (singleRes.code !== 0) {
+              const forceRes = await execGit(gitRoot, ["--literal-pathspecs", "add", "-f", "--", p], 30_000, undefined, env);
+              if (forceRes.code !== 0) return null;
+            }
+          } else {
+            const rmRes = await execGit(
+              gitRoot,
+              ["--literal-pathspecs", "rm", "--cached", "--ignore-unmatch", "--", p],
+              30_000,
+              undefined,
+              env,
+            );
+            if (rmRes.code !== 0) return null;
+          }
+        }
+      }
+    }
+    const writeRes = await execGit(gitRoot, ["write-tree"], GIT_TIMEOUT_MS, undefined, env);
+    if (writeRes.code !== 0) return null;
+    const oid = writeRes.stdout.toString("utf8").trim();
+    return /^[0-9a-f]{7,64}$/i.test(oid) ? oid : null;
+  } catch {
+    return null;
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+
+/** Captures a fast, deterministic content-tree workspace snapshot excluding .workbench/ metadata. */
+export async function observeGitSnapshot(root: string): Promise<BaselineSnapshot | null> {
+  const base = canonicalRoot(root);
+  let inside: ExecResult;
+  try {
+    inside = await execGit(base, ["rev-parse", "--is-inside-work-tree"]);
+  } catch {
+    return null;
+  }
+  if (inside.code !== 0 || inside.stdout.toString("utf8").trim() !== "true") {
+    return null;
+  }
+
+  let headRes: ExecResult;
+  let statusRes: ExecResult;
+  try {
+    headRes = await execGit(base, ["rev-parse", "--verify", "HEAD"]);
+    statusRes = await execGit(base, ["status", "--porcelain=v1", "-z", "-uall", "--", ".", ...EXCLUDE_PATHSPECS]);
+  } catch {
+    return null;
+  }
+  const head = headRes.code === 0 ? headRes.stdout.toString("utf8").trim() : "";
+  const entries = statusRes.code === 0 ? parsePorcelainZ(statusRes.stdout) : [];
+  entries.sort((a, b) => a.path.localeCompare(b.path));
+  const gitRoot = await resolveGitToplevel(base);
+
+  const treeOid = await computeWorkingTreeContentTreeOid(base, gitRoot, head, entries);
+  let fingerprint: string;
+  if (treeOid) {
+    fingerprint = createHash("sha256").update(`tree:${treeOid}\n`).digest("hex");
+  } else {
+    const hash = createHash("sha256");
+    hash.update(`head:${head}\n`);
+    for (let i = 0; i < Math.min(entries.length, MAX_HASHED_FILES); i++) {
+      const entry = entries[i]!;
+      const contentHash = entry.xy[1] === "D" || entry.xy[0] === "D" ? "deleted" : hashWorkingEntry(gitRoot, entry.path);
+      hash.update(`${entry.xy}:${entry.path}:${contentHash}\n`);
+    }
+    if (entries.length > MAX_HASHED_FILES) {
+      hash.update(`truncated:${entries.length}`);
+    }
+    fingerprint = hash.digest("hex");
+  }
+
+  return {
+    head,
+    fingerprint,
+    dirty: entries.length > 0,
+    capturedAt: Date.now(),
+  };
+}
+
+/**
+ * Resolves the repository base snapshot plus per-requirement snapshots for active RSI sandboxes.
+ * Avoids extra git spawns when no active sandbox exists for the project.
+ */
+export async function resolveProjectRequirementSnapshots(root: string): Promise<{
+  baseSnapshot: BaselineSnapshot | null;
+  byReqId: Map<string, string | null>;
+}> {
+  const base = canonicalRoot(root);
+  const baseSnapshot = await observeGitSnapshot(base);
+  const sandboxes = listProjectSandboxes(base);
+  const byReqId = new Map<string, string | null>();
+  if (sandboxes.length > 0) {
+    await Promise.all(
+      sandboxes.map(async (sb) => {
+        const snap = await observeGitSnapshot(sb.worktreePath);
+        byReqId.set(sb.requirementId, snap?.fingerprint ?? null);
+      }),
+    );
+  }
+  return { baseSnapshot, byReqId };
+}
+
+/** Reads current branch, HEAD, and uncommitted files (excluding .workbench metadata) for delivery wrap-up. */
+export async function inspectWorkingTreeForDelivery(root: string): Promise<{
+  isGitRepo: boolean;
+  branch: string | null;
+  head: string | null;
+  dirty: boolean;
+  files: ChangedFile[];
+}> {
+  const base = canonicalRoot(root);
+  const snapshot = await observeGitSnapshot(base);
+  if (!snapshot) {
+    return { isGitRepo: false, branch: null, head: null, dirty: false, files: [] };
+  }
+  let branch: string | null = null;
+  if (snapshot.head) {
+    const branchRes = await execGit(base, ["rev-parse", "--abbrev-ref", "HEAD"]);
+    if (branchRes.code === 0) {
+      const name = branchRes.stdout.toString("utf8").trim();
+      if (name && name !== "HEAD") branch = name;
+    }
+  }
+  const statusRes = await execGit(base, ["status", "--porcelain=v1", "-z", "-uall", "--", ".", ...EXCLUDE_PATHSPECS]);
+  const entries = statusRes.code === 0 ? parsePorcelainZ(statusRes.stdout) : [];
+  entries.sort((a, b) => a.path.localeCompare(b.path));
+  const files: ChangedFile[] = entries.map((entry) => ({
+    path: entry.path,
+    status: entry.xy === "??" ? "??" : entry.xy.trim() || "M",
+    staged: entry.xy[0] !== " " && entry.xy[0] !== "?",
+    unstaged: entry.xy[1] !== " ",
+  }));
+  return {
+    isGitRepo: true,
+    branch,
+    head: snapshot.head || null,
+    dirty: files.length > 0,
+    files,
+  };
+}
+
+/**
+ * Computes the exact content-tree fingerprint (same SHA-256 of Git tree OID used by `observeGitSnapshot`)
+ * that would result from committing ONLY `files` on top of `headRef` (default `HEAD`).
+ * With no files, fingerprints the recorded commit without including live workspace changes.
+ */
+export async function computeSelectedFilesContentTreeFingerprint(
+  root: string,
+  files: string[],
+  headRef = "HEAD",
+): Promise<string | null> {
+  const base = canonicalRoot(root);
+  const headRes = await execGit(base, ["rev-parse", "--verify", "--end-of-options", `${headRef}^{commit}`]);
+  if (headRes.code !== 0 && headRef !== "HEAD") return null;
+  const headOid = headRes.code === 0 ? headRes.stdout.toString("utf8").trim() : "";
+  const gitRoot = await resolveGitToplevel(base);
+  const relBase = base !== gitRoot ? path.relative(gitRoot, base).split(path.sep).join("/") : "";
+  const excludedDirs = [
+    ".workbench",
+    ".omp/workbench",
+    "node_modules",
+    ...(relBase && !relBase.startsWith("..") ? [`${relBase}/.workbench`, `${relBase}/.omp/workbench`] : []),
+  ];
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "wb-sel-tree-"));
+  const tmpIndex = path.join(tmpDir, "index");
+  const env: NodeJS.ProcessEnv = { ...process.env, GIT_INDEX_FILE: tmpIndex };
+  try {
+    if (headOid) {
+      const readRes = await execGit(gitRoot, ["read-tree", headOid], GIT_TIMEOUT_MS, undefined, env);
+      if (readRes.code !== 0) return null;
+    }
+    for (let i = 0; i < files.length; i += 100) {
+      const chunk = files.slice(i, i + 100);
+      const addRes = await execGit(gitRoot, ["--literal-pathspecs", "add", "-A", "--", ...chunk], 30_000, undefined, env);
+      if (addRes.code !== 0) return null;
+    }
+    for (const excl of excludedDirs) {
+      await execGit(gitRoot, ["rm", "-r", "--cached", "--ignore-unmatch", "--quiet", "--", excl], GIT_TIMEOUT_MS, undefined, env);
+    }
+    const treeRes = await execGit(gitRoot, ["write-tree"], GIT_TIMEOUT_MS, undefined, env);
+    if (treeRes.code !== 0) return null;
+    const treeOid = treeRes.stdout.toString("utf8").trim();
+    if (!/^[0-9a-f]{40,64}$/i.test(treeOid)) return null;
+    return createHash("sha256").update(`tree:${treeOid}\n`).digest("hex");
+  } catch {
+    return null;
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Captures an in-memory Git tree OID for a worktree including uncommitted & untracked edits
+ * (excluding .workbench, .omp/workbench, and node_modules) without mutating the real index or files.
+ */
+export async function captureWorkingTreeTreeOid(wtDir: string, headRef = "HEAD"): Promise<string> {
+  const wt = canonicalRoot(wtDir);
+  const statusRes = await execGit(wt, ["status", "--porcelain=v1", "-z", "-uall", "--", ".", ...EXCLUDE_PATHSPECS]);
+  const entries = statusRes.code === 0 ? parsePorcelainZ(statusRes.stdout) : [];
+  const dirtyPaths: string[] = [];
+  for (const entry of entries) {
+    if (!entry.path || entry.path === "node_modules" || entry.path.startsWith("node_modules/")) continue;
+    dirtyPaths.push(entry.path);
+    if (entry.origPath && entry.origPath !== "node_modules" && !entry.origPath.startsWith("node_modules/")) {
+      dirtyPaths.push(entry.origPath);
+    }
+  }
+  const uniquePaths = Array.from(new Set(dirtyPaths));
+  if (uniquePaths.length === 0) {
+    const headOid = await revParseCommit(wt, headRef);
+    return headOid ?? headRef;
+  }
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "wb-git-idx-"));
+  const tmpIndex = path.join(tmpDir, "index");
+  const env: NodeJS.ProcessEnv = { ...process.env, GIT_INDEX_FILE: tmpIndex };
+  try {
+    const gitRoot = await resolveGitToplevel(wt);
+    const readRes = await execGit(gitRoot, ["read-tree", headRef], GIT_TIMEOUT_MS, undefined, env);
+    if (readRes.code !== 0) {
+      return (await revParseCommit(wt, headRef)) ?? headRef;
+    }
+    for (let i = 0; i < uniquePaths.length; i += 100) {
+      const chunk = uniquePaths.slice(i, i + 100);
+      await execGit(gitRoot, ["add", "-A", "--", ...chunk], 30_000, undefined, env);
+    }
+    const treeRes = await execGit(wt, ["write-tree"], GIT_TIMEOUT_MS, undefined, env);
+    if (treeRes.code === 0) {
+      const treeOid = treeRes.stdout.toString("utf8").trim();
+      if (/^[0-9a-f]{7,64}$/i.test(treeOid)) {
+        const headOid = await revParseCommit(wt, headRef);
+        const commitEnv: NodeJS.ProcessEnv = {
+          ...process.env,
+          GIT_AUTHOR_NAME: process.env.GIT_AUTHOR_NAME || "Workbench",
+          GIT_AUTHOR_EMAIL: process.env.GIT_AUTHOR_EMAIL || "workbench@local",
+          GIT_COMMITTER_NAME: process.env.GIT_COMMITTER_NAME || "Workbench",
+          GIT_COMMITTER_EMAIL: process.env.GIT_COMMITTER_EMAIL || "workbench@local",
+        };
+        const commitArgs = headOid
+          ? ["commit-tree", treeOid, "-p", headOid, "-m", "wb-wip-snapshot"]
+          : ["commit-tree", treeOid, "-m", "wb-wip-snapshot"];
+        const commitRes = await execGit(wt, commitArgs, GIT_TIMEOUT_MS, undefined, commitEnv);
+        if (commitRes.code === 0) {
+          const commitOid = commitRes.stdout.toString("utf8").trim();
+          if (/^[0-9a-f]{7,64}$/i.test(commitOid)) return commitOid;
+        }
+      }
+    }
+    return (await revParseCommit(wt, headRef)) ?? headRef;
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+}

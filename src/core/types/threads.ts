@@ -1,0 +1,106 @@
+import type { RequirementKind, RequirementTier } from "./requirement.ts";
+import type { RunHandoffMode, AgentRunRecord } from "./runs.ts";
+import type { SCHEMA_VERSION } from "./shared.ts";
+
+export const THREAD_ACTION_KINDS = [
+  "create_requirement",
+  "add_annotation",
+  "update_spec",
+  "append_playbook",
+] as const;
+
+export type ThreadActionKind = (typeof THREAD_ACTION_KINDS)[number];
+
+export type ThreadActionStatus = "pending" | "applied" | "dismissed";
+
+export interface CreateRequirementActionPayload {
+  title: string;
+  kind?: RequirementKind;
+  tier?: RequirementTier;
+  spec: string;
+}
+
+export interface AddAnnotationActionPayload {
+  requirementId: string;
+  anchor?: string;
+  message: string;
+}
+
+export interface UpdateSpecActionPayload {
+  requirementId: string;
+  spec: string;
+  summary?: string;
+}
+
+export interface AppendPlaybookActionPayload {
+  lesson: string;
+}
+
+export type ThreadActionPayload =
+  | CreateRequirementActionPayload
+  | AddAnnotationActionPayload
+  | UpdateSpecActionPayload
+  | AppendPlaybookActionPayload;
+
+export interface ThreadActionResult {
+  requirementId?: string;
+  discussionId?: string;
+  warning?: string;
+}
+
+export interface ThreadActionProposal {
+  id: string;
+  kind: ThreadActionKind;
+  status: ThreadActionStatus;
+  rationale?: string;
+  payload: ThreadActionPayload;
+  appliedAt?: number;
+  dismissedAt?: number;
+  result?: ThreadActionResult;
+}
+
+export interface ThreadSummary {
+  id: string;
+  title: string;
+  createdAt: number;
+  updatedAt: number;
+  messageCount: number;
+  relatedReqIds: string[];
+  pendingActionCount: number;
+  archived?: boolean;
+}
+
+export interface ThreadMessage {
+  id: string;
+  at: number;
+  actor: "human" | "agent";
+  message: string;
+  focusedReqId?: string;
+  anchor?: string;
+  harness?: string;
+  model?: string;
+  runId?: string;
+  durationMs?: number;
+  toolCallsCount?: number;
+  handoffMode?: RunHandoffMode;
+  actions?: ThreadActionProposal[];
+}
+
+export interface ProjectThread {
+  schemaVersion: typeof SCHEMA_VERSION;
+  id: string;
+  title: string;
+  revision: number;
+  createdAt: number;
+  updatedAt: number;
+  relatedReqIds: string[];
+  archived?: boolean;
+  messages: ThreadMessage[];
+  agentRuns: AgentRunRecord[];
+}
+
+export interface ThreadsIndex {
+  schemaVersion: typeof SCHEMA_VERSION;
+  updatedAt: number;
+  threads: ThreadSummary[];
+}

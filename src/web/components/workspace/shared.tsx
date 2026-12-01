@@ -1,0 +1,269 @@
+import { useEffect, useRef, useState } from "react";
+import { Lock, Terminal } from "lucide-react";
+import type { AgentRunRecord, RequirementDetail, Stage } from "../../../core/types.ts";
+import { t } from "../../i18n.ts";
+import { cancelRun } from "../../queries.ts";
+import { STAGE_META } from "../../state.ts";
+import { useStreamStore } from "../../stores/streamStore.ts";
+import { useUiStore } from "../../stores/uiStore.ts";
+import { Icon } from "../Icon.tsx";
+import { LiveTimer, ModalShell } from "../Primitives.tsx";
+import { AsyncButton } from "../ui/async-button.tsx";
+import { Badge } from "../ui/badge.tsx";
+import { Button } from "../ui/button.tsx";
+import { Checkbox } from "../ui/checkbox.tsx";
+import { DialogDescription, DialogFooter, DialogHeader, DialogPanel, DialogTitle } from "../ui/dialog.tsx";
+import { Label } from "../ui/label.tsx";
+import { ScrollArea } from "../ui/scroll-area.tsx";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip.tsx";
+
+export function mapTone(tone: string) {
+  if (tone === "danger") return "error" as const;
+  if (tone === "neutral") return "secondary" as const;
+  return tone as "info" | "success" | "warning" | "error" | "secondary";
+}
+
+export function StageStepper({ d, running }: { d: RequirementDetail; running: boolean }) {
+  const language = useUiStore((s) => s.language);
+  const stage = d.state.stage;
+  const delivered = d.completion?.status === "complete";
+  const steps = [
+    { key: "planning", label: STAGE_META.planning.labels[language] },
+    { key: "coding", label: STAGE_META.coding.labels[language] },
+    { key: "done", label: t(language, "ws.step.accept") },
+    { key: "delivered", label: t(language, "ws.step.deliver") },
+  ];
+  const order: Record<Stage, number> = {
+    planning: 0,
+    coding: 1,
+    done: 3,
+    cancelled: 0,
+  };
+  const idx = order[stage];
+
+  return (
+    <ScrollArea className="h-auto w-auto max-w-full min-w-0 shrink" scrollbarGutter>
+    <div className="stepper" data-testid="stage-stepper">
+      {steps.map((st, i) => {
+        const cls =
+          stage === "done"
+            ? delivered
+              ? "done"
+              : i < 3
+                ? "done"
+                : "active"
+            : i < idx
+              ? "done"
+              : i === idx
+                ? running
+                  ? "active step-running"
+                  : "active"
+                : "";
+        return (
+          <div key={st.key} style={{ display: "contents" }}>
+            {i > 0 && <div className="step-line" />}
+            <div className={`step-item ${cls}`} data-testid={`stage-step-${st.key}`}>
+              <span className="step-dot" />
+              <span>{st.label}</span>
+            </div>
+          </div>
+        );
+      })}
+    </div>
+    </ScrollArea>
+  );
+}
+
+function latestOutputLine(log: string): string {
+  let end = log.length;
+  while (end > 0) {
+    const start = log.lastIndexOf("\n", end - 1) + 1;
+    const line = log.slice(start, end).trim();
+    if (line && !line.startsWith("$ ")) return line.slice(0, 140);
+    end = start - 1;
+  }
+  return "";
+}
+
+export function WorkspaceTitle({ title }: { title: string }) {
+  const ref = useRef<HTMLHeadingElement>(null);
+  const [truncated, setTruncated] = useState(false);
+
+  useEffect(() => {
+    const heading = ref.current;
+    if (!heading) return;
+    const measure = () => setTruncated(heading.scrollWidth > heading.clientWidth);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(heading);
+    return () => observer.disconnect();
+  }, [title]);
+
+  return (
+    <Tooltip>
+      <TooltipTrigger disabled={!truncated} render={<h1 ref={ref} className="ws-title truncate" tabIndex={truncated ? 0 : undefined} />}>
+        {title}
+      </TooltipTrigger>
+      <TooltipPopup role="tooltip" side="bottom" align="start" className="max-w-[min(36rem,90vw)] [overflow-wrap:anywhere]">
+        {title}
+      </TooltipPopup>
+    </Tooltip>
+  );
+}
+
+export type ConfirmApproval = (label: string, action: (resetSandbox: boolean) => Promise<void>) => Promise<void> | void;
+
+export function ApprovalConfirmation({
+  label, canResetSandbox, dirtyBaseline, disabled, onClose, onApprove,
+}: {
+  label: string;
+  canResetSandbox: boolean;
+  dirtyBaseline: boolean;
+  disabled: boolean;
+  onClose: () => void;
+  onApprove: (resetSandbox: boolean) => Promise<void>;
+}) {
+  const language = useUiStore((s) => s.language);
+  const [reset, setReset] = useState(false);
+
+  return (
+    <ModalShell onClose={onClose} testId="workspace-approval-modal" hasExplicitTitle>
+      <DialogHeader>
+        <DialogTitle>{label}</DialogTitle>
+        {dirtyBaseline && (
+          <DialogDescription data-testid="dirty-baseline-hint">{t(language, "ws.dirtyHint")}</DialogDescription>
+        )}
+      </DialogHeader>
+      {canResetSandbox && (
+        <DialogPanel>
+          <Label className="flex items-center gap-2 text-sm">
+            <Checkbox
+              data-testid="approve-reset-sandbox-checkbox"
+              checked={reset}
+              disabled={disabled}
+              onCheckedChange={(checked) => setReset(Boolean(checked))}
+            />
+            {t(language, "ws.resetSandboxCheckbox")}
+          </Label>
+        </DialogPanel>
+      )}
+      <DialogFooter>
+        <Button type="button" variant="outline" onClick={onClose}>{t(language, "common.cancel")}</Button>
+        <AsyncButton
+          type="button"
+          data-testid="confirm-workspace-approval-btn"
+          disabled={disabled}
+          onAction={async () => {
+            await onApprove(canResetSandbox && reset);
+            onClose();
+          }}
+        >
+          {t(language, "common.confirm")}
+        </AsyncButton>
+      </DialogFooter>
+    </ModalShell>
+  );
+}
+
+export function LiveAgentRows({ run, headline }: { run: AgentRunRecord; headline: string }) {
+  const language = useUiStore((s) => s.language);
+  const setDrawerTab = useUiStore((s) => s.setDrawerTab);
+  const setDrawerOpen = useUiStore((s) => s.setDrawerOpen);
+  const selectedId = useUiStore((s) => s.selectedId);
+  const latestOutput = useStreamStore((s) => latestOutputLine(s.liveRunLogs[run.id] ?? ""));
+
+  const actionLabels: Record<string, string> = {
+    design: t(language, "live.action.design"),
+    implement: t(language, "live.action.implement"),
+    fix: t(language, "live.action.fix"),
+    review: t(language, "live.action.review"),
+    ask: t(language, "live.action.ask"),
+  };
+  const latestLine = latestOutput || t(language, "live.waiting");
+  const heading = t(language, "live.heading", { action: actionLabels[run.action] ?? run.action });
+  const model = `${run.harness}/${run.effectiveModel ?? run.model}`;
+  const modelHint = run.modelFallback && run.effectiveModel
+    ? `${run.harness}/${run.model} · ${t(language, "live.fallback", { model: run.effectiveModel })}`
+    : model;
+
+  return (
+    <>
+      <div className="ws-execution-row" data-testid="live-agent-banner">
+        <div className="ws-live-heading">
+          <span className="pulse-dot" aria-hidden="true" />
+          <strong className="truncate" title={heading}>{heading}</strong>
+        </div>
+        <div className="ws-inline-actions">
+          <LiveTimer startedAt={run.startedAt} />
+          <Button
+            size="xs"
+            variant="outline"
+            type="button"
+            data-testid="open-console-tab-btn"
+            aria-label={t(language, "live.viewTerminal")}
+            title={t(language, "live.viewTerminal")}
+            onClick={() => {
+              setDrawerOpen(true);
+              setDrawerTab("console");
+            }}
+          >
+            <Icon icon={Terminal} size={14} /> <span className="ws-compact-label">{t(language, "live.viewTerminal")}</span>
+          </Button>
+          <Button
+            size="xs"
+            variant="destructive"
+            type="button"
+            data-testid="workspace-stop-run-btn"
+            onClick={() => selectedId && void cancelRun(selectedId, run.id)}
+          >
+            {t(language, "live.stop")}
+          </Button>
+        </div>
+      </div>
+      <div className="ws-execution-row ws-live-context">
+        <Badge variant={run.modelFallback ? "warning" : "info"} title={modelHint}>
+          <span className="truncate">{run.modelFallback ? t(language, "live.fallback", { model }) : model}</span>
+        </Badge>
+        <code className="ws-live-preview truncate" data-testid="live-banner-preview" title={latestLine}>{latestLine}</code>
+        <span className="ws-live-stage truncate" title={headline}>{headline}</span>
+        <span className="ws-lock-summary" data-testid="run-lock-hint" role="status" title={t(language, "ws.runLockHint")}>
+          <Icon icon={Lock} size={14} /> {t(language, "ws.runLockShort")}
+        </span>
+      </div>
+    </>
+  );
+}
+
+export function buildSpawnDrafts(d: RequirementDetail): Array<{ title: string; goal: string }> {
+  const md = d.designMarkdown.trim();
+  if (!md) return [{ title: "", goal: "" }];
+  const skipRe = /^(?:总体思路|背景|概述|目标|验收|验证|目录|风险|回滚|overview|background|verification|testing|risks?)$/i;
+  const out: Array<{ title: string; goal: string }> = [];
+  let curTitle: string | null = null;
+  let curLines: string[] = [];
+  let inFence = false;
+  const flush = () => {
+    if (!curTitle) return;
+    const clean = curTitle.replace(/^\d+(?:\.\d+)*[.)、\s]+/, "").trim() || curTitle;
+    if (!skipRe.test(clean)) {
+      const body = curLines.join("\n").trim();
+      out.push({ title: clean.slice(0, 100), goal: body ? body.slice(0, 1200) : clean });
+    }
+    curTitle = null;
+    curLines = [];
+  };
+  for (const line of md.split(/\r?\n/)) {
+    if (line.trim().startsWith("```")) inFence = !inFence;
+    if (!inFence) {
+      const m = /^##\s+(.+?)\s*#*$/.exec(line.trim());
+      if (m) {
+        flush();
+        curTitle = m[1]!.trim();
+        continue;
+      }
+    }
+    if (curTitle) curLines.push(line);
+  }
+  flush();
+  return out.length > 0 ? out.slice(0, 12) : [{ title: "", goal: "" }];
+}

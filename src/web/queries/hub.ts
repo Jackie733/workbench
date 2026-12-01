@@ -1,0 +1,289 @@
+import { useQuery } from "@tanstack/react-query";
+import type { GiteeIssueFilter } from "../../core/gitee.ts";
+import type { RoutingConfig } from "../../hub/types.ts";
+import {
+  api,
+  setApiProjectScope,
+  type HubStateResponse,
+  type InsightsQueryFilter,
+  type ProjectInfoResponse,
+} from "../api.ts";
+import { useDraftStore } from "../stores/draftStore.ts";
+import { useStreamStore } from "../stores/streamStore.ts";
+import { useUiStore } from "../stores/uiStore.ts";
+import { invalidateAllWorkbenchQueries, queryClient, queryKeys, runBusy } from "./client.ts";
+
+export function useAuthStatusQuery() {
+  return useQuery({
+    queryKey: queryKeys.authStatus,
+    queryFn: () => api.authStatus(),
+    staleTime: 30_000,
+  });
+}
+
+export function useGitHubStatusQuery(activeProjectId: string | null, enabled: boolean) {
+  return useQuery({
+    queryKey: queryKeys.githubStatus(activeProjectId),
+    queryFn: ({ queryKey: [, , projectId] }) => api.getGitHubStatus(projectId),
+    enabled,
+  });
+}
+
+export function useGiteeStatusQuery(activeProjectId: string | null, enabled: boolean) {
+  return useQuery({
+    queryKey: queryKeys.giteeStatus(activeProjectId),
+    queryFn: ({ queryKey: [, , projectId] }) => api.getGiteeStatus(projectId),
+    enabled,
+  });
+}
+
+export function useGiteeIssuesQuery(
+  activeProjectId: string | null,
+  params: {
+    filter: GiteeIssueFilter;
+    q: string;
+  },
+  enabled: boolean,
+) {
+  return useQuery({
+    queryKey: queryKeys.giteeIssues(activeProjectId, params.filter, "all", params.q),
+    queryFn: ({ queryKey: [, , projectId] }) => api.listGiteeIssues(projectId, { filter: params.filter, state: "all", q: params.q }),
+    enabled,
+  });
+}
+
+export function useRequirementRunsQuery(activeProjectId: string | null, id: string | null, enabled: boolean) {
+  return useQuery({
+    queryKey: queryKeys.requirementRuns(activeProjectId, id),
+    queryFn: async ({ queryKey: [, , projectId, requirementId] }) => {
+      if (!requirementId) return [];
+      const res = await api.listRequirementRuns(projectId, requirementId);
+      return res.runs;
+    },
+    enabled: Boolean(id) && enabled,
+  });
+}
+
+export function useRunContextQuery(
+  activeProjectId: string | null,
+  id: string | null,
+  runId: string | null,
+  enabled: boolean,
+) {
+  return useQuery({
+    queryKey: queryKeys.runContext(activeProjectId, id, runId),
+    queryFn: ({ queryKey: [, , projectId, requirementId, contextRunId] }) =>
+      requirementId && contextRunId
+        ? api.getAgentRunContext(projectId, requirementId, contextRunId)
+        : Promise.resolve({ runId: "", hasContext: false, context: null }),
+    enabled: Boolean(id && runId) && enabled,
+    staleTime: 15_000,
+  });
+}
+
+export function useHubInsightsQuery(filter: InsightsQueryFilter, enabled: boolean) {
+  return useQuery({
+    queryKey: queryKeys.hubInsights(filter),
+    queryFn: () => api.getHubInsights(filter),
+    enabled,
+    staleTime: 10_000,
+  });
+}
+
+export function useHubPricingQuery(enabled: boolean) {
+  return useQuery({
+    queryKey: queryKeys.hubPricing,
+    queryFn: () => api.getHubPricing(),
+    enabled,
+    staleTime: 15_000,
+  });
+}
+
+export function resolveEffectiveRouting(
+  project?: ProjectInfoResponse | null,
+): RoutingConfig | null {
+  return project?.project?.routing ?? project?.routing ?? null;
+}
+
+function applyHubState(hub: HubStateResponse, snapshotStartedAt: number): void {
+  useStreamStore.getState().syncActiveRuns(hub.activeRuns, snapshotStartedAt);
+  const ui = useUiStore.getState();
+  if (hub.hubMode) {
+    const currentValid = Boolean(ui.activeProjectId && hub.projects.some((p) => p.id === ui.activeProjectId));
+    if (!currentValid) {
+      const nextId = hub.activeProjectId ?? hub.projects[0]?.id ?? null;
+      if (ui.activeProjectId !== nextId) {
+        setApiProjectScope(nextId);
+        ui.setActiveProjectId(nextId);
+        useDraftStore.getState().setProjectScope(nextId);
+      }
+    } else {
+      useDraftStore.getState().setProjectScope(ui.activeProjectId);
+    }
+  } else {
+    useDraftStore.getState().setProjectScope(null);
+  }
+}
+
+/**
+ * 连接建立后强制拉取一次权威 Hub 快照。
+ * react-query 在缓存尚无数据时会复用在途请求（cancelRefetch 也不会中断），
+ * 因此不能依赖 refetchQueries，必须真实发出新请求并清理旧的在途查询。
+ */
+export async function refreshHubStateAfterConnect(): Promise<void> {
+  await queryClient.cancelQueries({ queryKey: queryKeys.hubState }, { revert: false });
+  const snapshotStartedAt = Date.now();
+  const hub = await api.getHubState();
+  applyHubState(hub, snapshotStartedAt);
+  queryClient.setQueryData(queryKeys.hubState, hub);
+}
+
+export function useHubStateQuery(enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.hubState,
+    queryFn: async () => {
+      // 记录请求发出时间：比它更晚到达的运行事件不能被这份快照回滚。
+      const snapshotStartedAt = Date.now();
+      const hub = await api.getHubState();
+      applyHubState(hub, snapshotStartedAt);
+      return hub;
+    },
+    refetchInterval: (query) => query.state.data?.nodes?.some((node) => node.update?.phase === "running") ? 3_000 : false,
+    enabled,
+  });
+}
+
+export function useProjectQuery(activeProjectId: string | null) {
+  const { data: hub } = useHubStateQuery();
+  const projectId = activeProjectId ?? (hub?.hubMode ? hub.activeProjectId ?? hub.projects[0]?.id ?? null : null);
+  const activeProj = hub?.projects.find((p) => p.id === projectId);
+  const nodeOffline = Boolean(hub?.hubMode && activeProj && activeProj.nodeOnline === false);
+  const enabled = hub !== undefined && (!hub.hubMode || hub.projects.length > 0) && !nodeOffline;
+  return useQuery({
+    queryKey: queryKeys.project(projectId),
+    queryFn: async ({ queryKey: [, requestProjectId] }) => {
+      const proj = await api.getProject(requestProjectId);
+      const ui = useUiStore.getState();
+      if (ui.activeProjectId === requestProjectId && !proj.initialized && !ui.initName) {
+        ui.setInitName(proj.root.split("/").pop() || "workbench");
+      }
+      return proj;
+    },
+    enabled,
+  });
+}
+
+export function useProjectSandboxesQuery(activeProjectId: string | null, enabled: boolean) {
+  return useQuery({
+    queryKey: queryKeys.projectSandboxes(activeProjectId),
+    queryFn: ({ queryKey: [, , projectId] }) => api.getProjectSandboxes(projectId),
+    enabled,
+  });
+}
+
+export async function openRequirement(id: string): Promise<void> {
+  const ui = useUiStore.getState();
+  const scrollEl = typeof document !== "undefined" ? document.querySelector(".sb-req-scroll") : null;
+  if (scrollEl) {
+    ui.setHomeScrollY(scrollEl.scrollTop);
+  }
+  ui.setMainView("workspace");
+  ui.setSelectedId(id);
+  ui.setInspectedRunId(null);
+  ui.setSidebarOpen(false);
+  ui.setWorkspaceTab("spec");
+  ui.setSelectedDiffFile(null);
+  ui.setDiffFileQuery("");
+  ui.setDesignViewVersion(null);
+  ui.setDesignComparePrev(false);
+  ui.setDesignCompareText(null);
+  ui.clearExpandedLogs();
+  useDraftStore.getState().cancelEditSpec();
+  useDraftStore.getState().cancelEditDesign();
+  await queryClient.invalidateQueries({ queryKey: queryKeys.requirement(ui.activeProjectId, id) });
+}
+
+export function backHome(): void {
+  const ui = useUiStore.getState();
+  const savedY = ui.homeScrollY;
+  const isMobile = typeof window !== "undefined" && window.matchMedia("(max-width: 820px)").matches;
+  if (isMobile) {
+    ui.setSidebarOpen(true);
+  } else {
+    ui.setDesktopSidebarOpen(true);
+  }
+  void queryClient.invalidateQueries({ queryKey: ["requirements"] });
+  requestAnimationFrame(() => {
+    const scrollEl = typeof document !== "undefined" ? document.querySelector(".sb-req-scroll") : null;
+    if (scrollEl && savedY > 0) scrollEl.scrollTop = savedY;
+  });
+}
+
+export function cacheProjectActivation(pid: string, lastOpenedAt: number): void {
+  queryClient.setQueryData<HubStateResponse>(queryKeys.hubState, (hub) => hub && ({
+    ...hub,
+    activeProjectId: pid,
+    projects: hub.projects.map((item) => item.id === pid ? { ...item, lastOpenedAt } : item),
+  }));
+}
+
+export async function switchProject(pid: string): Promise<void> {
+  const ui = useUiStore.getState();
+  ui.setSidebarOpen(false);
+  ui.setMainView("workspace");
+  if (pid === ui.activeProjectId) return;
+  await runBusy(async () => {
+    const { project } = await api.activateHubProject(pid);
+    setApiProjectScope(pid);
+    ui.setActiveProjectId(pid);
+    useDraftStore.getState().setProjectScope(pid);
+    ui.setSelectedId(null);
+    ui.setInspectedRunId(null);
+    ui.setSelectedDiffFile(null);
+    ui.setQuery("");
+    ui.setHomeScrollY(0);
+    cacheProjectActivation(pid, project.lastOpenedAt);
+  });
+}
+
+export async function openAddProjectModal(preferredNodeId?: string): Promise<void> {
+  const ui = useUiStore.getState();
+  ui.setSidebarOpen(false);
+  const nodeId = preferredNodeId && preferredNodeId !== "local" ? preferredNodeId : "local";
+  try {
+    const browse = await api.browseFs(undefined, nodeId);
+    ui.setModal({
+      kind: "add_project",
+      nodeId,
+      browse,
+      pathInput: browse.currentPath,
+      nameInput: "",
+      initPrivacy: "local",
+    });
+  } catch (err) {
+    ui.setModal({ kind: "add_project", nodeId, browse: null, pathInput: "", nameInput: "", initPrivacy: "local" });
+    ui.showToastError(err);
+  }
+}
+
+export async function logoutSession(): Promise<void> {
+  const session = await api.logout();
+  await queryClient.cancelQueries({ queryKey: queryKeys.authStatus });
+  queryClient.setQueryData(queryKeys.authStatus, { required: true, ...session });
+  queryClient.removeQueries({ predicate: (q) => q.queryKey[0] !== "auth" });
+}
+
+export async function initProjectSubmit(): Promise<void> {
+  const ui = useUiStore.getState();
+  const res = await runBusy(() =>
+    api.initProject({
+      name: ui.initName.trim() || undefined,
+      privacyMode: ui.initPrivacy,
+      ...(ui.initOutputLanguage !== "inherit" ? { outputLanguage: ui.initOutputLanguage } : {}),
+    }),
+  );
+  if (res) {
+    await invalidateAllWorkbenchQueries();
+    ui.showToastKey("toast.initialized");
+  }
+}
