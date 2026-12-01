@@ -202,7 +202,6 @@ export const messages: Record<keyof typeof zhCN, string> = {
   "insights.cooldownStatus": "Cooldown",
   "insights.requirementsNote": "Top 20 by known equivalent cost, then tokens and runs. Project conversations are not standalone requirements.",
   "insights.loadFailed": "Insights could not load. Any displayed data may be stale.",
-  "insights.loading": "Loading execution insights…",
   "insights.retry": "Retry",
   "insights.navLabel": "Insights",
   "insights.title": "Execution Insights",

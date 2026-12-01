@@ -67,21 +67,27 @@ test("shows an icon before JavaScript, retains it during auth, and transitions i
     const loading = await page.$eval('[data-testid="insights-loading"]', (el) => ({
       busy: el.getAttribute("aria-busy"),
       label: el.textContent,
-      animated: getComputedStyle(el.querySelector(".ws-loading-spinner")!).animationName !== "none",
+      skeletonAnimated: getComputedStyle(el.querySelector(".ws-skeleton")!, "::after").animationName !== "none",
       skeletonHidden: el.querySelector(".insights-loading-skeleton")?.getAttribute("aria-hidden"),
       overflow: document.documentElement.scrollWidth > window.innerWidth,
-      cardVisible: el.querySelector(".ws-loading-card")!.getBoundingClientRect().bottom < window.innerHeight,
+      hasOverlay: Boolean(el.querySelector(".ws-loading-overlay")),
+      hasSpinner: Boolean(el.querySelector('[data-slot="spinner"]')),
     }));
-    expect(loading).toEqual({ busy: "true", label: "正在汇总执行洞察…", animated: true, skeletonHidden: "true", overflow: false, cardVisible: true });
+    expect(loading).toEqual({ busy: "true", label: "正在加载…", skeletonAnimated: true, skeletonHidden: "true", overflow: false, hasOverlay: false, hasSpinner: false });
+    const statusRect = await page.$eval('[data-testid="insights-loading"] .sr-only', (el) => {
+      const rect = el.getBoundingClientRect();
+      return { width: rect.width, height: rect.height };
+    });
+    expect(statusRect.width).toBeLessThanOrEqual(1);
+    expect(statusRect.height).toBeLessThanOrEqual(1);
     expect(await page.$('[data-testid="workspace-loading"]')).toBeNull();
     await page.screenshot({ path: "/tmp/workbench-insights-loading-desktop.png" });
 
     await page.setViewport({ width: 390, height: 844 });
     await page.emulateMediaFeatures([{ name: "prefers-reduced-motion", value: "reduce" }]);
-    expect(await page.$eval(".ws-loading-spinner", (el) => getComputedStyle(el).animationName)).toBe("none");
+    expect(await page.$eval(".insights-loading .ws-skeleton", (el) => getComputedStyle(el, "::after").animationName)).toBe("none");
     expect(await page.$eval('[data-testid="insights-loading"]', (el) => getComputedStyle(el).animationName)).toBe("none");
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
-    expect(await page.$eval(".ws-loading-card", (el) => el.getBoundingClientRect().bottom < window.innerHeight)).toBe(true);
     expect(await page.$eval(".insights-loading .insights-kpi-grid", (el) => {
       const grid = el.getBoundingClientRect();
       const card = el.querySelector(".insights-kpi-card")!.getBoundingClientRect();

@@ -29,7 +29,6 @@ import { SegmentedControl, SegmentedControlItem } from "./ui/segmented-control.t
 import { SimpleSelect } from "./ui/select.tsx";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "./ui/table.tsx";
 import { Skeleton } from "./ui/skeleton.tsx";
-import { Spinner } from "./ui/spinner.tsx";
 
 type DailyMetricMode = "tokens" | "cost" | "runs";
 type ModelSortKey =
@@ -83,6 +82,7 @@ const ACTION_COLORS: Record<AgentAction, string> = {
 function InsightsLoadingState({ language }: { language: UiLanguage }) {
   return (
     <div className="insights-loading" data-testid="insights-loading" role="status" aria-live="polite" aria-busy="true">
+      <span className="sr-only">{t(language, "app.loading")}</span>
       <div className="insights-loading-skeleton" aria-hidden="true">
         <div className="insights-kpi-grid">
           {Array.from({ length: 6 }, (_, index) => (
@@ -110,14 +110,6 @@ function InsightsLoadingState({ language }: { language: UiLanguage }) {
               </div>
             </div>
           ))}
-        </div>
-      </div>
-      <div className="ws-loading-overlay">
-        <div className="ws-loading-card">
-          <div className="ws-loading-orbit" aria-hidden="true">
-            <Spinner aria-hidden="true" aria-label={undefined} role={undefined} className="ws-loading-spinner size-5" />
-          </div>
-          <p className="ws-loading-title">{t(language, "insights.loading")}</p>
         </div>
       </div>
     </div>
