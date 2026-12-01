@@ -19,6 +19,7 @@ import { WorkspaceView } from "./components/WorkspaceView.tsx";
 import { WorkspaceLoadingState } from "./components/WorkspaceLoadingState.tsx";
 import { InsightsView } from "./components/InsightsView.tsx";
 import { ScrollArea } from "./components/ui/scroll-area.tsx";
+import { Spinner } from "./components/ui/spinner.tsx";
 import {
   isRequirementNotFoundError,
   queryClient,
@@ -109,11 +110,7 @@ function WorkbenchShell() {
     const params = new URLSearchParams(window.location.search);
     const reqParam = params.get("req")?.trim();
     const tabParam = params.get("tab")?.trim() as WorkspaceTab | null;
-    const viewParam = params.get("view")?.trim();
     const ui = useUiStore.getState();
-    if (viewParam === "insights") {
-      ui.setMainView("insights");
-    }
     if (reqParam && /^REQ-\d+$/i.test(reqParam)) {
       ui.setSelectedId(reqParam.toUpperCase());
     }
@@ -321,8 +318,9 @@ function AuthGate() {
 
   if (isLoading && !auth) {
     return (
-      <div className="shell" style={{ paddingTop: 48 }}>
-        <p className="muted">{t(language, "app.authChecking")}</p>
+      <div className="app-boot" role="status" aria-label={t(language, "app.authChecking")}>
+        <Spinner aria-hidden="true" aria-label={undefined} role={undefined} className="app-boot-spinner" />
+        <strong>Workbench</strong>
       </div>
     );
   }
@@ -341,6 +339,9 @@ function AuthGate() {
 }
 
 applyDocumentLanguage(useUiStore.getState().language);
+if (typeof window !== "undefined" && new URLSearchParams(window.location.search).get("view") === "insights") {
+  useUiStore.getState().setMainView("insights");
+}
 const rootEl = document.getElementById("app");
 if (rootEl) {
   createRoot(rootEl).render(

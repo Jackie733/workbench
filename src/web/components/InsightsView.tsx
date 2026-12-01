@@ -28,6 +28,8 @@ import { RadioGroupPrimitive, RadioPrimitive } from "./ui/radio-group.tsx";
 import { SegmentedControl, SegmentedControlItem } from "./ui/segmented-control.tsx";
 import { SimpleSelect } from "./ui/select.tsx";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "./ui/table.tsx";
+import { Skeleton } from "./ui/skeleton.tsx";
+import { Spinner } from "./ui/spinner.tsx";
 
 type DailyMetricMode = "tokens" | "cost" | "runs";
 type ModelSortKey =
@@ -77,6 +79,50 @@ const ACTION_COLORS: Record<AgentAction, string> = {
   review: "var(--success)",
   ask: "#06b6d4",
 };
+
+function InsightsLoadingState({ language }: { language: UiLanguage }) {
+  return (
+    <div className="insights-loading" data-testid="insights-loading" role="status" aria-live="polite" aria-busy="true">
+      <div className="insights-loading-skeleton" aria-hidden="true">
+        <div className="insights-kpi-grid">
+          {Array.from({ length: 6 }, (_, index) => (
+            <div className="insights-kpi-card" key={index}>
+              <Skeleton className="h-3 w-28 max-w-full" />
+              <Skeleton className="my-3 h-7 w-20 max-w-full" />
+              <Skeleton className="h-3 w-36 max-w-full" />
+              <Skeleton className="mt-2 h-3 w-24 max-w-full" />
+            </div>
+          ))}
+        </div>
+        <div className="insights-charts-grid">
+          {[0, 1].map((index) => (
+            <div className="insights-panel" key={index}>
+              <Skeleton className="h-4 w-36" />
+              <Skeleton className="mt-3 h-3 w-3/4" />
+              <div className="insights-loading-plot">
+                <Skeleton className="h-2/5" />
+                <Skeleton className="h-3/5" />
+                <Skeleton className="h-1/2" />
+                <Skeleton className="h-4/5" />
+                <Skeleton className="h-3/5" />
+                <Skeleton className="h-full" />
+                <Skeleton className="h-4/5" />
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+      <div className="ws-loading-overlay">
+        <div className="ws-loading-card">
+          <div className="ws-loading-orbit" aria-hidden="true">
+            <Spinner aria-hidden="true" aria-label={undefined} role={undefined} className="ws-loading-spinner size-5" />
+          </div>
+          <p className="ws-loading-title">{t(language, "insights.loading")}</p>
+        </div>
+      </div>
+    </div>
+  );
+}
 
 export function InsightsView() {
   const language = useUiStore((s) => s.language);
@@ -373,9 +419,9 @@ export function InsightsView() {
         </div>
       )}
       {isLoading && !insights ? (
-        <div className="muted py-6">{t(language, "common.loading")}</div>
+        <InsightsLoadingState language={language} />
       ) : kpi ? (
-        <>
+        <div className="insights-content">
           <div className="insights-kpi-grid" data-testid="insights-kpi-grid">
             <div className="insights-kpi-card">
               <div className="muted xs inline-flex items-center gap-1"><Icon icon={Activity} size={14} /> {t(language, "insights.kpi.runs")}</div>
@@ -690,7 +736,7 @@ export function InsightsView() {
               </div>
             </section>
           )}
-        </>
+        </div>
       ) : null}
     </div>
   );

@@ -200,6 +200,7 @@ export const messages = {
   "insights.cooldownStatus": "冷却状态",
   "insights.requirementsNote": "按已知折算金额、Token、次数依次排序，最多显示 20 项；项目对话不作为独立需求。",
   "insights.loadFailed": "洞察数据加载失败，已显示的数据可能不是最新。",
+  "insights.loading": "正在汇总执行洞察…",
   "insights.retry": "重试",
   "insights.navLabel": "执行洞察",
   "insights.title": "执行洞察",

@@ -1804,6 +1804,8 @@
   .selection-quick-bar,
   .ui-icon.spin,
   .workspace-loading,
+  .insights-loading,
+  .insights-content,
   .ws-skeleton::after,
   .ws-loading-orbit::before,
   .ws-loading-spinner {
@@ -2851,6 +2853,45 @@
   flex-direction: column;
   gap: 18px;
   container: insights-stage / inline-size;
+}
+.insights-content,
+.insights-loading-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  min-width: 0;
+}
+.insights-content,
+.insights-loading {
+  animation: ws-loading-enter 180ms ease-out both;
+}
+.insights-loading {
+  position: relative;
+  min-height: 480px;
+}
+.insights-loading-skeleton {
+  pointer-events: none;
+  opacity: 0.72;
+  max-height: 480px;
+  overflow: hidden;
+  mask-image: linear-gradient(to bottom, black 70%, transparent);
+}
+.insights-loading-skeleton > * {
+  flex-shrink: 0;
+}
+.insights-loading-plot {
+  height: 200px;
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  align-items: end;
+  gap: 12px;
+  margin-top: 24px;
+  border-bottom: 1px solid var(--border);
+}
+.insights-loading > .ws-loading-overlay {
+  position: absolute;
+  inset: 0;
+  justify-content: center;
 }
 .insights-header {
   display: flex;

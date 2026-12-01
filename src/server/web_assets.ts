@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { readSourceRevision } from "../core/revision.ts";
@@ -10,11 +11,83 @@ const BRAND_ASSETS: Record<string, { file: string; contentType: string }> = {
   "/brand/symbol-compact.svg": { file: "symbol-compact.svg", contentType: "image/svg+xml" },
 };
 
+type AssetRepresentation = {
+  body: Uint8Array<ArrayBuffer>;
+  etag: string;
+};
+
+type WebAsset = {
+  identity: AssetRepresentation;
+  gzip: AssetRepresentation;
+};
+
+type WebBundle = { html: string; css: WebAsset; js: WebAsset };
+
+export interface WebAssets {
+  reloadWebBundle(opts?: { manual?: boolean; broadcast?: boolean }): Promise<{ reloaded: boolean }>;
+  fetch(req: Request, url: URL): Promise<Response>;
+}
+
+function prepareWebAsset(text: string): WebAsset {
+  const identity = new TextEncoder().encode(text);
+  const gzip = Bun.gzipSync(identity);
+  const representation = (body: Uint8Array<ArrayBuffer>): AssetRepresentation => ({
+    body,
+    etag: `"${createHash("sha256").update(body).digest("hex")}"`,
+  });
+  return { identity: representation(identity), gzip: representation(gzip) };
+}
+
+function selectEncoding(header: string | null): "identity" | "gzip" | null {
+  if (!header) return "identity";
+  const qualities = new Map<string, number>();
+  for (const entry of header.split(",")) {
+    const [encoding, ...params] = entry.trim().toLowerCase().split(";");
+    let quality = 1;
+    for (const param of params) {
+      const [name, value] = param.trim().split("=");
+      if (name?.trim() === "q") {
+        const parsed = Number(value?.trim());
+        quality = Number.isFinite(parsed) && parsed >= 0 && parsed <= 1 ? parsed : 0;
+      }
+    }
+    qualities.set(encoding!.trim(), quality);
+  }
+  const wildcard = qualities.get("*");
+  const gzip = qualities.get("gzip") ?? wildcard ?? 0;
+  const identity = qualities.get("identity") ?? (wildcard === 0 ? 0 : 1);
+  if (gzip > 0 && gzip >= identity) return "gzip";
+  return identity > 0 ? "identity" : null;
+}
+
+function serveWebAsset(req: Request, asset: WebAsset, contentType: string): Response {
+  const encoding = selectEncoding(req.headers.get("Accept-Encoding"));
+  const headers = new Headers({
+    "Content-Type": contentType,
+    "Cache-Control": "no-cache",
+    Vary: "Accept-Encoding",
+  });
+  if (!encoding) return new Response(null, { status: 406, headers });
+  const representation = asset[encoding];
+  headers.set("ETag", representation.etag);
+  if (encoding === "gzip") headers.set("Content-Encoding", "gzip");
+  const method = req.method.toUpperCase();
+  if (method === "GET" || method === "HEAD") {
+    const matches = req.headers.get("If-None-Match")?.split(",").some((value) => {
+      const tag = value.trim();
+      return tag === "*" || tag.replace(/^W\//, "") === representation.etag;
+    });
+    if (matches) return new Response(null, { status: 304, headers });
+  }
+  headers.set("Content-Length", String(representation.body.byteLength));
+  return new Response(method === "HEAD" ? null : representation.body, { headers });
+}
+
 // Bun 1.3.14 在同进程重复 Bun.build 且相关模块已被运行时加载时会抛出 EBADF/EISDIR，
 // 因此非开发模式下同一 webDir 的初始构建结果在进程内共享；开发模式与显式 reload 仍每次重新构建。
-const initialWebBundles = new Map<string, Promise<{ html: string; css: string; js: string } | null>>();
+const initialWebBundles = new Map<string, Promise<WebBundle | null>>();
 
-async function buildWebBundle(webDir: string): Promise<{ html: string; css: string; js: string } | null> {
+async function buildWebBundle(webDir: string, isDevWeb: boolean): Promise<WebBundle | null> {
   const htmlPath = path.join(webDir, "index.html");
   const cssPath = path.join(webDir, "styles.css");
   const entryTsx = path.join(webDir, "app.tsx");
@@ -37,8 +110,9 @@ async function buildWebBundle(webDir: string): Promise<{ html: string; css: stri
     entrypoints: [entryTs],
     target: "browser",
     format: "esm",
-    minify: false,
+    minify: !isDevWeb,
     define: {
+      "process.env.NODE_ENV": JSON.stringify(isDevWeb ? "development" : "production"),
       __WORKBENCH_BUILD_COMMIT__: JSON.stringify(buildCommit),
       __WORKBENCH_BUILD_TIME__: JSON.stringify(buildTime),
     },
@@ -48,21 +122,21 @@ async function buildWebBundle(webDir: string): Promise<{ html: string; css: stri
     throw new Error(`构建前端 Web UI 失败: ${msgs}`);
   }
   const js = await build.outputs[0]!.text();
-  return { html, css, js };
+  return { html, css: prepareWebAsset(css), js: prepareWebAsset(js) };
 }
 
 export async function createWebAssets(
   webDir: string,
   isDevWeb: boolean,
   broadcastUi: (event: Record<string, unknown>) => void,
-) {
-  let cachedWeb: { html: string; css: string; js: string } | null;
+): Promise<WebAssets> {
+  let cachedWeb: WebBundle | null;
   if (isDevWeb) {
-    cachedWeb = await buildWebBundle(webDir);
+    cachedWeb = await buildWebBundle(webDir, isDevWeb);
   } else {
     let initial = initialWebBundles.get(webDir);
     if (!initial) {
-      initial = buildWebBundle(webDir).catch((err) => {
+      initial = buildWebBundle(webDir, isDevWeb).catch((err) => {
         initialWebBundles.delete(webDir);
         throw err;
       });
@@ -75,7 +149,7 @@ export async function createWebAssets(
     manual?: boolean;
     broadcast?: boolean;
   }): Promise<{ reloaded: boolean }> => {
-    const rebuilt = await buildWebBundle(webDir);
+    const rebuilt = await buildWebBundle(webDir, isDevWeb);
     if (!rebuilt) return { reloaded: false };
     cachedWeb = rebuilt;
     if (!isDevWeb) initialWebBundles.set(webDir, Promise.resolve(rebuilt));
@@ -115,27 +189,23 @@ export async function createWebAssets(
       }
 
       if (isDevWeb) {
-        cachedWeb = await buildWebBundle(webDir);
+        cachedWeb = await buildWebBundle(webDir, isDevWeb);
       }
 
       if (!cachedWeb) {
-        return new Response(
-          "<!doctype html><html><meta charset='utf-8'><title>Workbench</title><body><h1>Workbench Core Running</h1><p>Web UI assets not built yet.</p></body></html>",
-          { headers: { "Content-Type": "text/html; charset=utf-8" } },
-        );
+        const html = "<!doctype html><html><meta charset='utf-8'><title>Workbench</title><body><h1>Workbench Core Running</h1><p>Web UI assets not built yet.</p></body></html>";
+        return new Response(req.method === "HEAD" ? null : html, {
+          headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" },
+        });
       }
 
       if (url.pathname === "/styles.css") {
-        return new Response(cachedWeb.css, {
-          headers: { "Content-Type": "text/css; charset=utf-8", "Cache-Control": "no-store" },
-        });
+        return serveWebAsset(req, cachedWeb.css, "text/css; charset=utf-8");
       }
       if (url.pathname === "/app.js") {
-        return new Response(cachedWeb.js, {
-          headers: { "Content-Type": "application/javascript; charset=utf-8", "Cache-Control": "no-store" },
-        });
+        return serveWebAsset(req, cachedWeb.js, "application/javascript; charset=utf-8");
       }
-      return new Response(cachedWeb.html, {
+      return new Response(req.method === "HEAD" ? null : cachedWeb.html, {
         headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" },
       });
     },
