@@ -4,7 +4,7 @@ import { useStreamStore } from "../stores/streamStore.ts";
 import { useUiStore } from "../stores/uiStore.ts";
 import { queryClient, queryKeys, runBusy } from "./client.ts";
 import { openRequirement, switchProject } from "./hub.ts";
-import { dispatchDesignReview, dispatchFixFromReview, executeVerify, setRequirementTierAction, syncSandboxBaseAction, triggerActiveRun } from "./requirement_execution.ts";
+import { approveAndImplement, dispatchDesignReview, dispatchFixFromReview, executeVerify, setRequirementTierAction, syncSandboxBaseAction, triggerActiveRun } from "./requirement_execution.ts";
 import { guardRequirementRunLock, hydrateRunLog, hydrateRunTrace } from "./runs.ts";
 
 export async function openDeliverModal(
@@ -98,15 +98,10 @@ export async function handleBannerAction(
       break;
     }
     case "approve_and_implement": {
-      const res = await runBusy(() =>
-        api.approve(id, {
-          expectedRevision: rev,
-          ...(opts?.resetSandbox ? { resetSandbox: true } : {}),
-        }, requestProjectId),
-      );
-      if (res) {
-        await triggerActiveRun(id, "implement", { projectId: requestProjectId });
-      }
+      await approveAndImplement(id, {
+        expectedRevision: rev,
+        ...(opts?.resetSandbox ? { resetSandbox: true } : {}),
+      }, { projectId: requestProjectId });
       break;
     }
     case "fast_track":

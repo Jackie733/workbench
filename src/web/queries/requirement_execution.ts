@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
-import type { AgentAction, CascadeSyncItemResult, RequirementDetail, RequirementTier, SandboxDriftInfo } from "../../core/types.ts";
+import type { AgentAction, AgentRunRecord, CascadeSyncItemResult, RequirementDetail, RequirementTier, SandboxDriftInfo } from "../../core/types.ts";
+import type { ModelTarget } from "../../hub/types.ts";
 import { api, ApiClientError, type HubStateResponse, type ProjectInfoResponse } from "../api.ts";
 import { activeRunnerChoice, formatReviewFixFeedback, getModelEffortCapability, type Scope } from "../state.ts";
 import { useDraftStore } from "../stores/draftStore.ts";
@@ -8,6 +9,123 @@ import { useUiStore } from "../stores/uiStore.ts";
 import { queryClient, queryKeys, resolveRunScope, runBusy } from "./client.ts";
 import { resolveEffectiveRouting } from "./hub.ts";
 import { guardRequirementAskLock, guardRequirementRunLock } from "./runs.ts";
+
+/**
+ * 把服务端已启动的运行同步到界面状态：流状态、抽屉与提示。
+ * 供普通 triggerActiveRun 与“批准并开始实施”的单请求返回复用。
+ */
+export function recordStartedRun(
+  reqId: string,
+  run: AgentRunRecord,
+  target: ModelTarget,
+  action: AgentAction,
+  opts: { projectId?: string | null; requestStartedAt?: number; openDrawer?: boolean } = {},
+): void {
+  const requestProjectId = opts.projectId !== undefined ? opts.projectId : useUiStore.getState().activeProjectId;
+  const scope = resolveRunScope(requestProjectId);
+  useStreamStore.getState().setRunStarted(
+    {
+      ...run,
+      requirementId: reqId,
+      // 使用发起请求时的项目作用域，避免响应到达前切换项目导致归属漂移。
+      ...(scope.projectId ? { projectId: scope.projectId } : {}),
+      ...(scope.projectRoot ? { root: scope.projectRoot } : {}),
+    },
+    opts.requestStartedAt,
+  );
+  const ui = useUiStore.getState();
+  if (opts.openDrawer !== false && ui.activeProjectId === requestProjectId) {
+    ui.setDrawerOpen(true);
+    ui.setDrawerTab(action === "ask" ? "discuss" : "console");
+  }
+  ui.showToastKey("toast.runStarted", {
+    target: `${target.harness}/${target.model}${target.reasoningEffort ? ` [${target.reasoningEffort}]` : ""}`,
+    action,
+  });
+}
+
+export interface ActiveRunnerSelection {
+  harness?: string;
+  model?: string;
+  reasoningEffort?: ModelTarget["reasoningEffort"];
+}
+
+/**
+ * 解析用户在当前项目为某个动作选择的模型与思考强度。
+ * 普通“开始运行”与“批准并开始实施”共用同一套选择逻辑，避免批准入口退化为默认路由。
+ */
+export function resolveActiveRunnerSelection(
+  reqId: string,
+  action: AgentAction,
+  opts?: { projectId?: string | null; runnerActionKey?: AgentAction },
+): ActiveRunnerSelection {
+  const requestProjectId = opts?.projectId !== undefined ? opts.projectId : useUiStore.getState().activeProjectId;
+  const scope = resolveRunScope(requestProjectId);
+  const hub = queryClient.getQueryData<HubStateResponse>(queryKeys.hubState);
+  const project = queryClient.getQueryData<ProjectInfoResponse>(queryKeys.project(scope.projectId));
+  const drafts = useUiStore.getState().activeProjectId === requestProjectId ? useDraftStore.getState().runnerOverrides : {};
+  const override =
+    opts?.runnerActionKey && drafts[opts.runnerActionKey]?.key ? drafts[opts.runnerActionKey] : drafts[action];
+  const selectedRunnerKey = override?.key ?? "";
+  const selectedEffort = override?.effort ?? "";
+  const cachedReq = queryClient.getQueryData<{ detail?: RequirementDetail }>(
+    queryKeys.requirement(scope.projectId, reqId),
+  );
+  const reqTier: RequirementTier = cachedReq?.detail?.state.tier ?? "standard";
+  const choice = activeRunnerChoice(
+    selectedRunnerKey,
+    resolveEffectiveRouting(project),
+    action,
+    selectedEffort,
+    reqTier,
+  );
+  const effortCap = getModelEffortCapability(hub?.harnesses ?? [], choice.harness, choice.model);
+  const effectiveEffort =
+    effortCap.mode === "configurable"
+      ? choice.effort && effortCap.efforts.includes(choice.effort)
+        ? choice.effort
+        : undefined
+      : undefined;
+  return {
+    ...(selectedRunnerKey && choice.harness && choice.model
+      ? { harness: choice.harness, model: choice.model }
+      : {}),
+    ...(effectiveEffort ? { reasoningEffort: effectiveEffort } : {}),
+  };
+}
+
+/**
+ * “批准并开始实施”的唯一编排入口：批准请求本身携带 autoImplement 与用户选择的运行目标，
+ * 服务端在同一请求内启动实施。主操作与内联决策卡都必须走这里，避免两处行为分叉。
+ */
+export async function approveAndImplement(
+  reqId: string,
+  input: Parameters<typeof api.approve>[1],
+  opts?: { projectId?: string | null },
+): Promise<boolean> {
+  const requestProjectId = opts?.projectId !== undefined ? opts.projectId : useUiStore.getState().activeProjectId;
+  const runner = resolveActiveRunnerSelection(reqId, "implement", { projectId: requestProjectId });
+  let requestStartedAt = 0;
+  const res = await runBusy(() => {
+    requestStartedAt = Date.now();
+    return api.approve(reqId, {
+      ...input,
+      autoImplement: true,
+      ...runner,
+    }, requestProjectId);
+  });
+  if (!res) return false;
+  if (res.run && res.target) {
+    recordStartedRun(reqId, res.run, res.target, "implement", {
+      projectId: requestProjectId,
+      requestStartedAt,
+    });
+  } else {
+    // 兼容尚未支持 autoImplement 的旧服务端或远程节点：退回浏览器侧补发实施调度。
+    await triggerActiveRun(reqId, "implement", { projectId: requestProjectId });
+  }
+  return true;
+}
 
 export function useRequirementsQuery(activeProjectId: string | null, scope: Scope, enabled: boolean) {
   const fetchScope = scope === "decisions" ? "all" : scope;
@@ -68,32 +186,10 @@ export async function triggerActiveRun(
   const isAsk = action === "ask";
   if (isAsk ? guardRequirementAskLock(reqId, requestProjectId) : guardRequirementRunLock(reqId, requestProjectId)) return false;
   const scope = resolveRunScope(requestProjectId);
-  const hub = queryClient.getQueryData<HubStateResponse>(queryKeys.hubState);
-  const project = queryClient.getQueryData<ProjectInfoResponse>(queryKeys.project(scope.projectId));
-  const drafts = useUiStore.getState().activeProjectId === requestProjectId ? useDraftStore.getState().runnerOverrides : {};
-  const override =
-    opts?.runnerActionKey && drafts[opts.runnerActionKey]?.key ? drafts[opts.runnerActionKey] : drafts[action];
-  const selectedRunnerKey = override?.key ?? "";
-  const selectedEffort = override?.effort ?? "";
-  const cachedReq = queryClient.getQueryData<{ detail?: RequirementDetail }>(
-    queryKeys.requirement(scope.projectId, reqId),
-  );
-  const reqTier: RequirementTier = cachedReq?.detail?.state.tier ?? "standard";
-  const choice = activeRunnerChoice(
-    selectedRunnerKey,
-    resolveEffectiveRouting(project),
-    action,
-    selectedEffort,
-    reqTier,
-  );
-  const effortCap = getModelEffortCapability(hub?.harnesses ?? [], choice.harness, choice.model);
-  const effectiveEffort =
-    effortCap.mode === "configurable"
-      ? choice.effort && effortCap.efforts.includes(choice.effort)
-        ? choice.effort
-        : undefined
-      : undefined;
-  const ui = useUiStore.getState();
+  const runner = resolveActiveRunnerSelection(reqId, action, {
+    projectId: requestProjectId,
+    runnerActionKey: opts?.runnerActionKey,
+  });
 
   let requestStartedAt = 0;
   const res = await runBusy(async () => {
@@ -102,9 +198,9 @@ export async function triggerActiveRun(
     requestStartedAt = Date.now();
     return api.startAgentRun(reqId, {
       action,
-      harness: selectedRunnerKey ? choice.harness : undefined,
-      model: selectedRunnerKey ? choice.model : undefined,
-      reasoningEffort: effectiveEffort,
+      harness: runner.harness,
+      model: runner.model,
+      reasoningEffort: runner.reasoningEffort,
       message: opts?.message,
       anchor: opts?.anchor,
       anchorIds: opts?.anchorIds,
@@ -116,16 +212,13 @@ export async function triggerActiveRun(
   });
 
   if (res) {
-    const stream = useStreamStore.getState();
-    stream.setRunStarted({
-      ...res.run,
-      requirementId: reqId,
-      // 使用发起请求时的项目作用域，避免响应到达前切换项目导致归属漂移。
-      ...(scope.projectId ? { projectId: scope.projectId } : {}),
-      ...(scope.projectRoot ? { root: scope.projectRoot } : {}),
-    }, requestStartedAt);
+    recordStartedRun(reqId, res.run, res.target, action, {
+      projectId: requestProjectId,
+      requestStartedAt,
+      openDrawer: opts?.openDrawer,
+    });
     if (isAsk && opts?.message?.trim()) {
-      stream.recordAskPrompt(res.run.id, {
+      useStreamStore.getState().recordAskPrompt(res.run.id, {
         reqId,
         message: opts.message.trim(),
         anchor: opts.anchor,
@@ -134,15 +227,6 @@ export async function triggerActiveRun(
         ...(scope.projectRoot ? { root: scope.projectRoot } : {}),
       });
     }
-    if (opts?.openDrawer !== false && useUiStore.getState().activeProjectId === requestProjectId) {
-      ui.setDrawerOpen(true);
-      ui.setDrawerTab(isAsk ? "discuss" : "console");
-    }
-    ui.showToastKey("toast.runStarted", {
-      target: `${res.target.harness}/${res.target.model}${res.target.reasoningEffort ? ` [${res.target.reasoningEffort}]` : ""}`,
-      action,
-    });
-
     return true;
   }
   return false;

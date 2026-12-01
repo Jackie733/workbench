@@ -20,6 +20,7 @@ import { observeGitSnapshot } from "../../core/git.ts";
 import { runAllVerifications, runVerification } from "../../core/runner.ts";
 import { getSandboxForRequirement, resolveCodeRoot } from "../../core/sandbox.ts";
 import { type CriterionInput } from "../../core/types.ts";
+import { REASONING_EFFORTS, type ReasoningEffort } from "../../hub/types.ts";
 import { isRecord } from "../../core/validate.ts";
 import { createOrReuseWorktree, resetSandboxToBaseHead, syncRequirementMirrorToSandbox } from "../../core/worktree.ts";
 import { ProjectApiContext, jsonResponse, readBody, readStringArray } from "./shared.ts";
@@ -188,7 +189,7 @@ export async function handleRequirementWorkflowRoutes(req: Request, url: URL, me
       await resetSandboxToBaseHead(base, id);
     }
     const snapshot = await observeGitSnapshot(resolveCodeRoot(base, id));
-    const detail = await approveDesign(base, id, {
+    let detail = await approveDesign(base, id, {
       expectedRevision,
       baseline: snapshot,
       note: typeof body.note === "string" ? body.note : undefined,
@@ -198,6 +199,40 @@ export async function handleRequirementWorkflowRoutes(req: Request, url: URL, me
     });
     if (sandbox) syncRequirementMirrorToSandbox(base, id, sandbox.worktreePath);
     deps.broadcastUi({ type: "workbench.updated", reason: "approved", root: base, id, at: Date.now() });
+    // “批准并开始实施”必须在服务端原子完成：批准提交后立即启动实施运行。
+    // 若只靠浏览器在批准响应返回后再发一次 /run，慢请求（如 Worktree setupScript）或断网会丢失第二次请求，
+    // 导致需求停在“已批准但未实施”，按钮退化为“继续让 Agent 实施”。运行在批准请求内启动后，
+    // 即使响应未能送达浏览器，Agent 仍会执行，界面可通过 WebSocket 的 agent.run.started 恢复运行态。
+    if (body.autoImplement === true) {
+      // 批准与普通 /run 共用同一套运行目标校验，确保用户选择的实施模型与思考强度不会在批准入口丢失。
+      const harness = typeof body.harness === "string" && body.harness.trim() ? body.harness.trim() : undefined;
+      const model = typeof body.model === "string" && body.model.trim() ? body.model.trim() : undefined;
+      const reasoningEffort =
+        typeof body.reasoningEffort === "string" &&
+        (REASONING_EFFORTS as readonly string[]).includes(body.reasoningEffort)
+          ? (body.reasoningEffort as ReasoningEffort)
+          : undefined;
+      try {
+        const started = await deps.executor.startRun({
+          root: base,
+          requirementId: id,
+          action: "implement",
+          ...(harness ? { harness } : {}),
+          ...(model ? { model } : {}),
+          ...(reasoningEffort ? { reasoningEffort } : {}),
+        });
+        detail = started.detail;
+        return jsonResponse({
+          detail,
+          ...(sandbox ? { sandbox } : {}),
+          run: started.run,
+          target: started.target,
+        });
+      } catch {
+        // 批准已经提交，不能让启动失败回滚或吞掉批准结果；由前端退回原 /run 入口并提示失败原因。
+        return jsonResponse({ detail, ...(sandbox ? { sandbox } : {}) });
+      }
+    }
     return jsonResponse({ detail, ...(sandbox ? { sandbox } : {}) });
   }
 

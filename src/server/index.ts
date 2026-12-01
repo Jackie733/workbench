@@ -251,6 +251,9 @@ export async function startWorkbenchServer(options: {
   const server = Bun.serve<WsClientData>({
     hostname,
     port: options.port ?? 0,
+    // 批准、Worktree 初始化（最长 5 分钟）与首次实施交接都可能超过 Bun 默认的 10 秒请求超时；
+    // 超时会截断响应，使浏览器误以为操作失败。放宽到 Bun 允许的上限，避免批准成功后拿不到响应。
+    idleTimeout: 255,
     async fetch(req, bunServer) {
       const url = new URL(req.url);
       const remoteAddress = bunServer.requestIP(req)?.address ?? null;

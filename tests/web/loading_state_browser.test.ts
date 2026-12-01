@@ -3,7 +3,10 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { createRequirement, finishAgentRun, initProject, propose, startAgentRun } from "../../src/core/engine.ts";
+import { HubExecutor } from "../../src/hub/executor.ts";
 import { registerHubProject } from "../../src/hub/registry.ts";
+import { buildInitialProjectRouting } from "../../src/hub/routing.ts";
+import type { HarnessInfo } from "../../src/hub/types.ts";
 import { startWorkbenchServer, type WorkbenchServerHandle } from "../../src/server/index.ts";
 import {
   browserEnv,
@@ -101,6 +104,69 @@ async function startFailedRunServer(): Promise<WorkbenchServerHandle> {
   const server = await startWorkbenchServer({ root, port: 0, writeDiscovery: false });
   servers.push(server);
   return server;
+}
+
+const APPROVE_HARNESSES: HarnessInfo[] = [
+  {
+    id: "codex",
+    label: "Codex",
+    subscription: "Test",
+    installed: true,
+    executable: "codex",
+    models: [{ id: "gpt-5-mini", tier: "balanced", source: "detected" }],
+    defaultModel: "gpt-5-mini",
+    detectedAt: Date.now(),
+  },
+];
+
+/** 预置方案，并让服务端在批准后等待测试释放实施运行，观察批准请求在途时的按钮状态。 */
+async function startApproveHoldServer(): Promise<{
+  server: WorkbenchServerHandle;
+  held: Promise<void>;
+  release: () => void;
+}> {
+  const root = initGitRepoIn(tempDirs);
+  await initProject(root, {
+    name: "LoadingApproveRepo",
+    privacyMode: "local",
+    routing: { ...buildInitialProjectRouting(APPROVE_HARNESSES), autoReview: false, autoHeal: false },
+  });
+  await createRequirement(root, {
+    goal: "# REQ-019 批准加载状态回归需求\n\n用于批准后主操作切换回归。",
+    criteria: [{ id: "AC-1", description: "echo 验证", required: true, command: "echo ok" }],
+  });
+  await propose(root, "REQ-001", { designMarkdown: "# 方案\n实现并验证。", actor: "agent" });
+  const executor = new HubExecutor({
+    initialHarnesses: APPROVE_HARNESSES,
+    commandBuilder: () => ({
+      command: process.execPath,
+      args: ["-e", "setTimeout(() => console.log('mock implement done'), 1500)"],
+      displayCommand: "mock-agent",
+    }),
+  });
+  const realStartRun = executor.startRun.bind(executor);
+  let release: (() => void) | null = null;
+  let markHeld: () => void = () => {};
+  const held = new Promise<void>((resolve) => {
+    markHeld = resolve;
+  });
+  executor.startRun = ((input) =>
+    new Promise((resolve, reject) => {
+      markHeld();
+      release = () => {
+        realStartRun(input).then(resolve, reject);
+      };
+    })) as HubExecutor["startRun"];
+  const server = await startWorkbenchServer({ root, port: 0, writeDiscovery: false, executor });
+  servers.push(server);
+  return {
+    server,
+    held,
+    release: () => {
+      release?.();
+      release = null;
+    },
+  };
 }
 
 /** 在页面侧挂起运行调度响应，直到测试显式释放。 */
@@ -644,11 +710,10 @@ suite("REQ-019 loading 状态真实浏览器回归", () => {
     }
   }, 30_000);
 
-  test("批准后主操作切换不会继承上一动作的 loading，仅保留新按钮的禁用态", async () => {
-    const server = await startLoadedServer({ design: true });
+  test("批准并开始实施期间保持批准按钮 loading，运行结束后的新主操作不继承 loading", async () => {
+    const { server, held, release } = await startApproveHoldServer();
     const page = await browser!.newPage();
     await page.setViewport({ width: 1280, height: 860 });
-    await installRunHoldStub(page);
     await page.goto(server.url, { waitUntil: "networkidle0" });
     const pageErrors: string[] = [];
     page.on("pageerror", (err: Error) => pageErrors.push(err.message));
@@ -657,11 +722,23 @@ suite("REQ-019 loading 状态真实浏览器回归", () => {
       await page.waitForSelector('[data-testid="action-approve_and_implement"]', { timeout: 8_000 });
       await clickReady(page, '[data-testid="action-approve_and_implement"]');
 
+      // 服务端尚未返回批准结果时，批准按钮保持自身 loading，界面不得提前切到未启动的主操作。
       await page.waitForFunction(
-        () => (window as unknown as { __wbRunHoldCount: number }).__wbRunHoldCount >= 1,
+        () => {
+          const button = document.querySelector('[data-testid="action-approve_and_implement"]') as HTMLButtonElement | null;
+          return Boolean(button?.hasAttribute("data-loading") && button.disabled);
+        },
         { timeout: 10_000 },
       );
-      await page.waitForSelector('[data-testid="action-dispatch_implement"]', { timeout: 10_000 });
+      expect(await page.evaluate(() => Boolean(document.querySelector('[data-testid="action-dispatch_implement"]')))).toBe(false);
+
+      await held;
+      release();
+      await page.waitForSelector('[data-testid="live-agent-banner"]', { timeout: 15_000 });
+      await page.waitForFunction(
+        () => (document.querySelector('[data-testid="action-dispatch_implement"]') as HTMLButtonElement | null)?.disabled === false,
+        { timeout: 20_000 },
+      );
 
       const switched = await page.evaluate(() => {
         const button = document.querySelector(
@@ -677,15 +754,14 @@ suite("REQ-019 loading 状态真实浏览器回归", () => {
       expect(switched.oldGone).toBe(true);
       expect(switched.loading).toBe(false);
       expect(switched.spinner).toBe(false);
-      // 调度请求仍在途时，新按钮只应因全局互斥被禁用，而不是继承旧动作的 loading。
-      expect(switched.disabled).toBe(true);
+      expect(switched.disabled).toBe(false);
 
-      await page.evaluate(() => (window as unknown as { __wbReleaseRun: () => void }).__wbReleaseRun());
       expect(pageErrors).toEqual([]);
     } finally {
+      release();
       await page.close();
     }
-  }, 30_000);
+  }, 40_000);
 
   test("定价清理请求结束即停止 loading，刷新挂起时保存按钮不会与其同时转圈", async () => {
     const server = await startLoadedServer({ hub: true });

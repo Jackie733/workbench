@@ -630,9 +630,21 @@ export const api = {
       stackedOnReqId?: string;
       resetSandbox?: boolean;
       decisionSelections?: Array<{ id: string; selectedOptionId?: string | null; customAnswer?: string | null }>;
+      /** 批准后立即在服务端启动实施运行，避免依赖浏览器第二次 /run 请求。 */
+      autoImplement?: boolean;
+      /** 批准并实施时沿用用户选择的运行目标，避免退化为默认路由。 */
+      harness?: string;
+      model?: string;
+      reasoningEffort?: ModelTarget["reasoningEffort"];
     }, projectId?: string | null
   ) =>
-    requestJson<{ detail: RequirementDetail; summary?: RequirementSummary; sandbox?: SandboxRecord }>(
+    requestJson<{
+      detail: RequirementDetail;
+      summary?: RequirementSummary;
+      sandbox?: SandboxRecord;
+      run?: AgentRunRecord;
+      target?: ModelTarget;
+    }>(
       withProjectParam(`/api/requirements/${encodeURIComponent(id)}/approve`, projectId),
       { method: "POST", body: JSON.stringify(input) },
     ),

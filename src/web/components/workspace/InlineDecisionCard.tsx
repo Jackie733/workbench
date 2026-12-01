@@ -5,10 +5,9 @@ import { canDirectApproveWithDecisions } from "../../state.ts";
 import { api } from "../../api.ts";
 import { t, translateRef } from "../../i18n.ts";
 import {
+  approveAndImplement,
   guardRequirementRunLock,
   reviseDecisionsAndDispatch,
-  runBusy,
-  triggerActiveRun,
 } from "../../queries.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
 import { Icon } from "../Icon.tsx";
@@ -131,16 +130,13 @@ export function InlineDecisionCard({
   const handleDirectApprove = async (resetSandbox: boolean) => {
     const requestProjectId = useUiStore.getState().activeProjectId;
     if (guardRequirementRunLock(s.id) || !directCheck.allowed) return;
-    const res = await runBusy(() =>
-      api.approve(s.id, {
-        expectedRevision: s.revision,
-        decisionSelections: toSelections(drafts),
-        ...(resetSandbox ? { resetSandbox: true } : {}),
-      }, requestProjectId),
-    );
-    if (res) {
-      if (useUiStore.getState().activeProjectId === requestProjectId && useUiStore.getState().selectedId === s.id) dirtyCustomRef.current.clear();
-      await triggerActiveRun(s.id, "implement", { projectId: requestProjectId });
+    const ok = await approveAndImplement(s.id, {
+      expectedRevision: s.revision,
+      decisionSelections: toSelections(drafts),
+      ...(resetSandbox ? { resetSandbox: true } : {}),
+    }, { projectId: requestProjectId });
+    if (ok && useUiStore.getState().activeProjectId === requestProjectId && useUiStore.getState().selectedId === s.id) {
+      dirtyCustomRef.current.clear();
     }
   };
 
