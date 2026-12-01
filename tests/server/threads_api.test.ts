@@ -100,7 +100,7 @@ describe("server/project_api threads endpoints", () => {
           args: [
             "-e",
             [
-              `console.log(JSON.stringify({event:"step_update",step_update:{conversation_id:"c-api",step_index:1,state:"ACTIVE",step_type:"agent_response",text_delta:"建议拆出两个需求并记录一条经验：\\n\\n\`\`\`workbench-actions\\n[{\\"kind\\":\\"create_requirement\\",\\"payload\\":{\\"title\\":\\"子需求 1\\",\\"spec\\":\\"目标 1\\"}},{\\"kind\\":\\"create_requirement\\",\\"payload\\":{\\"title\\":\\"子需求 2\\",\\"spec\\":\\"目标 2\\"}},{\\"kind\\":\\"append_playbook\\",\\"payload\\":{\\"lesson\\":\\"API 测试保持隔离\\"}}]\\n\`\`\`"}}));`,
+              `console.log(JSON.stringify({event:"step_update",step_update:{conversation_id:"c-api",step_index:1,state:"ACTIVE",step_type:"agent_response",text_delta:"建议拆出三个需求：\\n\\n\`\`\`workbench-actions\\n[{\\"kind\\":\\"create_requirement\\",\\"payload\\":{\\"title\\":\\"子需求 1\\",\\"spec\\":\\"目标 1\\"}},{\\"kind\\":\\"create_requirement\\",\\"payload\\":{\\"title\\":\\"子需求 2\\",\\"spec\\":\\"目标 2\\"}},{\\"kind\\":\\"create_requirement\\",\\"payload\\":{\\"title\\":\\"子需求 3\\",\\"spec\\":\\"目标 3\\"}}]\\n\`\`\`"}}));`,
               `console.log(JSON.stringify({event:"step_update",step_update:{conversation_id:"c-api",step_index:1,state:"DONE",step_type:"agent_response",duration_seconds:0.1}}));`,
             ].join(""),
           ],

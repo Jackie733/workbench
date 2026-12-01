@@ -29,7 +29,6 @@ import {
   evaluateRequirement,
   isManualCriterion,
 } from "../validity.ts";
-import { appendProjectPlaybookLesson } from "./project.ts";
 import { appendTimeline, makeEvent, toDetail } from "./shared.ts";
 
 export async function recordVerification(
@@ -293,8 +292,6 @@ export async function acceptRequirement(
     note?: string;
     overrideReason?: string;
     acceptedRisks?: string[];
-    rememberLesson?: boolean;
-    lessonText?: string;
   },
 ): Promise<RequirementDetail> {
   if (!input.currentCodeSnapshotHash || !/^[a-f0-9]{64}$/.test(input.currentCodeSnapshotHash)) {
@@ -593,13 +590,6 @@ export async function acceptRequirement(
       },
     };
   });
-
-  if (input.rememberLesson === true) {
-    const lesson = (input.lessonText?.trim() || input.note?.trim() || input.overrideReason?.trim() || "").trim();
-    if (lesson) {
-      await appendProjectPlaybookLesson(base, { lesson, source: "accept", requirementId: id }).catch(() => null);
-    }
-  }
 
   return toDetail(bundle, snapshotHash);
 }

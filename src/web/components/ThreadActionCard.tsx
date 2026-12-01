@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
-  BookOpen,
   Check,
   FileEdit,
   FilePlus2,
@@ -10,7 +9,6 @@ import {
 } from "lucide-react";
 import type {
   AddAnnotationActionPayload,
-  AppendPlaybookActionPayload,
   CreateRequirementActionPayload,
   RequirementKind,
   RequirementSummary,
@@ -52,10 +50,6 @@ function summarizeAction(action: ThreadActionProposal): string {
       const p = action.payload as UpdateSpecActionPayload;
       return `${p.requirementId}${p.summary ? `：${p.summary}` : ""}`;
     }
-    case "append_playbook": {
-      const p = action.payload as AppendPlaybookActionPayload;
-      return p.lesson;
-    }
   }
 }
 
@@ -67,16 +61,13 @@ function actionIcon(kind: ThreadActionProposal["kind"]) {
       return MessageSquarePlus;
     case "update_spec":
       return FileEdit;
-    case "append_playbook":
-      return BookOpen;
   }
 }
 
 function appliedMessageKey(kind: ThreadActionProposal["kind"]):
   | "threadAction.appliedCreate"
   | "threadAction.appliedAnnotation"
-  | "threadAction.appliedSpec"
-  | "threadAction.appliedPlaybook" {
+  | "threadAction.appliedSpec" {
   switch (kind) {
     case "create_requirement":
       return "threadAction.appliedCreate";
@@ -84,8 +75,6 @@ function appliedMessageKey(kind: ThreadActionProposal["kind"]):
       return "threadAction.appliedAnnotation";
     case "update_spec":
       return "threadAction.appliedSpec";
-    case "append_playbook":
-      return "threadAction.appliedPlaybook";
   }
 }
 
@@ -353,11 +342,6 @@ function ThreadActionCard({
               {(payload as UpdateSpecActionPayload).spec}
             </ScrollArea>
           )}
-          {action.kind === "append_playbook" && (
-            <ScrollArea className="thread-action-spec-preview h-auto" overscrollContain>
-              {(payload as AppendPlaybookActionPayload).lesson}
-            </ScrollArea>
-          )}
         </div>
       ) : (
         <div className="thread-action-editor" data-testid="thread-action-editor">
@@ -459,21 +443,6 @@ function ThreadActionCard({
               </label>
             );
           })()}
-
-          {action.kind === "append_playbook" && (() => {
-            const p = payload as AppendPlaybookActionPayload;
-            return (
-              <label className="thread-action-field">
-                <span>{t(language, "threadAction.fieldLesson")}</span>
-                <Textarea
-                  rows={2}
-                  value={p.lesson}
-                  data-testid="thread-action-input-lesson"
-                  onChange={(e) => onEditedPayloadChange({ lesson: e.target.value })}
-                />
-              </label>
-            );
-          })()}
         </div>
       )}
 
@@ -501,9 +470,7 @@ function ThreadActionCard({
             ? t(language, "threadAction.applyCreate")
             : action.kind === "add_annotation"
               ? t(language, "threadAction.applyAnnotation")
-              : action.kind === "update_spec"
-                ? t(language, likelyApprovedOrCoding ? "threadAction.applySpecForce" : "threadAction.applySpec")
-                : t(language, "threadAction.applyPlaybook")}
+              : t(language, likelyApprovedOrCoding ? "threadAction.applySpecForce" : "threadAction.applySpec")}
         </AsyncButton>
 
         {action.kind === "create_requirement" && (

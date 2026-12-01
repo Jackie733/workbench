@@ -63,7 +63,6 @@ export {
   dispatchDesignReview,
   reviseFromDesignReview,
   openDeliverModal,
-  rememberProjectLesson,
   handleBannerAction,
   openHandoff,
   toggleVerificationLog,

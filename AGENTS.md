@@ -41,7 +41,7 @@ There is no standalone build or lint script. The server bundles the browser entr
 
 - `src/cli/index.ts`: `wb` entry and command dispatch. `src/server/index.ts`: server composition and web bundling. `src/web/app.tsx`: React entry.
 - `src/core/types.ts`, `src/core/validate.ts`, `src/core/store.ts`: check these together when changing a persisted shape. For schema v6, use `docs/DOMAIN_CONTRACT.md` rather than older README examples or archived plans.
-- `docs/FLOW.md` describes the intended workflow; `docs/TASKS.md` tracks implementation progress. Consult `.workbench/playbook.md` for project-specific decisions and known failed approaches.
+- `docs/FLOW.md` describes the intended workflow; `docs/TASKS.md` tracks implementation progress.
 
 ## Runtime/Tooling Preferences
 

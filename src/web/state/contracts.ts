@@ -39,16 +39,15 @@ export type ModalState =
       stackedOnReqId?: string;
       attachments?: AttachmentMeta[];
     }
-  | { kind: "feedback"; feedback: string; dispatchAgent: boolean; rememberLesson?: boolean }
+  | { kind: "feedback"; feedback: string; dispatchAgent: boolean }
   | { kind: "revise_plan"; reason: string; dispatchAgent: boolean }
-  | { kind: "accept"; reason: string; rememberLesson?: boolean; openDeliverAfter?: boolean }
+  | { kind: "accept"; reason: string; openDeliverAfter?: boolean }
   | {
       kind: "accept_override";
       verdict: ReviewVerdict | "stale" | "missing";
       summary: string;
       reason: string;
       acceptedRisks: string[];
-      rememberLesson?: boolean;
       openDeliverAfter?: boolean;
     }
   | { kind: "lifecycle"; action: "cancel" | "reopen"; reason: string; preserveApproval?: boolean }

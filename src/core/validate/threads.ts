@@ -1,4 +1,4 @@
-import { type ThreadActionStatus, type ThreadActionKind, type ThreadActionPayload, type CreateRequirementActionPayload, type AddAnnotationActionPayload, type UpdateSpecActionPayload, type AppendPlaybookActionPayload, type ThreadActionProposal, THREAD_ACTION_KINDS, type ThreadMessage, type ProjectThread, type ThreadsIndex } from "../types/threads.ts";
+import { type ThreadActionStatus, type ThreadActionKind, type ThreadActionPayload, type CreateRequirementActionPayload, type AddAnnotationActionPayload, type UpdateSpecActionPayload, type ThreadActionProposal, THREAD_ACTION_KINDS, type ThreadMessage, type ProjectThread, type ThreadsIndex } from "../types/threads.ts";
 import { isRecord, assertSafeExtensionKeys, isSafeText, REQUIREMENT_ID_RE, TOKEN_ID_RE, isSafeInt, THREAD_ID_RE } from "./primitives.ts";
 import { normalizeTitle } from "./input.ts";
 import { WorkbenchError } from "../errors.ts";
@@ -76,15 +76,6 @@ export function validateThreadActionPayload(
       spec: raw.spec,
       ...(summary ? { summary } : {}),
     } satisfies UpdateSpecActionPayload;
-  }
-
-  if (kind === "append_playbook") {
-    if (!isSafeText(raw.lesson, 1000)) {
-      throw new WorkbenchError(errorCode, "沉淀经验卡片字段不合法或超过长度上限");
-    }
-    return {
-      lesson: raw.lesson.trim(),
-    } satisfies AppendPlaybookActionPayload;
   }
 
   throw new WorkbenchError(errorCode, `不支持的操作卡片类型: ${String(kind)}`);

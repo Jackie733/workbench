@@ -195,18 +195,6 @@ export function FeedbackModal({ m, common }: { m: ModalVariant<"feedback">; comm
             {isDesignStage ? t(language, "feedback.dispatchDesign") : t(language, "feedback.dispatchFix")}
           </span>
         </Label>
-        <Label className="flex items-center gap-2 text-[13px] font-normal">
-          <Checkbox
-            data-testid="feedback-remember-lesson"
-            checked={Boolean(m.rememberLesson)}
-            onCheckedChange={(checked) =>
-              setModal((prev) =>
-                prev?.kind === "feedback" ? { ...prev, rememberLesson: Boolean(checked) } : prev,
-              )
-            }
-          />
-          <span>{t(language, "playbook.rememberLabel")}</span>
-        </Label>
       </DialogPanel>
       <DialogFooter>
         <Button variant="ghost" type="button" onClick={close}>
@@ -219,7 +207,7 @@ export function FeedbackModal({ m, common }: { m: ModalVariant<"feedback">; comm
           disabled={busy || runLocked}
           onAction={() =>
             detail
-              ? submitFeedback(detail, m.feedback, m.dispatchAgent, { rememberLesson: Boolean(m.rememberLesson) })
+              ? submitFeedback(detail, m.feedback, m.dispatchAgent)
               : undefined
           }
         >

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import type { RequirementDetail, ReviewReport } from "../../../core/types.ts";
 import { t, translateRef } from "../../i18n.ts";
-import { dispatchFixFromReview, handleBannerAction, rememberProjectLesson, triggerActiveRun } from "../../queries.ts";
+import { dispatchFixFromReview, handleBannerAction, triggerActiveRun } from "../../queries.ts";
 import { VERDICT_META } from "../../state.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
 import { Icon, VERDICT_ICONS } from "../Icon.tsx";
@@ -198,20 +198,6 @@ export function SpecReviewCard({
         </summary>
         <MarkdownView markdown={review.markdown} className="md-body mt-2" />
       </details>
-      {review.verdict === "block" && (
-        <div className="mt-2.5 pt-2 border-t flex justify-end">
-          <AsyncButton
-            size="xs"
-            variant="ghost"
-            type="button"
-            data-testid="review-remember-lesson-btn"
-            disabled={busy}
-            onAction={() => rememberProjectLesson(review.summary, "review_block", s.id)}
-          >
-            {t(language, "playbook.rememberReviewBtn")}
-          </AsyncButton>
-        </div>
-      )}
     </section>
   );
 }

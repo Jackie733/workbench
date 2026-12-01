@@ -190,7 +190,6 @@ export async function submitFeedback(
   detail: RequirementDetail,
   feedbackRaw: string,
   dispatchAgent: boolean,
-  opts?: { rememberLesson?: boolean },
 ): Promise<void> {
   const requestProjectId = useUiStore.getState().activeProjectId;
   const feedback = feedbackRaw.trim();
@@ -206,7 +205,6 @@ export async function submitFeedback(
     api.requestChanges(detail.state.id, {
       feedback,
       expectedRevision: detail.state.revision,
-      ...(opts?.rememberLesson ? { rememberLesson: true, lessonText: feedback } : {}),
     }, requestProjectId),
   );
   if (res) {
@@ -219,7 +217,7 @@ export async function submitFeedback(
 
 export async function submitAcceptance(
   detail: RequirementDetail,
-  draft: { reason: string; rememberLesson?: boolean; openDeliverAfter?: boolean },
+  draft: { reason: string; openDeliverAfter?: boolean },
 ): Promise<void> {
   const requestProjectId = useUiStore.getState().activeProjectId;
   const id = detail.state.id;
@@ -230,7 +228,6 @@ export async function submitAcceptance(
   const res = await runBusy(() => api.accept(id, {
     expectedRevision: detail.state.revision,
     ...(note ? { note } : {}),
-    ...(draft.rememberLesson ? { rememberLesson: true, lessonText: note } : {}),
   }, requestProjectId));
   if (!res) return;
   if (useUiStore.getState().activeProjectId === requestProjectId) ui.closeModal(instance);
@@ -244,7 +241,7 @@ export async function submitAcceptOverride(
   verdict: "pass" | "concern" | "block" | "stale" | "missing",
   reasonRaw: string,
   acceptedRisks: string[],
-  opts?: { rememberLesson?: boolean; openDeliverAfter?: boolean },
+  opts?: { openDeliverAfter?: boolean },
 ): Promise<void> {
   const requestProjectId = useUiStore.getState().activeProjectId;
   const reason = reasonRaw.trim();
@@ -261,7 +258,6 @@ export async function submitAcceptOverride(
       expectedRevision: detail.state.revision,
       overrideReason: reason || "已人工确认并接受当前审查风险",
       ...(acceptedRisks.length > 0 ? { acceptedRisks } : {}),
-      ...(opts?.rememberLesson ? { rememberLesson: true, lessonText: reason || acceptedRisks[0] } : {}),
     }, requestProjectId),
   );
   if (res) {

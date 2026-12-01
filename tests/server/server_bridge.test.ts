@@ -481,7 +481,7 @@ describe("WB-04 local HTTP/WS server and omp bridge adapter", () => {
       expect(scoped).toBeTruthy();
 
       uiEvents.length = 0;
-      fs.writeFileSync(path.join(root, ".workbench", "playbook.md"), "- 只刷新项目配置\n");
+      fs.writeFileSync(path.join(root, ".workbench", "notes.md"), "- 只刷新项目配置\n");
       const projectScoped = await waitForEvent(
         uiEvents,
         (event) => event.type === "workbench.updated" && event.reason === "fs" &&

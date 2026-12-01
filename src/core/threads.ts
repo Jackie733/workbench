@@ -3,7 +3,6 @@ import * as path from "node:path";
 import { randomUUID } from "node:crypto";
 import {
   addDiscussion,
-  appendProjectPlaybookLesson,
   createRequirement,
   getRequirement,
   updateSpec,
@@ -32,7 +31,6 @@ import {
   WORKBENCH_DIR,
   type AddAnnotationActionPayload,
   type AgentRunRecord,
-  type AppendPlaybookActionPayload,
   type CreateRequirementActionPayload,
   type ProjectThread,
   type RequirementDetail,
@@ -801,13 +799,6 @@ export async function applyThreadAction(
           ? { warning: `已更新 ${p.requirementId} 规范，原方案批准已失效并回到规划阶段` }
           : {}),
       };
-    } else if (prepared.kind === "append_playbook") {
-      const p = prepared.finalPayload as AppendPlaybookActionPayload;
-      const out = await appendProjectPlaybookLesson(base, {
-        lesson: p.lesson,
-        source: "manual",
-      });
-      result = out.added ? {} : { warning: "该经验已存在于项目 Playbook 中" };
     }
 
     // Phase 3: Persist applied status onto thread.json & index.json atomically.

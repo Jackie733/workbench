@@ -6,14 +6,12 @@ import * as path from "node:path";
 import {
   acceptRequirement,
   appendBugRegressionCriteria,
-  appendProjectPlaybookLesson,
   approveDesign,
   authorizeFastTrack,
   createRequirement,
   getRequirement,
   initProject,
   propose,
-  readProjectPlaybook,
   recordDesignReviewReport,
   reopenRequirement,
   requestChanges,
@@ -373,7 +371,7 @@ describe("Flow Phase 3 (WB-21 – WB-24)", () => {
     expect(getRequirement(repo, "REQ-002").validity.designReviewValidity?.effectiveState).toBe("stale");
   }, 30_000);
 
-  test("WB-23 & WB-24: playbook lesson capture (zero git/snapshot pollution + instant handoff injection), tuning report with unknown telemetry, and docs link integrity", async () => {
+  test("WB-23 & WB-24: fast_track baseline-only warning, tuning report with unknown telemetry, and docs link integrity", async () => {
     const hubDir = makeTempHub();
     const repo = makeGitRepo("wb24");
     await initProject(repo, { name: "Wb24Repo", privacyMode: "local" });
@@ -386,75 +384,30 @@ describe("Flow Phase 3 (WB-21 – WB-24)", () => {
     await authorizeFastTrack(repo, "REQ-001", { baseline: await observeGitSnapshot(repo) });
     expect(getRequirement(repo, "REQ-001").validity.baselineOnlyWarning).toBe(true);
 
-    // 1. Capture code snapshot before playbook edits -> playbook must NEVER dirty Git or alter code snapshot!
-    const snapBefore = await observeGitSnapshot(repo);
-    const gitStatusBefore = execFileSync("git", ["status", "--short"], { cwd: repo, encoding: "utf8" });
-
-    // Request changes with rememberLesson=true -> appends to .workbench/playbook.md
+    // Request changes & accept via HTTP API
     const rcRes = await apiJson(`${server.url}/api/requirements/REQ-001/request-changes`, {
       method: "POST",
       body: JSON.stringify({
         feedback: "所有外部 API 调用必须设置超时上限，避免挂起",
-        rememberLesson: true,
       }),
     });
     expect(rcRes.status).toBe(200);
 
-    // Verify & accept with rememberLesson=true
+    // Verify & accept
     fs.writeFileSync(path.join(repo, "app.ts"), "export const v = 2;\n");
     await runVerification(repo, "REQ-001", { command: "echo fast-ok", criterionIds: ["AC-1"] });
-    const accSnap = await observeGitSnapshot(repo);
     const accRes = await apiJson(`${server.url}/api/requirements/REQ-001/accept`, {
       method: "POST",
       body: JSON.stringify({
-        note: "前端禁止引入 node:crypto 等核心服务端模块到浏览器包",
-        rememberLesson: true,
+        note: "页脚年份更新已核验",
       }),
     });
     expect(accRes.status).toBe(200);
 
-    // Append review_block lesson directly via API + deduplication check
-    const pbRes1 = await apiJson(`${server.url}/api/project/playbook/lessons`, {
-      method: "POST",
-      body: JSON.stringify({
-        lesson: "修改验证快照指纹算法时必须保留末尾换行一致",
-        source: "review_block",
-        requirementId: "REQ-001",
-      }),
-    });
-    expect(pbRes1.status).toBe(201);
-    const pbResDup = await apiJson(`${server.url}/api/project/playbook/lessons`, {
-      method: "POST",
-      body: JSON.stringify({
-        lesson: "修改验证快照指纹算法时必须保留末尾换行一致",
-        source: "review_block",
-        requirementId: "REQ-001",
-      }),
-    });
-    expect(pbResDup.status).toBe(200);
-    expect(pbResDup.body.added).toBe(false);
-
-    const pb = readProjectPlaybook(repo);
-    expect(pb.lessons.length).toBe(3);
-    expect(pb.markdown).toContain("所有外部 API 调用必须设置超时上限");
-    expect(pb.markdown).toContain("前端禁止引入 node:crypto");
-    expect(pb.markdown).toContain("修改验证快照指纹算法时必须保留末尾换行一致");
-
-    // Verify .workbench/playbook.md never dirtied Git or changed code snapshot
-    const snapAfterPlaybookOnly = await observeGitSnapshot(repo);
-    expect(snapAfterPlaybookOnly?.fingerprint).toBe(accSnap?.fingerprint);
-    expect(gitStatusBefore).toBe("");
-    expect(
-      execFileSync("git", ["status", "--short"], { cwd: repo, encoding: "utf8" })
-        .split("\n")
-        .filter((l) => l.includes("playbook.md")),
-    ).toEqual([]);
-
-    // Verify immediate injection into next non-review handoff, and omission during blind review!
-    await createRequirement(repo, { goal: "新需求验证 Playbook 自动注入" });
+    // Verify handoff generation works cleanly without playbook section
+    await createRequirement(repo, { goal: "新需求验证交接简报" });
     const implHandoff = await synthesizeHandoffPacket(repo, "REQ-002", { action: "design" });
-    expect(implHandoff.markdown).toContain("项目经验法则");
-    expect(implHandoff.markdown).toContain("所有外部 API 调用必须设置超时上限");
+    expect(implHandoff.markdown).not.toContain("项目经验法则");
     const reviewHandoff = await synthesizeHandoffPacket(repo, "REQ-002", { action: "review" });
     expect(reviewHandoff.markdown).not.toContain("项目经验法则");
 
@@ -572,7 +525,6 @@ describe("Flow Phase 3 (WB-21 – WB-24)", () => {
     expect(designDoc).not.toContain("quota_saver");
     const contractDoc = fs.readFileSync(path.join(docsDir, "DOMAIN_CONTRACT.md"), "utf8");
     expect(contractDoc).toContain("designReviewReport");
-    expect(contractDoc).toContain("playbook.md");
     expect(contractDoc).not.toContain("schemaVersion: 4");
   }, 20_000);
 

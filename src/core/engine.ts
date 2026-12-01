@@ -5,9 +5,6 @@ export {
   getProjectStatus,
   initProject,
   updateProjectConfig,
-  type PlaybookLessonSource,
-  readProjectPlaybook,
-  appendProjectPlaybookLesson,
 } from "./engine/project.ts";
 export {
   type CorruptRequirementEntry,

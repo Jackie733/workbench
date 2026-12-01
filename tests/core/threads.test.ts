@@ -10,7 +10,6 @@ import {
   listRequirements,
   propose,
   pruneProjectTraces,
-  readProjectPlaybook,
 } from "../../src/core/engine.ts";
 import { WorkbenchError } from "../../src/core/errors.ts";
 import {
@@ -107,12 +106,12 @@ describe("core/threads storage, parser & action execution", () => {
 
   test("extractThreadActions handles valid blocks, trailing commas, malformed fallback, and max cap", () => {
     const validReply = [
-      "我们可以拆成两个独立需求，并沉淀一条原则：",
+      "我们可以拆成需求并补充一条批注：",
       "",
       "```workbench-actions",
       "[",
       '  {"kind":"create_requirement","rationale":"先建底座","payload":{"title":"线程存储","kind":"feature","spec":"实现线程磁盘持久化",}},',
-      '  {"kind":"append_playbook","lesson":"不要嵌套调用项目写锁"}',
+      '  {"kind":"add_annotation","requirementId":"REQ-001","message":"不要嵌套调用项目写锁"}',
       "]",
       "```",
       "",
@@ -129,10 +128,10 @@ describe("core/threads storage, parser & action execution", () => {
       kind: "feature",
       spec: "实现线程磁盘持久化",
     });
-    expect(parsed.actions[1]!.kind).toBe("append_playbook");
-    expect(parsed.actions[1]!.payload).toEqual({ lesson: "不要嵌套调用项目写锁" });
+    expect(parsed.actions[1]!.kind).toBe("add_annotation");
+    expect(parsed.actions[1]!.payload).toEqual({ requirementId: "REQ-001", message: "不要嵌套调用项目写锁" });
     expect(parsed.cleanMarkdown).not.toContain("workbench-actions");
-    expect(parsed.cleanMarkdown).toContain("我们可以拆成两个独立需求");
+    expect(parsed.cleanMarkdown).toContain("我们可以拆成需求");
     expect(parsed.cleanMarkdown).toContain("确认后点击下方卡片即可落地");
 
     // Malformed JSON falls back gracefully without losing reply text
@@ -143,14 +142,14 @@ describe("core/threads storage, parser & action execution", () => {
 
     // Max cap MAX_ACTIONS_PER_MESSAGE
     const many = Array.from({ length: MAX_ACTIONS_PER_MESSAGE + 5 }, (_, idx) => ({
-      kind: "append_playbook",
-      payload: { lesson: `经验 ${idx + 1}` },
+      kind: "create_requirement",
+      payload: { title: `子需求 ${idx + 1}`, spec: `目标 ${idx + 1}` },
     }));
     const capped = extractThreadActions(`结论：\n\`\`\`workbench-actions\n${JSON.stringify(many)}\n\`\`\``);
     expect(capped.actions).toHaveLength(MAX_ACTIONS_PER_MESSAGE);
   });
 
-  test("applyThreadAction executes all 4 action kinds, prevents double apply, guards approved spec updates, and supports batch & dismiss", async () => {
+  test("applyThreadAction executes all 3 action kinds, prevents double apply, guards approved spec updates, and supports batch & dismiss", async () => {
     const repo = await makeInitializedProject();
     const thr = await createProjectThread(repo, { title: "需求拆分与规范更新" });
 
@@ -185,10 +184,6 @@ describe("core/threads storage, parser & action execution", () => {
             kind: "update_spec",
             payload: { requirementId: "REQ-001", spec: "重写 REQ-001 的目标范围" },
           },
-          {
-            kind: "append_playbook",
-            payload: { lesson: "右侧讨论禁止直接修改源码" },
-          },
         ]),
         "```",
       ].join("\n"),
@@ -201,11 +196,11 @@ describe("core/threads storage, parser & action execution", () => {
       focusedReqId: "REQ-001",
     });
     expect(afterMsg.relatedReqIds).toEqual(["REQ-001"]);
-    expect(listProjectThreads(repo)[0]!.pendingActionCount).toBe(5);
+    expect(listProjectThreads(repo)[0]!.pendingActionCount).toBe(4);
 
-    const [actCreateA, actCreateB, actAnnotate, actUpdateSpec, actPlaybook] = agentMsg.actions!;
+    const [actCreateA, actCreateB, actAnnotate, actUpdateSpec] = agentMsg.actions!;
 
-    // 1. Batch apply create_requirement A (with inline user edit override) & append_playbook
+    // 1. Batch apply create_requirement A (with inline user edit override)
     const batchOut = await applyThreadActionsBatch(repo, thr.id, {
       messageId: agentMsg.id,
       items: [
@@ -213,13 +208,11 @@ describe("core/threads storage, parser & action execution", () => {
           actionId: actCreateA!.id,
           payload: { title: "需求 A（用户微调）", kind: "feature", spec: "调整后的功能 A 规范" },
         },
-        { actionId: actPlaybook!.id },
       ],
     });
     expect(batchOut.results.every((r) => r.ok)).toBe(true);
     expect(batchOut.results[0]!.requirement?.state.id).toBe("REQ-002");
     expect(batchOut.results[0]!.requirement?.state.title).toBe("需求 A（用户微调）");
-    expect(readProjectPlaybook(repo).lessons.some((l) => l.includes("右侧讨论禁止直接修改源码"))).toBe(true);
 
     // Idempotency: applying the same card again throws revision_conflict
     await expect(

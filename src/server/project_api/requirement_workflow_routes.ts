@@ -344,8 +344,6 @@ export async function handleRequirementWorkflowRoutes(req: Request, url: URL, me
       feedback: typeof body.feedback === "string" ? body.feedback : "",
       expectedRevision: typeof body.expectedRevision === "number" ? body.expectedRevision : undefined,
       currentCodeSnapshotHash: snapshot?.fingerprint ?? null,
-      rememberLesson: body.rememberLesson === true,
-      lessonText: typeof body.lessonText === "string" ? body.lessonText : undefined,
     });
     if (codeRoot !== base) {
       syncRequirementMirrorToSandbox(base, id, codeRoot);
@@ -389,8 +387,6 @@ export async function handleRequirementWorkflowRoutes(req: Request, url: URL, me
       note: typeof body.note === "string" ? body.note : undefined,
       overrideReason: typeof body.overrideReason === "string" ? body.overrideReason : undefined,
       acceptedRisks: readStringArray(body.acceptedRisks),
-      rememberLesson: body.rememberLesson === true,
-      lessonText: typeof body.lessonText === "string" ? body.lessonText : undefined,
     });
     const projectMeta = getProjectStatus(base).project;
     let githubSyncWarning: string | undefined;

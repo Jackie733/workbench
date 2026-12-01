@@ -568,16 +568,10 @@ function buildCompactProjectOverview(
   isEn: boolean,
 ): string {
   const sorted = [...requirements].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 40);
-  const header = isEn
-    ? `- **Project Playbook**: \`${WORKBENCH_DIR}/playbook.md\` (read on demand if relevant)`
-    : `- **项目经验法则**：\`${WORKBENCH_DIR}/playbook.md\`（仅在需要时按需查阅）`;
   if (sorted.length === 0) {
-    return [
-      header,
-      isEn
-        ? "- **Requirements**: None yet (empty project)."
-        : "- **需求概览**：当前暂无需求（空项目，可直接探讨并提议创建需求）。",
-    ].join("\n");
+    return isEn
+      ? "- **Requirements**: None yet (empty project)."
+      : "- **需求概览**：当前暂无需求（空项目，可直接探讨并提议创建需求）。";
   }
   const lines = sorted.map((r) => {
     const comp = r.completion?.status ?? r.stage;
@@ -587,7 +581,7 @@ function buildCompactProjectOverview(
   const intro = isEn
     ? `- **Requirements Index** (${sorted.length}/${requirements.length}, read \`.workbench/items/<REQ-ID>/spec.md\` or \`design.md\` on demand ONLY when needed):`
     : `- **需求概览索引**（展示 ${sorted.length}/${requirements.length} 条；仅在需要核对细节时按需读取 \`.workbench/items/<REQ-ID>/spec.md\` 与 \`design.md\`）：`;
-  return [header, intro, ...lines].join("\n").slice(0, 2600);
+  return [intro, ...lines].join("\n").slice(0, 2600);
 }
 
 function buildThreadHistorySummary(
@@ -631,13 +625,12 @@ export function buildProjectThreadPrompt(input: ProjectThreadPromptInput): strin
         "- STRICTLY READ-ONLY: NEVER modify repository files, NEVER write directly to `.workbench/`, and NEVER run mutating git/shell commands.",
         "- Match response depth and tool usage to the user's intent: for greetings, small talk, or general questions, answer concisely without reading files or running commands. Inspect repository files or requirement docs only on demand when needed to answer accurately.",
         "- You can see both the whole project and whichever requirement the user is currently viewing. Handle single-requirement Q&A, cross-requirement analysis, and 0-to-1 planning naturally.",
-        "- Structured Action Cards (`workbench-actions`): ONLY when you propose concrete requirement management changes (creating 1+ requirements, adding a refine annotation, updating a spec, or recording a project playbook rule) — or when the user asks you to create/split/update items — append ONE fenced `workbench-actions` JSON array at the very end of your reply so the human can review, edit, and confirm:",
+        "- Structured Action Cards (`workbench-actions`): ONLY when you propose concrete requirement management changes (creating 1+ requirements, adding a refine annotation, or updating a spec) — or when the user asks you to create/split/update items — append ONE fenced `workbench-actions` JSON array at the very end of your reply so the human can review, edit, and confirm:",
         "```workbench-actions",
         "[",
         '  {"kind":"create_requirement","rationale":"Short reason","payload":{"title":"Concise title","kind":"feature","tier":"standard","spec":"Markdown goal & scope"}},',
         '  {"kind":"add_annotation","rationale":"Short reason","payload":{"requirementId":"REQ-001","anchor":"design.md#Section","message":"Suggested revision note"}},',
-        '  {"kind":"update_spec","rationale":"Short reason","payload":{"requirementId":"REQ-001","spec":"Updated spec markdown"}},',
-        '  {"kind":"append_playbook","rationale":"Short reason","payload":{"lesson":"One concise project rule"}}',
+        '  {"kind":"update_spec","rationale":"Short reason","payload":{"requirementId":"REQ-001","spec":"Updated spec markdown"}}',
         "]",
         "```",
         "  Do NOT emit `workbench-actions` for ordinary explanations or exploratory questions without concrete changes. Never propose approving, fast-tracking, accepting, or cancelling requirements.",
@@ -649,13 +642,12 @@ export function buildProjectThreadPrompt(input: ProjectThreadPromptInput): strin
         "- 严格只读：严禁修改任何仓库文件，严禁直接写入 `.workbench/`，严禁执行任何修改型命令。",
         "- 按问题意图自适应回答深度与工具调用：若用户只是打招呼、寒暄或提问无需查代码的常规问题，请直接简明作答，不要主动读文件或运行命令；仅当确实需要核对源码或需求文档时再按需只读查阅。",
         "- 你可以兼顾当前聚焦需求与全局视角，自然承接单需求答疑、跨需求冲突/依赖分析以及 0→1 需求拆解与立项探讨。",
-        "- 结构化操作卡片（`workbench-actions`）：仅当你明确提出可落地的需求管理建议（新建/拆出需求、给已有需求补充修订批注、更新需求规范、或沉淀一条项目经验到 Playbook），或用户明确要求创建/拆分/调整需求时，才在回复末尾附带**单个** `workbench-actions` JSON 数组代码块，供人工核对、微调并一键确认落地：",
+        "- 结构化操作卡片（`workbench-actions`）：仅当你明确提出可落地的需求管理建议（新建/拆出需求、给已有需求补充修订批注、或更新需求规范），或用户明确要求创建/拆分/调整需求时，才在回复末尾附带**单个** `workbench-actions` JSON 数组代码块，供人工核对、微调并一键确认落地：",
         "```workbench-actions",
         "[",
         '  {"kind":"create_requirement","rationale":"一句话理由","payload":{"title":"简洁标题","kind":"feature","tier":"standard","spec":"Markdown 目标与范围"}},',
         '  {"kind":"add_annotation","rationale":"一句话理由","payload":{"requirementId":"REQ-001","anchor":"design.md#章节","message":"具体修订批注"}},',
-        '  {"kind":"update_spec","rationale":"一句话理由","payload":{"requirementId":"REQ-001","spec":"更新后的 spec.md 全文"}},',
-        '  {"kind":"append_playbook","rationale":"一句话理由","payload":{"lesson":"一条精炼的项目经验法则"}}',
+        '  {"kind":"update_spec","rationale":"一句话理由","payload":{"requirementId":"REQ-001","spec":"更新后的 spec.md 全文"}}',
         "]",
         "```",
         "  普通探讨与问答不要强行输出操作卡片；严禁提议批准、授权快速通道、验收或取消需求。",

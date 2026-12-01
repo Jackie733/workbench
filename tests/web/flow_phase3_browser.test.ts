@@ -10,7 +10,6 @@ import {
   getRequirement,
   initProject,
   propose,
-  readProjectPlaybook,
   recordDesignReviewReport,
   recordReviewReport,
   updateProjectConfig,
@@ -201,11 +200,11 @@ describe("Flow Phase 3 real Chromium E2E (WB-21 – WB-24)", () => {
     }
   }, 45_000);
 
-  test("WB-23 & WB-24 UI: fast_track baseline-only honest signal, 4-element acceptance panel, accept+remember+deliver, and review block playbook button", async () => {
+  test("WB-23 UI: fast_track baseline-only honest signal, 4-element acceptance panel, and accept+deliver flow", async () => {
     makeTempHub();
     const repo = makeGitRepo("wb-fp3-wb2324-");
     await initProject(repo, {
-      name: "Fp3AcceptPlaybookRepo",
+      name: "Fp3AcceptRepo",
       privacyMode: "local",
       routing: { ...buildInitialProjectRouting(), autoReview: false, autoHeal: false },
     });
@@ -216,26 +215,6 @@ describe("Flow Phase 3 real Chromium E2E (WB-21 – WB-24)", () => {
     await authorizeFastTrack(repo, "REQ-001", { baseline: await observeGitSnapshot(repo) });
     fs.writeFileSync(path.join(repo, "app.ts"), "export const v = 2;\n");
     await runVerification(repo, "REQ-001", { command: "echo fast-ok", criterionIds: ["AC-1"] });
-
-    // REQ-002: coding item with a `block` code review report -> shows "记住这条项目经验" button on review card
-    await createRequirement(repo, {
-      goal: "新增缓存层",
-      criteria: [{ id: "AC-1", description: "单测通过", required: true, command: "echo ok" }],
-    });
-    await propose(repo, "REQ-002", { designMarkdown: "# Cache design" });
-    await approveDesign(repo, "REQ-002", { baseline: await observeGitSnapshot(repo) });
-    await runVerification(repo, "REQ-002", { command: "echo ok", criterionIds: ["AC-1"] });
-    const snap2 = await observeGitSnapshot(repo);
-    const d2 = getRequirement(repo, "REQ-002");
-    await recordReviewReport(repo, "REQ-002", {
-      reviewerHarness: "codex",
-      reviewerModel: "codex-auto-review",
-      verdict: "block",
-      summary: "缓存键必须带版本号前缀防止旧格式反序列化崩溃",
-      markdown: "## 审查阻塞\n请为缓存键增加版本号前缀。",
-      reviewedSpecHash: d2.state.specHash,
-      reviewedCodeSnapshotHash: snap2!.fingerprint,
-    });
 
     const server = await startWorkbenchServer({ root: repo, port: 0, writeDiscovery: false, executor: makeMockExecutor() });
     servers.push(server);
@@ -252,23 +231,8 @@ describe("Flow Phase 3 real Chromium E2E (WB-21 – WB-24)", () => {
       await page.setViewport({ width: 1360, height: 900 });
       await page.goto(server.url, { waitUntil: "networkidle2" });
 
-      // 1. Open REQ-002 -> click `review-remember-lesson-btn` -> appends to .workbench/playbook.md without dirtying Git
-      await page.waitForSelector('[data-testid="req-row-REQ-002"]', { timeout: 10_000 });
-      await page.click('[data-testid="req-row-REQ-002"]');
-      await page.waitForSelector('[data-testid="review-remember-lesson-btn"]', { timeout: 10_000 });
-      await page.click('[data-testid="review-remember-lesson-btn"]');
-      await page.waitForFunction(
-        () => true,
-        { timeout: 1_000 },
-      );
-      // Poll briefly for async POST /api/project/playbook/lessons to finish
-      for (let i = 0; i < 40; i += 1) {
-        if (readProjectPlaybook(repo).lessons.length >= 1) break;
-        await new Promise((r) => setTimeout(r, 50));
-      }
-      expect(readProjectPlaybook(repo).markdown).toContain("缓存键必须带版本号前缀");
-
-      // 2. Open REQ-001 -> verify 4-element acceptance summary panel & fast_track honest baseline warning
+      // Open REQ-001 -> verify 4-element acceptance summary panel & fast_track honest baseline warning
+      await page.waitForSelector('[data-testid="req-row-REQ-001"]', { timeout: 10_000 });
       await page.click('[data-testid="req-row-REQ-001"]');
       await page.waitForSelector('[data-testid="acceptance-summary-panel"]', { timeout: 10_000 });
       await page.waitForSelector('[data-testid="acceptance-credibility-card"]', { timeout: 5_000 });
@@ -278,18 +242,16 @@ describe("Flow Phase 3 real Chromium E2E (WB-21 – WB-24)", () => {
       const hasShotsCard = await page.evaluate(() => Boolean(document.querySelector('[data-testid="acceptance-screenshots-card"]')));
       expect(hasShotsCard).toBe(false);
 
-      // Type acceptance note, check "remember lesson" + "open deliver after accept", click accept!
+      // Type acceptance note, check "open deliver after accept", click accept!
       await page.click('[data-testid="action-accept"]');
       await page.waitForSelector('[data-testid="accept-modal"]');
       await page.type('[data-testid="accept-summary-note"]', "页脚年份统一从统一常量读取");
-      await page.click('[data-testid="accept-remember-lesson"]');
       await page.click('[data-testid="accept-and-deliver-checkbox"]');
       await page.click('[data-testid="acceptance-exit-accept-btn"]');
 
-      // Deliver modal opens automatically after acceptance AND playbook captured the lesson!
+      // Deliver modal opens automatically after acceptance
       await page.waitForSelector('[data-testid="deliver-modal"]', { timeout: 10_000 });
       expect(getRequirement(repo, "REQ-001").state.stage).toBe("done");
-      expect(readProjectPlaybook(repo).markdown).toContain("页脚年份统一从统一常量读取");
 
       expect(runtimeErrors).toEqual([]);
     } finally {

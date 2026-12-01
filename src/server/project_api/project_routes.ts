@@ -1,14 +1,11 @@
 import * as path from "node:path";
 import {
-  appendProjectPlaybookLesson,
   getProjectStatus,
   getRequirement,
   initProject,
   listRequirements,
   pruneProjectTraces,
-  readProjectPlaybook,
   updateProjectConfig,
-  type PlaybookLessonSource,
 } from "../../core/engine.ts";
 import { discoverProjectContext } from "../../core/context.ts";
 import { WorkbenchError } from "../../core/errors.ts";
@@ -26,7 +23,6 @@ import { normalizeOutputLanguage, resolveEffectiveOutputLanguage } from "../../c
 import { getSandboxForRequirement, listProjectSandboxes } from "../../core/sandbox.ts";
 import { isProjectInitialized } from "../../core/store.ts";
 import {
-  WORKBENCH_DIR,
   type OutputLanguage,
   type ProjectGiteeConfig,
   type ProjectGitHubConfig,
@@ -173,30 +169,6 @@ export async function handleProjectRoutes(req: Request, url: URL, method: string
     });
     deps.broadcastUi({ type: "workbench.updated", reason: "project.settings", root: base, at: Date.now() });
     return jsonResponse({ project });
-  }
-
-  if (method === "GET" && pathname === "/api/project/playbook") {
-    if (!isProjectInitialized(base)) {
-      return jsonResponse({ markdown: "", lessons: [], path: `${WORKBENCH_DIR}/playbook.md` });
-    }
-    return jsonResponse(readProjectPlaybook(base));
-  }
-
-  if (method === "POST" && pathname === "/api/project/playbook/lessons") {
-    const body = await readBody(req);
-    const lesson = typeof body.lesson === "string" ? body.lesson : "";
-    const source =
-      body.source === "reject" || body.source === "accept" || body.source === "review_block" || body.source === "manual"
-        ? (body.source as PlaybookLessonSource)
-        : "manual";
-    const requirementId = typeof body.requirementId === "string" ? body.requirementId.trim() : undefined;
-    const result = await appendProjectPlaybookLesson(base, {
-      lesson,
-      source,
-      ...(requirementId ? { requirementId } : {}),
-    });
-    deps.broadcastUi({ type: "workbench.updated", reason: "playbook.updated", root: base, at: Date.now() });
-    return jsonResponse(result, result.added ? 201 : 200);
   }
 
   if (method === "GET" && pathname === "/api/project/sandboxes") {

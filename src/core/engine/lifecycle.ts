@@ -11,7 +11,7 @@ import {
 } from "../types.ts";
 import { normalizeReason, sanitizeOutput, validateMarkdownContent } from "../validate.ts";
 import { computeDecisionsHash, computeSpecHash, evaluateApproval } from "../validity.ts";
-import { appendProjectPlaybookLesson, getProjectStatus } from "./project.ts";
+import { getProjectStatus } from "./project.ts";
 import { getRequirement } from "./queries.ts";
 import { createRequirement } from "./requirements.ts";
 import { appendTimeline, makeEvent, toDetail } from "./shared.ts";
@@ -259,8 +259,6 @@ export async function requestChanges(
     feedback: string;
     expectedRevision?: number;
     currentCodeSnapshotHash?: string | null;
-    rememberLesson?: boolean;
-    lessonText?: string;
   },
 ): Promise<RequirementDetail> {
   const feedback = normalizeReason(input.feedback, "修改意见");
@@ -293,13 +291,6 @@ export async function requestChanges(
     }
     throw new WorkbenchError("invalid_transition", `当前阶段（${state.stage}）不支持退回修改`);
   });
-
-  if (input.rememberLesson === true) {
-    const lesson = (input.lessonText?.trim() || feedback).trim();
-    if (lesson) {
-      await appendProjectPlaybookLesson(root, { lesson, source: "reject", requirementId: id }).catch(() => null);
-    }
-  }
 
   return toDetail(bundle, input.currentCodeSnapshotHash ?? null);
 }

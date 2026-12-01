@@ -112,18 +112,6 @@ export function AcceptModal({ m, common }: { m: ModalVariant<"accept"> | ModalVa
         </div>
         <Label className="flex items-center gap-2 text-[13px] font-normal">
           <Checkbox
-            data-testid={ordinary ? "accept-remember-lesson" : "accept-override-remember-lesson"}
-            checked={Boolean(m.rememberLesson)}
-            onCheckedChange={(checked) =>
-              setModal((prev) =>
-                prev?.kind === m.kind ? { ...prev, rememberLesson: Boolean(checked) } : prev,
-              )
-            }
-          />
-          <span>{t(language, "playbook.rememberLabel")}</span>
-        </Label>
-        <Label className="flex items-center gap-2 text-[13px] font-normal">
-          <Checkbox
             data-testid={ordinary ? "accept-and-deliver-checkbox" : "accept-override-open-deliver"}
             checked={Boolean(m.openDeliverAfter)}
             onCheckedChange={(checked) =>
@@ -134,9 +122,6 @@ export function AcceptModal({ m, common }: { m: ModalVariant<"accept"> | ModalVa
           />
           <span>{t(language, "accept.openDeliverAfter")}</span>
         </Label>
-        {ordinary && m.rememberLesson && !m.reason.trim() && (
-          <p className="text-xs text-warning-foreground">{t(language, "accept.rememberEmptyHint")}</p>
-        )}
       </DialogPanel>
       <DialogFooter>
         <Button variant="ghost" type="button" onClick={close}>
@@ -146,11 +131,10 @@ export function AcceptModal({ m, common }: { m: ModalVariant<"accept"> | ModalVa
           variant="default"
           type="button"
           data-testid={ordinary ? "acceptance-exit-accept-btn" : "confirm-accept-override-btn"}
-          disabled={busy || runLocked || ((requiresReason || (ordinary && Boolean(m.rememberLesson))) && !m.reason.trim())}
+          disabled={busy || runLocked || (requiresReason && !m.reason.trim())}
           onAction={() =>
             detail && ordinary ? submitAcceptance(detail, m) : detail && !ordinary
               ? submitAcceptOverride(detail, m.verdict, m.reason, m.acceptedRisks, {
-                  rememberLesson: Boolean(m.rememberLesson),
                   openDeliverAfter: Boolean(m.openDeliverAfter),
                 })
               : undefined

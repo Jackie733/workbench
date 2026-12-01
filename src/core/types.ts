@@ -181,7 +181,6 @@ export type {
   CreateRequirementActionPayload,
   AddAnnotationActionPayload,
   UpdateSpecActionPayload,
-  AppendPlaybookActionPayload,
   ThreadActionPayload,
   ThreadActionResult,
   ThreadActionProposal,

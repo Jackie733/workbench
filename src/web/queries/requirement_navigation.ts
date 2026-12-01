@@ -45,29 +45,6 @@ export async function openDeliverModal(
   });
 }
 
-export async function rememberProjectLesson(
-  lesson: string,
-  source: "reject" | "accept" | "review_block" | "manual",
-  requirementId?: string,
-): Promise<boolean> {
-  const requestProjectId = useUiStore.getState().activeProjectId;
-  const ui = useUiStore.getState();
-  const clean = lesson.trim();
-  if (!clean) return false;
-  const res = await runBusy(() =>
-    api.appendPlaybookLesson({
-      lesson: clean,
-      source,
-      ...(requirementId ? { requirementId } : {}),
-    }, requestProjectId),
-  );
-  if (res) {
-    ui.showToastKey(res.added ? "playbook.savedToast" : "playbook.duplicateToast");
-    return true;
-  }
-  return false;
-}
-
 export async function handleBannerAction(
   detail: RequirementDetail,
   actionId: string,

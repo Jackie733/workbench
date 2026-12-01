@@ -175,8 +175,7 @@ export type TimelineEventKind =
   | "agent_run_started"
   | "agent_run_finished"
   | "agent_handoff"
-  | "design_review_submitted"
-  | "playbook_updated";
+  | "design_review_submitted";
 
 export type DiscussionKind = "chat" | "annotation" | "refine_summary";
 

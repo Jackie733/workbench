@@ -389,7 +389,7 @@ describe("hub/thread_executor", () => {
     const thrRace = await createProjectThread(repo, { title: "并发竞争测试" });
 
     const longBody = "详细分析段落。".repeat(6000); // > 32KB characters
-    const longReply = `${longBody}\n\n\`\`\`workbench-actions\n[{"kind":"append_playbook","payload":{"lesson":"超长回复末尾卡片不可截断"}}]\n\`\`\``;
+    const longReply = `${longBody}\n\n\`\`\`workbench-actions\n[{"kind":"create_requirement","payload":{"title":"长回复需求卡片","spec":"超长回复末尾卡片不可截断"}}]\n\`\`\``;
     const holdRaceFile = path.join(hubDir, "race-hold");
 
     const executor = new HubExecutor({
@@ -443,8 +443,8 @@ describe("hub/thread_executor", () => {
     const agentMsg = updatedLong.messages.find((m) => m.actor === "agent");
     expect(agentMsg).toBeDefined();
     expect(agentMsg!.actions).toHaveLength(1);
-    expect(agentMsg!.actions![0]!.kind).toBe("append_playbook");
-    expect((agentMsg!.actions![0]!.payload as { lesson: string }).lesson).toBe("超长回复末尾卡片不可截断");
+    expect(agentMsg!.actions![0]!.kind).toBe("create_requirement");
+    expect((agentMsg!.actions![0]!.payload as { spec: string }).spec).toBe("超长回复末尾卡片不可截断");
     expect(agentMsg!.message.length).toBeLessThanOrEqual(32 * 1024);
 
     // Concurrent Promise.all on the same thread must allow exactly 1 and reject the other with revision_conflict

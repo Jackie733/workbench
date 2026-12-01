@@ -22,7 +22,6 @@ export {
 } from "./requirement_execution.ts";
 export {
   openDeliverModal,
-  rememberProjectLesson,
   handleBannerAction,
   openHandoff,
   toggleVerificationLog,

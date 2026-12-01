@@ -23,16 +23,11 @@ afterEach(() => {
 });
 
 describe("Ask prompt hygiene & OpenCode ACP streaming", () => {
-  test("ask prompt for casual greeting stays compact, skips playbook/mandatory read directives, and adapts depth to intent", async () => {
+  test("ask prompt for casual greeting stays compact, skips mandatory read directives, and adapts depth to intent", async () => {
     const repo = fs.mkdtempSync(path.join(os.tmpdir(), "wb-ask-prompt-"));
     tempDirs.push(repo);
 
     await initProject(repo, { name: "AskHygiene", privacyMode: "local" });
-    fs.writeFileSync(
-      path.join(repo, ".workbench", "playbook.md"),
-      "# Playbook\n- [避坑 · REQ-008] 无关的历史经验教训条目\n",
-      "utf8",
-    );
     await createRequirement(repo, {
       goal: "优化中间界面显示的“正在加载需求详情”的UI样式和动画效果。",
     });
@@ -43,7 +38,6 @@ describe("Ask prompt hygiene & OpenCode ACP streaming", () => {
     });
 
     expect(packet.markdown).not.toContain("请用原生工具直接读取全文");
-    expect(packet.markdown).not.toContain("无关的历史经验教训条目");
     expect(packet.markdown).not.toContain("本次执行特别嘱咐");
 
     const prompt = buildExecutionPrompt(
@@ -59,7 +53,6 @@ describe("Ask prompt hygiene & OpenCode ACP streaming", () => {
     expect(prompt).toContain("提问锚点：design.md#概述");
     expect(prompt).toContain("用户问题：hi");
     expect(prompt).not.toContain("请用原生工具直接读取全文");
-    expect(prompt).not.toContain("无关的历史经验教训条目");
     expect(Buffer.byteLength(prompt, "utf8")).toBeLessThan(1500);
   });
 

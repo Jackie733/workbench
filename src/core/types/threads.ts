@@ -6,7 +6,6 @@ export const THREAD_ACTION_KINDS = [
   "create_requirement",
   "add_annotation",
   "update_spec",
-  "append_playbook",
 ] as const;
 
 export type ThreadActionKind = (typeof THREAD_ACTION_KINDS)[number];
@@ -32,15 +31,10 @@ export interface UpdateSpecActionPayload {
   summary?: string;
 }
 
-export interface AppendPlaybookActionPayload {
-  lesson: string;
-}
-
 export type ThreadActionPayload =
   | CreateRequirementActionPayload
   | AddAnnotationActionPayload
-  | UpdateSpecActionPayload
-  | AppendPlaybookActionPayload;
+  | UpdateSpecActionPayload;
 
 export interface ThreadActionResult {
   requirementId?: string;

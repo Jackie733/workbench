@@ -67,7 +67,7 @@ function buildMockAgyScript(replyText: string): string {
 }
 
 const FIRST_TURN_REPLY = [
-  "已为你梳理出两条需求与一条项目规范：",
+  "已为你梳理出两条需求与一条批注建议：",
   "",
   "```workbench-actions",
   JSON.stringify(
@@ -93,10 +93,11 @@ const FIRST_TURN_REPLY = [
         },
       },
       {
-        kind: "append_playbook",
-        rationale: "沉淀协作约定",
+        kind: "add_annotation",
+        rationale: "补充创建流程细节",
         payload: {
-          lesson: "线程讨论产出的关键卡片需先经人工确认",
+          requirementId: "REQ-001",
+          message: "线程讨论产出的关键卡片需先经人工确认",
         },
       },
     ],
@@ -193,7 +194,7 @@ describe.skipIf(!HAS_BROWSER)("web project threads E2E", () => {
             const thread = document.querySelector('[data-testid="discuss-thread"]');
             const cards = document.querySelectorAll('[data-testid="thread-action-card"]');
             return (
-              Boolean(thread?.textContent?.includes("已为你梳理出两条需求与一条项目规范：")) &&
+              Boolean(thread?.textContent?.includes("已为你梳理出两条需求与一条批注建议：")) &&
               cards.length === 3
             );
           },
@@ -205,7 +206,7 @@ describe.skipIf(!HAS_BROWSER)("web project threads E2E", () => {
         expect(threadsJson.threads.length).toBe(1);
         const firstThreadId = threadsJson.threads[0]!.id;
 
-        // 3. Inline edit first create_requirement card -> batch apply -> single apply append_playbook
+        // 3. Inline edit first create_requirement card -> batch apply -> single apply add_annotation
         await scrollAndClick(
           page,
           '[data-testid="thread-action-card"][data-action-kind="create_requirement"] [data-testid="thread-action-edit-btn"]',
@@ -235,17 +236,19 @@ describe.skipIf(!HAS_BROWSER)("web project threads E2E", () => {
           "调整后的规格一：支持自定义参数。",
         );
 
-        // Apply append_playbook card
+        // Apply add_annotation card
         await scrollAndClick(
           page,
-          '[data-testid="thread-action-card"][data-action-kind="append_playbook"] [data-testid="thread-action-apply-btn"]',
+          '[data-testid="thread-action-card"][data-action-kind="add_annotation"] [data-testid="thread-action-apply-btn"]',
         );
         await page.waitForFunction(
-          () => !document.querySelector('[data-testid="thread-action-card"][data-action-kind="append_playbook"]'),
+          () => !document.querySelector('[data-testid="thread-action-card"][data-action-kind="add_annotation"]'),
           { timeout: 10_000 },
         );
-        const playbookContent = fs.readFileSync(path.join(repo, ".workbench", "playbook.md"), "utf8");
-        expect(playbookContent).toContain("线程讨论产出的关键卡片需先经人工确认");
+        const req1State = JSON.parse(fs.readFileSync(path.join(repo, ".workbench", "items", "REQ-001", "state.json"), "utf8")) as {
+          discussions?: Array<{ message: string }>;
+        };
+        expect(req1State.discussions?.some((d) => d.message.includes("线程讨论产出的关键卡片需先经人工确认"))).toBe(true);
 
         // 4. Jump to REQ-001 and verify cross-requirement thread continuity to REQ-002
         await page.evaluate(() => {
@@ -321,7 +324,7 @@ describe.skipIf(!HAS_BROWSER)("web project threads E2E", () => {
           () => {
             const text = document.querySelector('[data-testid="discuss-thread"]')?.textContent ?? "";
             const applied = document.querySelectorAll('[data-testid^="thread-action-applied-"]');
-            return text.includes("已为你梳理出两条需求与一条项目规范：") && applied.length === 3;
+            return text.includes("已为你梳理出两条需求与一条批注建议：") && applied.length === 3;
           },
           { timeout: 10_000 },
         );

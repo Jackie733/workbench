@@ -43,7 +43,7 @@ export function eventQueryImpact(event: Record<string, unknown>, hub?: HubStateR
       areas: changes.areas,
     };
   }
-  if (/^(project\.|playbook\.)/.test(reason)) return { ...impact, areas: ["project", "hub", "github", "gitee"] };
+  if (reason.startsWith("project.")) return { ...impact, areas: ["project", "hub", "github", "gitee"] };
   if (reason === "runs.pruned") return { ...impact, areas: ["runs", "thread", "insights"] };
   if (reason.startsWith("thread.")) return { ...impact, areas: ["thread", "threads"] };
   if (/sandbox\.|delivered|delivery\.|github.pr/.test(reason)) {

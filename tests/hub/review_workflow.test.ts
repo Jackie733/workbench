@@ -516,10 +516,9 @@ describe("Review-aware workflow, priority handoff, session capture, and sandbox 
     await runVerification(repo, "REQ-001", { command: "echo ok", criterionIds: ["AC-1"] });
     const snap1 = (await observeGitSnapshot(repo))!;
 
-    // Round 1 (no prior review): pure blind review without prior checklist or playbook
+    // Round 1 (no prior review): pure blind review without prior checklist
     const initialReviewHandoff = await synthesizeHandoffPacket(repo, "REQ-001", { action: "review" });
     expect(initialReviewHandoff.markdown).not.toContain("上轮审查问题清单");
-    expect(initialReviewHandoff.markdown).not.toContain("项目持久避坑与偏好法则");
     const initialReviewPrompt = buildExecutionPrompt(initialReviewHandoff.detail, initialReviewHandoff.markdown, {
       root: repo,
       requirementId: "REQ-001",
@@ -542,7 +541,7 @@ describe("Review-aware workflow, priority handoff, session capture, and sandbox 
     expect(r1.state.reviewReport?.verdict).toBe("concern");
     expect(r1.validity.banner.primaryAction?.id).toBe("dispatch_fix_review");
 
-    // Round 2 handoff & prompt inject concise prior checklist + convergence guidance (still no playbook or raw markdown chatter)
+    // Round 2 handoff & prompt inject concise prior checklist + convergence guidance (without raw markdown chatter)
     fs.writeFileSync(path.join(repo, "app.ts"), "export const v = 2;\n");
     fs.writeFileSync(path.join(repo, "other.ts"), "export const other = 2;\n");
     await runVerification(repo, "REQ-001", { command: "echo ok", criterionIds: ["AC-1"] });
@@ -552,7 +551,6 @@ describe("Review-aware workflow, priority handoff, session capture, and sandbox 
     expect(reviewHandoff.markdown).toContain("上轮审查问题清单（复审收敛参考）");
     expect(reviewHandoff.markdown).toContain("收缩规则缺失");
     expect(reviewHandoff.markdown).not.toContain("F-1 details");
-    expect(reviewHandoff.markdown).not.toContain("项目持久避坑与偏好法则");
     const reviewPrompt = buildExecutionPrompt(reviewHandoff.detail, reviewHandoff.markdown, {
       root: repo,
       requirementId: "REQ-001",

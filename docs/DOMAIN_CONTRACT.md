@@ -15,7 +15,6 @@
 ```text
 .workbench/
 ├── project.json                  # 项目级元数据 (schemaVersion: 6, projectId, name, nextNumber, privacyMode, routing, outputLanguage?, github?, gitee?, verification?, worktree?)
-├── playbook.md                   # 轻量项目经验法则（上限 16KB，勾选沉淀后即时生效于非审查交接简报，不污染业务代码与 Git）
 ├── threads/                      # 项目级多话题研讨持久化目录（不占用 codeRoot 写锁，随 .workbench/ 归属项目自身）
 │   ├── index.json                # schemaVersion: 6 轻量话题索引（ThreadSummary[]：id, title, createdAt, updatedAt, messageCount, relatedReqIds, pendingActionCount）
 │   └── thr-<id>/
@@ -84,7 +83,7 @@
 | `project.json` | `schemaVersion`, `projectId`, `name`, `nextNumber`（单调递增需求编号计数器）, `privacyMode`, `routing`（三角色路由矩阵与自动评审/自愈开关）, `outputLanguage?`（项目级文档输出语言覆盖）, `github?`（`repo`, `autoCreateIssue`, `autoSyncIssue`, `defaultBaseBranch`）, `gitee?`（`repo`, `enterprise`, `defaultBaseBranch`）, `verification?`（`fastCommand`, `fullCommand`, `autoScreenshots`）, `worktree?`（`enabled`, `copyFiles`, `setupScript`）, `createdAt`, `updatedAt`。 |
 | `items/REQ-xxx/spec.md` | 需求目标、背景与范围的纯 Markdown 文本；可供人类在任何编辑器直接阅读或提交 Git 审查。 |
 | `items/REQ-xxx/design.md` | 当前技术方案 Markdown 文本（`fast_track` 模式下允许为空）。 |
-| `items/REQ-xxx/handoff.md`（v5） | 轻量指针型交接简报（8KB 上限，固定语义标题无节序号），提供权威磁盘文件路径（`spec.md`、`design.md`、`evidence/`）、待处理人类批注/最新反馈与最近失败摘要；`review` 阶段自动隔离 Playbook 与增量模式偏见。 |
+| `items/REQ-xxx/handoff.md`（v5） | 轻量指针型交接简报（8KB 上限，固定语义标题无节序号），提供权威磁盘文件路径（`spec.md`、`design.md`、`evidence/`）、待处理人类批注/最新反馈与最近失败摘要；`review` 阶段自动隔离增量模式偏见。 |
 | `items/REQ-xxx/state.json` | `schemaVersion`, `id` (`REQ-001`), `kind` (`feature \| bug`), `tier` (`standard \| sota`), `title`, `originalGoal`, `stage`, `track`, `revision` (CAS 整数), `specHash`, `designVersion`, `designHash`, `criteria`, `manualChecks?`, `pendingDecisions?`, `humanDecisions?`, `needsHuman?`, `revisedFromCoding?`, `approval`, `acceptance`, `delivery`, `tasks`, `baseline`, `verifications`, `timeline`, `lastFeedback`, `blockedFrom`, `blockedReason`, `handoffNote`, `discussions`, `agentRuns`, `reviewReport`, `designReviewReport?`, `github?`, `attachments?`, `createdAt`, `updatedAt`。 |
 | `items/REQ-xxx/attachments/<attId>.<ext>`（v5.2） | 附件二进制独立落盘；`state.attachments` 仅保存 `{ id, name, mimeType, size, sha256, addedAt }`，禁止 base64 内嵌。白名单：图片 `png/jpeg/jpg/gif/webp`，文件 `pdf/txt/md/json/csv/log/zip`；严禁 `svg/html` 与可执行类型。单文件 ≤10MB、单条 ≤8 个、合计 ≤20MB。 |
 | `items/REQ-xxx/evidence/verify-<id>.json` & `.log` | 不可变验证证据：包含 `id`, `command`, `cwd`, `criterionIds`, `specHash`, `codeSnapshotHash`, `exitCode`, `timedOut`, `durationMs`, `startedAt`, `endedAt`, `passed`, `outputPath`, `outputPreview`, `truncated`。 |
@@ -96,7 +95,7 @@ v5 新增在 `state.json` 上的结构（向后兼容旧记录，缺失时默认
 - `handoffNote`（或 `null`）：结构化交接备忘 `{ updatedAt, keyDecisions: string[], deadEnds: string[], nextSteps: string[] }`，允许 Agent 在 `wb_propose` / `wb_update_tasks` 时沉淀高价值定位与踩坑警示。
 - `threads/`（项目级统一话题与结构化动作卡片）：
   - `ThreadActionProposal`：`{ id, kind, status: "pending" | "applied" | "dismissed", rationale?, payload, appliedAt?, dismissedAt?, result? }`；
-  - 允许的 4 种受控动作类型：`create_requirement`（创建需求，应用后可选触发 `startDesign`）、`add_annotation`（向指定需求写入 `refine` 批注）、`update_spec`（更新指定需求规范正文；若目标已批准/已进入 `coding`，需显式 `confirmInvalidateApproval: true` 或由前端转为 `refine` 批注）、`append_playbook`（向 `.workbench/playbook.md` 追加项目经验）；严禁 `approve`、`fast_track`、`accept`、`cancel`、`revisePlan` 或写业务代码/Git。
+  - 允许的 3 种受控动作类型：`create_requirement`（创建需求，应用后可选触发 `startDesign`）、`add_annotation`（向指定需求写入 `refine` 批注）、`update_spec`（更新指定需求规范正文；若目标已批准/已进入 `coding`，需显式 `confirmInvalidateApproval: true` 或由前端转为 `refine` 批注）；严禁 `approve`、`fast_track`、`accept`、`cancel`、`revisePlan` 或写业务代码/Git。
 - `discussions[]`：需求内段落批注与问答讨论流 `{ id, at, actor: "human" | "agent", mode: "ask" | "refine", anchor?: string, harness?: string, model?: string, message: string, resolved?: boolean }`（历史 `ask` 保留只读回溯，`refine` 继续承载需求内待提交批注队列）。
 - `agentRuns[]`：记录最近运行摘要 `{ id, action, harness, model, effectiveModel?, modelFallback?, nativeSessionId?, status, startedAt, endedAt, exitCode, durationMs, errorSummary? }`，便于前端重连与同构续接。
 - `attachments?`：附件元数据数组 `{ id, name, mimeType, size, sha256, addedAt }`；二进制位于同需求 `attachments/` 目录。已最终验收（`done` 且 `acceptance` 非空）的需求禁止增删附件（返回 409）；痛点转正时附件复制到新需求，并在交接简报中列出绝对路径。
@@ -112,7 +111,7 @@ v5 新增在 `state.json` 上的结构（向后兼容旧记录，缺失时默认
 - **验收与端到端完成分离**：持久阶段 `done` 仅表示已验收；列表与详情返回核心派生的 `completion: { status, reason }`，状态为 `not_accepted / pending_delivery / pending_wrapup / complete / unknown`。`scope=done` 仅返回 `complete`；`scope=active` 包含已验收但未闭环、待核实的需求，不包含取消项。普通读取不访问远端，也不因沙箱目录消失而推断交付成功。
 - **交付收尾证据**：可选 `deliverySettlement` 保存 `{ acceptedAt, mode, targetBranch, landedCommit, landedAt, mainSync, sandboxCleanup, reason }`。`mode` 为 `local / local_merge / pr / null`；步骤为 `pending / complete / not_required`；证据必须绑定当前验收时间。仅在目标主干落地已确认、适用同步与清理均完成后派生 `complete`。`DeliveryRecord` 本身只证明提交动作；创建 PR、关闭但未合并 PR 均不证明完成。重开时清除收尾证据。旧记录无足够证据时显示待核实，通过显式核实或 PR 同步补齐，不批量重开或伪造历史交付。
 - **交付证据门禁**：缺少验收快照或快照无文件时，仍须核对验收指纹；无法取得指纹时拒绝交付，提交后另核对实际提交内容及目标分支落地。未配置目标时，仅接受远端默认引用或已有 `main` / `master`，不能把任意当前分支推断为交付目标。历史交付核实还须确认已验收文件仍在当前目标树中，不能只检查曾经存在的提交祖先。
-- **轻量项目经验（`.workbench/playbook.md`）与调优验证（Flow P3 新增）**：人类在打回修改、验收备注或解决重要审查 `block` 时勾选「记住这条项目经验」，原子追加单条精炼规则至 `.workbench/playbook.md`（上限 16KB，不碰业务代码与 Git，后续非审查交接简报即时读取生效）；`scripts/tuning-report.ts` 与 `computeTuningReport` 联合 `runs-ledger.jsonl` 与项目状态，按轨道（`plan_first` / `fast_track` / `bug`）及 Harness 输出调用次数、可观测 Token（缺失显式记为未知）、验收耗时与重开率。
+- **调优验证（Flow P3 新增）**：`scripts/tuning-report.ts` 与 `computeTuningReport` 联合 `runs-ledger.jsonl` 与项目状态，按轨道（`plan_first` / `fast_track` / `bug`）及 Harness 输出调用次数、可观测 Token（缺失显式记为未知）、验收耗时与重开率。
 
 ---
 
@@ -144,14 +143,14 @@ v5 新增在 `state.json` 上的结构（向后兼容旧记录，缺失时默认
 - **验收门禁（Acceptance Gate）**：必须满足非阻塞/非取消/非完成、至少定义了 1 条必需验收条件（禁止 `0/0` 直接通过）、且全部必需验收条件在当前 `specHash` 与当前最新 `codeSnapshotHash` 下均为 `passed`。
 
 ### 3.5 跨 Harness 上下文交接与方案共创不变量（Context Continuity & Co-Design，v5/v6）
-- **仅提问探讨（项目级 Thread / 历史 `ask`）只读无副作用**：项目级话题运行保持严格只读（`isReadOnly = true`，不获取 `codeRoot` 编码写锁，可与 `implement` / `fix` 并行运行），Agent 只能向话题流追加只读回答与建议性 ```` ```workbench-actions ```` 提案块；**严禁改写仓库源码或 Git 状态、不得改变需求 `stage`、不得覆盖 `spec.md`/`design.md`、也不得使既有 `approval` 失效**。一切提案（建单、加批注、改规范、写经验）均须由人类在 Web UI 经核验与显式确认（支持单条或批量确认及行内编辑）后经 Core API 原子落盘，且同一动作严格幂等；绝不向话题动作暴露 `approve`、`fast_track`、`accept`、`cancel`、`revisePlan` 等越权决策。
+- **仅提问探讨（项目级 Thread / 历史 `ask`）只读无副作用**：项目级话题运行保持严格只读（`isReadOnly = true`，不获取 `codeRoot` 编码写锁，可与 `implement` / `fix` 并行运行），Agent 只能向话题流追加只读回答与建议性 ```` ```workbench-actions ```` 提案块；**严禁改写仓库源码或 Git 状态、不得改变需求 `stage`、不得覆盖 `spec.md`/`design.md`、也不得使既有 `approval` 失效**。一切提案（建单、加批注、改规范）均须由人类在 Web UI 经核验与显式确认（支持单条或批量确认及行内编辑）后经 Core API 原子落盘，且同一动作严格幂等；绝不向话题动作暴露 `approve`、`fast_track`、`accept`、`cancel`、`revisePlan` 等越权决策。
 - **跨模型切换自动现场同步**：每当切换 Harness 或在上一轮 `failed` / `cancelled` / `rateLimited` 后接力重试时，引擎必须基于磁盘权威状态（`spec.md`、`design.md`、`handoffNote`、最新 `observeGitChanges` 真实代码改动、失败 `evidence/` 摘要与未解决 `discussions[]`）重新生成有界 `handoff.md`，确保即使前一模型崩溃未总结也能精准接续，而不转储原始探索噪音。
 
 ### 3.6 自进化与 RSI 递归防熔断不变量（Self-Evolution & Anti-Recursion，v5.1 新增）
 - **沙箱隔离与合并/PR 门禁**：项目启用 Worktree 隔离后，在 `~/.workbench-hub/worktrees/<projHash>/<REQ-ID>` 创建独立 Git Worktree 沙箱执行编码与验证；列表/详情/验证必须绑定沙箱工作树快照以防误报过期。**只有完成人类最终验收（`stage === "done"` 且 `acceptance` 快照仍匹配）后**，方可执行人工触发的标准化 GitHub/Gitee PR 交付（在沙箱分支 `feat/<req-id>` 或 `fix/<req-id>` 提交/squash 后 → `git push` → 创建 PR，PR 合并后再执行主干快进并清理沙箱），或执行一键合入本地主干（`mergeSandboxToMain`）或紧急文件应用（`applySandboxToMain`，严禁路径穿越与符号链接越界）。
 - **单层递归熔断（`WORKBENCH_RSI_DEPTH=1`）**：在 RSI 沙箱内运行 Subprocess 时强制注入 `WORKBENCH_RSI_DEPTH=1`，且 Hub 后置嗅探器对沙箱需求自动关闭运行异常转工单，杜绝无限自指递归。
 - **输出语言与 GitHub 安全边界**：所有调度 Prompt 与 `handoff.md` 按 `project.outputLanguage -> hub.outputLanguage -> "zh-CN"` 解析并强制注入输出语言指令；GitHub 集成完全复用本机已登录的 `gh` CLI 会话（不持久化 PAT），Issue 导入/同步与 PR 推送均在人工操作入口下执行且经过参数白名单与 `sanitizeOutput` 凭据脱敏。
-- **日志脱敏与有界落盘**：Playbook 经验规则（由显式 `/api/project/playbook/distill` 或手工确认维护，上限 16KB；`accept` 时不再静默自动污染）及 `inbox.jsonl`（SHA-256 `(category, title, component)` 去重，2MB 上限）、全局执行台账 `~/.workbench-hub/telemetry/runs-ledger.jsonl`（单文件上限 16MB，按需保留最近 20,000 条）与各运行 `run-<id>.events.jsonl`（单次上限 8MB，单工具输入 `<=16KB`、输出头尾保留 `<=32KB`，`rawLog` 头尾保留 `<=4MB`）均须执行 ANSI 剥离、凭据脱敏与跨进程文件锁原子更新；CLI `wb issue` 与 `wb service` 同样遵循无旁路契约。`omp` 聚合调度始终穿透归属底层供应商额度池（如 `openai-codex`、`qoder-cn`、`google-antigravity`、`opencode-go`），`opencode-go` 默认按订阅制归因并记录双轨（实付 vs 订阅等价）成本。
+- **日志脱敏与有界落盘**：`inbox.jsonl`（SHA-256 `(category, title, component)` 去重，2MB 上限）、全局执行台账 `~/.workbench-hub/telemetry/runs-ledger.jsonl`（单文件上限 16MB，按需保留最近 20,000 条）与各运行 `run-<id>.events.jsonl`（单次上限 8MB，单工具输入 `<=16KB`、输出头尾保留 `<=32KB`，`rawLog` 头尾保留 `<=4MB`）均须执行 ANSI 剥离、凭据脱敏与跨进程文件锁原子更新；CLI `wb issue` 与 `wb service` 同样遵循无旁路契约。`omp` 聚合调度始终穿透归属底层供应商额度池（如 `openai-codex`、`qoder-cn`、`google-antigravity`、`opencode-go`），`opencode-go` 默认按订阅制归因并记录双轨（实付 vs 订阅等价）成本。
 
 ---
 

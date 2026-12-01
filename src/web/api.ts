@@ -726,7 +726,7 @@ export const api = {
     ),
   requestChanges: (
     id: string,
-    input: { feedback: string; expectedRevision?: number; rememberLesson?: boolean; lessonText?: string }, projectId?: string | null
+    input: { feedback: string; expectedRevision?: number }, projectId?: string | null
   ) =>
     requestJson<{ detail: RequirementDetail }>(
       withProjectParam(`/api/requirements/${encodeURIComponent(id)}/request-changes`, projectId),
@@ -747,17 +747,6 @@ export const api = {
       withProjectParam(`/api/requirements/${encodeURIComponent(id)}/design-review`, projectId),
       { method: "POST", body: JSON.stringify(input ?? {}) },
     ),
-  getProjectPlaybook: (projectId?: string | null) =>
-    requestJson<{ markdown: string; lessons: string[]; path: string }>(withProjectParam("/api/project/playbook", projectId)),
-  appendPlaybookLesson: (input: {
-    lesson: string;
-    source?: "reject" | "accept" | "review_block" | "manual";
-    requirementId?: string;
-  }, projectId?: string | null) =>
-    requestJson<{ added: boolean; line: string; totalLessons: number; markdown: string; path: string }>(
-      withProjectParam("/api/project/playbook/lessons", projectId),
-      { method: "POST", body: JSON.stringify(input) },
-    ),
   verify: (
     id: string,
     input: { command?: string; criterionIds?: string[]; all?: boolean; timeoutMs?: number }, projectId?: string | null
@@ -773,8 +762,6 @@ export const api = {
       note?: string;
       overrideReason?: string;
       acceptedRisks?: string[];
-      rememberLesson?: boolean;
-      lessonText?: string;
     }, projectId?: string | null
   ) =>
     requestJson<{ detail: RequirementDetail; summary?: RequirementSummary; githubSyncWarning?: string; githubSyncWarningRef?: StructuredMessageRef }>(

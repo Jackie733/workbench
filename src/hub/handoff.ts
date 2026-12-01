@@ -7,7 +7,6 @@ import {
   getProjectStatus,
   getRequirement,
   getVerificationEvidence,
-  readProjectPlaybook,
   saveHandoffMarkdown,
 } from "../core/engine.ts";
 import { observeGitChanges } from "../core/git.ts";
@@ -406,7 +405,7 @@ export async function synthesizeHandoffPacket(
     });
   } else if (includeReReviewPriorChecklist && review) {
     // Re-review convergence reference: show ONLY the structured checklist from the previous non-pass review
-    // (never the full verbose markdown or project playbook) so re-reviews verify fixes without scope creep.
+    // (never the full verbose markdown) so re-reviews verify fixes without scope creep.
     const priorLines: string[] = [
       "## 上轮审查问题清单（复审收敛参考）",
       `- **上轮审查结论**：\`${review.verdict}\`（${review.reviewerHarness}/${review.reviewerModel} · 代码快照 \`${review.reviewedCodeSnapshotHash.slice(0, 10)}\`）`,
@@ -655,17 +654,6 @@ export async function synthesizeHandoffPacket(
       contractLines.push(`- ${meta.name}（${meta.mimeType}，${formatAttachmentSize(meta.size)}）：\`${absPath}\``);
     }
     contractLines.push("");
-  }
-  if (options.action !== "review" && options.action !== "ask") {
-    const playbook = readProjectPlaybook(root);
-    if (playbook.lessons.length > 0) {
-      contractLines.push("### 项目经验法则（`.workbench/playbook.md`）");
-      const recentLessons = playbook.lessons.slice(-12);
-      for (const lesson of recentLessons) {
-        contractLines.push(`- ${sanitizeOutput(lesson, 260).text}`);
-      }
-      contractLines.push("");
-    }
   }
   sections.push({
     key: "contract",
