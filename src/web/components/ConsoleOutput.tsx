@@ -779,17 +779,18 @@ export function ConsoleOutput({
         </ScrollArea>
 
         {showJumpBottom && (
-          <Button
-            type="button"
-            size="xs"
-            variant="outline"
-            className="console-jump-bottom"
-            data-testid="console-scroll-bottom-btn"
-            onClick={jumpToBottom}
-          >
-            <Icon icon={ArrowDown} size={14} />
-            {t(language, "console.jumpBottom")}
-          </Button>
+          <div className="absolute right-3.5 bottom-3.5 z-10 rounded-md shadow-md">
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              data-testid="console-scroll-bottom-btn"
+              onClick={jumpToBottom}
+            >
+              <Icon icon={ArrowDown} size={14} />
+              {t(language, "console.jumpBottom")}
+            </Button>
+          </div>
         )}
       </div>
     </>

@@ -1307,6 +1307,7 @@ suite("WB-05 & WB-06 real Chromium E2E flows", () => {
       "line-7",
       "codex",
       "核心回复：终端渲染已完成。",
+      ...Array.from({ length: 60 }, (_, index) => `main-reply-line-${index + 1}`),
       "[spawn error] 模拟错误告警",
       "EOF",
     ].join("\n");
@@ -1441,6 +1442,60 @@ suite("WB-05 & WB-06 real Chromium E2E flows", () => {
 
       await clickReady(page, '[data-testid="console-mode-structured"]');
       await page.waitForSelector('[data-testid="console-blocks"]', { timeout: 3000 });
+
+      // 4a. REQ-035：向上滚动后「跳至最新」按钮悬浮在输出面板右下角，宽度贴合内容。
+      const consoleOverflowBeforeJump = await page.evaluate(() => {
+        const viewport = document.querySelector('[data-testid="console-log-output"]') as HTMLElement | null;
+        return viewport ? { scrollHeight: viewport.scrollHeight, clientHeight: viewport.clientHeight } : null;
+      });
+      expect(consoleOverflowBeforeJump).not.toBeNull();
+      expect(consoleOverflowBeforeJump!.scrollHeight).toBeGreaterThan(consoleOverflowBeforeJump!.clientHeight + 24);
+      await page.evaluate(() => {
+        const viewport = document.querySelector('[data-testid="console-log-output"]') as HTMLElement | null;
+        if (viewport) viewport.scrollTop = 0;
+      });
+      await page.waitForSelector('[data-testid="console-scroll-bottom-btn"]', { timeout: 3000 });
+      const jumpButtonLayout = await page.evaluate(() => {
+        const button = document.querySelector('[data-testid="console-scroll-bottom-btn"]') as HTMLElement | null;
+        const shell = button?.closest(".console-shell") as HTMLElement | null;
+        const wrapper = button?.parentElement as HTMLElement | null;
+        const viewport = document.querySelector('[data-testid="console-log-output"]') as HTMLElement | null;
+        const rect = (el: HTMLElement | null) => {
+          if (!el) return { left: -1, right: -1, top: -1, bottom: -1, width: -1, height: -1 };
+          const r = el.getBoundingClientRect();
+          return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height };
+        };
+        return {
+          button: rect(button),
+          shell: rect(shell),
+          wrapperPosition: wrapper ? getComputedStyle(wrapper).position : "",
+          wrapperZIndex: wrapper ? getComputedStyle(wrapper).zIndex : "",
+          canScroll: viewport ? viewport.scrollHeight > viewport.clientHeight + 24 : false,
+        };
+      });
+      expect(jumpButtonLayout.canScroll).toBe(true);
+      expect(jumpButtonLayout.wrapperPosition).toBe("absolute");
+      expect(jumpButtonLayout.wrapperZIndex).toBe("10");
+      expect(jumpButtonLayout.button.width).toBeLessThan(jumpButtonLayout.shell.width / 2);
+      expect(jumpButtonLayout.button.right).toBeLessThanOrEqual(jumpButtonLayout.shell.right);
+      expect(jumpButtonLayout.button.bottom).toBeLessThanOrEqual(jumpButtonLayout.shell.bottom);
+      expect(jumpButtonLayout.shell.right - jumpButtonLayout.button.right).toBeGreaterThanOrEqual(11);
+      expect(jumpButtonLayout.shell.right - jumpButtonLayout.button.right).toBeLessThanOrEqual(17);
+      expect(jumpButtonLayout.shell.bottom - jumpButtonLayout.button.bottom).toBeGreaterThanOrEqual(11);
+      expect(jumpButtonLayout.shell.bottom - jumpButtonLayout.button.bottom).toBeLessThanOrEqual(17);
+
+      await clickReady(page, '[data-testid="console-scroll-bottom-btn"]');
+      await page.waitForFunction(
+        () => {
+          const viewport = document.querySelector('[data-testid="console-log-output"]') as HTMLElement | null;
+          if (!viewport) return false;
+          return (
+            !document.querySelector('[data-testid="console-scroll-bottom-btn"]') &&
+            viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight <= 24
+          );
+        },
+        { timeout: 3000 },
+      );
 
       // 4b. REQ-015 审查修复：窄终端抽屉中状态徽标不溢入操作区，操作组可整体换行。
       await page.setViewport({ width: 390, height: 844 });

@@ -1255,16 +1255,6 @@
   vertical-align: baseline;
 }
 .console-link { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
-.console-jump-bottom {
-  position: absolute;
-  right: 14px;
-  bottom: 14px;
-  z-index: 4;
-  background: var(--console-surface);
-  border-color: var(--accent);
-  color: var(--accent);
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.14);
-}
 
 .topbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--border); margin-bottom: 12px; }
 .topbar-left, .topbar-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
