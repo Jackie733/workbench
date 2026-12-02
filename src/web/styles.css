@@ -245,8 +245,6 @@
 }
 .app-brand-btn:hover { background: var(--surface-2); }
 .app-brand-name { letter-spacing: -0.015em; }
-.app-breadcrumb { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
-.app-req-id { font-family: var(--mono); font-size: 12.5px; white-space: nowrap; }
 .desktop-only { display: inline-flex; }
 
 .hub-layout {
@@ -419,8 +417,8 @@
 .sb-project-scroll { max-height: 190px; }
 .sb-group-head { font-size: var(--fs-meta); font-weight: 600; color: var(--muted); padding: 6px 6px 2px; text-transform: uppercase; letter-spacing: 0.04em; }
 .sb-meta-btn { padding: 2px 4px !important; opacity: 1; transition: opacity 120ms ease; }
-.sb-item:hover .sb-meta-btn, .sb-meta-btn:focus-visible, .sb-pin-btn[aria-pressed="true"] { opacity: 1; }
-.sb-pin-btn .ui-icon { color: var(--muted-foreground); }
+.sb-item:hover .sb-meta-btn, .sb-meta-btn:focus-visible, .sb-meta-btn[aria-expanded="true"], .sb-meta-btn[data-popup-open], .sb-pin-btn[aria-pressed="true"] { opacity: 1; }
+.sb-pin-btn .ui-icon, .sb-more-btn .ui-icon { color: var(--muted-foreground); }
 .sb-pin-btn[aria-pressed="true"] .ui-icon { color: var(--warning-foreground); fill: currentColor; }
 @media (hover: hover) and (pointer: fine) {
   .sb-meta-btn { opacity: 0; }

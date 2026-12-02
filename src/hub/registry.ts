@@ -6,6 +6,7 @@ import { WorkbenchError } from "../core/errors.ts";
 import { atomicWriteJson, canonicalRoot, readJsonStrict } from "../core/fs.ts";
 import { DEFAULT_OUTPUT_LANGUAGE, normalizeOutputLanguage } from "../core/language.ts";
 import { WORKBENCH_DIR, type OutputLanguage, type RunBillingMode } from "../core/types.ts";
+import { isSafeText } from "../core/validate.ts";
 import {
   type BrowseEntry,
   type DaemonInfo,
@@ -184,6 +185,68 @@ export function setActiveHubProject(projectId: string): { config: HubConfig; pro
   config.activeProjectId = found.id;
   writeHubConfig(config);
   return { config, project: found };
+}
+
+export function updateHubProject(
+  projectId: string,
+  patch: { name?: string; root?: string; pinned?: boolean },
+): { config: HubConfig; project: HubProjectEntry; previousRoot: string } {
+  const config = readHubConfig();
+  const target = config.projects.find((p) => p.id === projectId);
+  if (!target) {
+    throw new WorkbenchError("not_found", `未找到已注册的项目: ${projectId}`);
+  }
+  const previousRoot = target.root;
+
+  if (patch.name !== undefined) {
+    const cleanName = patch.name.trim();
+    if (!isSafeText(cleanName, 200)) {
+      throw new WorkbenchError("invalid_input", "项目名称无效或过长", {
+        messageKey: "projectManage.errInvalidName",
+      });
+    }
+    target.name = cleanName;
+  }
+
+  if (patch.root !== undefined) {
+    const nextRoot = canonicalRoot(patch.root.trim());
+    if (config.projects.some((p) => p.id !== projectId && p.root === nextRoot)) {
+      throw new WorkbenchError("invalid_input", `该项目目录已在 Hub 中注册: ${nextRoot}`, {
+        messageKey: "projectManage.errDuplicatePath",
+        messageParams: { path: nextRoot },
+      });
+    }
+    target.root = nextRoot;
+  }
+
+  if (patch.pinned !== undefined) {
+    if (patch.pinned) target.pinned = true;
+    else delete target.pinned;
+  }
+
+  writeHubConfig(config);
+  return { config, project: target, previousRoot };
+}
+
+export function syncHubProjectNameByRoot(root: string, name: string): boolean {
+  let base: string;
+  try {
+    base = canonicalRoot(root);
+  } catch {
+    return false;
+  }
+  const cleanName = name.trim();
+  if (!isSafeText(cleanName, 200)) {
+    return false;
+  }
+  const config = readHubConfig();
+  const target = config.projects.find((p) => p.root === base);
+  if (!target || target.name === cleanName) {
+    return false;
+  }
+  target.name = cleanName;
+  writeHubConfig(config);
+  return true;
 }
 
 export function updateHubProjectMeta(

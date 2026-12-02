@@ -1,9 +1,11 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { stageUpload } from "../core/attachments.ts";
-import { getProjectStatus, initProject, pruneProjectTraces } from "../core/engine.ts";
+import { getProjectStatus, initProject, pruneProjectTraces, updateProjectConfig } from "../core/engine.ts";
 import { WorkbenchError } from "../core/errors.ts";
+import { canonicalRoot } from "../core/fs.ts";
 import { DEFAULT_OUTPUT_LANGUAGE, normalizeOutputLanguage } from "../core/language.ts";
+import { isProjectInitialized } from "../core/store.ts";
 import {
   AGENT_ACTIONS,
   MAX_ATTACHMENT_TOTAL_BYTES,
@@ -27,6 +29,7 @@ import {
   setActiveHubProject,
   updateHubObservability,
   updateHubPreferences,
+  updateHubProject,
   updateHubProjectMeta,
 } from "../hub/registry.ts";
 import { buildInitialProjectRouting, normalizeRoutingConfig } from "../hub/routing.ts";
@@ -49,6 +52,8 @@ interface HubApiContext {
   reloadWebBundle: (opts?: { manual?: boolean; broadcast?: boolean }) => Promise<{ reloaded: boolean }>;
   broadcastUi: (event: Record<string, unknown>) => void;
   ensureWatcherFor: (projectRoot: string) => void;
+  closeWatcherFor?: (projectRoot: string) => void;
+  stopProjectPreviews?: (projectRoot: string) => void;
   handleProjectApi: (req: Request, url: URL, root: string) => Promise<Response | null>;
 }
 
@@ -61,7 +66,15 @@ const PROJECT_SNAPSHOT_TTL_MS = 3_000;
 
 export function createHubApiHandler(context: HubApiContext) {
   const {
-    defaultRoot, hubMode, executor, reloadWebBundle, broadcastUi, ensureWatcherFor, handleProjectApi,
+    defaultRoot,
+    hubMode,
+    executor,
+    reloadWebBundle,
+    broadcastUi,
+    ensureWatcherFor,
+    closeWatcherFor,
+    stopProjectPreviews,
+    handleProjectApi,
   } = context;
 
   const resolveRequestTarget = (
@@ -387,9 +400,84 @@ export function createHubApiHandler(context: HubApiContext) {
       return jsonResponse({ ok: true });
     }
 
-    const hubDeleteMatch = /^\/api\/hub\/projects\/([^/]+)$/.exec(pathname);
-    if (method === "DELETE" && hubDeleteMatch) {
-      const projectId = decodeURIComponent(hubDeleteMatch[1]!);
+    const hubProjectMatch = /^\/api\/hub\/projects\/([^/]+)$/.exec(pathname);
+    if (method === "PATCH" && hubProjectMatch) {
+      const projectId = decodeURIComponent(hubProjectMatch[1]!);
+      const body = await readBody(req);
+      const hasName = body.name !== undefined;
+      const hasRoot = body.root !== undefined;
+      const hasPinned = body.pinned !== undefined;
+      if (!hasName && !hasRoot && !hasPinned) {
+        throw new WorkbenchError("invalid_input", "请提供要修改的项目字段（name、root 或 pinned）");
+      }
+      if (hasName && typeof body.name !== "string") {
+        throw new WorkbenchError("invalid_input", "项目名称必须是字符串");
+      }
+      if (hasRoot && typeof body.root !== "string") {
+        throw new WorkbenchError("invalid_input", "项目目录路径必须是字符串");
+      }
+      if (hasPinned && typeof body.pinned !== "boolean") {
+        throw new WorkbenchError("invalid_input", "pinned 必须是布尔值");
+      }
+
+      const existing = readHubConfig().projects.find((p) => p.id === projectId);
+      if (!existing) {
+        throw new WorkbenchError("not_found", `未找到已注册的项目: ${projectId}`);
+      }
+
+      if (typeof body.root === "string") {
+        const candidateRoot = canonicalRoot(body.root.trim());
+        if (candidateRoot !== existing.root && executor.getActiveRuns(existing.root).length > 0) {
+          throw new WorkbenchError("invalid_transition", "该项目当前有正在执行的 Agent 任务，请先停止后再修改目录路径", {
+            messageKey: "projectManage.errRunningCannotChangePath",
+          });
+        }
+      }
+
+      const { project, previousRoot } = updateHubProject(projectId, {
+        ...(typeof body.name === "string" ? { name: body.name } : {}),
+        ...(typeof body.root === "string" ? { root: body.root } : {}),
+        ...(typeof body.pinned === "boolean" ? { pinned: body.pinned } : {}),
+      });
+
+      const rootChanged = project.root !== previousRoot;
+      if (rootChanged) {
+        stopProjectPreviews?.(previousRoot);
+        closeWatcherFor?.(previousRoot);
+        projectSnapshotCache.delete(previousRoot);
+        projectSnapshotCache.delete(project.root);
+        ensureWatcherFor(project.root);
+      }
+
+      if (typeof body.name === "string" && isProjectInitialized(project.root)) {
+        await updateProjectConfig(project.root, { name: project.name });
+      }
+
+      broadcastUi({
+        type: "hub.updated",
+        reason: "project.updated",
+        projectId: project.id,
+        rootChanged,
+        at: Date.now(),
+      });
+      const { cfg, projects } = await buildHubProjectsSnapshot({ stats: false });
+      return jsonResponse({ project, rootChanged, activeProjectId: cfg.activeProjectId, projects });
+    }
+
+    if (method === "DELETE" && hubProjectMatch) {
+      const projectId = decodeURIComponent(hubProjectMatch[1]!);
+      const existing = readHubConfig().projects.find((p) => p.id === projectId);
+      if (!existing) {
+        throw new WorkbenchError("not_found", `未找到已注册的项目: ${projectId}`);
+      }
+      if (executor.getActiveRuns(existing.root).length > 0) {
+        throw new WorkbenchError("invalid_transition", "该项目当前有正在执行的 Agent 任务，请先停止后再移除项目", {
+          messageKey: "projectManage.errRunningCannotRemove",
+        });
+      }
+      stopProjectPreviews?.(existing.root);
+      closeWatcherFor?.(existing.root);
+      projectSnapshotCache.delete(existing.root);
       const cfg = removeHubProject(projectId);
       broadcastUi({ type: "hub.updated", reason: "project.removed", projectId, at: Date.now() });
       return jsonResponse({ activeProjectId: cfg.activeProjectId, projects: (await buildHubProjectsSnapshot({ stats: false })).projects });

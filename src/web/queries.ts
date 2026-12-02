@@ -38,6 +38,8 @@ export {
   backHome,
   switchProject,
   openAddProjectModal,
+  openEditProjectModal,
+  resetActiveProjectWorkspaceState,
   logoutSession,
   initProjectSubmit,
 } from "./queries/hub.ts";

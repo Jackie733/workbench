@@ -275,6 +275,16 @@ export const api = {
       method: "POST",
       body: JSON.stringify(body),
     }),
+  updateHubProject: (projectId: string, input: { name?: string; root?: string; pinned?: boolean }) =>
+    requestJson<{
+      project: HubProjectEntry;
+      rootChanged: boolean;
+      activeProjectId: string | null;
+      projects: HubProjectSummary[];
+    }>(`/api/hub/projects/${encodeURIComponent(projectId)}`, {
+      method: "PATCH",
+      body: JSON.stringify(input),
+    }),
   removeHubProject: (projectId: string) =>
     requestJson<{ activeProjectId: string | null; projects: HubProjectSummary[] }>(
       `/api/hub/projects/${encodeURIComponent(projectId)}`,

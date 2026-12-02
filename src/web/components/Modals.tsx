@@ -19,6 +19,7 @@ import { DialogHeader, DialogPanel, DialogTitle } from "./ui/dialog.tsx";
 import { ScrollArea } from "./ui/scroll-area.tsx";
 import { AddProjectModal } from "./modals/AddProjectModal.tsx";
 import { DeliverModal } from "./modals/DeliverModal.tsx";
+import { EditProjectModal } from "./modals/EditProjectModal.tsx";
 import { NewRequirementModal } from "./modals/NewRequirementModal.tsx";
 import { ObservabilityPricingModal } from "./modals/ObservabilityPricingModal.tsx";
 import { RequirementRestoreDialog } from "./modals/RequirementRestoreDialog.tsx";
@@ -140,6 +141,7 @@ export function Modals() {
   );
   if (m.kind === "new_req") return <NewRequirementModal m={m} common={common} />;
   if (m.kind === "add_project") return <AddProjectModal m={m} common={common} />;
+  if (m.kind === "edit_project") return <EditProjectModal m={m} common={common} />;
   if (m.kind === "routing") return <RoutingSettingsModal modal={m} onClose={close} />;
   if (m.kind === "annotate_anchor") return <AnnotateAnchorModal m={m} common={common} />;
   if (m.kind === "handoff_preview") return <HandoffPreviewModal m={m} common={common} />;

@@ -318,4 +318,8 @@ export const messages = {
   "deliver.driftConflictSuffix": "（含 {count} 个文件冲突）",
   "deliver.driftSyncBtn": "一键同步主干",
   "deliver.driftResolveBtn": "退回并让 Agent 解冲突",
+  "projectManage.errInvalidName": "项目名称不能为空或过长",
+  "projectManage.errDuplicatePath": "该项目目录已在工作台中注册：{path}",
+  "projectManage.errRunningCannotChangePath": "该项目当前有正在执行的 Agent 任务，请先停止后再修改目录路径",
+  "projectManage.errRunningCannotRemove": "该项目当前有正在执行的 Agent 任务，请先停止后再移除项目",
 } as const;

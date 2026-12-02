@@ -18,6 +18,7 @@ import {
   registerHubProject,
   removeHubProject,
   setActiveHubProject,
+  updateHubProject,
   updateHubProjectMeta,
 } from "../../src/hub/registry.ts";
 import { buildInitialProjectRouting, detectRateLimitOrQuotaError, resolveRouteCandidates } from "../../src/hub/routing.ts";
@@ -153,6 +154,151 @@ describe("WB-08 multi-project hub registry and daemon", () => {
 
     removeHubProject(pB.id);
     expect(readHubConfig().projects.length).toBe(1);
+  });
+
+  test("updates project name and root via updateHubProject, PATCH /api/hub/projects/:id, and DELETE guards", async () => {
+    const hubDir = makeTempHub();
+    const repoInit = makeGitRepo("edit-init");
+    const repoUninit = makeGitRepo("edit-uninit");
+    const repoMoved = makeGitRepo("edit-moved");
+    const movedAlias = path.join(hubDir, "moved-alias");
+    fs.symlinkSync(repoMoved, movedAlias, "dir");
+
+    await initProject(repoInit, { name: "Initial Name", privacyMode: "local" });
+    const { project: pInit } = registerHubProject(repoInit, { activate: true });
+    const { project: pUninit } = registerHubProject(repoUninit, { activate: false });
+    updateHubProjectMeta(pInit.id, { pinned: true });
+
+    // Direct registry update: rename + symlink canonicalization while preserving id & pinned
+    const directRes = updateHubProject(pInit.id, { name: "Direct Rename" });
+    expect(directRes.project.id).toBe(pInit.id);
+    expect(directRes.project.name).toBe("Direct Rename");
+    expect(directRes.project.pinned).toBe(true);
+    expect(() => updateHubProject(pInit.id, { name: "   " })).toThrow();
+    expect(() => updateHubProject(pInit.id, { root: repoUninit })).toThrow();
+    expect(() => updateHubProject("missing-id", { name: "Nope" })).toThrow();
+
+    let doneFile = "";
+    const activeExecutor = new HubExecutor({
+      initialHarnesses: [
+        { id: "codex", label: "Codex", subscription: "Plus", installed: true, executable: "codex", models: [], defaultModel: "gpt-6-astra", detectedAt: Date.now() },
+      ],
+      commandBuilder: () => ({
+        command: "bash",
+        args: ["-c", `while [ ! -f "${doneFile}" ]; do sleep 0.05; done`],
+        displayCommand: "mock-wait",
+      }),
+    });
+    const server = await startWorkbenchServer({
+      root: repoInit,
+      port: 0,
+      writeDiscovery: false,
+      hubMode: true,
+      executor: activeExecutor,
+    });
+    servers.push(server);
+
+    // 1. Renaming initialized project updates both hub.json and .workbench/project.json
+    const renameInitResp = await fetch(`${server.url}/api/hub/projects/${encodeURIComponent(pInit.id)}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "Renamed Initialized" }),
+    });
+    expect(renameInitResp.status).toBe(200);
+    const renameInitBody = (await renameInitResp.json()) as { project: { id: string; name: string }; rootChanged: boolean };
+    expect(renameInitBody.rootChanged).toBe(false);
+    expect(renameInitBody.project.name).toBe("Renamed Initialized");
+    expect(readHubConfig().projects.find((p) => p.id === pInit.id)?.name).toBe("Renamed Initialized");
+    const diskProjectJson = JSON.parse(fs.readFileSync(path.join(repoInit, ".workbench/project.json"), "utf8")) as { name: string };
+    expect(diskProjectJson.name).toBe("Renamed Initialized");
+
+    // 2. PATCH /api/project/settings { name } syncs hub.json
+    const settingsResp = await fetch(`${server.url}/api/project/settings?project=${encodeURIComponent(pInit.id)}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "Synced From Settings" }),
+    });
+    expect(settingsResp.status).toBe(200);
+    expect(readHubConfig().projects.find((p) => p.id === pInit.id)?.name).toBe("Synced From Settings");
+
+    // 3. Renaming uninitialized project updates hub.json without creating .workbench/
+    const renameUninitResp = await fetch(`${server.url}/api/hub/projects/${encodeURIComponent(pUninit.id)}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "Renamed Uninit" }),
+    });
+    expect(renameUninitResp.status).toBe(200);
+    expect(readHubConfig().projects.find((p) => p.id === pUninit.id)?.name).toBe("Renamed Uninit");
+    expect(fs.existsSync(path.join(repoUninit, ".workbench"))).toBe(false);
+
+    // 4. Changing root via symlink canonicalizes path, preserves ID, and rejects duplicate path
+    const dupResp = await fetch(`${server.url}/api/hub/projects/${encodeURIComponent(pUninit.id)}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ root: repoInit }),
+    });
+    expect(dupResp.status).toBe(400);
+
+    const moveResp = await fetch(`${server.url}/api/hub/projects/${encodeURIComponent(pUninit.id)}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "Moved Project", root: movedAlias }),
+    });
+    expect(moveResp.status).toBe(200);
+    const moveBody = (await moveResp.json()) as { project: { id: string; name: string; root: string }; rootChanged: boolean };
+    expect(moveBody.rootChanged).toBe(true);
+    expect(moveBody.project.id).toBe(pUninit.id);
+    expect(moveBody.project.root).toBe(fs.realpathSync(repoMoved));
+    expect(moveBody.project.name).toBe("Moved Project");
+
+    // 5. Unknown project DELETE returns 404
+    const delMissingResp = await fetch(`${server.url}/api/hub/projects/nonexistent-id`, { method: "DELETE" });
+    expect(delMissingResp.status).toBe(404);
+
+    // 6. Active run blocks root change and DELETE (409), while still allowing display name change
+    doneFile = path.join(hubDir, "run-done");
+    await createRequirement(repoInit, { goal: "Run lock check" });
+    const started = await activeExecutor.startRun({
+      root: repoInit,
+      requirementId: "REQ-001",
+      action: "design",
+      harness: "codex",
+      model: "gpt-6-astra",
+    });
+
+    try {
+      const lockedPathResp = await fetch(`${server.url}/api/hub/projects/${encodeURIComponent(pInit.id)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ root: repoUninit }),
+      });
+      expect(lockedPathResp.status).toBe(409);
+
+      const renameWhileRunningResp = await fetch(`${server.url}/api/hub/projects/${encodeURIComponent(pInit.id)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: "Renamed While Running" }),
+      });
+      expect(renameWhileRunningResp.status).toBe(200);
+
+      const lockedDelResp = await fetch(`${server.url}/api/hub/projects/${encodeURIComponent(pInit.id)}`, {
+        method: "DELETE",
+      });
+      expect(lockedDelResp.status).toBe(409);
+    } finally {
+      fs.writeFileSync(doneFile, "done");
+      activeExecutor.cancelRun(started.run.id);
+      await new Promise((r) => setTimeout(r, 150));
+    }
+
+    // 7. DELETE removes project from hub.json while leaving disk files and .workbench/ intact
+    const delInitResp = await fetch(`${server.url}/api/hub/projects/${encodeURIComponent(pInit.id)}`, {
+      method: "DELETE",
+    });
+    expect(delInitResp.status).toBe(200);
+    expect(readHubConfig().projects.some((p) => p.id === pInit.id)).toBe(false);
+    expect(fs.existsSync(path.join(repoInit, "app.ts"))).toBe(true);
+    expect(fs.existsSync(path.join(repoInit, ".workbench/project.json"))).toBe(true);
   });
 
   test("registry drops unknown project metadata while preserving pin state", () => {

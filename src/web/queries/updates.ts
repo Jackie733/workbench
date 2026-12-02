@@ -178,6 +178,7 @@ interface MutationResult extends Partial<RequirementResult> {
   mainUpdated?: boolean;
   appliedFiles?: string[];
   project?: ProjectMetadata;
+  rootChanged?: boolean;
   routing?: RoutingConfig;
   observability?: HubObservabilityConfig;
   projects?: HubProjectSummary[];
@@ -256,7 +257,15 @@ export async function applyApiMutation(url: URL, method: string, projectId: stri
     await queryClient.cancelQueries({ queryKey: queryKeys.hubState, exact: true });
     if (data.projects) queryClient.setQueryData<HubStateResponse>(queryKeys.hubState, (prev) => prev && ({ ...prev, projects: data.projects ?? prev.projects, activeProjectId: data.activeProjectId !== undefined ? data.activeProjectId : prev.activeProjectId }));
     else refreshQueries({ areas: ["hub"] }, true);
-    if (method === "DELETE") {
+    if (method === "PATCH") {
+      const updatedId = decodeURIComponent(path.split("/").at(-1)!);
+      if (data.rootChanged) {
+        await queryClient.cancelQueries({ predicate: (q) => queryProjectId(q.queryKey) === updatedId });
+        queryClient.removeQueries({ predicate: (q) => queryProjectId(q.queryKey) === updatedId });
+      } else {
+        refreshQueries({ projectId: updatedId, areas: ["project"] }, true);
+      }
+    } else if (method === "DELETE") {
       const removedId = decodeURIComponent(path.split("/").at(-1)!);
       await queryClient.cancelQueries({ predicate: (q) => queryProjectId(q.queryKey) === removedId });
       queryClient.removeQueries({ predicate: (q) => queryProjectId(q.queryKey) === removedId });

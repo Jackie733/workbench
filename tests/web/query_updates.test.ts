@@ -152,6 +152,35 @@ test("移除项目只清除该项目缓存，保留另一个项目和全局资�
   expect(queryClient.getQueryData<any>(queryKeys.hubState).activeProjectId).toBe("乙");
 });
 
+test("编辑项目在仅改名与变更目录时分别更新 hub 缓存与受影响项目缓存", async () => {
+  queryClient.setQueryData(queryKeys.requirement("甲", fixture.detail.state.id), { detail: fixture.detail });
+  queryClient.setQueryData(queryKeys.requirement("乙", fixture.detail.state.id), { detail: fixture.detail });
+  queryClient.setQueryData(queryKeys.projectSandboxes("甲"), { sandboxes: [] });
+  queryClient.setQueryData(queryKeys.hubState, {
+    projects: [{ id: "甲", name: "旧名称" }],
+    activeProjectId: "甲",
+  });
+
+  await applyApiMutation(new URL("http://localhost/api/hub/projects/甲"), "PATCH", "甲", {
+    rootChanged: false,
+    activeProjectId: "甲",
+    projects: [{ id: "甲", name: "新名称" }],
+  });
+  expect(queryClient.getQueryData<any>(queryKeys.hubState).projects[0].name).toBe("新名称");
+  expect(queryClient.getQueryData(queryKeys.requirement("甲", fixture.detail.state.id))).toBeDefined();
+  expect(queryClient.getQueryData(queryKeys.requirement("乙", fixture.detail.state.id))).toBeDefined();
+
+  await applyApiMutation(new URL("http://localhost/api/hub/projects/甲"), "PATCH", "甲", {
+    rootChanged: true,
+    activeProjectId: "甲",
+    projects: [{ id: "甲", name: "新目录" }],
+  });
+  expect(queryClient.getQueryData<any>(queryKeys.hubState).projects[0].name).toBe("新目录");
+  expect(queryClient.getQueryData(queryKeys.requirement("甲", fixture.detail.state.id))).toBeUndefined();
+  expect(queryClient.getQueryData(queryKeys.projectSandboxes("甲"))).toBeUndefined();
+  expect(queryClient.getQueryData(queryKeys.requirement("乙", fixture.detail.state.id))).toBeDefined();
+});
+
 test("运行取消响应不提前结束运行；验证、证据及档位结果直接提交详情", async () => {
   const { useStreamStore } = await import("../../src/web/stores/streamStore.ts");
   useStreamStore.getState().setRunStarted({ id: "定向运行", requirementId: fixture.detail.state.id, projectId: "甲", action: "implement", status: "running" } as any);

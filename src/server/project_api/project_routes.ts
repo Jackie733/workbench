@@ -168,6 +168,9 @@ export async function handleProjectRoutes(req: Request, url: URL, method: string
       ...(verificationPatch !== undefined ? { verification: verificationPatch } : {}),
       ...(worktreePatch !== undefined ? { worktree: worktreePatch } : {}),
     });
+    if (typeof body.name === "string") {
+      deps.onProjectNameUpdated?.(base, project.name);
+    }
     deps.broadcastUi({ type: "workbench.updated", reason: "project.settings", root: base, at: Date.now() });
     return jsonResponse({ project });
   }
@@ -296,6 +299,7 @@ export async function handleProjectRoutes(req: Request, url: URL, method: string
       ...(outputLanguage ? { outputLanguage } : {}),
       routing,
     });
+    deps.onProjectNameUpdated?.(base, project.name);
     deps.ensureWatcherFor(base);
     deps.broadcastUi({ type: "workbench.updated", reason: "project.init", root: base, at: Date.now() });
     return jsonResponse({ initialized: true, project }, 201);

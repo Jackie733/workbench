@@ -1,19 +1,16 @@
-import { Folder, GitBranch } from "lucide-react";
 import type { PrivacyMode } from "../../../core/types.ts";
 import { api, setApiProjectScope } from "../../api.ts";
 import { runBusy } from "../../queries.ts";
 import { t } from "../../i18n.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
-import { Icon } from "../Icon.tsx";
 import { ModalShell } from "../Primitives.tsx";
 import { AsyncButton } from "../ui/async-button.tsx";
-import { Badge } from "../ui/badge.tsx";
 import { Button } from "../ui/button.tsx";
 import { DialogFooter, DialogHeader, DialogPanel, DialogTitle } from "../ui/dialog.tsx";
 import { Input } from "../ui/input.tsx";
 import { Label } from "../ui/label.tsx";
 import { SimpleSelect } from "../ui/select.tsx";
-import { ScrollArea } from "../ui/scroll-area.tsx";
+import { ProjectDirectoryBrowser } from "./ProjectDirectoryBrowser.tsx";
 import type { ModalCommonProps, ModalVariant } from "./shared.ts";
 
 export function AddProjectModal({ m, common }: { m: ModalVariant<"add_project">; common: ModalCommonProps }) {
@@ -103,60 +100,11 @@ export function AddProjectModal({ m, common }: { m: ModalVariant<"add_project">;
           </div>
         </div>
 
-        <div className="browse-box" data-testid="fs-browse-list">
-          {browse ? (
-            <>
-              <div className="browse-head">
-                <span className="xs muted">{browse.currentPath}</span>
-                <div className="flex items-center gap-1.5">
-                  {browse.isGitRepo ? (
-                    <Badge variant="success" size="sm">
-                      <Icon icon={GitBranch} size={14} /> {t(language, "addProject.gitRepo")}
-                    </Badge>
-                  ) : (
-                    <Badge variant="secondary" size="sm">{t(language, "addProject.plainDir")}</Badge>
-                  )}
-                  {browse.workbenchInitialized && (
-                    <Badge variant="info" size="sm">{t(language, "addProject.initialized")}</Badge>
-                  )}
-                  {browse.parentPath && (
-                    <Button
-                      variant="ghost"
-                      size="xs"
-                      type="button"
-                      onClick={() => void browseDir(browse.parentPath!)}
-                    >
-                      {t(language, "addProject.parent")}
-                    </Button>
-                  )}
-                </div>
-              </div>
-              <ScrollArea className="browse-entries h-auto" viewportProps={{ className: "max-h-[210px]" }} overscrollContain>
-                {browse.entries.length === 0 ? (
-                  <div className="muted xs p-2.5">
-                    {t(language, "addProject.noSubdirs")}
-                  </div>
-                ) : (
-                  browse.entries.map((e) => (
-                    <div key={e.path} className="browse-entry" onClick={() => void browseDir(e.path)}>
-                      <span className="browse-entry-name">
-                        <Icon icon={Folder} size={14} /> {e.name}
-                      </span>
-                      <span className="flex gap-1.5">
-                        {e.isGitRepo && <Badge variant="success" size="sm">git</Badge>}
-                        {e.workbenchInitialized && <Badge variant="info" size="sm">wb</Badge>}
-                      </span>
-                    </div>
-                  ))
-                )}
-              </ScrollArea>
-            </>
-          ) : (
-            <div className="muted xs p-3">
-              {t(language, "addProject.loading")}
-            </div>
-          )}
-        </div>
+        <ProjectDirectoryBrowser
+          browse={browse}
+          language={language}
+          onBrowse={(targetPath) => void browseDir(targetPath)}
+        />
 
         <div className="flex flex-wrap gap-2.5">
           <div className="min-w-44 flex-1">

@@ -1,7 +1,7 @@
 import type { UiFileChanges } from "../../core/ui_changes.ts";
 import type { HubStateResponse, ProjectInfoResponse } from "../api.ts";
 import { queryClient, queryKeys } from "./cache.ts";
-import { queryRefreshQueue, refreshQueries, type QueryImpact } from "./updates.ts";
+import { queryProjectId, queryRefreshQueue, refreshQueries, type QueryImpact } from "./updates.ts";
 
 export function resolveEventProject(event: Record<string, unknown>, hub?: HubStateResponse): string | null | undefined {
   if (typeof event.projectId === "string") return event.projectId === "default" && hub && !hub.hubMode ? null : event.projectId;
@@ -29,6 +29,12 @@ export function eventQueryImpact(event: Record<string, unknown>, hub?: HubStateR
     if (!reason) return {};
     if (reason === "observability.updated") return { areas: ["pricing", "insights", "requirement", "runs"] };
     if (reason === "observability.pruned") return { areas: ["insights", "runs", "thread"] };
+    if (reason === "project.updated") {
+      return event.rootChanged === true ? { projectId } : { ...impact, areas: ["hub", "project"] };
+    }
+    if (reason === "project.removed") {
+      return { areas: ["hub"] };
+    }
     // Hub configuration does not invalidate requirement bodies or lists.
     return { ...impact, areas: reason === "preferences.updated" ? ["hub", "project", "gitee"] : ["hub"] };
   }
@@ -74,6 +80,10 @@ function resolveDependentParents(projectId: string | null | undefined, requireme
 }
 
 export function refreshForEvent(event: Record<string, unknown>): void {
+  if (event.type === "hub.updated" && event.reason === "project.removed" && typeof event.projectId === "string") {
+    const removedId = event.projectId;
+    queryClient.removeQueries({ predicate: (q) => queryProjectId(q.queryKey) === removedId });
+  }
   const impact = eventQueryImpact(event, queryClient.getQueryData<HubStateResponse>(queryKeys.hubState));
   if (impact) {
     const parents = resolveDependentParents(impact.projectId, impact.requirementIds);

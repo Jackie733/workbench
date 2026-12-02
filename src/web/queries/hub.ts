@@ -4,6 +4,7 @@ import type { RoutingConfig } from "../../hub/types.ts";
 import {
   api,
   setApiProjectScope,
+  type HubProjectSummary,
   type HubStateResponse,
   type InsightsQueryFilter,
   type ProjectInfoResponse,
@@ -105,6 +106,21 @@ export function resolveEffectiveRouting(
   return project?.project?.routing ?? project?.routing ?? null;
 }
 
+export function resetActiveProjectWorkspaceState(nextId: string | null): void {
+  const ui = useUiStore.getState();
+  setApiProjectScope(nextId);
+  ui.setActiveProjectId(nextId);
+  useDraftStore.getState().setProjectScope(nextId);
+  ui.setSelectedId(null);
+  ui.setInspectedRunId(null);
+  ui.setSelectedDiffFile(null);
+  ui.setQuery("");
+  ui.setHomeScrollY(0);
+  ui.setInitName("");
+  useDraftStore.getState().cancelEditSpec();
+  useDraftStore.getState().cancelEditDesign();
+}
+
 function applyHubState(hub: HubStateResponse, snapshotStartedAt: number): void {
   useStreamStore.getState().syncActiveRuns(hub.activeRuns, snapshotStartedAt);
   const ui = useUiStore.getState();
@@ -113,9 +129,13 @@ function applyHubState(hub: HubStateResponse, snapshotStartedAt: number): void {
     if (!currentValid) {
       const nextId = hub.activeProjectId ?? hub.projects[0]?.id ?? null;
       if (ui.activeProjectId !== nextId) {
-        setApiProjectScope(nextId);
-        ui.setActiveProjectId(nextId);
-        useDraftStore.getState().setProjectScope(nextId);
+        if (ui.activeProjectId !== null) {
+          resetActiveProjectWorkspaceState(nextId);
+        } else {
+          setApiProjectScope(nextId);
+          ui.setActiveProjectId(nextId);
+          useDraftStore.getState().setProjectScope(nextId);
+        }
       }
     } else {
       useDraftStore.getState().setProjectScope(ui.activeProjectId);
@@ -163,7 +183,8 @@ export function useProjectQuery(activeProjectId: string | null) {
       const proj = await api.getProject(requestProjectId, signal);
       const ui = useUiStore.getState();
       if (ui.activeProjectId === requestProjectId && !proj.initialized && !ui.initName) {
-        ui.setInitName(proj.root.split("/").pop() || "workbench");
+        const hubProjectName = hub?.projects.find((p) => p.id === requestProjectId)?.name?.trim();
+        ui.setInitName(hubProjectName || proj.root.split("/").pop() || "workbench");
       }
       return proj;
     },
@@ -241,6 +262,7 @@ export async function switchProject(pid: string): Promise<void> {
     ui.setSelectedDiffFile(null);
     ui.setQuery("");
     ui.setHomeScrollY(0);
+    ui.setInitName("");
     cacheProjectActivation(pid, project.lastOpenedAt);
   });
 }
@@ -259,6 +281,36 @@ export async function openAddProjectModal(): Promise<void> {
     });
   } catch (err) {
     ui.setModal({ kind: "add_project", browse: null, pathInput: "", nameInput: "", initPrivacy: "local" });
+    ui.showToastError(err);
+  }
+}
+
+export async function openEditProjectModal(
+  project: Pick<HubProjectSummary, "id" | "name" | "root">,
+): Promise<void> {
+  const ui = useUiStore.getState();
+  ui.setSidebarOpen(false);
+  try {
+    const browse = await api.browseFs(project.root).catch(() => api.browseFs());
+    ui.setModal({
+      kind: "edit_project",
+      projectId: project.id,
+      originalName: project.name,
+      originalRoot: project.root,
+      nameInput: project.name,
+      pathInput: project.root,
+      browse,
+    });
+  } catch (err) {
+    ui.setModal({
+      kind: "edit_project",
+      projectId: project.id,
+      originalName: project.name,
+      originalRoot: project.root,
+      nameInput: project.name,
+      pathInput: project.root,
+      browse: null,
+    });
     ui.showToastError(err);
   }
 }

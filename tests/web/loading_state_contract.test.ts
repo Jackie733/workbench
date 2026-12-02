@@ -107,6 +107,7 @@ describe("REQ-019 P0 关键按钮接入范围", () => {
       "import-issue-draft-btn",
       "import-issue-dispatch-btn",
       "submit-add-project-btn",
+      "submit-edit-project-btn",
       "annotate-ask-btn",
       "annotate-queue-btn",
       "feedback-submit-btn",

@@ -19,6 +19,7 @@ import {
   removeDaemonInfo,
   resolveEffectiveGiteeToken,
   resolveHubDir,
+  syncHubProjectNameByRoot,
   writeDaemonInfo,
 } from "../hub/registry.ts";
 import {
@@ -156,6 +157,22 @@ export async function startWorkbenchServer(options: {
     }
   };
 
+  const closeWatcherFor = (projectRoot: string) => {
+    const prevTimer = watchDebounces.get(projectRoot);
+    if (prevTimer) clearTimeout(prevTimer);
+    watchDebounces.delete(projectRoot);
+    watchChanges.delete(projectRoot);
+    const watcher = watchers.get(projectRoot);
+    if (watcher) {
+      try {
+        watcher.close();
+      } catch {
+        // Ignore close errors.
+      }
+      watchers.delete(projectRoot);
+    }
+  };
+
   const syncAllWatchers = () => {
     if (hubMode) {
       const cfg = readHubConfig();
@@ -192,6 +209,11 @@ export async function startWorkbenchServer(options: {
     reloadWebBundle,
     getHubOutputLanguage: () => readHubConfig().outputLanguage,
     getGiteeAccessToken: () => resolveEffectiveGiteeToken(readHubConfig()),
+    onProjectNameUpdated: hubMode
+      ? (projectRoot, name) => {
+          syncHubProjectNameByRoot(projectRoot, name);
+        }
+      : undefined,
     githubDeps: options.githubDeps,
     giteeDeps: options.giteeDeps,
   });
@@ -203,6 +225,10 @@ export async function startWorkbenchServer(options: {
     reloadWebBundle,
     broadcastUi,
     ensureWatcherFor,
+    closeWatcherFor,
+    stopProjectPreviews: (projectRoot) => {
+      previewManager.stopProjectPreviews(projectRoot);
+    },
     handleProjectApi,
   });
 

@@ -320,4 +320,8 @@ export const messages: Record<keyof typeof zhCN, string> = {
   "deliver.driftConflictSuffix": " ({count} file conflicts)",
   "deliver.driftSyncBtn": "Sync main baseline",
   "deliver.driftResolveBtn": "Let agent resolve conflicts",
+  "projectManage.errInvalidName": "Project name is required and must be within the length limit",
+  "projectManage.errDuplicatePath": "That directory is already registered in Hub: {path}",
+  "projectManage.errRunningCannotChangePath": "An agent run is active in this project; stop it before changing the directory path",
+  "projectManage.errRunningCannotRemove": "An agent run is active in this project; stop it before removing the project",
 };

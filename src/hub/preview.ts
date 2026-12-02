@@ -548,6 +548,23 @@ export class PreviewManager {
     return { stopped: wasActive, preview: snap };
   }
 
+  stopProjectPreviews(projectRoot: string): number {
+    let targetRoot = projectRoot;
+    try {
+      targetRoot = canonicalRoot(projectRoot);
+    } catch {
+      // Directory may have been moved or removed before cleanup; match raw path if needed.
+    }
+    let stopped = 0;
+    for (const entry of Array.from(this.entries.values())) {
+      if (entry.projectRoot !== targetRoot) continue;
+      this.stopPreview(entry.projectRoot, entry.requirementId, "cleanup");
+      this.entries.delete(entry.key);
+      stopped += 1;
+    }
+    return stopped;
+  }
+
   stopAll(): void {
     for (const entry of Array.from(this.entries.values())) {
       this.stopPreview(entry.projectRoot, entry.requirementId, "shutdown");

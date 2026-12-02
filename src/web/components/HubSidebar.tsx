@@ -1,25 +1,38 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { ChevronDown, ChevronRight, Star, X } from "lucide-react";
+import { ChevronDown, ChevronRight, MoreHorizontal, Star, X } from "lucide-react";
 import { api, type HubProjectSummary, type HubStateResponse } from "../api.ts";
 import { t } from "../i18n.ts";
 import { useCollapsePhase } from "../lib/utils.ts";
 import {
   openAddProjectModal,
+  openEditProjectModal,
   queryClient,
   queryKeys,
+  resetActiveProjectWorkspaceState,
   resolveEffectiveRouting,
   switchProject,
   useHubStateQuery,
   useProjectQuery,
 } from "../queries.ts";
 import { groupHubProjects, type ProjectGroupMode, type ProjectSortMode } from "../state.ts";
+import { useStreamStore } from "../stores/streamStore.ts";
 import { DEFAULT_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH, useUiStore } from "../stores/uiStore.ts";
 import { BrandMark } from "./BrandMark.tsx";
 import { HomeView } from "./HomeView.tsx";
 import { Icon } from "./Icon.tsx";
+import {
+  AlertDialog,
+  AlertDialogClose,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogPopup,
+  AlertDialogTitle,
+} from "./ui/alert-dialog.tsx";
 import { Badge } from "./ui/badge.tsx";
 import { Button } from "./ui/button.tsx";
+import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "./ui/menu.tsx";
 import { SimpleSelect } from "./ui/select.tsx";
 import { ScrollArea } from "./ui/scroll-area.tsx";
 
@@ -50,9 +63,11 @@ export function HubSidebar({ layoutRef }: { layoutRef?: RefObject<HTMLDivElement
   const setModal = useUiStore((s) => s.setModal);
 
   const [pendingPins, setPendingPins] = useState(() => new Map<string, boolean>());
+  const [deleteTarget, setDeleteTarget] = useState<HubProjectSummary | null>(null);
   const resizerRef = useRef<HTMLDivElement | null>(null);
   const [maxWidth, setMaxWidth] = useState<number>(MAX_SIDEBAR_WIDTH);
   const recentSnapshotRef = useRef<Map<string, number>>(new Map());
+  const activeRuns = useStreamStore((s) => s.activeRuns);
 
   const syncSidebarCssWidth = useCallback(
     (preferredWidth: number) => {
@@ -193,6 +208,31 @@ export function HubSidebar({ layoutRef }: { layoutRef?: RefObject<HTMLDivElement
     },
   });
 
+  const deleteProject = useMutation({
+    mutationFn: (target: { id: string; name: string }) => api.removeHubProject(target.id),
+    onSuccess: (res, removed) => {
+      setDeleteTarget(null);
+      recentSnapshotRef.current.delete(removed.id);
+      const ui = useUiStore.getState();
+      const wasActive =
+        ui.activeProjectId === removed.id ||
+        (ui.activeProjectId === null && hub?.activeProjectId === removed.id);
+      if (wasActive) {
+        resetActiveProjectWorkspaceState(res.activeProjectId);
+      }
+      ui.showToastKey("removeProject.removed", { name: removed.name });
+    },
+    onError: (err) => {
+      useUiStore.getState().showToastError(err);
+    },
+  });
+
+  const targetRunning = Boolean(
+    deleteTarget &&
+      ((projects.find((item) => item.id === deleteTarget.id)?.runningCount ?? deleteTarget.runningCount) > 0 ||
+        Object.values(activeRuns).some((r) => r.projectId === deleteTarget.id || r.root === deleteTarget.root)),
+  );
+
 
   const harnesses = hub?.harnesses ?? [];
   const installedHarnesses = harnesses.filter((h) => h.installed);
@@ -280,6 +320,48 @@ export function HubSidebar({ layoutRef }: { layoutRef?: RefObject<HTMLDivElement
             >
               <Icon icon={Star} size={14} />
             </Button>
+            <Menu>
+              <MenuTrigger
+                render={
+                  <Button
+                    type="button"
+                    size="icon-xs"
+                    variant="ghost"
+                    className="sb-meta-btn sb-more-btn"
+                    data-testid={`project-menu-${p.id}`}
+                    title={t(language, "sidebar.projectActions")}
+                    aria-label={t(language, "sidebar.projectActionsName", { name: p.name })}
+                    onClick={(e) => e.stopPropagation()}
+                  />
+                }
+              >
+                <Icon icon={MoreHorizontal} size={14} />
+              </MenuTrigger>
+              <MenuPopup align="end" onClick={(e) => e.stopPropagation()}>
+                <MenuItem
+                  nativeButton
+                  render={<button type="button" data-testid={`edit-project-${p.id}`} />}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void openEditProjectModal(p);
+                  }}
+                >
+                  {t(language, "sidebar.editProject")}
+                </MenuItem>
+                <MenuSeparator />
+                <MenuItem
+                  nativeButton
+                  variant="destructive"
+                  render={<button type="button" data-testid={`delete-project-${p.id}`} />}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setDeleteTarget(p);
+                  }}
+                >
+                  {t(language, "sidebar.removeProject")}
+                </MenuItem>
+              </MenuPopup>
+            </Menu>
           </div>
         </div>
       </div>
@@ -514,6 +596,61 @@ export function HubSidebar({ layoutRef }: { layoutRef?: RefObject<HTMLDivElement
           />
         )}
       </aside>
+      <AlertDialog
+        open={deleteTarget !== null}
+        onOpenChange={(open, event) => {
+          if (deleteProject.isPending) {
+            event.cancel();
+          } else if (!open) {
+            setDeleteTarget(null);
+          }
+        }}
+      >
+        <AlertDialogPopup data-testid="remove-project-dialog">
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {deleteTarget ? t(language, "removeProject.title", { name: deleteTarget.name }) : ""}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {t(language, "removeProject.description")}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          {deleteTarget && (
+            <div className="space-y-2.5 px-6 pb-5 text-sm">
+              <div className="rounded-lg border bg-muted/45 px-3 py-2 font-mono text-xs break-all text-muted-foreground">
+                {deleteTarget.root}
+              </div>
+              {targetRunning && (
+                <p className="text-xs text-destructive-foreground" data-testid="remove-project-running-warn" role="alert">
+                  {t(language, "removeProject.runningWarn")}
+                </p>
+              )}
+            </div>
+          )}
+          <AlertDialogFooter>
+            <AlertDialogClose
+              disabled={deleteProject.isPending}
+              render={<Button type="button" variant="ghost" data-testid="remove-project-cancel-btn" />}
+            >
+              {t(language, "common.cancel")}
+            </AlertDialogClose>
+            <Button
+              type="button"
+              variant="destructive"
+              data-testid="remove-project-confirm-btn"
+              loading={deleteProject.isPending}
+              disabled={!deleteTarget || deleteProject.isPending || targetRunning}
+              onClick={() => {
+                if (deleteTarget && !targetRunning) {
+                  deleteProject.mutate({ id: deleteTarget.id, name: deleteTarget.name });
+                }
+              }}
+            >
+              {t(language, "removeProject.confirm")}
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogPopup>
+      </AlertDialog>
     </>
   );
 }

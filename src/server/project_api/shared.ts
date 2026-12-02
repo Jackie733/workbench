@@ -270,6 +270,7 @@ export interface ProjectApiDeps {
   reloadWebBundle: (opts?: { manual?: boolean; broadcast?: boolean }) => Promise<{ reloaded: boolean }>;
   getHubOutputLanguage: () => OutputLanguage | undefined;
   getGiteeAccessToken?: () => string | null;
+  onProjectNameUpdated?: (projectRoot: string, name: string) => void;
   githubDeps?: GitHubCommandDeps;
   giteeDeps?: GiteeApiDeps;
 }

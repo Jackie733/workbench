@@ -60,6 +60,15 @@ export type ModalState =
       initPrivacy: PrivacyMode | "none";
     }
   | {
+      kind: "edit_project";
+      projectId: string;
+      originalName: string;
+      originalRoot: string;
+      nameInput: string;
+      pathInput: string;
+      browse: BrowseResponse | null;
+    }
+  | {
       kind: "routing";
       tab?: "routing" | "project";
       draft: RoutingConfig | null;
