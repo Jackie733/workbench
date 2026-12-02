@@ -8,7 +8,7 @@ import { resolveHubDir } from "../hub/registry.ts";
 /**
  * LAN access credentials and session gating.
  *
- * Trust boundary: same-user loopback clients (CLI, MCP, omp bridge, deploy checks) stay
+ * Trust boundary: same-user loopback clients (CLI, MCP, deploy checks) stay
  * frictionless; any non-loopback client must present a session cookie (browser login) or
  * `Authorization: Bearer <password|session>` (scripts). Loopback exemption
  * additionally requires a loopback/Host-bound hostname so DNS-rebinding pages cannot ride it.

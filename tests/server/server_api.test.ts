@@ -74,7 +74,7 @@ afterEach(() => {
   }
 });
 
-describe("WB-04 local HTTP/WS server and omp bridge adapter", () => {
+describe("WB-04 local HTTP/WS server", () => {
   test("serves REST API lifecycle, CAS conflict 409, verification, git diff, and WS broadcasts", async () => {
     const root = initGitRepo();
     const server = await startWorkbenchServer({ root, port: 0, writeDiscovery: false });

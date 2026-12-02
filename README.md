@@ -4,7 +4,7 @@
 
 A single-machine, always-on, agent-agnostic **Spec & Verification Workbench Hub** built on **Lightweight SDD + VDD**. It lets you coordinate **multiple local Git projects** and **multiple AI subscription quotas (ChatGPT Plus / Google AI Pro / QoderCN / OpenCode Go / omp)** inside one resident three-column web command center — humans keep the two decisive checkpoints (design approval and real-evidence acceptance), while the hub routes each stage to the most suitable model for execution, discussion, and cross-review.
 
-`omp` is only one optional integration adapter, not a host and not a required dependency: any installed coding agent CLI (`codex` / `qodercn` / `opencode` / `agy` / `omp`) can be dispatched.
+`omp` is only one optional coding-agent CLI, not a host and not a required dependency: any installed coding agent CLI (`codex` / `qodercn` / `opencode` / `agy` / `omp`) can be dispatched.
 
 Repository: [Jackie733/workbench](https://github.com/Jackie733/workbench).
 
@@ -73,9 +73,8 @@ bun run src/cli/index.ts serve --hub --host 127.0.0.1 --port 4318 --root "$HOME"
 
 Inside the web workbench, use **`+ Add`** in the left rail to browse and register local Git repositories, or **`⚙ Routing`** to tune per-subscription model allocation.
 
-### 2. Optional integration: omp bridging or any MCP client
+### 2. Optional integration: any MCP client
 
-- **omp session bridge (optional)**: register [omp/index.ts](omp/index.ts) as an omp extension, then type `/wb` to open the workbench and establish a live command bridge; the project-level server lifecycle is independent of the global hub service. Workbench runs fine without `omp`.
 - **Other MCP clients (Claude Code / Codex / Cursor / OpenCode, etc.)**: MCP is a stdio child process started by the client — there is no `/mcp` network endpoint. Use real absolute paths and an initialized project:
 
 ```json

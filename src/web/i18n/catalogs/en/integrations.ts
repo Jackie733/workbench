@@ -176,7 +176,7 @@ export const messages: Record<keyof typeof zhCN, string> = {
   "gitee.toastDispatchAction": "Import work item and send to agent",
   "gitee.toastCreated": "Created requirement {id} from Gitee work item #{ident}",
   "gitee.tokenLabel": "Gitee Personal Access Token",
-  "gitee.tokenTooltip": "Saved on host ~/.workbench-hub/hub.json and synced securely to online remote nodes (never written into project repos)",
+  "gitee.tokenTooltip": "Saved in ~/.workbench-hub/hub.json on this machine (never written into project repos)",
   "gitee.tokenClearOnSave": "Clear on save",
   "gitee.tokenConfigured": "Configured ({masked})",
   "gitee.tokenUnconfigured": "Not configured",

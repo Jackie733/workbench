@@ -61,7 +61,7 @@ flowchart TD
         Agy["agy -p (Antigravity / Gemini CLI)"]
         Qoder["qodercn -p (QoderCN 订阅)"]
         OpenCode["opencode run (OpenCode Go / Free)"]
-        OMP["omp -p / live /wb TUI Bridge"]
+        OMP["omp -p"]
     end
 
     subgraph Core["Workbench Core (按项目隔离存储 .workbench/)"]
@@ -93,8 +93,8 @@ flowchart TD
    - **分阶段路由器与执行器（`routing.ts` / `executor.ts`）**：按阶段配置主模型与备援链，在目标项目根目录异步拉起 CLI 子进程（注入内置 `wb` 可执行路径），通过 WebSocket 实时推流标准输出，支持随时终止、识别额度/限流失败并一键切换备援模型重试。
 2. **核心引擎层（Workbench Core — `src/core/`）**
    - 保持按项目独立存储与验证：每个项目的规范（`spec.md`）、方案（`design.md`）、状态（`state.json`）、验证证据（`evidence/`）与人工审查/跨模型审查记录均保存在该项目根目录下 `.workbench/`，绝不混入其他项目。
-3. **通用工具与适配层（`src/mcp/`、`src/cli/`、`omp/`）**
-   - `omp/` 仅为可选集成适配器之一，不是宿主或必需依赖；`src/mcp/` 与 `src/cli/` 对任意 MCP 客户端与 CLI 等价开放。
+3. **通用工具与适配层（`src/mcp/`、`src/cli/`）**
+   - `src/mcp/` 与 `src/cli/` 对任意 MCP 客户端与 CLI 等价开放。
    - MCP Server 与 `wb` CLI 保留 5 个正交交付工具（`wb_list`、`wb_get`、`wb_propose`、`wb_update_tasks`、`wb_verify`）及只写审查报告工具/命令，继续严禁暴露 `approve`、`fast_track`、`accept` 给任何 Agent。
 
 ---
@@ -109,7 +109,7 @@ flowchart TD
 | **`qodercn`** | **QoderCN 订阅** | 执行 `qodercn --list-models`（及 `~/.qoder-cn/settings.json`）：<br>• **旗舰/强推理**：`DeepSeek-V4-Pro`、`Qwen4-Max`、`Kimi-K3.1-Pro`、`GLM-5.3`、`Qwen3.8-Max`、`Kimi-K2.8-Preview`、`Step-5-Preview`、`Auto`<br>• **高性价比/高速**：`Qwen3.8-Flash`、`DeepSeek-Flash`、`GLM-5.3-Flash`、`MiniMax-M3.1-Flash`、`Fast` | `qodercn -p -w <root> --permission-mode auto -m <model> [--reasoning-effort <level>] "<prompt>"` |
 | **`opencode`** | **OpenCode Go / Free & 已认证 Provider** | 执行 `opencode models` 及 `~/.local/share/opencode/auth.json`：<br>• **免费/高吞吐开源模型**：`opencode/deepseek-v4.1-flash-free`、`opencode/glm-5.3-flash-free`、`opencode/minimax-m3.1-flash-free`、`opencode/mimo-v2.6-flash-free`、`opencode/longcat-2.5-free`、`opencode/nemotron-3.5-lightning-free`、`opencode/nemotron-3.5-super-vl-free`、`opencode/flint-40b-free`、`opencode/big-pickle`<br>• **自定义**：支持补充绑定 `OpenCode Go` 付费主力模型 | `opencode run --model <model> --auto "<prompt>"`（在 `<root>` 目录执行） |
 | **`agy`** | **Antigravity / Gemini CLI** | 通过 `agy models` 与本机状态库自动探测可用 Gemini 模型目录（含 `gemini-4-*`、`gemini-3.8-flash-*` 等）与默认思考强度 | 问答/审查：`agy -p "<prompt>" --mode plan [--model <model>] [--effort <level>]`<br>设计/实施/修复：`agy -p "<prompt>" --dangerously-skip-permissions [--model <model>] [--effort <level>]`（省略 `--mode`，由 AGY 按当前配置与主机能力选择模式，避免无终端沙箱时的回退警告；均在 `<root>` 目录执行） |
-| **`omp`** | **oh-my-pi** | 读取 `~/.omp/agent/config.yml`（默认 `openai-codex/gpt-6.1-sol`），同时支持终端 `/wb` Live TUI Bridge | 后台批处理：`omp -p --cwd=<root> --model=<model> "<prompt>"`<br>或通过现有 `/wb` Live Bridge 投递 |
+| **`omp`** | **oh-my-pi** | 读取 `~/.omp/agent/config.yml`（默认 `openai-codex/gpt-6.1-sol`） | 后台批处理：`omp -p --cwd=<root> --model=<model> "<prompt>"` |
 
 ---
 

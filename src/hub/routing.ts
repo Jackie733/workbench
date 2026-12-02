@@ -94,7 +94,7 @@ function pickCrossHarnessTargets(
 }
 
 /**
- * Generates an explicit initial 3-role project routing config from the node's installed CLIs.
+ * Generates an explicit initial 3-role project routing config from this machine's installed CLIs.
  * Called once on project initialization and persisted into `.workbench/project.json`.
  */
 export function buildInitialProjectRouting(harnesses?: HarnessInfo[] | null): RoutingConfig {

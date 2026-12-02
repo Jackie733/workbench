@@ -2,9 +2,9 @@
 
 # Workbench — 常驻多项目中心与多模型路由工作台（v5.0）
 
-本地优先、常驻运行、Agent 无关的 **Spec & Verification Workbench Hub**（基于 **Lightweight SDD + VDD**）。帮助开发者在同一个常驻三栏 Web 指挥舱内统筹**多个本地 Git 项目**与**多份 AI 订阅算力（ChatGPT Plus / Google AI Pro / QoderCN / OpenCode Go / omp）**——由人类守住方案审批与真实验证验收两头关口，中间调度最合适的模型接力执行、探讨与交叉审查。
+单机、常驻运行、Agent 无关的 **Spec & Verification Workbench Hub**（基于 **Lightweight SDD + VDD**）。帮助开发者在同一个常驻三栏 Web 指挥舱内统筹**多个本地 Git 项目**与**多份 AI 订阅算力（ChatGPT Plus / Google AI Pro / QoderCN / OpenCode Go / omp）**——由人类守住方案审批与真实验证验收两头关口，中间调度最合适的模型接力执行、探讨与交叉审查。
 
-`omp` 只是可选的集成适配器之一，不是宿主，也不是必需依赖：任何已安装的 Coding Agent CLI（`codex` / `qodercn` / `opencode` / `agy` / `omp`）都可以被调度。
+`omp` 只是可选的 Coding Agent CLI 之一，不是宿主，也不是必需依赖：任何已安装的 Coding Agent CLI（`codex` / `qodercn` / `opencode` / `agy` / `omp`）都可以被调度。
 
 仓库：[Jackie733/workbench](https://github.com/Jackie733/workbench)。
 
@@ -24,9 +24,9 @@
    - **非流水线共创**：支持对 `spec.md`、`design.md` 与验收条件悬停添加段落级 **`[💬 批注 / 提问]`**、右侧研讨流区分 **`仅提问探讨 (Ask)`**（纯只读不改方案）与 **`按批注修订 (Refine)`**（改完自动弹出 `vN-1 → vN` Diff）、以及人类直接在线编辑 `design.md`。
 4. **验证驱动与人工主权边界**
    - 任何 Agent（CLI / MCP / Hub 子进程）均不可伪造 `passed` 状态，也无权替代人类点击 `approve`、`fast_track` 或 `accept`；跨模型审查结论（`pass / concern / block`）与验证证据均绑定当前 `specHash` 与工作区 Git 快照指纹，代码改动后自动标为过期（`stale`）。
-5. **局域网访问与远程节点**
+5. **局域网访问**
    - Hub 默认仅监听 `127.0.0.1`；显式以 `wb service install --host 0.0.0.0` 才开启局域网访问，非 loopback 客户端必须通过访问密码登录（浏览器登录或 `Authorization: Bearer <密码>`）。
-   - `wb service password` 生成或重置局域网访问密码，同一密码也用于 `wb node install --token`；WSL2 等环境可用 `wb node` 系列命令安装轻量桥接服务，把本机能力接入主控 Hub。
+   - `wb service password` 生成或重置该局域网访问密码。Hub 只在本机执行项目操作；WSL2 或其他主机需要各自的独立多项目 Hub。
 6. **自进化、GitHub 集成与输出语言**
    - **避坑法则（Playbook）**：验收、打回与人类批注会自动沉淀为项目级 `.workbench/playbook.md`，并在交接时注入后续 Agent，避免重复踩坑。
    - **痛点收集箱**：`wb issue "<描述>"` 把工作台自身的缺陷与痛点写入 `~/.workbench-hub/evolution/inbox.jsonl`（指纹去重），可人工转正为需求并在隔离 Git Worktree 沙箱中演进。
@@ -61,14 +61,7 @@ wb service password
 
 非 loopback 客户端必须以该密码登录；密码只以 scrypt 哈希保存在 `<hubDir>/auth.json`（权限 `0600`，目录 `0700`），不写入服务定义与日志。**不要**以绑定 `0.0.0.0` 作为本地访问故障的回退手段。
 
-需要让 WSL2 等环境的目录与命令接入主控 Hub 时，安装远程节点服务（同一访问密码）：
-
-```sh
-wb node install --hub http://192.168.1.10:4318 --token <访问密码>
-wb node status
-```
-
-远程节点服务与主控 Hub 服务彼此独立：`wb service stop/uninstall` 不会停止或卸载节点，反之亦然。
+每个 Hub 只管理本机项目。需要 WSL2 或其他主机的本地仓库与 Agent CLI 时，在该环境内独立部署一个 Hub。
 
 完整的安装、启停、更新、日志、备份、卸载与 Windows MCP 配置见 [部署指南](docs/DEPLOYMENT.md)。`wb start/open/stop/restart` 在安装后由服务管理器执行；`wb status` 同时报告管理器与 Hub 健康状态。
 
@@ -80,9 +73,8 @@ bun run src/cli/index.ts serve --hub --host 127.0.0.1 --port 4318 --root "$HOME"
 
 首次进入 Web 工作台后，可在左侧栏点击 **`+ 添加`** 直接浏览并纳管你的本地 Git 仓库，或在 **`⚙ 路由`** 中调整各订阅模型配比。
 
-### 2. 可选集成：在 `omp` 中联动或挂载其他 Agent MCP
+### 2. 可选集成：挂载其他 Agent MCP
 
-- **`omp` 会话联动（可选）**：可将 [omp/index.ts](omp/index.ts) 配置为 omp 扩展，加载后输入 `/wb` 打开工作台并建立实时指令桥接；项目级服务器生命周期独立于全局 Hub 服务。不安装 `omp` 不影响工作台使用。
 - **其他 MCP 客户端（Claude Code / Codex / Cursor / OpenCode 等）**：MCP 是客户端启动的独立 stdio 子进程，不存在 `/mcp` 网络入口。使用真实绝对路径和已初始化的项目：
 
 ```json
@@ -112,7 +104,7 @@ bun run typecheck
 | :--- | :--- |
 | [English README](README.md) | 英文主文档（本文档的对等英文版） |
 | [设计规范](docs/DESIGN.md) | v5.0 Hub 产品定位、多 Harness 路由矩阵、双层交接、共创闭环与三栏指挥舱设计 |
-| [部署指南](docs/DEPLOYMENT.md) | macOS/Linux/WSL2 用户级服务、局域网访问与远程节点、真实 HTTP/WS/MCP 检查、Windows 客户端与恢复边界 |
+| [部署指南](docs/DEPLOYMENT.md) | macOS/Linux/WSL2 用户级服务、局域网访问、真实 HTTP/WS/MCP 检查、Windows 客户端与恢复边界 |
 | [领域契约](docs/DOMAIN_CONTRACT.md) | `.workbench/` 与 `~/.workbench-hub/` 存储分层、不变量与验证/主权门禁 |
 | [实施任务](docs/TASKS.md) | Phase 1（`WB-01`–`WB-07`）与 Phase 2（`WB-08`–`WB-12`）实施进度与实测记录 |
 | [历史归档](docs/archive/README.md) | 旧版 Tern-Luau 方案（2026-11-16 归档），仅供追溯 |

@@ -132,7 +132,7 @@ export function attentionStageMessageKey(stage: Stage): MessageKey {
   }
 }
 
-/** Total pending decisions across Hub projects; remote nodes report the same field. */
+/** Total pending decisions across Hub projects. */
 export function countHubAttention(projects: readonly { decisionCount?: number }[]): number {
   return projects.reduce((total, project) => total + Math.max(0, project.decisionCount ?? 0), 0);
 }

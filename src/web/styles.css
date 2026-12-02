@@ -1267,7 +1267,6 @@
 .topbar-left, .topbar-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
 .mobile-only { display: none; }
 .brand { font-weight: 600; font-size: 15px; letter-spacing: -0.01em; }
-.bridge-pill { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); padding: 3px 9px; border-radius: 999px; background: var(--surface-2); min-height: var(--badge-h); line-height: 1.2; white-space: nowrap; flex-shrink: 0; }
 .dot { width: 7px; height: 7px; border-radius: 999px; background: var(--muted); display: inline-block; flex-shrink: 0; }
 .dot.online { background: var(--success); }
 .dot.working { background: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }

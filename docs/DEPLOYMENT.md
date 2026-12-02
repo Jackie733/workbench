@@ -2,7 +2,7 @@
 
 Workbench 是单机多项目 Hub，使用当前用户的源码、Git 仓库、Agent CLI 及认证目录；所有项目操作均在 Hub 所在机器执行，WSL2 或其他机器各自部署独立 Hub。macOS 使用 LaunchAgent，Linux 和 WSL2 使用 `systemd --user`；不安装系统服务、不使用 sudo、不启用 linger、不创建 Windows 计划任务，也不提供原生 Windows Bun 服务。Hub 默认只监听 `127.0.0.1:4318`；显式以 `wb service install --host 0.0.0.0` 安装才启用局域网访问，并以访问密码保护（见 §3）。
 
-macOS 已用 Bun 1.4.4 完成隔离部署验收：生产依赖冻结安装、完整 deploy 脚本、真实 launchd 安装/状态/幂等安装/启停/重启/崩溃恢复/卸载；卸载保留项目及 Hub 数据。HTTP health/HTML/JS/CSS、WebSocket `bridge.status`、真实 stdio MCP initialize/tools/list/wb_list 均通过，Chromium 实际加载 Web 并添加切换项目。Linux 主机可访问用户级 systemd，但 Bun 下载超时，未完成运行验收；WSL2、Windows 客户端、重新登录及重启恢复未验证，需按文末流程验收。Hub 健康不等于外部模型执行成功。
+macOS 已用 Bun 1.4.4 完成隔离部署验收：生产依赖冻结安装、完整 deploy 脚本、真实 launchd 安装/状态/幂等安装/启停/重启/崩溃恢复/卸载；卸载保留项目及 Hub 数据。HTTP health/HTML/JS/CSS、WebSocket `/ws?role=ui`、真实 stdio MCP initialize/tools/list/wb_list 均通过，Chromium 实际加载 Web 并添加切换项目。Linux 主机可访问用户级 systemd，但 Bun 下载超时，未完成运行验收；WSL2、Windows 客户端、重新登录及重启恢复未验证，需按文末流程验收。Hub 健康不等于外部模型执行成功。
 
 ## 1. 准备
 
@@ -67,12 +67,12 @@ wb open
 
 - `/api/health` 的 Hub 标识、健康和 PID；匹配本地记录 URL 时核验 PID。Hub root 是 HOME，不要求等于 MCP 项目 root。
 - `/`、`/app.js`、`/styles.css` 的真实应用入口、内容类型与非空内容，不接受后端 fallback 页面。
-- `/ws?role=ui` 收到 `bridge.status` 后关闭，不注册执行桥、不触发任务。
+- `/ws?role=ui` 建立连接后关闭，不触发任务。
 - 独立启动真实 stdio MCP，initialize、initialized、tools/list，再调用 `wb_list`（scope=all）；检查五个现有工具与可解析的非错误结果。未初始化项目会失败并给出指引。
 
 ## 3. 局域网访问与访问密码
 
-默认安装只监听 loopback，CLI、MCP、omp 桥接与部署检查等本机同用户客户端无需登录。需要从局域网其他设备访问时，重新安装并显式绑定：
+默认安装只监听 loopback，CLI、MCP 与部署检查等本机同用户客户端无需登录。需要从局域网其他设备访问时，重新安装并显式绑定：
 
 ```sh
 wb service install --port 4318 --host 0.0.0.0
@@ -182,7 +182,7 @@ wb service uninstall
 bun run src/cli/index.ts serve --hub --host 127.0.0.1 --port 4318 --root "$HOME"
 ```
 
-保持终端存活；不要在已托管同一 Hub 时另开此前台进程。未安装服务时，`wb start`/`wb open` 仍提供原有未托管后台模式。普通 `serve` 默认也监听 `127.0.0.1:4318`，以保证重启后浏览器 origin 不变、同一仓库的筛选偏好可恢复；确需随机端口时显式传入 `--port 0`。omp 的项目级服务器保持独立，不由 Hub service stop/uninstall 管理。
+保持终端存活；不要在已托管同一 Hub 时另开此前台进程。未安装服务时，`wb start`/`wb open` 仍提供原有未托管后台模式。普通 `serve` 默认也监听 `127.0.0.1:4318`，以保证重启后浏览器 origin 不变、同一仓库的筛选偏好可恢复；确需随机端口时显式传入 `--port 0`。
 
 ## 6. MCP 客户端与 Windows 边界
 

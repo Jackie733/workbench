@@ -174,7 +174,7 @@ export const messages = {
   "gitee.toastDispatchAction": "导入工作项并发送给 Agent",
   "gitee.toastCreated": "已从 Gitee 工作项 #{ident} 创建需求 {id}",
   "gitee.tokenLabel": "Gitee 私人令牌 (Access Token)",
-  "gitee.tokenTooltip": "保存于主控机 ~/.workbench-hub/hub.json，并自动安全下发至在线远程节点（不写入项目仓库）",
+  "gitee.tokenTooltip": "保存在本机 ~/.workbench-hub/hub.json（不写入项目仓库）",
   "gitee.tokenClearOnSave": "保存后清除",
   "gitee.tokenConfigured": "已配置 ({masked})",
   "gitee.tokenUnconfigured": "未配置",

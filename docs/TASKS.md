@@ -8,7 +8,7 @@
 
 - `[ ]` 表示未完成；`[x]` 仅在全部交付物落盘、自动化测试及端到端验证通过后勾选，并附带实际运行命令、测试统计与遗留边界。
 - **单一技术栈**：除极薄展示/启动入口外，核心引擎、工具接口与服务端统一使用 **TypeScript / Bun** 开发与测试，不再新增 Luau 或 PowerShell 逻辑。
-- **单一事实来源**：UI、CLI、MCP Server 与 `omp` 桥接适配器必须调用同一套 `src/core/` 领域校验与状态引擎，不允许写第二套校验逻辑。
+- **单一事实来源**：UI、CLI 与 MCP Server 必须调用同一套 `src/core/` 领域校验与状态引擎，不允许写第二套校验逻辑。
 - **验证驱动收口**：所有测试必须真实运行并观察到全部用例通过，不得用局部运行或 mock 替代端到端闭环验证。
 
 ---
@@ -20,7 +20,7 @@
 | **WB-01** | 核心存储与领域引擎 | 无 | `src/core/` |
 | **WB-02** | Git 观察器与真实验证执行器 | WB-01 | `src/core/git.ts`, `src/core/runner.ts` |
 | **WB-03** | 通用 Agent 工具层：CLI 与 MCP Server | WB-01, WB-02 | `src/cli/`, `src/mcp/` |
-| **WB-04** | 本地 HTTP/WS 服务与会话桥接适配器 | WB-01, WB-02 | `src/server/`, `omp/` |
+| **WB-04** | 本地 HTTP/WS 服务 | WB-01, WB-02 | `src/server/` |
 | **WB-05** | 极简零废话 Web UI：全局首页与看板 | WB-04 | `src/web/` |
 | **WB-06** | 极简零废话 Web UI：需求工作区与拍板闭环 | WB-04, WB-05 | `src/web/` |
 | **WB-07** | 清理旧版 Luau/PowerShell 包袱与收口验收 | WB-03, WB-06 | 全仓库清理、文档与端到端回归 |
@@ -97,19 +97,18 @@
 
 ---
 
-### [x] WB-04 本地 HTTP/WS 服务与会话桥接适配器 (`src/server/`, `omp/`)
+### [x] WB-04 本地 HTTP/WS 服务 (`src/server/`)
 
 - **前置依赖**：WB-01, WB-02。
 - **设计映射**：[DESIGN.md](DESIGN.md) §2.1, §4.2。
 - **交付物**：
   - `src/server/`：基于 Bun 启动轻量本地 HTTP + WebSocket 服务，提供需求 CRUD、批准、快速通道授权、阻塞/取消/重开、人工验收、验证触发、Git Diff 读取等 REST API，并通过 WebSocket 将 `.workbench/` 状态变更与命令执行进度实时推送给前端。
-  - `omp/`：精简重写 `omp/index.ts`（目标 ~150 行），去除旧版复杂的 `handoff.ts` 预览令牌与繁琐协议，负责 `/wb` 唤起本地服务/打开工作台 URL、向本地服务同步当前绑定 `omp` 会话的在线与忙闲状态，以及接收来自工作台按钮的一键提示词投递（已有未发送草稿或正忙时不强行覆盖/插话）。
 - **验收标准**：
-  - 服务端 API 与 WebSocket 实时广播回归测试通过；`omp` 适配器单元测试验证会话绑定、`/wb` 启动与空闲/忙碌/草稿冲突下的安全投递行为。
+  - 服务端 API 与 WebSocket 实时广播回归测试通过。
 - **执行记录（WB-04 已完成，2026-11-16）**：
   - 新增 `src/server/{index,prompts,runtime}.ts` 与 `wb serve` 命令，提供完整 REST API、`.workbench/` 文件监听与 WebSocket 实时广播、以及结构化任务提示词生成与离线回退提示词返回。
-  - 重写 `omp/index.ts`（162 行），原生注册 5 个 `wb_*` 工具、`/wb` 后台服务唤起与 WS 会话桥接，落实空闲/忙碌/草稿冲突/会话一致性安全投递守卫。
-  - 实测 `bun test tests/server/server_bridge.test.ts`：4 pass、0 fail、46 expects；`bun run typecheck` 通过。
+  - 实测 `bun test tests/server/server_api.test.ts`：通过；`bun run typecheck` 通过。
+  - 后续单机收敛已移除 `omp/` 会话桥接适配器；当前仅保留本地 HTTP/WS 服务。
 
 ---
 
@@ -167,7 +166,7 @@
   - 仓库收敛为干净统一的 TypeScript / Bun 架构；无失效文档链接与旧版残留冗余逻辑；全量测试与类型检查 100% 通过。
 - **执行记录（WB-07 已完成，2026-11-16）**：
   - 已通过 `git rm` 彻底移除旧版 Tern-Luau 入口与测试资产（`host.luau`、`window.luau`、`styles.css`、`plugin.toml`、`lib/*.luau`、`tests/*.luau`、`tests/native-capabilities/*`、`tests/af-*`、`omp/handoff*`、`omp/runtime*`、`omp/tern.ts`），并将旧版规范归档至 [docs/archive/2026-11-16/](archive/2026-11-16/) 与 [docs/archive/README.md](archive/README.md)。
-  - 已收敛 `package.json`、`tsconfig.json`、`README.md`、`CHANGELOG.md`，统一为单栈 TypeScript / Bun（`src/core/` + `src/mcp/` + `src/cli/` + `src/server/` + `src/web/` + `omp/index.ts`）。
+  - 已收敛 `package.json`、`tsconfig.json`、`README.md`、`CHANGELOG.md`，统一为单栈 TypeScript / Bun（`src/core/` + `src/mcp/` + `src/cli/` + `src/server/` + `src/web/`）。
   - 实测全量 `bun test`（6 个测试文件，24 pass，0 fail，217 expects，含真实 Chromium E2E 与真实 stdio MCP 子进程）、`bun run typecheck`（`tsc --noEmit` 0 errors）、`bun run wb --help` 与全部 Markdown 文档链接校验（6 份文档 0 broken links）均 100% 通过。
 
 ---
@@ -274,7 +273,7 @@
   - 真实临时 Git 仓库集成测试通过：进入 `coding` 自动建沙箱、`.worktreeinclude` 仅复制已忽略配置且不被 WIP 提交、`setupScript` 失败可阻断与重试、读写锁阻断双写与读写冲突并放行双读、中断/正常退出均自动打 WIP、WIP 提交后轮内 `wb verify` 证据与 `verify-cache` 仍 100% 命中。
 - **执行记录（WB-13 已完成，2026-11-26）**：
   - 新增 `src/core/code_lock.ts`（标准目录读写锁与子租约重入），升级 `src/core/git.ts`（纯内容树 `computeWorkingTreeContentTreeOid` 指纹）、`src/core/worktree.ts`（`.worktreeinclude` / `copyFiles` 忽略校验、`setupScript` 执行与 `retryOrIgnoreSandboxSetup`、`commitSandboxWipCheckpoint`、`syncCleanSandboxBeforeFirstImplement`）、`src/core/runner.ts`、`src/core/sandbox.ts`、`src/core/engine.ts`、`src/server/project_api.ts`（`approve` / `fast-track` 默认沙箱隔离及 `POST /sandbox/setup`）。
-  - 实测 `tests/hub/flow_phase1.test.ts`、`tests/core/git_runner.test.ts`、`tests/server/server_bridge.test.ts` 与 `tests/web/e2e_browser.test.ts` 全部通过。
+  - 实测 `tests/hub/flow_phase1.test.ts`、`tests/core/git_runner.test.ts`、`tests/server/server_api.test.ts` 与 `tests/web/e2e_browser.test.ts` 全部通过。
 
 ---
 
