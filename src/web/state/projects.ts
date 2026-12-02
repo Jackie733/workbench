@@ -4,8 +4,6 @@ import type { ProjectGroupMode, ProjectSortMode } from "./contracts.ts";
 export interface SortableProjectLike {
   id: string;
   name: string;
-  nodeId?: string;
-  nodeName?: string;
   addedAt: number;
   lastOpenedAt: number;
   activeCount: number;
@@ -62,32 +60,6 @@ export function groupHubProjects<T extends SortableProjectLike>(
   const sorted = sortHubProjects(projects, sortMode, recentOrder);
   if (groupMode === "none" || sorted.length === 0) {
     return [{ key: "all", label: "", projects: sorted }];
-  }
-  if (groupMode === "node") {
-    const local: T[] = [];
-    const byNode = new Map<string, { label: string; list: T[] }>();
-    for (const p of sorted) {
-      const isRemote = Boolean(p.nodeId && p.nodeId !== "local");
-      if (!isRemote) {
-        local.push(p);
-      } else {
-        const key = p.nodeId!;
-        let entry = byNode.get(key);
-        if (!entry) {
-          entry = { label: p.nodeName ?? key, list: [] };
-          byNode.set(key, entry);
-        }
-        entry.list.push(p);
-      }
-    }
-    const sections: ProjectGroupSection<T>[] = [];
-    if (local.length > 0) {
-      sections.push({ key: "node:local", label: t(language, "sidebar.group.local"), projects: local });
-    }
-    for (const [nodeId, entry] of byNode.entries()) {
-      sections.push({ key: `node:${nodeId}`, label: entry.label, projects: entry.list });
-    }
-    return sections;
   }
   const active: T[] = [];
   const idle: T[] = [];

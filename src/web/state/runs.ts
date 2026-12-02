@@ -27,7 +27,7 @@ export function findActiveRequirementRun(
 export interface RequirementRunScope {
   projectId: string | null;
   projectRoot?: string | null;
-  projects?: ReadonlyArray<{ id: string; root: string; nodeId?: string }>;
+  projects?: ReadonlyArray<{ id: string; root: string }>;
 }
 
 export interface RequirementRunScopeInput {

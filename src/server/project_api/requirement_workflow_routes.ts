@@ -228,13 +228,11 @@ export async function handleRequirementWorkflowRoutes(req: Request, url: URL, me
           run: started.run,
           target: started.target,
         });
-      } catch (error) {
-        // Approval is committed even when admission changes before dispatch.
+      } catch {
+        // Approval remains committed if starting implementation fails.
         return jsonResponse({
           detail,
           ...(sandbox ? { sandbox } : {}),
-          ...(error instanceof WorkbenchError && error.code === "node_paused"
-            ? { dispatchError: { code: "node_paused" } } : {}),
         });
       }
     }

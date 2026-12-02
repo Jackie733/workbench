@@ -18,16 +18,6 @@ import { DEFAULT_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH, useUiStore
 import { BrandMark } from "./BrandMark.tsx";
 import { HomeView } from "./HomeView.tsx";
 import { Icon } from "./Icon.tsx";
-import { NodeManagementDialog, NodeUpdateEntryContext } from "./modals/NodeManagementDialog.tsx";
-import {
-  AlertDialog,
-  AlertDialogClose,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogPopup,
-  AlertDialogTitle,
-} from "./ui/alert-dialog.tsx";
 import { Badge } from "./ui/badge.tsx";
 import { Button } from "./ui/button.tsx";
 import { SimpleSelect } from "./ui/select.tsx";
@@ -42,11 +32,6 @@ function clampSidebarWidth(width: number, maxWidth: number): number {
   return Math.min(Math.max(Math.round(width), MIN_SIDEBAR_WIDTH), Math.max(MIN_SIDEBAR_WIDTH, maxWidth));
 }
 
-interface NodeUpdateTarget {
-  nodeId: string;
-  name: string;
-  revision: string;
-}
 
 export function HubSidebar({ layoutRef }: { layoutRef?: RefObject<HTMLDivElement | null> }) {
   const language = useUiStore((s) => s.language);
@@ -65,9 +50,6 @@ export function HubSidebar({ layoutRef }: { layoutRef?: RefObject<HTMLDivElement
   const setModal = useUiStore((s) => s.setModal);
 
   const [pendingPins, setPendingPins] = useState(() => new Map<string, boolean>());
-  const [nodeUpdateTarget, setNodeUpdateTarget] = useState<NodeUpdateTarget | null>(null);
-  const [nodeUpdateOpen, setNodeUpdateOpen] = useState(false);
-  const [managedNodeId, setManagedNodeId] = useState<string | null>(null);
   const resizerRef = useRef<HTMLDivElement | null>(null);
   const [maxWidth, setMaxWidth] = useState<number>(MAX_SIDEBAR_WIDTH);
   const recentSnapshotRef = useRef<Map<string, number>>(new Map());
@@ -179,27 +161,15 @@ export function HubSidebar({ layoutRef }: { layoutRef?: RefObject<HTMLDivElement
 
   const isHub = Boolean(hub?.hubMode);
   const projects = hub?.projects ?? [];
-  const nodes = hub?.nodes ?? [];
-  const remoteNodes = nodes.filter((n) => !n.isLocal);
-  const hasMultiNode = remoteNodes.length > 0 || projects.some((p) => p.nodeId && p.nodeId !== "local");
-  const activeNodeId = hub?.activeNodeId ?? "local";
-  const activeNode = nodes.find((n) => n.nodeId === activeNodeId);
-  const hubRevision = nodes.find((node) => node.isLocal)?.revision;
 
   const activeSummary =
     projects.find((p) => p.id === activeProjectId || (activeProjectId === null && p.root === project?.root)) ??
     projects[0] ??
     null;
   const noHubProject = Boolean(isHub && projects.length === 0);
-  const remoteOffline = Boolean(isHub && activeSummary && activeSummary.nodeOnline === false);
   const projectPending = projectLoading && !project;
-  const showReqNav = Boolean((project?.initialized || projectPending) && !remoteOffline && !noHubProject);
+  const showReqNav = Boolean((project?.initialized || projectPending) && !noHubProject);
 
-  const updateNode = useMutation({
-    mutationFn: api.updateNode,
-    onError: (error) => useUiStore.getState().showToastError(error),
-    onSettled: () => queryClient.invalidateQueries({ queryKey: queryKeys.hubState }),
-  });
 
   const updateProjectMeta = useMutation({
     mutationFn: api.updateHubProjectMeta,
@@ -223,60 +193,6 @@ export function HubSidebar({ layoutRef }: { layoutRef?: RefObject<HTMLDivElement
     },
   });
 
-  const targetNode = nodeUpdateTarget ? nodes.find((node) => node.nodeId === nodeUpdateTarget.nodeId) : undefined;
-  const targetNodeEligible = Boolean(
-    targetNode &&
-      targetNode.connected &&
-      targetNode.updateEnabled &&
-      targetNode.revision &&
-      hubRevision &&
-      targetNode.revision !== hubRevision &&
-      targetNode.activeRuns.length === 0 &&
-      targetNode.update?.phase !== "running",
-  );
-  const targetNodeSynced = Boolean(targetNode && hubRevision && targetNode.revision === hubRevision);
-  const { isPending: isNodeUpdatePending, isError: isNodeUpdateError, reset: resetNodeUpdate } = updateNode;
-
-  useEffect(() => {
-    if (!nodeUpdateOpen || !nodeUpdateTarget || isNodeUpdatePending) return;
-    if (isNodeUpdateError) {
-      if (targetNodeSynced) {
-        setNodeUpdateOpen(false);
-        resetNodeUpdate();
-      }
-      return;
-    }
-    if (!targetNodeEligible) {
-      setNodeUpdateOpen(false);
-    }
-  }, [
-    isNodeUpdateError,
-    isNodeUpdatePending,
-    nodeUpdateOpen,
-    nodeUpdateTarget,
-    resetNodeUpdate,
-    targetNodeEligible,
-    targetNodeSynced,
-  ]);
-
-  const handleNodeUpdateOpenChange = (open: boolean) => {
-    setNodeUpdateOpen(open);
-    if (!open) resetNodeUpdate();
-  };
-
-  const confirmNodeUpdate = () => {
-    const target = nodeUpdateTarget;
-    if (!target || isNodeUpdatePending || !targetNodeEligible) return;
-    updateNode.mutate(
-      { nodeId: target.nodeId, revision: target.revision },
-      {
-        onSuccess: () => {
-          setNodeUpdateOpen(false);
-          resetNodeUpdate();
-        },
-      },
-    );
-  };
 
   const harnesses = hub?.harnesses ?? [];
   const installedHarnesses = harnesses.filter((h) => h.installed);
@@ -313,8 +229,6 @@ export function HubSidebar({ layoutRef }: { layoutRef?: RefObject<HTMLDivElement
 
   const renderProjectRow = (p: HubProjectSummary) => {
     const active = p.id === activeProjectId || (activeProjectId === null && p.root === project?.root);
-    const isRemote = Boolean(p.nodeId && p.nodeId !== "local");
-    const offline = isRemote && p.nodeOnline === false;
     const pendingPin = pendingPins.get(p.id);
     const pinned = pendingPin ?? Boolean(p.pinned);
     return (
@@ -324,31 +238,24 @@ export function HubSidebar({ layoutRef }: { layoutRef?: RefObject<HTMLDivElement
           data-action="switch-project"
           data-id={p.id}
           data-testid={`hub-project-${p.id}`}
-          title={isRemote ? `[${p.nodeName ?? p.nodeId}] ${p.root}` : p.root}
+          title={p.root}
           onClick={() => void switchProject(p.id)}
         >
           <div className="sb-item-main">
             <span
               className={`sb-dot ${
-                offline ? "" : p.runningCount > 0 ? "running" : p.statsPending ? "" : p.initialized ? "ready" : "uninit"
+                p.runningCount > 0 ? "running" : p.statsPending ? "" : p.initialized ? "ready" : "uninit"
               }`}
             />
             <span className="sb-item-name">{p.name}</span>
           </div>
           <div className="sb-item-badges">
-            {isRemote && (
-              <Badge size="sm" variant="secondary" className="sb-badge" title={t(language, "sidebar.nodeTitle", { node: p.nodeName ?? p.nodeId ?? "" })}>
-                {p.nodeName ?? p.nodeId}
-              </Badge>
-            )}
             {!p.statsPending && p.decisionCount > 0 && (
               <Badge size="sm" variant="warning" className="sb-badge warn" title={t(language, "sidebar.decisionTitle")}>
                 {p.decisionCount}
               </Badge>
             )}
-            {offline ? (
-              <Badge size="sm" variant="outline" className="sb-badge text-muted-foreground">{t(language, "common.offline")}</Badge>
-            ) : p.statsPending ? null : !p.initialized ? (
+            {p.statsPending ? null : !p.initialized ? (
               <Badge size="sm" variant="outline" className="sb-badge text-muted-foreground">{t(language, "sidebar.uninitialized")}</Badge>
             ) : p.activeCount > 0 ? (
               <Badge size="sm" variant="secondary" className="sb-badge">{p.activeCount}</Badge>
@@ -426,7 +333,7 @@ export function HubSidebar({ layoutRef }: { layoutRef?: RefObject<HTMLDivElement
                 >
                   <Icon icon={projectsCollapsed ? ChevronRight : ChevronDown} size={14} />
                   <span>
-                    {t(language, hasMultiNode ? "sidebar.projects" : "sidebar.localProjects", {
+                    {t(language, "sidebar.localProjects", {
                       count: projects.length,
                     })}
                   </span>
@@ -438,7 +345,7 @@ export function HubSidebar({ layoutRef }: { layoutRef?: RefObject<HTMLDivElement
                   data-action="open-add-project"
                   data-testid="add-project-btn"
                   title={t(language, "sidebar.addTitle")}
-                  onClick={() => void openAddProjectModal(activeNodeId)}
+                  onClick={() => void openAddProjectModal()}
                 >
                   {t(language, "sidebar.add")}
                 </Button>
@@ -454,9 +361,7 @@ export function HubSidebar({ layoutRef }: { layoutRef?: RefObject<HTMLDivElement
                     <div className="sb-item-main">
                       <span
                         className={`sb-dot ${
-                          activeSummary.nodeOnline === false
-                            ? ""
-                            : activeSummary.runningCount > 0
+                          activeSummary.runningCount > 0
                               ? "running"
                               : activeSummary.statsPending
                                 ? ""
@@ -509,7 +414,6 @@ export function HubSidebar({ layoutRef }: { layoutRef?: RefObject<HTMLDivElement
                         data-testid="project-group-select"
                         options={[
                           { value: "none", label: t(language, "sidebar.group.none") },
-                          { value: "node", label: t(language, "sidebar.group.node") },
                           { value: "status", label: t(language, "sidebar.group.status") },
                         ]}
                         size="sm"
@@ -549,67 +453,13 @@ export function HubSidebar({ layoutRef }: { layoutRef?: RefObject<HTMLDivElement
               <HomeView />
             </div>
           )}
-          {!isHub && <Button type="button" size="xs" variant="ghost" data-testid="node-manage-local" onClick={() => setManagedNodeId("local")}>{t(language, "nodeManagement.history")}</Button>}
 
           {isHub && (
             <div className="sb-section sb-section-bottom sb-footer-compact">
-              {nodes.length > 0 && (
-                <div className="sb-harnesses" data-testid="hub-nodes-list">
-                  {nodes.map((n) => {
-                    const running = n.update?.phase === "running";
-                    const canUpdate = !n.isLocal && n.connected && n.updateEnabled && n.revision && hubRevision && n.revision !== hubRevision;
-                    return (
-                      <div key={n.nodeId}>
-                        <div className="sb-harness-row" title={`${n.hostname} (${n.platform})`}>
-                          <span className={`dot ${n.connected ? "online" : ""}`} />
-                          <span className="sb-harness-name" style={{ fontFamily: "var(--sans)" }}>{n.name}</span>
-                          {n.revision && <code className="muted xs" title={n.revision}>{n.revision.slice(0, 7)}</code>}
-                          <span className="muted xs">{n.connected ? t(language, "common.online") : t(language, "common.offline")}</span>
-                          <Button type="button" size="xs" variant="ghost" data-testid={`node-manage-${n.nodeId}`} onClick={() => setManagedNodeId(n.nodeId)}>{t(language, n.isLocal ? "nodeManagement.history" : "nodeManagement.manage")}</Button>
-                        </div>
-                        {canUpdate && !running && (
-                          <>
-                            <Button
-                              size="xs"
-                              type="button"
-                              variant="ghost"
-                              data-testid={`node-update-${n.nodeId}`}
-                              disabled={updateNode.isPending || n.activeRuns.length > 0}
-                              onClick={() => {
-                                resetNodeUpdate();
-                                setNodeUpdateTarget({
-                                  nodeId: n.nodeId,
-                                  name: n.name,
-                                  revision: hubRevision,
-                                });
-                                setNodeUpdateOpen(true);
-                              }}
-                            >
-                              {t(language, "sidebar.nodeUpdateAction", { revision: hubRevision.slice(0, 7) })}
-                            </Button>
-                            {n.activeRuns.length > 0 && (
-                              <div className="muted xs">
-                                {t(language, "sidebar.nodeUpdateBusyHint", { revision: hubRevision.slice(0, 7) })}
-                              </div>
-                            )}
-                          </>
-                        )}
-                        {n.update && (
-                          <div className="muted xs" role="status">
-                            {t(language, `sidebar.nodeUpdate.${n.update.phase}`, { revision: n.update.revision.slice(0, 7) })}
-                            {n.update.message && ` — ${n.update.message}`}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
 
               <div className="sb-head">
                 <span>
                   {t(language, "sidebar.routing")}
-                  {hasMultiNode && activeNode ? ` · ${activeNode.name}` : ""}
                 </span>
                 <Button
                   size="xs"
@@ -664,47 +514,6 @@ export function HubSidebar({ layoutRef }: { layoutRef?: RefObject<HTMLDivElement
           />
         )}
       </aside>
-      {managedNodeId && (
-        <NodeUpdateEntryContext.Provider value={(nodeId) => {
-          const node = nodes.find((item) => item.nodeId === nodeId);
-          if (!node || !hubRevision) return;
-          resetNodeUpdate();
-          setNodeUpdateTarget({ nodeId, name: node.name, revision: hubRevision });
-          setNodeUpdateOpen(true);
-        }}>
-          <NodeManagementDialog nodeId={managedNodeId} open onOpenChange={(open) => { if (!open) setManagedNodeId(null); }} />
-        </NodeUpdateEntryContext.Provider>
-      )}
-      <AlertDialog open={nodeUpdateOpen} onOpenChange={handleNodeUpdateOpenChange}>
-        <AlertDialogPopup data-testid="node-update-dialog">
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t(language, "sidebar.nodeUpdateTitle")}</AlertDialogTitle>
-            <AlertDialogDescription>
-              {t(language, "sidebar.nodeUpdateConfirm", {
-                node: nodeUpdateTarget?.name ?? "",
-                revision: nodeUpdateTarget?.revision.slice(0, 7) ?? "",
-              })}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogClose
-              data-testid="node-update-cancel"
-              render={<Button variant="ghost" />}
-            >
-              {t(language, "common.cancel")}
-            </AlertDialogClose>
-            <Button
-              data-testid="node-update-confirm"
-              disabled={updateNode.isPending || !targetNodeEligible}
-              loading={updateNode.isPending}
-              variant="default"
-              onClick={confirmNodeUpdate}
-            >
-              {t(language, "sidebar.nodeUpdateConfirmAction")}
-            </Button>
-          </AlertDialogFooter>
-        </AlertDialogPopup>
-      </AlertDialog>
     </>
   );
 }

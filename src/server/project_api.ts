@@ -19,7 +19,7 @@ export {
 
 /**
  * Creates a reusable handler for all project-scoped Workbench API routes.
- * Shared identically by the Hub server (local projects) and `wb node` (remote projects).
+ * Shared by all local projects served by the Hub.
  */
 export function createProjectApiHandler(deps: ProjectApiDeps) {
   const ctx = createProjectApiContext(deps);

@@ -1,28 +1,19 @@
 import { classifyWorkbenchFile, mergeUiFileChanges, type UiFileChanges } from "../core/ui_changes.ts";
 import packageInfo from "../../package.json";
-import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 import type { ServerWebSocket } from "bun";
 import { WorkbenchError } from "../core/errors.ts";
 import { canonicalRoot } from "../core/fs.ts";
 import type { GiteeApiDeps } from "../core/gitee.ts";
 import type { GitHubCommandDeps } from "../core/github.ts";
-import { DEFAULT_OUTPUT_LANGUAGE } from "../core/language.ts";
 import { hubBindUrl } from "../core/net.ts";
-import { readSourceRevision } from "../core/revision.ts";
 import { WORKBENCH_DIR } from "../core/types.ts";
 import { HubExecutor } from "../hub/executor.ts";
 import { appendRunLedger, type RunLedgerEntry } from "../hub/ledger.ts";
-import { RemoteNodeRegistry } from "../hub/node_bridge.ts";
-import { NodeUpdates } from "../hub/node_updates.ts";
 import { PreviewManager } from "../hub/preview.ts";
 import {
   isAutoRegistrableProjectRoot,
-  isLocalNodeId,
-  isRemoteNodeId,
-  LOCAL_NODE_ID,
   readHubConfig,
   registerHubProject,
   removeDaemonInfo,
@@ -30,7 +21,6 @@ import {
   resolveHubDir,
   writeDaemonInfo,
 } from "../hub/registry.ts";
-import { recordModelRunOutcome } from "../hub/telemetry.ts";
 import {
   clearLoginFailures,
   createSessionVerifier,
@@ -49,17 +39,7 @@ import { createProjectApiHandler, httpStatusForError, jsonResponse, readBody } f
 import { removeServerDiscovery, writeServerDiscovery, type ServerRuntimeInfo } from "./runtime.ts";
 import { createWebAssets } from "./web_assets.ts";
 
-interface WsClientData {
-  role: "ui" | "node";
-  id: string;
-  nodeId?: string;
-  nodeMeta?: {
-    name: string;
-    hostname: string;
-    platform: string;
-    workbenchVersion?: string;
-  };
-}
+interface WsClientData {}
 
 export interface WorkbenchServerHandle {
   port: number;
@@ -79,8 +59,6 @@ export async function startWorkbenchServer(options: {
   executor?: HubExecutor;
   githubDeps?: GitHubCommandDeps;
   giteeDeps?: GiteeApiDeps;
-  /** Test hook to override Git remote publication checks for isolated worktrees. */
-  isRevisionPublished?: (revision: string) => boolean | undefined;
 }): Promise<WorkbenchServerHandle> {
   const defaultRoot = canonicalRoot(options.root);
   const hubMode = options.hubMode === true;
@@ -91,32 +69,9 @@ export async function startWorkbenchServer(options: {
   const webDir = options.webDir ?? path.resolve(import.meta.dir, "../web");
   const isDevWeb = process.env.WORKBENCH_DEV_WEB === "1";
   const webAssets = await createWebAssets(webDir, isDevWeb, (event) => broadcastUi(event));
-  const nodeRegistry = new RemoteNodeRegistry();
-  const enrichLedgerEntry = (
-    entry: RunLedgerEntry,
-    nid: string,
-    nodeNameHint?: string,
-  ): RunLedgerEntry => {
-    const targetNode = isLocalNodeId(nid) ? LOCAL_NODE_ID : nid;
-    try {
-      const cfg = readHubConfig();
-      const proj = cfg.projects.find(
-        (p) => (p.nodeId ?? LOCAL_NODE_ID) === targetNode && p.root === entry.projectRoot,
-      );
-      return {
-        ...entry,
-        nodeId: targetNode,
-        nodeName:
-          nodeNameHint ??
-          (isLocalNodeId(targetNode)
-            ? os.hostname()
-            : nodeRegistry.getNode(targetNode)?.name ?? proj?.nodeName ?? targetNode),
-        ...(proj ? { projectId: proj.id, projectName: proj.name } : {}),
-      };
-    } catch {
-      // Authenticated socket identity must survive metadata lookup failures.
-      return { ...entry, nodeId: targetNode, ...(nodeNameHint ? { nodeName: nodeNameHint } : {}) };
-    }
+  const enrichLedgerEntry = (entry: RunLedgerEntry): RunLedgerEntry => {
+    const project = readHubConfig().projects.find((project) => project.root === entry.projectRoot);
+    return { ...entry, ...(project ? { projectId: project.id, projectName: project.name } : {}) };
   };
   const executor =
     options.executor ??
@@ -129,18 +84,16 @@ export async function startWorkbenchServer(options: {
         };
       },
       onLedgerEntry: (entry) => {
-        appendRunLedger(enrichLedgerEntry(entry, LOCAL_NODE_ID, os.hostname()));
+        appendRunLedger(enrichLedgerEntry(entry));
       },
     });
-  const serverStartedAt = Date.now();
-  const revision = readSourceRevision();
 
   if (hubMode && isAutoRegistrableProjectRoot(defaultRoot)) {
     registerHubProject(defaultRoot, { activate: false });
   }
 
   const recoveryRoots = hubMode
-    ? [defaultRoot, ...readHubConfig().projects.filter((p) => isLocalNodeId(p.nodeId)).map((p) => p.root)]
+    ? [defaultRoot, ...readHubConfig().projects.map((p) => p.root)]
     : [defaultRoot];
   await executor.recoverOrphanedRuns(recoveryRoots).catch((err) => {
     console.error(`[workbench] orphan run recovery warning: ${err instanceof Error ? err.message : String(err)}`);
@@ -151,9 +104,8 @@ export async function startWorkbenchServer(options: {
   const watchDebounces = new Map<string, ReturnType<typeof setTimeout>>();
 
   const broadcastUi = (event: Record<string, unknown>) => {
-    const nodeId = typeof event.nodeId === "string" ? event.nodeId : LOCAL_NODE_ID;
-    const projectId = typeof event.root === "string" && hubMode ? findProjectId(readHubConfig(), nodeId, event.root) : undefined;
-    const payload = JSON.stringify({ ...event, nodeId, ...(projectId ? { projectId } : {}) });
+    const projectId = typeof event.root === "string" && hubMode ? findProjectId(readHubConfig(), event.root) : undefined;
+    const payload = JSON.stringify({ ...event, ...(projectId ? { projectId } : {}) });
     for (const ws of uiSockets) {
       try {
         ws.send(payload);
@@ -163,18 +115,14 @@ export async function startWorkbenchServer(options: {
     }
   };
 
-  const nodeUpdates = new NodeUpdates(nodeRegistry, () => {
-    broadcastUi({ type: "hub.updated", reason: "node.update", at: Date.now() });
-  });
 
   const { reloadWebBundle } = webAssets;
 
   const unsubExecutor = executor.subscribe((ev) => {
     const cfg = hubMode ? readHubConfig() : null;
-    const projectId = cfg ? findProjectId(cfg, LOCAL_NODE_ID, ev.root) : undefined;
+    const projectId = cfg ? findProjectId(cfg, ev.root) : undefined;
     broadcastUi({
       ...(ev as unknown as Record<string, unknown>),
-      nodeId: LOCAL_NODE_ID,
       ...(projectId ? { projectId } : {}),
     });
   });
@@ -198,7 +146,7 @@ export async function startWorkbenchServer(options: {
             const changes = watchChanges.get(projectRoot);
             watchChanges.delete(projectRoot);
             watchDebounces.delete(projectRoot);
-            broadcastUi({ type: "workbench.updated", reason: "fs", root: projectRoot, nodeId: LOCAL_NODE_ID, changes, at: Date.now() });
+            broadcastUi({ type: "workbench.updated", reason: "fs", root: projectRoot, changes, at: Date.now() });
           }, 60),
         );
       });
@@ -212,9 +160,7 @@ export async function startWorkbenchServer(options: {
     if (hubMode) {
       const cfg = readHubConfig();
       for (const p of cfg.projects) {
-        if (isLocalNodeId(p.nodeId)) {
-          ensureWatcherFor(p.root);
-        }
+        ensureWatcherFor(p.root);
       }
       return;
     }
@@ -254,15 +200,10 @@ export async function startWorkbenchServer(options: {
     defaultRoot,
     hubMode,
     executor,
-    nodeRegistry,
-    nodeUpdates,
-    serverStartedAt,
-    revision,
     reloadWebBundle,
     broadcastUi,
     ensureWatcherFor,
     handleProjectApi,
-    options,
   });
 
   const server = Bun.serve<WsClientData>({
@@ -333,45 +274,20 @@ export async function startWorkbenchServer(options: {
         }
         // Static assets stay public so the login view itself can load.
       }
-      const managementWrite = req.method === "POST" && (
-        /^\/api\/hub\/nodes\/[^/]+\/(?:update|admission)$/.test(url.pathname) ||
-        /^\/api\/requirements\/[^/]+\/archive$/.test(url.pathname) ||
-        /^\/api\/hub\/management-operations\/[^/]+\/(?:reconcile|retire)$/.test(url.pathname));
-      const managementRead = req.method === "GET" && (
-        /^\/api\/hub\/nodes\/[^/]+\/diagnostics$/.test(url.pathname) ||
-        url.pathname === "/api/hub/management-operations");
-      if (managementWrite || managementRead) {
-        const cookie = req.headers.get("cookie");
-        const browserSession = local || (!!cookie && isAuthenticated(new Request(url, { headers: { cookie } })));
-        if (!browserSession || (managementWrite && req.headers.get("origin") !== url.origin)) {
-          return jsonResponse({ error: { code: "unauthorized", message: "Management requires a same-origin Hub browser session" } }, 403);
+      if (req.method === "POST" && /^\/api\/requirements\/REQ-\d{3,}\/archive$/.test(url.pathname)) {
+        const origin = req.headers.get("origin");
+        if ((origin !== null && origin !== url.origin) || req.headers.get("sec-fetch-site") === "cross-site") {
+          return jsonResponse({ error: { code: "forbidden", message: "归档与恢复操作只接受同源浏览器请求" } }, 403);
         }
       }
 
+
       if (url.pathname === "/ws") {
-        const roleParam = url.searchParams.get("role");
-        const role = roleParam === "node" ? "node" : "ui";
-        let nodeId: string | undefined;
-        let nodeMeta: WsClientData["nodeMeta"];
-        if (role === "node") {
-          const rawNodeId = (url.searchParams.get("nodeId") ?? "").trim();
-          if (!isRemoteNodeId(rawNodeId)) {
-            return new Response("Invalid nodeId", { status: 400 });
-          }
-          nodeId = rawNodeId;
-          const cleanParam = (key: string, max: number) =>
-            (url.searchParams.get(key) ?? "").replace(/[\0\r\n]/g, "").trim().slice(0, max);
-          const version = cleanParam("version", 32);
-          nodeMeta = {
-            name: cleanParam("name", 120) || rawNodeId,
-            hostname: cleanParam("hostname", 120) || rawNodeId,
-            platform: cleanParam("platform", 32) || "linux",
-            ...(version ? { workbenchVersion: version } : {}),
-          };
+        const role = url.searchParams.get("role");
+        if (role !== null && role !== "ui") {
+          return new Response("Unsupported WebSocket role", { status: 400 });
         }
-        const upgraded = bunServer.upgrade(req, {
-          data: { role, id: randomUUID(), ...(nodeId ? { nodeId, nodeMeta } : {}) },
-        });
+        const upgraded = bunServer.upgrade(req, { data: {} });
         if (upgraded) return undefined;
         return new Response("WebSocket upgrade failed", { status: 400 });
       }
@@ -399,60 +315,11 @@ export async function startWorkbenchServer(options: {
     },
     websocket: {
       open(ws) {
-        if (ws.data.role === "ui") {
-          uiSockets.add(ws);
-        } else if (ws.data.role === "node" && ws.data.nodeId) {
-          const cfg = readHubConfig();
-          nodeRegistry.registerSocket(ws, {
-            nodeId: ws.data.nodeId,
-            name: ws.data.nodeMeta?.name ?? ws.data.nodeId,
-            hostname: ws.data.nodeMeta?.hostname ?? ws.data.nodeId,
-            platform: ws.data.nodeMeta?.platform ?? "linux",
-            workbenchVersion: ws.data.nodeMeta?.workbenchVersion,
-            outputLanguage: cfg.outputLanguage ?? DEFAULT_OUTPUT_LANGUAGE,
-            giteeAccessToken: resolveEffectiveGiteeToken(cfg),
-            observability: cfg.observability,
-            projectRoots: cfg.projects.filter((project) => project.nodeId === ws.data.nodeId).map((project) => project.root),
-          });
-          broadcastUi({ type: "hub.updated", reason: "node.connected", nodeId: ws.data.nodeId, at: Date.now() });
-        }
+        uiSockets.add(ws);
       },
-      message(ws, message) {
-        if (ws.data.role === "node" && ws.data.nodeId) {
-          nodeRegistry.handleMessage(ws, ws.data.nodeId, Buffer.isBuffer(message) ? message : String(message), {
-            onTelemetry: (_nid, outcome) => {
-              recordModelRunOutcome(outcome);
-              broadcastUi({ type: "hub.updated", reason: "telemetry.updated", at: Date.now() });
-            },
-            onLedgerEntry: (nid, nodeName, entry) => {
-              appendRunLedger(enrichLedgerEntry(entry, nid, nodeName));
-            },
-            onEvent: (nid, evt) => {
-              const cfg = readHubConfig();
-              const rootStr = typeof evt.root === "string" ? evt.root : "";
-              const projectId = rootStr ? findProjectId(cfg, nid, rootStr) : undefined;
-              broadcastUi({
-                ...evt,
-                nodeId: nid,
-                ...(projectId ? { projectId } : {}),
-              });
-            },
-            onStatusChanged: () => {
-              broadcastUi({ type: "hub.updated", reason: "node.updated", nodeId: ws.data.nodeId, at: Date.now() });
-            },
-          });
-        }
-      },
+      message() {},
       close(ws) {
-        if (ws.data.role === "ui") {
-          uiSockets.delete(ws);
-        } else if (ws.data.role === "node" && ws.data.nodeId) {
-          nodeRegistry.handleClose(ws, ws.data.nodeId, {
-            onStatusChanged: () => {
-              broadcastUi({ type: "hub.updated", reason: "node.disconnected", nodeId: ws.data.nodeId, at: Date.now() });
-            },
-          });
-        }
+        uiSockets.delete(ws);
       },
     },
   });
@@ -491,8 +358,6 @@ export async function startWorkbenchServer(options: {
       unsubExecutor();
       executor.stopAllRuns();
       previewManager.stopAll();
-      nodeUpdates.stop();
-      nodeRegistry.stopAll();
       for (const timer of watchDebounces.values()) clearTimeout(timer);
       watchDebounces.clear();
       for (const w of watchers.values()) w.close();

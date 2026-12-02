@@ -11,7 +11,7 @@ export function queryHubInsights(
   filter: InsightsQueryFilter,
   options: {
     cooldowns?: Record<string, number>;
-    projects?: Array<{ id: string; name: string; root: string; nodeId?: string }>;
+    projects?: Array<{ id: string; name: string; root: string }>;
   } = {},
 ): InsightsResponse {
   const now = filter.now ?? Date.now();
@@ -21,26 +21,27 @@ export function queryHubInsights(
   const allEntries = readRunLedger({ now });
 
   const seenRunIds = new Set(allEntries.map(runKey));
-  scanProjectRunLedgerEntries(projectsList.filter((project) => !project.nodeId || project.nodeId === "local"), "local", (entry) => {
+  scanProjectRunLedgerEntries(projectsList, (entry) => {
     const key = runKey(entry);
     if (seenRunIds.has(key)) return;
     seenRunIds.add(key);
     allEntries.push(entry);
   });
   const projectMap = new Map<string, string>();
-  const projectByRootAndNode = new Map<string, { id: string; name: string }>();
-  const nodeMap = new Map<string, string>();
+  const projectByRoot = new Map<string, { id: string; name: string }>();
   const poolSet = new Set<string>();
   const harnessSet = new Set<string>();
   for (const p of projectsList) {
     projectMap.set(p.id, p.name);
-    projectByRootAndNode.set(`${p.nodeId ?? "local"}::${p.root}`, { id: p.id, name: p.name });
+    projectByRoot.set(p.root, { id: p.id, name: p.name });
   }
   const resolveProjectMeta = (e: RunLedgerEntry) => {
-    const matched = projectByRootAndNode.get(`${e.nodeId ?? "local"}::${e.projectRoot}`);
+    const matched = e.nodeId === undefined || e.nodeId === "local"
+      ? projectByRoot.get(e.projectRoot)
+      : undefined;
     return {
       projectId: e.projectId ?? matched?.id,
-      projectName: e.projectName ?? matched?.name ?? (e.projectId ? projectMap.get(e.projectId) : undefined),
+      projectName: e.projectName ?? (e.projectId ? projectMap.get(e.projectId) : matched?.name),
     };
   };
   for (const e of allEntries) {
@@ -48,7 +49,6 @@ export function queryHubInsights(
     if (meta.projectId) {
       projectMap.set(meta.projectId, meta.projectName ?? projectMap.get(meta.projectId) ?? path.basename(e.projectRoot));
     }
-    if (e.nodeId) nodeMap.set(e.nodeId, e.nodeName ?? (e.nodeId === "local" ? "本机" : e.nodeId));
     if (e.quotaPool) poolSet.add(e.quotaPool);
     if (e.harness) harnessSet.add(e.harness);
   }
@@ -56,7 +56,6 @@ export function queryHubInsights(
   const matchesMetadata = (e: RunLedgerEntry): boolean => {
     if (e.status === "running" || e.startedAt > now) return false;
     if (filter.projectId && resolveProjectMeta(e).projectId !== filter.projectId) return false;
-    if (filter.nodeId && e.nodeId !== filter.nodeId) return false;
     if (filter.quotaPool && e.quotaPool !== filter.quotaPool) return false;
     if (filter.harness && e.harness !== filter.harness) return false;
     if (filter.action && e.action !== filter.action) return false;
@@ -121,7 +120,6 @@ export function queryHubInsights(
     projectId: string;
     projectName: string;
     projectRoot: string;
-    nodeId: string;
     requirementId: string;
     requirementTitle: string;
     runs: number;
@@ -312,14 +310,16 @@ export function queryHubInsights(
     // By requirement
     if (!e.requirementId || (e.threadId && e.requirementId === e.threadId)) continue;
     const meta = resolveProjectMeta(e);
-    const projId = meta.projectId ?? e.projectRoot;
-    const rKey = JSON.stringify([e.nodeId, projId, e.requirementId]);
+    // Unresolved historical roots belong to their original machine, not the local registry.
+    const projId = meta.projectId ?? (e.nodeId !== undefined && e.nodeId !== "local"
+      ? JSON.stringify(["node", e.nodeId, e.projectRoot])
+      : e.projectRoot);
+    const rKey = JSON.stringify([projId, e.requirementId]);
     const rPrev = reqAcc.get(rKey) ?? {
       coverage: emptyCoverage(),
       projectId: projId,
       projectName: meta.projectName ?? path.basename(e.projectRoot),
       projectRoot: e.projectRoot,
-      nodeId: e.nodeId,
       requirementId: e.requirementId,
       requirementTitle: e.requirementTitle ?? e.requirementId,
       runs: 0,
@@ -384,7 +384,6 @@ export function queryHubInsights(
       projectId: r.projectId,
       projectName: r.projectName,
       projectRoot: r.projectRoot,
-      nodeId: r.nodeId,
       requirementId: r.requirementId,
       requirementTitle: r.requirementTitle,
       runs: r.runs,
@@ -459,7 +458,6 @@ export function queryHubInsights(
     filter: {
       days,
       ...(filter.projectId ? { projectId: filter.projectId } : {}),
-      ...(filter.nodeId ? { nodeId: filter.nodeId } : {}),
       ...(filter.quotaPool ? { quotaPool: filter.quotaPool } : {}),
       ...(filter.harness ? { harness: filter.harness } : {}),
       ...(filter.action ? { action: filter.action } : {}),
@@ -546,7 +544,6 @@ export function queryHubInsights(
     diagnostics: diagnostics.slice(0, 8),
     facets: {
       projects: Array.from(projectMap.entries()).map(([id, name]) => ({ id, name })),
-      nodes: Array.from(nodeMap.entries()).map(([id, name]) => ({ id, name })),
       quotaPools: Array.from(poolSet.values())
         .sort()
         .map((id) => ({ id, label: formatQuotaPoolLabel(id) })),

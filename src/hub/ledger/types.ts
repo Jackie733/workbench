@@ -21,7 +21,8 @@ export interface RunLedgerEntry {
   projectId?: string;
   projectName?: string;
   projectRoot: string;
-  nodeId: string;
+  /** Historical JSONL metadata, retained only for compatibility and run-key deduplication. */
+  nodeId?: string;
   nodeName?: string;
   requirementId: string;
   threadId?: string;
@@ -64,7 +65,6 @@ export interface RunLedgerEntry {
 export interface InsightsQueryFilter {
   days?: number; // 7, 30, or 0 (all)
   projectId?: string;
-  nodeId?: string;
   quotaPool?: string;
   harness?: string;
   action?: AgentAction;
@@ -92,7 +92,6 @@ export interface InsightsResponse {
   filter: {
     days: number;
     projectId?: string;
-    nodeId?: string;
     quotaPool?: string;
     harness?: string;
     action?: AgentAction;
@@ -206,7 +205,6 @@ export interface InsightsResponse {
     coverage: MetricsCoverage;
     projectName: string;
     projectRoot: string;
-    nodeId: string;
     requirementId: string;
     requirementTitle: string;
     runs: number;
@@ -223,7 +221,6 @@ export interface InsightsResponse {
   diagnostics: InsightsDiagnostic[];
   facets: {
     projects: Array<{ id: string; name: string }>;
-    nodes: Array<{ id: string; name: string }>;
     quotaPools: Array<{ id: string; label: string }>;
     harnesses: string[];
   };

@@ -20,7 +20,7 @@ export async function runCli(argv: string[], services: Pick<typeof userService, 
   try {
     const rootArg = parsed.flags.get("root");
     const root =
-      parsed.command === "service" || parsed.command === "node"
+      parsed.command === "service"
         ? process.cwd()
         : typeof rootArg === "string"
           ? canonicalRoot(rootArg)

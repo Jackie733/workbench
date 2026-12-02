@@ -102,13 +102,9 @@ export function RoutingSettingsModal({
   };
 
   const refreshHarnesses = async () => {
-    const targetNodeId = hub?.activeNodeId;
-    const res = await runBusy(() => api.refreshHarnesses(targetNodeId));
+    const res = await runBusy(() => api.refreshHarnesses());
     if (res) {
-      const nodeLabel =
-        hub?.nodes?.find((n) => n.nodeId === targetNodeId)?.name ??
-        t(useUiStore.getState().language, "common.localNode");
-      showToastKey("routing.refreshedModels", { node: nodeLabel });
+      showToastKey("routing.refreshedModels");
     }
   };
 

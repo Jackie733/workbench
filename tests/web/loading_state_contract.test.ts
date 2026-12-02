@@ -168,11 +168,6 @@ describe("REQ-019 P0 关键按钮接入范围", () => {
     }
   });
 
-  test("既有正确 loading 用法保持不动", () => {
-    expect(read("src/web/components/LoginView.tsx")).toContain("loading={busy}");
-    expect(read("src/web/components/HomeView.tsx")).toContain("loading={busy}");
-    expect(read("src/web/components/HubSidebar.tsx")).toContain("loading={updateNode.isPending}");
-  });
 });
 
 describe("REQ-019 审查修复契约", () => {

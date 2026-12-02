@@ -7,12 +7,10 @@ import { acceptRequirement, approveDesign, initProject, propose } from "../../sr
 import { observeGitSnapshot } from "../../src/core/git.ts";
 import type { GiteeApiDeps } from "../../src/core/gitee.ts";
 import { runVerification } from "../../src/core/runner.ts";
-import { startWorkbenchNodeClient, type NodeClientHandle } from "../../src/hub/node_bridge.ts";
 import { startWorkbenchServer, type WorkbenchServerHandle } from "../../src/server/index.ts";
 
 const tempDirs: string[] = [];
 const servers: WorkbenchServerHandle[] = [];
-const nodes: NodeClientHandle[] = [];
 const origHubEnv = process.env.WORKBENCH_HUB_DIR;
 
 function makeTempDir(prefix: string): string {
@@ -138,7 +136,6 @@ function createServerMockGiteeDeps(): {
 }
 
 afterEach(() => {
-  while (nodes.length > 0) nodes.pop()!.stop();
   while (servers.length > 0) servers.pop()!.stop();
   if (origHubEnv === undefined) delete process.env.WORKBENCH_HUB_DIR;
   else process.env.WORKBENCH_HUB_DIR = origHubEnv;
@@ -147,8 +144,8 @@ afterEach(() => {
   }
 });
 
-describe("Gitee Server & Remote Node Bridge API", () => {
-  test("masks hub Gitee token, forwards token to remote node, imports unlinked work item, and delivers PR without issue comments", async () => {
+describe("Gitee local Hub API", () => {
+  test("masks hub Gitee token, imports a local work item, and delivers PR without issue comments", async () => {
     process.env.WORKBENCH_HUB_DIR = makeTempDir("wb-gitee-hub-");
     const hubRepo = makeTempDir("wb-gitee-local-");
     const { repo: remoteRepo } = makeGiteeGitRepo();
@@ -164,21 +161,11 @@ describe("Gitee Server & Remote Node Bridge API", () => {
     });
     servers.push(server);
 
-    const node = startWorkbenchNodeClient({
-      hubUrl: server.url,
-      nodeId: "wsl-test",
-      nodeName: "Windows WSL2 Test",
-      initialHarnesses: [],
-      giteeDeps,
-    });
-    nodes.push(node);
-    await node.waitUntilConnected(5_000);
-
-    // Register remote Gitee project on the Hub.
+    // Register the local Gitee project on the Hub.
     const addResp = await fetch(`${server.url}/api/hub/projects`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ root: remoteRepo, nodeId: "wsl-test", name: "deepmdt-frontend-pc" }),
+      body: JSON.stringify({ root: remoteRepo, name: "deepmdt-frontend-pc" }),
     });
     expect(addResp.status).toBe(201);
     const added = (await addResp.json()) as { project: { id: string } };
@@ -200,8 +187,19 @@ describe("Gitee Server & Remote Node Bridge API", () => {
     expect(hubState.giteeTokenConfigured).toBe(true);
     expect(hubState.giteeTokenMasked).toBe("••••1234");
     expect(JSON.stringify(hubState)).not.toContain("token-secret-1234");
+    expect(hubState).not.toHaveProperty("nodes");
+    expect(hubState).not.toHaveProperty("activeNodeId");
+    expect(hubState).not.toHaveProperty("managementWarnings");
+    expect(hubState.projects).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: pid, root: remoteRepo }),
+    ]));
+    for (const project of hubState.projects as Record<string, unknown>[]) {
+      expect(project).not.toHaveProperty("nodeId");
+      expect(project).not.toHaveProperty("nodeName");
+      expect(project).not.toHaveProperty("nodeOnline");
+    }
 
-    // Check Gitee status on remote node project.
+    // Check Gitee status for the local project.
     const statusResp = await fetch(`${server.url}/api/gitee/status?project=${encodeURIComponent(pid)}`);
     expect(statusResp.status).toBe(200);
     const statusJson = (await statusResp.json()) as { ready: boolean; account: string; enterprise: string };
@@ -217,7 +215,7 @@ describe("Gitee Server & Remote Node Bridge API", () => {
     expect(listJson.items[0]?.ident).toBe("I9NODE");
     expect(listJson.items[0]?.importedRequirementId).toBeNull();
 
-    // Import the unlinked Gitee work item into the remote repo project.
+    // Import the unlinked Gitee work item into the local project.
     const importResp = await fetch(`${server.url}/api/requirements/import-issue?project=${encodeURIComponent(pid)}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },

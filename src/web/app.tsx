@@ -7,7 +7,6 @@ import {
   EmptyHubCard,
   EmptyRequirementsCard,
   InitCard,
-  RemoteNodeOfflineCard,
   RequirementListHomeCard,
 } from "./components/HomeView.tsx";
 import { HubSidebar } from "./components/HubSidebar.tsx";
@@ -161,12 +160,9 @@ function WorkbenchShell() {
   const { data: project, isLoading: projectLoading } = useProjectQuery(activeProjectId);
 
   const noHubProject = Boolean(hub?.hubMode && hub.projects.length === 0);
-  const activeSummary =
-    hub?.projects.find((p) => p.id === (activeProjectId ?? hub.activeProjectId)) ?? hub?.projects[0];
-  const remoteOffline = Boolean(hub?.hubMode && activeSummary && activeSummary.nodeOnline === false);
-  const projectReady = Boolean(project?.initialized && !noHubProject && !remoteOffline);
+  const projectReady = Boolean(project?.initialized && !noHubProject);
   const workspacePending = (hubLoading && !hub) ||
-    (!noHubProject && !remoteOffline && projectLoading && !project);
+    (!noHubProject && projectLoading && !project);
   // Reserve the final workspace geometry before project data arrives.
   const workspaceLayout = projectReady || (mainView !== "insights" && workspacePending);
   const showSidebar = Boolean(hub?.hubMode || project?.initialized || (mainView !== "insights" && workspacePending));
@@ -269,8 +265,6 @@ function WorkbenchShell() {
                   />
                 ) : noHubProject ? (
                   <EmptyHubCard />
-                ) : remoteOffline && activeSummary ? (
-                  <RemoteNodeOfflineCard project={activeSummary} />
                 ) : !project?.initialized ? (
                   <InitCard />
                 ) : selectedId ? (

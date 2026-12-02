@@ -7,7 +7,6 @@ import { cancelRequirement, listRequirements } from "../../src/core/engine.ts";
 import { projectRequirementSummary } from "../../src/core/engine/shared.ts";
 import { classifyWorkbenchFile, mergeUiFileChanges } from "../../src/core/ui_changes.ts";
 import { HubExecutor } from "../../src/hub/executor.ts";
-import { startWorkbenchNodeClient, type NodeClientHandle } from "../../src/hub/node_bridge.ts";
 import { registerHubProject } from "../../src/hub/registry.ts";
 import { startWorkbenchServer, type WorkbenchServerHandle } from "../../src/server/index.ts";
 import { createProjectApiHandler } from "../../src/server/project_api.ts";
@@ -17,10 +16,9 @@ import { isRecord } from "../../src/core/validate.ts";
 
 const fixtures: Awaited<ReturnType<typeof makeUiFixture>>[] = [];
 const servers: WorkbenchServerHandle[] = [];
-const nodes: NodeClientHandle[] = [];
 const originalHubDir = process.env.WORKBENCH_HUB_DIR;
 const dirs: string[] = [];
-afterEach(() => { nodes.splice(0).forEach((n) => n.stop()); servers.splice(0).forEach((s) => s.stop()); fixtures.splice(0).forEach((f) => f.cleanup()); dirs.splice(0).forEach((d) => rmSync(d, { recursive: true, force: true })); if (originalHubDir === undefined) delete process.env.WORKBENCH_HUB_DIR; else process.env.WORKBENCH_HUB_DIR = originalHubDir; });
+afterEach(() => { servers.splice(0).forEach((s) => s.stop()); fixtures.splice(0).forEach((f) => f.cleanup()); dirs.splice(0).forEach((d) => rmSync(d, { recursive: true, force: true })); if (originalHubDir === undefined) delete process.env.WORKBENCH_HUB_DIR; else process.env.WORKBENCH_HUB_DIR = originalHubDir; });
 
 async function waitFor(check: () => boolean | Promise<boolean>) { const until = Date.now() + 5000; while (Date.now() < until) { if (await check()) return; await delay(10); } throw new Error("等待定向事件超时"); }
 
@@ -81,33 +79,33 @@ describe("界面更新响应契约", () => {
     expect(merged.threadIds).toEqual(["thr-abcdef"]);
     expect(merged.areas).toContain("requirement"); expect(merged.areas).toContain("thread");
   });
-  test("本地和真实远端转发均携带节点项目归属及相同文件分类", async () => {
+  test("本机多项目广播携带项目归属及相同文件分类", async () => {
     const hubDir = mkdtempSync(join(tmpdir(), "wb-ui-contract-hub-")); dirs.push(hubDir); process.env.WORKBENCH_HUB_DIR = hubDir;
     const local = await makeUiFixture(); fixtures.push(local);
-    const remote = await makeUiFixture(); fixtures.push(remote);
+    const second = await makeUiFixture(); fixtures.push(second);
     const localProject = registerHubProject(local.root, { name: "本地", activate: true });
     const server = await startWorkbenchServer({ root: local.root, hubMode: true, hostname: "127.0.0.1", writeDiscovery: false, port: 0, executor: new HubExecutor({ initialHarnesses: [] }) }); servers.push(server);
-    const nodeId = "ui-contract-remote";
-    const node = await startWorkbenchNodeClient({ hubUrl: server.url, nodeId, nodeName: "远端", initialHarnesses: [] }); nodes.push(node);
-    await node.waitUntilConnected(5000);
-    const remoteProject = registerHubProject(remote.root, { name: "远端", nodeId, activate: false });
-    // RPC 读取使远端建立项目文件监听。
-    await fetch(`${server.url}/api/project?project=${remoteProject.project.id}`);
+    const added = await fetch(`${server.url}/api/hub/projects`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ root: second.root, name: "第二项目", activate: false }),
+    });
+    expect(added.status).toBe(201);
+    const secondProject = await added.json() as { project: { id: string } };
     const events: any[] = [];
-    const ws = new WebSocket(server.url.replace(/^http/, "ws") + "/ws?role=ui");
+    const ws = new WebSocket(server.url.replace(/^http/, "ws") + "/ws");
     ws.addEventListener("message", (event) => events.push(JSON.parse(String(event.data))));
     await new Promise<void>((resolve) => ws.addEventListener("open", () => resolve(), { once: true }));
     try {
-      for (const [fixture, projectId, expectedNode] of [[local, localProject.project.id, "local"], [remote, remoteProject.project.id, nodeId]] as const) {
+      for (const [fixture, projectId] of [[local, localProject.project.id], [second, secondProject.project.id]] as const) {
         const apiRes = await fetch(`${server.url}/api/requirements?project=${projectId}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ goal: "广播归属", createGitHubIssue: false }) });
         const created = await apiRes.json() as any;
         expect(created.summary.id).toBe(created.detail.state.id);
-        await waitFor(() => events.some((e) => e.reason === "requirement.created" && e.projectId === projectId && e.nodeId === expectedNode));
+        await waitFor(() => events.some((e) => e.reason === "requirement.created" && e.projectId === projectId));
         events.length = 0;
         appendFileSync(join(fixture.root, ".workbench", "items", fixture.detail.state.id, "spec.md"), "\n外部编辑");
         await waitFor(() => events.some((e) => e.reason === "fs" && e.projectId === projectId && e.changes?.requirementIds.includes(fixture.detail.state.id)));
         const event = events.find((e) => e.reason === "fs" && e.projectId === projectId);
-        expect(event.nodeId).toBe(expectedNode); expect(event.changes.areas).toContain("requirements");
+        expect(event).not.toHaveProperty("nodeId"); expect(event.changes.areas).toContain("requirements");
       }
     } finally { ws.close(); }
   }, 20000);

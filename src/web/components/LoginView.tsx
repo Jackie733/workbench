@@ -94,11 +94,6 @@ export function LoginView({ onAuthenticated }: { onAuthenticated: () => void }) 
                 <code>wb service password</code>
                 {t(language, "login.resetSuffix")}
               </p>
-              <p className="mt-1">
-                {t(language, "login.reconnectPrefix")}
-                <code>wb node reconnect</code>
-                {t(language, "login.reconnectSuffix")}
-              </p>
             </details>
           </CardPanel>
 

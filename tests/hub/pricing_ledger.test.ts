@@ -122,8 +122,6 @@ describe("quota pool attribution, dual pricing & global insights ledger", () => 
       projectId: "proj-a",
       projectName: "Alpha",
       projectRoot: "/tmp/proj-a",
-      nodeId: "local",
-      nodeName: "devbox",
       requirementId: "REQ-001",
       requirementTitle: "Fix auth",
       action: "implement",
@@ -161,8 +159,8 @@ describe("quota pool attribution, dual pricing & global insights ledger", () => 
     });
 
     // Fix churn, rate limits, low cache and handoff truncation.
-    appendRunLedger(baseEntry(1, { action: "fix", durationMs: 30_000, toolDurationMs: 25_000, rateLimited: true }));
-    appendRunLedger(baseEntry(2, { action: "fix", durationMs: 40_000, toolDurationMs: 30_000, rateLimited: true }));
+    appendRunLedger(baseEntry(1, { action: "fix", durationMs: 30_000, toolDurationMs: 25_000, rateLimited: true, nodeId: "local", nodeName: "Historical local" }));
+    appendRunLedger(baseEntry(2, { action: "fix", durationMs: 40_000, toolDurationMs: 30_000, rateLimited: true, nodeId: "old-machine", nodeName: "Historical machine" }));
     appendRunLedger(baseEntry(3, { action: "fix", durationMs: 50_000, toolDurationMs: 40_000 }));
     appendRunLedger(
       baseEntry(4, {
@@ -193,6 +191,9 @@ describe("quota pool attribution, dual pricing & global insights ledger", () => 
     expect(insights.kpi.p50DurationMs).toBeGreaterThan(0);
     expect(insights.kpi.p95DurationMs).toBeGreaterThanOrEqual(insights.kpi.p50DurationMs);
     expect(insights.heatmap.length).toBe(84);
+    expect(insights.topRequirements.find((item) => item.projectId === "proj-a")?.runs).toBe(3);
+    expect(insights.topRequirements.every((item) => !("nodeId" in item))).toBe(true);
+    expect(insights.facets).not.toHaveProperty("nodes");
 
     // Quota pools strictly reflect underlying providers, never "omp"
     const poolIds = insights.byQuotaPool.map((p) => p.quotaPool);

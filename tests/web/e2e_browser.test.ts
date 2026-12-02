@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { approveDesign, cancelRequirement, createRequirement, initProject, propose } from "../../src/core/engine.ts";
+import { approveDesign, cancelRequirement, createRequirement, getRequirement, initProject, propose, setRequirementArchived } from "../../src/core/engine.ts";
 import { resolveCodeRoot } from "../../src/core/sandbox.ts";
 import { HubExecutor } from "../../src/hub/executor.ts";
 import { readHubConfig, registerHubProject } from "../../src/hub/registry.ts";
@@ -17,6 +17,7 @@ import {
   closeE2eBrowser,
   HAS_BROWSER,
   initGitRepoIn,
+  installBlockedWebSocket,
   launchE2eBrowser,
 } from "./e2e_helpers.ts";
 import { selectUiOption } from "./coss_select_helper.ts";
@@ -1638,75 +1639,184 @@ suite("WB-05 & WB-06 real Chromium E2E flows", () => {
     }
   }, 30_000);
 
-  test("REQ-005: 侧栏节点徽标与算力路由配置按钮单行显示", async () => {
-    const hubDir = fs.mkdtempSync(path.join(os.tmpdir(), "wb-e2e-hub-"));
+  test("本机多项目 Hub：预览并恢复已归档需求", async () => {
+    const hubDir = fs.mkdtempSync(path.join(os.tmpdir(), "wb-e2e-restore-"));
     tempDirs.push(hubDir);
     process.env.WORKBENCH_HUB_DIR = hubDir;
-
-    const remoteRepo = initGitRepo();
-    const localRepo = initGitRepo();
-    await initProject(localRepo, { name: "Workbench-Node", privacyMode: "local" });
-    registerHubProject(localRepo, { name: "Workbench-Node" });
-    registerHubProject(remoteRepo, {
-      name: "deepmdt-frontend-pc",
-      nodeId: "wsl-work",
-      nodeName: "Windows WSL2",
-      activate: true,
-    });
-
-    const server = await startWorkbenchServer({ root: localRepo, port: 0, writeDiscovery: false, hubMode: true });
+    const root = initGitRepo();
+    const otherRoot = initGitRepo();
+    await initProject(root, { name: "Local archive", privacyMode: "local" });
+    await initProject(otherRoot, { name: "Other project", privacyMode: "local" });
+    const seedArchived = async (projectRoot: string, goal: string) => {
+      const created = await createRequirement(projectRoot, { goal });
+      const cancelled = await cancelRequirement(projectRoot, created.state.id, { reason: "Keep cancellation on restore" });
+      return setRequirementArchived(projectRoot, created.state.id, {
+        archived: true, expectedRevision: cancelled.state.revision, operationId: crypto.randomUUID(),
+      });
+    };
+    const archived = await seedArchived(root, "Restore this local requirement");
+    const other = await seedArchived(otherRoot, "Leave this project archived");
+    const project = registerHubProject(root).project;
+    registerHubProject(otherRoot, { activate: false });
+    const id = archived.detail.state.id;
+    const server = await startWorkbenchServer({ root, port: 0, writeDiscovery: false, hubMode: true });
     servers.push(server);
-
     const page = await browser!.newPage();
     const pageErrors: string[] = [];
     page.on("pageerror", (err: Error) => pageErrors.push(err.message));
-
+    type RestoreTestWindow = Window & {
+      __wbRestoreRequests: Array<{ archived: boolean; expectedRevision: number; operationId: string }>;
+      __wbRestoreLosses: number;
+    };
     try {
       await page.setViewport({ width: 1280, height: 800 });
-      await page.goto(server.url, { waitUntil: "networkidle0" });
-      await page.waitForSelector('[data-testid="hub-sidebar"]', { timeout: 5000 });
-      await page.waitForSelector('[data-testid="sidebar-routing-btn"]', { timeout: 5000 });
-      await page.waitForFunction(
-        () =>
-          Array.from(document.querySelectorAll('[data-action="switch-project"]')).some((row) =>
-            (row.textContent ?? "").includes("deepmdt-frontend-pc"),
-          ),
-        { timeout: 5000 },
-      );
-      await Bun.sleep(150);
-
-      const metrics = await page.evaluate(() => {
-        const rows = Array.from(document.querySelectorAll('[data-action="switch-project"]'));
-        const remoteRow = rows.find((row) => (row.textContent ?? "").includes("deepmdt-frontend-pc"));
-        const badge = remoteRow?.querySelector(".sb-item-badges .sb-badge") as HTMLElement | null;
-        const projectName = remoteRow?.querySelector(".sb-item-name") as HTMLElement | null;
-        const routingBtn = document.querySelector('[data-testid="sidebar-routing-btn"]') as HTMLElement | null;
-        const routingHead = routingBtn?.closest(".sb-head") as HTMLElement | null;
-        const routingTitle = routingHead?.querySelector("span") as HTMLElement | null;
-        const height = (el: HTMLElement | null) => (el ? el.getBoundingClientRect().height : -1);
-        return {
-          badgeText: badge?.textContent ?? "",
-          badgeHeight: height(badge),
-          projectNameHeight: height(projectName),
-          routingBtnHeight: height(routingBtn),
-          routingTitleText: routingTitle?.textContent ?? "",
-          routingTitleHeight: height(routingTitle),
+      await installBlockedWebSocket(page);
+      await page.evaluateOnNewDocument(() => {
+        const w = window as unknown as RestoreTestWindow;
+        const realFetch = w.fetch.bind(w);
+        w.__wbRestoreRequests = [];
+        w.__wbRestoreLosses = 0;
+        w.fetch = async (input, init) => {
+          const url = new URL(input instanceof Request ? input.url : String(input), location.href);
+          if (init?.method === "POST" && /\/api\/requirements\/[^/]+\/archive$/.test(url.pathname)) {
+            const body = JSON.parse(String(init.body)) as RestoreTestWindow["__wbRestoreRequests"][number];
+            if (!body.archived) {
+              w.__wbRestoreRequests.push(body);
+              const response = await realFetch(input, init);
+              if (response.ok && w.__wbRestoreLosses > 0) {
+                w.__wbRestoreLosses -= 1;
+                await response.arrayBuffer();
+                throw new TypeError("Committed restore response was lost");
+              }
+              return response;
+            }
+          }
+          return realFetch(input, init);
         };
       });
+      await page.goto(server.url, { waitUntil: "networkidle0" });
+      await page.waitForSelector(`[data-testid="hub-project-${project.id}"]`, { timeout: 5_000 });
+      await clickReady(page, '[data-action="set-scope"][data-value="all"]');
+      await clickReady(page, `[data-testid="req-row-${id}"]`);
+      await page.waitForSelector('[data-testid="archived-requirement-banner"]', { timeout: 5_000 });
+      const dialog = '[data-testid="requirement-restore-dialog"]';
+      const waitForPreviewRevision = (revision: number) => page.waitForFunction((expectedRevision) => {
+        const text = document.querySelector('[data-testid="archive-preview"]')?.textContent ?? "";
+        return new RegExp(`(?:revision|修订) ${Number(expectedRevision)}(?:\\D|$)`).test(text);
+      }, { timeout: 5_000 }, revision);
+      const openRestore = async () => {
+        await clickReady(page, '[data-testid="more-menu-btn"]');
+        await clickReady(page, '[data-testid="menu-restore-btn"]');
+        await page.waitForSelector(`${dialog} [data-testid="archive-preview"]`, { timeout: 5_000 });
+        await page.waitForSelector(`${dialog} [data-testid="archive-confirm-btn"]:not([disabled])`, { timeout: 5_000 });
+      };
+      await openRestore();
+      const previewText = await page.evaluate(
+        (selector) => document.querySelector(selector)?.textContent ?? "",
+        `${dialog} [data-testid="archive-preview"]`,
+      );
+      expect(previewText).toContain(archived.detail.state.title);
+      expect(previewText).toContain(project.id);
+      expect(previewText).toContain(id);
+      expect(await page.evaluate(() => document.activeElement?.getAttribute("data-testid"))).toBe("archive-cancel-btn");
+      await clickReady(page, '[data-testid="archive-cancel-btn"]');
+      await page.waitForFunction((selector) => !document.querySelector(String(selector)), { timeout: 5_000 }, dialog);
+      expect(getRequirement(root, id).state.archivedAt).toBe(archived.detail.state.archivedAt);
+      await openRestore();
+      const concurrentRestore = await setRequirementArchived(root, id, {
+        archived: false, expectedRevision: archived.detail.state.revision, operationId: crypto.randomUUID(),
+      });
+      const concurrentArchive = await setRequirementArchived(root, id, {
+        archived: true, expectedRevision: concurrentRestore.detail.state.revision, operationId: crypto.randomUUID(),
+      });
+      await clickReady(page, '[data-testid="archive-confirm-btn"]');
+      await page.waitForSelector(`${dialog} [role="alert"]`, { timeout: 5_000 });
+      expect(getRequirement(root, id).state.archivedAt).toBe(concurrentArchive.detail.state.archivedAt);
+      await clickReady(page, '[data-testid="archive-refresh-btn"]');
+      await waitForPreviewRevision(concurrentArchive.detail.state.revision);
+      await page.waitForSelector(`${dialog} [data-testid="archive-confirm-btn"]:not([disabled])`, { timeout: 5_000 });
+      await clickReady(page, '[data-testid="archive-confirm-btn"]');
+      await page.waitForFunction((selector) => !document.querySelector(String(selector)), { timeout: 5_000 }, dialog);
+      await page.waitForFunction(() => !document.querySelector('[data-testid="archived-requirement-banner"]'), { timeout: 5_000 });
+      const restored = getRequirement(root, id).state;
+      expect(restored.archivedAt).toBeUndefined();
+      expect(restored.stage).toBe("cancelled");
+      expect(restored.revision).toBe(concurrentArchive.detail.state.revision + 1);
+      expect(restored.timeline.at(-1)?.managementReceipt).toMatchObject({
+        action: "restore", expectedRevision: concurrentArchive.detail.state.revision, appliedRevision: restored.revision,
+      });
+      const conflictRequests = await page.evaluate(() => (window as unknown as RestoreTestWindow).__wbRestoreRequests);
+      expect(conflictRequests).toHaveLength(2);
+      expect(conflictRequests.map((request) => request.expectedRevision)).toEqual([
+        archived.detail.state.revision, concurrentArchive.detail.state.revision,
+      ]);
+      expect(conflictRequests[1]!.operationId).not.toBe(conflictRequests[0]!.operationId);
+      expect(getRequirement(otherRoot, other.detail.state.id).state.archivedAt).toBe(other.detail.state.archivedAt);
+      await page.goto(server.url, { waitUntil: "networkidle0" });
+      await clickReady(page, '[data-action="set-scope"][data-value="all"]');
+      await clickReady(page, `[data-testid="req-row-${id}"]`);
+      await page.waitForSelector('[data-testid="workspace-detail"]', { timeout: 5_000 });
+      expect(await page.evaluate(() => Boolean(document.querySelector('[data-testid="archived-requirement-banner"]')))).toBe(false);
 
-      // 远程节点徽标单行（离线节点场景，修复前为两行 35px）。
-      expect(metrics.badgeText).toContain("WSL");
-      expect(metrics.badgeHeight).toBeGreaterThan(0);
-      expect(metrics.badgeHeight).toBeLessThanOrEqual(24);
-      // 项目名继续单行省略，不被徽标挤压换行。
-      expect(metrics.projectNameHeight).toBeLessThanOrEqual(24);
-      // 路由区头标题含长节点后缀仍单行（修复前两行 35px）。
-      expect(metrics.routingTitleText).toContain("WSL");
-      expect(metrics.routingTitleHeight).toBeLessThanOrEqual(24);
-      // 配置按钮图标与文本单行横排（修复前逐字竖排 46px）。
-      expect(metrics.routingBtnHeight).toBeGreaterThan(0);
-      expect(metrics.routingBtnHeight).toBeLessThanOrEqual(32);
+      const rearchived = await setRequirementArchived(root, id, {
+        archived: true, expectedRevision: restored.revision, operationId: crypto.randomUUID(),
+      });
+      await page.goto(server.url, { waitUntil: "networkidle0" });
+      await clickReady(page, '[data-action="set-scope"][data-value="done"]');
+      await clickReady(page, `[data-testid="req-row-${id}"]`);
+      await page.waitForSelector('[data-testid="archived-requirement-banner"]', { timeout: 5_000 });
+      await openRestore();
+      await page.evaluate(() => { (window as unknown as RestoreTestWindow).__wbRestoreLosses = 2; });
+      await clickReady(page, '[data-testid="archive-confirm-btn"]');
+      await page.waitForSelector(`${dialog} [role="alert"]`, { timeout: 5_000 });
+      const committed = getRequirement(root, id).state;
+      expect(committed.archivedAt).toBeUndefined();
+      expect(committed.revision).toBe(rearchived.detail.state.revision + 1);
+      await clickReady(page, '[data-testid="archive-confirm-btn"]');
+      await page.waitForFunction(() =>
+        (window as unknown as RestoreTestWindow).__wbRestoreRequests.length === 2 &&
+        Boolean(document.querySelector('[data-testid="requirement-restore-dialog"] [role="alert"]')) &&
+        Boolean(document.querySelector('[data-testid="archive-confirm-btn"]:not([disabled])')),
+      { timeout: 5_000 });
+      const lostRequests = await page.evaluate(() => (window as unknown as RestoreTestWindow).__wbRestoreRequests);
+      expect(lostRequests[1]).toEqual(lostRequests[0]);
+      expect(getRequirement(root, id).state.revision).toBe(committed.revision);
 
+      const rearchivedAfterLoss = await setRequirementArchived(root, id, {
+        archived: true, expectedRevision: committed.revision, operationId: crypto.randomUUID(),
+      });
+      await clickReady(page, '[data-testid="archive-refresh-btn"]');
+      await waitForPreviewRevision(rearchivedAfterLoss.detail.state.revision);
+      await page.waitForSelector(`${dialog} [data-testid="archive-confirm-btn"]:not([disabled])`, { timeout: 5_000 });
+      await clickReady(page, '[data-testid="archive-confirm-btn"]');
+      await page.waitForFunction((selector) => !document.querySelector(String(selector)), { timeout: 5_000 }, dialog);
+      const refreshedRequests = await page.evaluate(() => (window as unknown as RestoreTestWindow).__wbRestoreRequests);
+      expect(refreshedRequests).toHaveLength(3);
+      expect(refreshedRequests[2]!.operationId).not.toBe(lostRequests[0]!.operationId);
+      expect(refreshedRequests[2]!.expectedRevision).toBe(rearchivedAfterLoss.detail.state.revision);
+      expect(getRequirement(root, id).state.archivedAt).toBeUndefined();
+      expect(getRequirement(root, id).state.revision).toBe(rearchivedAfterLoss.detail.state.revision + 1);
+      await page.waitForFunction((requirementId) =>
+        !document.querySelector('[data-testid="workspace-detail"]') &&
+        !document.querySelector(`[data-testid="req-row-${requirementId}"]`),
+      { timeout: 5_000 }, id);
+      expect(await page.evaluate(() => Boolean(document.querySelector('[data-action="set-scope"][data-value="done"][aria-checked="true"]')))).toBe(true);
+      const standaloneState = getRequirement(root, id).state;
+      await setRequirementArchived(root, id, {
+        archived: true, expectedRevision: standaloneState.revision, operationId: crypto.randomUUID(),
+      });
+      const standalone = await startWorkbenchServer({ root, port: 0, writeDiscovery: false });
+      servers.push(standalone);
+      await page.goto(standalone.url, { waitUntil: "networkidle0" });
+      await clickReady(page, '[data-action="set-scope"][data-value="done"]');
+      await clickReady(page, `[data-testid="req-row-${id}"]`);
+      await openRestore();
+      await clickReady(page, '[data-testid="archive-confirm-btn"]');
+      await page.waitForFunction(() =>
+        !document.querySelector('[data-testid="requirement-restore-dialog"]') &&
+        !document.querySelector('[data-testid="workspace-detail"]'),
+      { timeout: 5_000 });
+      expect(getRequirement(root, id).state.archivedAt).toBeUndefined();
       expect(pageErrors).toEqual([]);
     } finally {
       await page.close();

@@ -274,7 +274,6 @@ export async function finalizeThreadRun({
       schemaVersion: 1,
       runId,
       projectRoot: base,
-      nodeId: host.nodeId ?? "local",
       requirementId: focusedReq?.state.id ?? "",
       threadId,
       requirementTitle: focusedReq?.state.title,

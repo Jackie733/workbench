@@ -106,11 +106,6 @@ export {
   useWorkbenchWsSync,
 } from "./queries/wsSync.ts";
 export {
-  useNodeDiagnosticsQuery,
-  useManagementOperationsQuery,
   useRequirementArchivePreviewQuery,
-  useSetNodeAdmissionMutation,
   useSetRequirementArchiveMutation,
-  useReconcileManagementOperationMutation,
-  useRetireManagementOperationMutation,
-} from "./queries/management.ts";
+} from "./queries/requirement_execution.ts";

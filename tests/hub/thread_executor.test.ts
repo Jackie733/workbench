@@ -8,13 +8,8 @@ import { approveDesign, createRequirement, getRequirement, initProject, listRequ
 import { WorkbenchError } from "../../src/core/errors.ts";
 import { appendThreadMessage, createProjectThread, getProjectThread, reserveThreadProviderDispatch, updateThreadProviderSession } from "../../src/core/threads.ts";
 import { buildProjectThreadPrompt, HubExecutor, type RunExecutorEvent } from "../../src/hub/executor.ts";
-import { startWorkbenchNodeClient, type NodeClientHandle } from "../../src/hub/node_bridge.ts";
-import { resetAuthPassword } from "../../src/server/auth.ts";
-import { startWorkbenchServer, type WorkbenchServerHandle } from "../../src/server/index.ts";
 
 const tempDirs: string[] = [];
-const servers: WorkbenchServerHandle[] = [];
-const nodeClients: NodeClientHandle[] = [];
 const origHubDir = process.env.WORKBENCH_HUB_DIR;
 
 function makeTempDir(prefix: string): string {
@@ -35,8 +30,6 @@ function makeGitRepo(): string {
 }
 
 afterEach(() => {
-  while (nodeClients.length > 0) nodeClients.pop()!.stop();
-  while (servers.length > 0) servers.pop()!.stop();
   if (origHubDir === undefined) delete process.env.WORKBENCH_HUB_DIR;
   else process.env.WORKBENCH_HUB_DIR = origHubDir;
   while (tempDirs.length > 0) fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
@@ -283,91 +276,6 @@ describe("hub/thread_executor", () => {
     }
     expect(events.some((e) => e.type === "agent.run.started" && e.threadId === thr.id && e.requirementId === "")).toBe(true);
     expect(events.some((e) => e.type === "agent.run.finished" && e.threadId === thr.id && e.requirementId === "")).toBe(true);
-  });
-
-  test("node_bridge forwards threadId in activeRuns", async () => {
-    const hubDir = makeTempDir("wb-thr-bridge-");
-    process.env.WORKBENCH_HUB_DIR = hubDir;
-    const localRepo = makeGitRepo();
-    const remoteRepo = makeGitRepo();
-    await initProject(remoteRepo, {
-      name: "RemoteThreadProj",
-      privacyMode: "local",
-      routing: {
-        defaultLead: { primary: { harness: "codex", model: "gpt-6-astra" }, fallbacks: [] },
-        sotaLead: { primary: { harness: "codex", model: "gpt-6-astra" }, fallbacks: [] },
-        reviewer: { primary: { harness: "codex", model: "gpt-6-astra" }, fallbacks: [] },
-        autoReview: false,
-        autoHeal: false,
-      },
-    });
-    const thr = await createProjectThread(remoteRepo, { title: "远端节点线程" });
-
-    const server = await startWorkbenchServer({ root: localRepo, port: 0, writeDiscovery: false, hubMode: true });
-    servers.push(server);
-
-    const holdFile = path.join(hubDir, "remote-thr-hold");
-    const remoteExecutor = new HubExecutor({
-      nodeId: "remote-1",
-      initialHarnesses: [
-        {
-          id: "codex",
-          label: "Codex",
-          subscription: "Plus",
-          installed: true,
-          executable: "codex",
-          models: [{ id: "gpt-6-astra", tier: "sota", source: "detected" }],
-          defaultModel: "gpt-6-astra",
-          detectedAt: Date.now(),
-        },
-      ],
-      commandBuilder: () => ({
-        command: process.execPath,
-        args: [
-          "-e",
-          `const fs=require('fs');const f=${JSON.stringify(holdFile)};const t=setInterval(()=>{if(fs.existsSync(f)){clearInterval(t);process.exit(0);}},25);`,
-        ],
-        displayCommand: "mock-remote-thread",
-      }),
-    });
-
-    const client = startWorkbenchNodeClient({
-      hubUrl: server.url,
-      token: resetAuthPassword(hubDir).password,
-      nodeId: "remote-1",
-      nodeName: "Remote1",
-      executor: remoteExecutor,
-      initialHarnesses: await remoteExecutor.getHarnesses(),
-    });
-    nodeClients.push(client);
-    await client.waitUntilConnected(5_000);
-
-    await remoteExecutor.startThreadRun({
-      root: remoteRepo,
-      threadId: thr.id,
-      message: "测试远程线程运行透传",
-    });
-
-    let foundThreadRun = false;
-    for (let i = 0; i < 100; i++) {
-      const stateRes = await fetch(`${server.url}/api/hub/state`);
-      const stateJson = (await stateRes.json()) as {
-        nodes: Array<{ nodeId: string; activeRuns: Array<{ threadId?: string; requirementId: string }> }>;
-      };
-      const node = stateJson.nodes.find((n) => n.nodeId === "remote-1");
-      if (node?.activeRuns.some((r) => r.threadId === thr.id && r.requirementId === "")) {
-        foundThreadRun = true;
-        break;
-      }
-      await delay(20);
-    }
-    expect(foundThreadRun).toBe(true);
-
-    fs.writeFileSync(holdFile, "done");
-    for (let i = 0; i < 100; i++) {
-      if (remoteExecutor.getActiveRuns(remoteRepo).length === 0) break;
-      await delay(20);
-    }
   });
 
   test("extracts trailing workbench-actions from >32KB reply and guards synchronous concurrent startThreadRun calls", async () => {

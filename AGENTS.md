@@ -2,18 +2,18 @@
 
 ## Project Overview
 
-Workbench coordinates design, implementation, review, and verification across local Git projects and coding-agent CLIs. Humans approve designs and accept results. Keep those decisions out of agent-facing tools; verification evidence must match the current spec and Git snapshot.
+Workbench is a single-machine, multi-project Hub coordinating design, implementation, review, and verification across local Git projects and coding-agent CLIs. Humans approve designs and accept results. Keep those decisions out of agent-facing tools; verification evidence must match the current spec and Git snapshot.
 
 ## Architecture & Data Flow
 
 - **Project state lives on disk.** Each repo owns its `.workbench/project.json` (including routing) and `.workbench/items/REQ-*/` (spec, design, state, evidence, and runs). `~/.workbench-hub/` holds the cross-project registry and telemetry, not the authoritative requirement state.
-- **All transports share the domain engine.** CLI, stdio MCP, and HTTP handlers call `src/core/engine.ts`. Put transition and verification rules there, not in a route or React component. Local Hub requests and requests forwarded to a remote node use the same project API handler.
+- **All transports share the domain engine.** CLI, stdio MCP, and HTTP handlers call `src/core/engine.ts`. Put transition and verification rules there, not in a route or React component. Hub requests call the local project API handler directly.
 - **A browser mutation makes a round trip.** The handler calls core; core validates and persists the change under a project lock; the server broadcasts an update. The browser invalidates TanStack Query data and refetches. Live run events update stream state directly; preserve the timestamp guard so an older snapshot cannot overwrite a newer event.
 
 ## Key Directories
 
 - `src/core/`: project contracts, storage, Git operations, lifecycle gates, and verification.
-- `src/hub/`: project registry, harness routing, subprocess execution, stream adapters, and remote-node bridge.
+- `src/hub/`: local project registry, harness routing, subprocess execution, stream adapters, and run telemetry.
 - `src/cli/`, `src/mcp/`, `src/server/`: command, stdio tool, and HTTP/WebSocket boundaries. MCP is not an HTTP endpoint.
 - `src/web/`: React client. `queries.ts` owns server-state synchronization; `stores/` holds Zustand UI, draft, and live-stream state. Do not mirror fetched project records in a second store.
 
@@ -34,7 +34,7 @@ There is no standalone build or lint script. The server bundles the browser entr
 
 - Match the surrounding TypeScript: two-space indentation, double quotes, semicolons, camelCase functions, PascalCase types and React components.
 - Use `WorkbenchError` with a stable code and optional structured details. Map codes to HTTP status at the transport boundary; do not branch on human-readable messages. On `revision_conflict`, refresh authoritative state rather than overwriting it.
-- Inject services through typed factory parameters: `createProjectApiHandler(deps: ProjectApiDeps)` takes the executor, broadcaster, and watcher hooks. Extend that seam rather than introducing a global or separate local/remote implementations.
+- Inject services through typed factory parameters: `createProjectApiHandler(deps: ProjectApiDeps)` takes the executor, broadcaster, and watcher hooks. Extend that seam rather than introducing globals or duplicating project API implementations.
 - Keep asynchronous agent runs in `HubExecutor`; it owns active jobs, cancellation, logs, and code-root locks. Use core storage helpers for atomic writes and safe paths instead of editing item JSON from an adapter.
 
 ## Important Files

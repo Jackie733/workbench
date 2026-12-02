@@ -1,18 +1,11 @@
-import { useEffect, useRef, useState } from "react";
+import { useRef } from "react";
 import { matchesRequirementScope } from "../../../core/completion.ts";
-import type { RequirementDetail } from "../../../core/types.ts";
 import { describeClientError, t } from "../../i18n.ts";
-import { createManagementOperationId } from "../../lib/management_operation_id.ts";
+import { createArchiveOperationId } from "../../lib/archive_operation_id.ts";
 import {
-  queryClient,
-  queryKeys,
-  useHubStateQuery,
-  useManagementOperationsQuery,
-  useReconcileManagementOperationMutation,
   useRequirementArchivePreviewQuery,
   useSetRequirementArchiveMutation,
 } from "../../queries.ts";
-import { getRequirementArchiveDisabledReason } from "../../queries/requirement_execution.ts";
 import { completionLabel, formatDateTime, STAGE_META } from "../../state.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
 import {
@@ -36,58 +29,37 @@ export function RequirementRestoreDialog({
   onClose: () => void;
 }) {
   const language = useUiStore((s) => s.language);
-  const { data: hub } = useHubStateQuery();
-  const disabledReason = getRequirementArchiveDisabledReason(hub, projectId);
-  const projectNodeId = hub?.projects.find((project) => project.id === projectId)?.nodeId ?? "local";
-  const connectedAt = hub?.nodes?.find((node) => node.nodeId === projectNodeId)?.connectedAt;
-  const connection = `${projectNodeId}:${connectedAt ?? "local"}`;
-  const [operationId, setOperationId] = useState<string | null>(null);
-  const submittedRef = useRef(false);
-  const finishedRef = useRef(false);
   const cancelRef = useRef<HTMLButtonElement | null>(null);
   const returnFocusRef = useRef<HTMLElement | null>(
     document.querySelector<HTMLElement>('[data-testid="more-menu-btn"]') ??
       (document.activeElement instanceof HTMLElement ? document.activeElement : null),
   );
-  const preview = useRequirementArchivePreviewQuery(projectId, id, connection, !disabledReason && !operationId);
+  const preview = useRequirementArchivePreviewQuery(projectId, id);
   const write = useSetRequirementArchiveMutation();
-  const reconcile = useReconcileManagementOperationMutation();
-  const history = useManagementOperationsQuery(preview.data?.nodeId, Boolean(operationId));
-  const candidates = [reconcile.data?.operation, write.data?.operation, history.data?.operations.find((row) => row.operationId === operationId)]
-    .filter((row) => row?.operationId === operationId && row?.projectId === projectId && row?.requirementId === id);
-  const operation = candidates.find((row) => row?.status === "succeeded") ?? candidates[0];
-  const pending = write.isPending || reconcile.isPending;
+  const pending = write.isPending;
   const snapshot = preview.data;
   const eligible = snapshot && snapshot.archivedAt !== null;
-  const fresh = preview.isFetchedAfterMount && !preview.isFetching && !preview.isError && snapshot?.projectId === projectId;
-  const uncertain = Boolean(operationId && !pending && operation?.status !== "succeeded" && operation?.status !== "rejected");
+  const fresh = preview.isFetchedAfterMount && !preview.isFetching && !preview.isError;
+  const operation = useRef<{ projectId: string; id: string; expectedRevision: number; operationId: string } | null>(null);
 
-  useEffect(() => {
-    if (operation?.status !== "succeeded" || finishedRef.current) return;
-    finishedRef.current = true;
-    void (async () => {
-      const cacheProjectId = projectId === "default" ? null : projectId;
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: queryKeys.requirement(cacheProjectId, id) }),
-        queryClient.invalidateQueries({ queryKey: ["requirements", cacheProjectId] }),
-      ]);
+  const confirm = async () => {
+    if (pending || !snapshot || !fresh || !eligible) return;
+    if (!operation.current || operation.current.projectId !== projectId || operation.current.id !== id || operation.current.expectedRevision !== snapshot.revision) {
+      operation.current = { projectId, id, expectedRevision: snapshot.revision, operationId: createArchiveOperationId() };
+    }
+    try {
+      const { detail } = await write.mutateAsync({ projectId, id, input: { archived: false, expectedRevision: snapshot.revision, operationId: operation.current.operationId } });
       const ui = useUiStore.getState();
-      const currentProject = ui.activeProjectId ?? (hub?.hubMode ? hub.activeProjectId : "default");
-      const current = queryClient.getQueryData<{ detail: RequirementDetail }>(queryKeys.requirement(cacheProjectId, id));
-      const moved = current && !matchesRequirementScope({ stage: current.detail.state.stage, archivedAt: current.detail.state.archivedAt, completion: current.detail.completion }, ui.scope === "decisions" ? "active" : ui.scope);
-      if (currentProject === projectId && ui.selectedId === id && moved) {
+      if ((ui.activeProjectId ?? "default") === projectId && ui.selectedId === id && !matchesRequirementScope(
+        { stage: detail.state.stage, archivedAt: detail.state.archivedAt, completion: detail.completion },
+        ui.scope === "decisions" ? "active" : ui.scope,
+      )) {
         ui.setSelectedId(null);
       }
       onClose();
-    })();
-  }, [operation, projectId, id, hub, onClose]);
-
-  const confirm = () => {
-    if (submittedRef.current || !snapshot || !fresh || !eligible || disabledReason) return;
-    submittedRef.current = true;
-    const nextId = createManagementOperationId();
-    setOperationId(nextId);
-    write.mutate({ projectId, id, input: { archived: false, expectedRevision: snapshot.revision, operationId: nextId } });
+    } catch {
+      // The mutation error remains visible; refresh the snapshot before retrying.
+    }
   };
 
   return (
@@ -98,11 +70,10 @@ export function RequirementRestoreDialog({
           <AlertDialogDescription>{t(language, "archive.restoreDescription")}</AlertDialogDescription>
         </AlertDialogHeader>
         <div className="space-y-3 px-6 pb-5 text-sm">
-          {disabledReason && <p role="status">{t(language, disabledReason)}</p>}
           {snapshot && (
             <div data-testid="archive-preview" className="space-y-2 break-words">
               <p className="font-semibold">{snapshot.title}</p>
-              <p>{t(language, "archive.target", { node: snapshot.nodeId, project: snapshot.projectId, id })}</p>
+              <p>{t(language, "archive.target", { project: projectId, id })}</p>
               <p>{t(language, "archive.snapshot", { stage: STAGE_META[snapshot.stage].labels[language], revision: snapshot.revision })}</p>
               {snapshot.acceptedAt !== null && <p>{t(language, "archive.acceptedAt", { time: formatDateTime(snapshot.acceptedAt, language) })}</p>}
               {snapshot.archivedAt !== null && <p>{t(language, "archive.archivedAt", { time: formatDateTime(snapshot.archivedAt, language) })}</p>}
@@ -112,20 +83,14 @@ export function RequirementRestoreDialog({
             </div>
           )}
           <p data-testid="archive-retained-warning" className="font-medium">{t(language, "archive.retained")}</p>
-          {!operationId && !disabledReason && (!fresh || !eligible) && <p role="status">{t(language, !fresh ? "archive.previewFailed" : "archive.ineligible")}</p>}
+          {!fresh || !eligible ? <p role="status">{t(language, !fresh ? "archive.previewFailed" : "archive.ineligible")}</p> : null}
           {preview.error && <p role="alert">{describeClientError(language, preview.error)}</p>}
-          {!operationId && <Button type="button" size="sm" variant="outline" data-testid="archive-refresh-btn" disabled={Boolean(disabledReason) || preview.isFetching} onClick={() => void preview.refetch()}>{t(language, "archive.refresh")}</Button>}
-          {operationId && <p className="font-mono text-xs break-all">{t(language, "archive.operationId", { id: operationId })}</p>}
-          {uncertain && <p role="status" data-testid="archive-unknown">{t(language, "archive.unknown")}</p>}
-          {operation?.status === "rejected" && <p role="alert">{t(language, "archive.rejected")}</p>}
-          {(write.error || reconcile.error) && <p role="alert">{describeClientError(language, reconcile.error ?? write.error)}</p>}
+          {write.error && <p role="alert">{describeClientError(language, write.error)}</p>}
+          <Button type="button" size="sm" variant="outline" data-testid="archive-refresh-btn" disabled={pending || preview.isFetching} onClick={() => { write.reset(); void preview.refetch(); }}>{t(language, "archive.refresh")}</Button>
         </div>
         <AlertDialogFooter>
           <AlertDialogClose render={<Button ref={cancelRef} type="button" variant="ghost" disabled={pending} data-testid="archive-cancel-btn" />}>{t(language, "common.cancel")}</AlertDialogClose>
-          {operationId && (
-            <Button type="button" data-testid="archive-reconcile-btn" disabled={pending || operation?.status === "rejected"} onClick={() => reconcile.mutate(operationId)}>{t(language, "archive.reconcile")}</Button>
-          )}
-          <Button type="button" data-testid="archive-confirm-btn" disabled={pending || Boolean(operationId) || Boolean(disabledReason) || !fresh || !eligible} onClick={confirm}>{t(language, "archive.restore")}</Button>
+          <Button type="button" data-testid="archive-confirm-btn" disabled={pending || !fresh || !eligible} onClick={() => void confirm()}>{t(language, "archive.restore")}</Button>
         </AlertDialogFooter>
       </AlertDialogPopup>
     </AlertDialog>

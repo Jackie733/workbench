@@ -5,10 +5,10 @@ import { queryRefreshQueue, refreshQueries, type QueryImpact } from "./updates.t
 
 export function resolveEventProject(event: Record<string, unknown>, hub?: HubStateResponse): string | null | undefined {
   if (typeof event.projectId === "string") return event.projectId === "default" && hub && !hub.hubMode ? null : event.projectId;
-  if (typeof event.root === "string" && typeof event.nodeId === "string") {
-    const project = hub?.projects.find((p) => p.root === event.root && (p.nodeId ?? "local") === event.nodeId);
+  if (typeof event.root === "string") {
+    const project = hub?.projects.find((p) => p.root === event.root);
     if (project) return project.id;
-    if (hub && !hub.hubMode && event.nodeId === "local") return null;
+    if (hub && !hub.hubMode) return null;
   }
   return undefined;
 }
@@ -20,7 +20,7 @@ export function eventQueryImpact(event: Record<string, unknown>, hub?: HubStateR
   const projectId = resolveEventProject(event, hub);
   const id = typeof event.requirementId === "string" ? event.requirementId : typeof event.id === "string" ? event.id : undefined;
   const threadId = typeof event.threadId === "string" ? event.threadId : undefined;
-  const impact: QueryImpact = { projectId, ...(typeof event.nodeId === "string" ? { nodeId: event.nodeId } : {}), ...(id ? { requirementIds: [id] } : {}), ...(threadId ? { threadIds: [threadId] } : {}) };
+  const impact: QueryImpact = { projectId, ...(id ? { requirementIds: [id] } : {}), ...(threadId ? { threadIds: [threadId] } : {}) };
   if (type.startsWith("agent.run.")) return {
     ...impact,
     areas: threadId ? ["thread", "threads", "hub", "insights"] : ["requirement", "requirements", "runs", "diff", "delivery", "hub", "insights"],
@@ -29,9 +29,7 @@ export function eventQueryImpact(event: Record<string, unknown>, hub?: HubStateR
     if (!reason) return {};
     if (reason === "observability.updated") return { areas: ["pricing", "insights", "requirement", "runs"] };
     if (reason === "observability.pruned") return { areas: ["insights", "runs", "thread"] };
-    if (/management|admission/.test(reason)) return { ...impact, areas: ["hub", "nodeDiagnostics", "managementOperations", ...(id ? ["requirement", "requirements", "sandboxes"] as const : [])] };
-    if (/node/.test(reason)) return { ...impact, areas: ["hub", "nodeDiagnostics", "managementOperations"] };
-    // Hub 配置和节点事件不触发需求正文或列表重读。
+    // Hub configuration does not invalidate requirement bodies or lists.
     return { ...impact, areas: reason === "preferences.updated" ? ["hub", "project", "gitee"] : ["hub"] };
   }
   if (type !== "workbench.updated") return null;
@@ -46,7 +44,7 @@ export function eventQueryImpact(event: Record<string, unknown>, hub?: HubStateR
     };
   }
   if (reason === "preview.updated") return { ...impact, areas: ["preview"] };
-  if (/archiv|restor|management/.test(reason)) return { ...impact, areas: ["requirement", "requirements", "sandboxes", "hub", "nodeDiagnostics", "managementOperations"] };
+  if (/archiv|restor/.test(reason)) return { ...impact, areas: ["requirement", "requirements", "sandboxes", "hub"] };
   if (reason.startsWith("project.")) return { ...impact, areas: ["project", "preview", "hub", "github", "gitee"] };
   if (reason === "runs.pruned") return { ...impact, areas: ["runs", "thread", "insights"] };
   if (reason.startsWith("thread.")) return { ...impact, areas: ["thread", "threads"] };
@@ -92,5 +90,5 @@ export function refreshForEvent(event: Record<string, unknown>): void {
 /** 首次连接与重连都经这一入口，只发起一次数据补偿。 */
 export function compensateConnection(): void {
   queryRefreshQueue.clear();
-  refreshQueries({ areas: ["project", "sandboxes", "requirements", "requirement", "runs", "threads", "thread", "diff", "delivery", "preview", "insights", "pricing", "github", "gitee", "nodeDiagnostics", "managementOperations"] });
+  refreshQueries({ areas: ["project", "sandboxes", "requirements", "requirement", "runs", "threads", "thread", "diff", "delivery", "preview", "insights", "pricing", "github", "gitee"] });
 }

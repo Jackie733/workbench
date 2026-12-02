@@ -1,4 +1,4 @@
-import type { HarnessInfo, HubObservabilityConfig, ManagementOperation, RoutingConfig } from "../../hub/types.ts";
+import type { HarnessInfo, HubObservabilityConfig, RoutingConfig } from "../../hub/types.ts";
 import type { Query, QueryClient, QueryKey } from "@tanstack/react-query";
 import { matchesRequirementScope } from "../../core/completion.ts";
 import type { AgentRunRecord, OutputLanguage, ProjectMetadata, ProjectThread, RequirementDetail, RequirementScope, RequirementSummary, SandboxDriftInfo, ThreadSummary } from "../../core/types.ts";
@@ -6,10 +6,9 @@ import type { HubPricingResponse, HubProjectSummary, HubStateResponse, ProjectIn
 import { useUiStore } from "../stores/uiStore.ts";
 import { queryClient, queryKeys } from "./cache.ts";
 
-type Area = "requirements" | "requirement" | "runs" | "diff" | "delivery" | "preview" | "sandboxes" | "project" | "threads" | "thread" | "insights" | "pricing" | "hub" | "github" | "gitee" | "nodeDiagnostics" | "managementOperations";
+type Area = "requirements" | "requirement" | "runs" | "diff" | "delivery" | "preview" | "sandboxes" | "project" | "threads" | "thread" | "insights" | "pricing" | "hub" | "github" | "gitee";
 export interface QueryImpact {
   projectId?: string | null;
-  nodeId?: string;
   requirementIds?: string[];
   threadIds?: string[];
   areas?: Area[];
@@ -28,16 +27,11 @@ export function matchesQueryImpact(key: QueryKey, impact: QueryImpact): boolean 
   let area = key[0] as Area;
   if (String(key[0]) === "auth") return false;
   if (area === "hub") {
-    if (key[1] === "nodeDiagnostics" || key[1] === "managementOperations") {
-      return (!impact.areas || impact.areas.includes(key[1])) &&
-        (!impact.nodeId || key[2] === "all" || key[2] === impact.nodeId);
-    }
     if (key[1] === "insights") {
       if (key[2] === "pricing") return impact.areas?.includes("pricing") === true || (impact.projectId === undefined && !impact.areas);
-      const filter = key[2] as { projectId?: string; nodeId?: string } | undefined;
+      const filter = key[2] as { projectId?: string } | undefined;
       return (!impact.areas || impact.areas.includes("insights")) &&
-        (impact.projectId === undefined || !filter?.projectId || filter.projectId === impact.projectId) &&
-        (!impact.nodeId || !filter?.nodeId || filter.nodeId === impact.nodeId);
+        (impact.projectId === undefined || !filter?.projectId || filter.projectId === impact.projectId);
     }
     return !impact.areas || impact.areas.includes("hub");
   }
@@ -167,7 +161,6 @@ export async function applyThreadResult(projectId: string | null, result: { thre
 }
 
 interface MutationResult extends Partial<RequirementResult> {
-  operation?: ManagementOperation;
   parent?: RequirementDetail;
   parentSummary?: RequirementSummary;
   created?: RequirementDetail[];
@@ -198,25 +191,9 @@ interface MutationResult extends Partial<RequirementResult> {
 export async function applyApiMutation(url: URL, method: string, projectId: string | null, raw: Record<string, unknown>): Promise<void> {
   const data = raw as MutationResult;
   const path = url.pathname;
-  // Retirement acknowledges uncertainty; even a late receipt in its response is not a requirement write.
-  if (/\/management-operations\/[^/]+\/retire$/.test(path)) {
-    refreshQueries({ areas: ["managementOperations"] });
-    return;
-  }
-  const managementWrite = path.endsWith("/archive") || /\/nodes\/[^/]+\/admission$/.test(path) || /\/management-operations\/[^/]+\/reconcile$/.test(path);
-  if (managementWrite || data.operation) {
-    const operation = data.operation;
-    refreshQueries({ ...(operation ? { nodeId: operation.nodeId } : {}), areas: ["hub", "nodeDiagnostics", "managementOperations"] });
-    // A delivered request, HTTP 202, or broadcast is not a confirmed write.
-    if (!operation || operation.status !== "succeeded") return;
-    projectId = operation.projectId === "default" ? null : operation.projectId ?? projectId;
-    if (operation.requirementId) refreshQueries({ projectId, nodeId: operation.nodeId, requirementIds: [operation.requirementId], areas: ["requirement", "requirements", "sandboxes", "diff", "delivery"] }, true);
-  }
   const reqId = /^\/api\/requirements\/(REQ-\d+)/.exec(path)?.[1];
   const threadId = /^\/api\/project\/threads\/([^/]+)/.exec(path)?.[1];
-  const hub = queryClient.getQueryData<HubStateResponse>(queryKeys.hubState);
-  const nodeId = hub?.projects.find((p) => p.id === projectId)?.nodeId ?? (projectId === null ? "local" : undefined);
-  const impact: QueryImpact = { projectId, nodeId };
+  const impact: QueryImpact = { projectId };
   if (data.detail) {
     const patch: RequirementResult = { detail: data.detail, ...(data.summary ? { summary: data.summary } : {}) };
     if ("codeSnapshotHash" in data) patch.codeSnapshotHash = data.codeSnapshotHash;
@@ -268,7 +245,6 @@ export async function applyApiMutation(url: URL, method: string, projectId: stri
     await queryClient.cancelQueries({ queryKey: queryKeys.hubState, exact: true });
     queryClient.setQueryData<HubStateResponse>(queryKeys.hubState, (prev) => {
       if (!prev) return prev;
-      if (path.endsWith("/refresh") && (prev.activeNodeId ?? "local") !== (url.searchParams.get("node") ?? "local")) return prev;
       return { ...prev, ...data };
     });
     if (path.endsWith("preferences")) {

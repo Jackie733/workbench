@@ -1,6 +1,7 @@
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -101,6 +102,20 @@ describe("WB-08 multi-project hub registry and daemon", () => {
     const server = await startWorkbenchServer({ root: repoA, port: 0, writeDiscovery: false, hubMode: true });
     servers.push(server);
 
+    const state = await (await fetch(`${server.url}/api/hub/state`)).json() as Record<string, unknown> & {
+      projects: Array<Record<string, unknown>>;
+    };
+    expect(Object.keys(state).sort()).toEqual([
+      "hubMode", "activeProjectId", "projects", "harnesses", "routing", "outputLanguage",
+      "giteeTokenConfigured", "giteeTokenMasked", "activeRuns", "cooldownCount",
+    ].sort());
+    expect(state.projects.map((project) => project.id).sort()).toEqual([pA.id, pB.id].sort());
+    for (const project of state.projects) {
+      expect(project).not.toHaveProperty("nodeId");
+      expect(project).not.toHaveProperty("nodeName");
+      expect(project).not.toHaveProperty("nodeOnline");
+    }
+
     await createRequirement(repoA, { goal: "Alpha only task" });
     await createRequirement(repoB, { goal: "Beta only task" });
 
@@ -156,6 +171,41 @@ describe("WB-08 multi-project hub registry and daemon", () => {
     const persisted = JSON.parse(fs.readFileSync(configPath, "utf-8"));
     expect(persisted.projects).toEqual([project]);
     expect(readHubConfig().projects).toEqual([project]);
+  });
+
+  test("reads historical local registrations, skips remote roots, and preserves local IDs", () => {
+    const hubDir = makeTempHub();
+    const repo = makeGitRepo("legacy-registry");
+    const canonical = fs.realpathSync(repo);
+    const { config, project } = registerHubProject(repo);
+    const slug = path.basename(canonical).replace(/[^A-Za-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 24) || "repo";
+    const hash = createHash("sha256").update(canonical, "utf8").digest("hex").slice(0, 8);
+    expect(project.id).toBe(`${slug}-${hash}`);
+    const alias = path.join(hubDir, "project-alias");
+    fs.symlinkSync(repo, alias, "dir");
+    const configPath = path.join(hubDir, "hub.json");
+    fs.writeFileSync(configPath, JSON.stringify({
+      ...config,
+      activeProjectId: "old-remote",
+      projects: [
+        { ...project, id: "old-remote", nodeId: "old-machine", nodeName: "Old machine" },
+        { ...project, id: "missing-remote", root: "/unavailable/remote/repository", nodeId: "old-machine" },
+        { ...project, id: "missing-local", root: path.join(hubDir, "missing") },
+        { ...project, nodeId: "local", nodeName: "Old local label", pinned: true },
+        { ...project, id: "duplicate-alias", root: alias, nodeName: "Stale label" },
+      ],
+    }));
+
+    const before = fs.readFileSync(configPath);
+    expect(readHubConfig()).toMatchObject({ activeProjectId: project.id, projects: [{ ...project, pinned: true }] });
+    expect(readHubConfig().projects).toEqual([{ ...project, pinned: true }]);
+    expect(fs.readFileSync(configPath)).toEqual(before);
+    const registered = registerHubProject(alias, { name: "Renamed local", activate: false });
+    expect(registered.project).toMatchObject({ id: project.id, root: canonical, name: "Renamed local", pinned: true });
+    expect(registered.config.projects).toHaveLength(1);
+    expect(JSON.parse(fs.readFileSync(configPath, "utf8")).projects).toEqual([registered.project]);
+    expect(registered.project).not.toHaveProperty("nodeId");
+    expect(registered.project).not.toHaveProperty("nodeName");
   });
 
   test("starts, queries status, and stops background hub daemon cleanly", async () => {

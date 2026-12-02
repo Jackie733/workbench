@@ -34,7 +34,7 @@ function detail(runs: AgentRunRecord[], timeline: TimelineEvent[] = []): Require
 function renderAudit(d: RequirementDetail, snapshot: RunContextSnapshot | null = null): string {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   useUiStore.setState({ activeProjectId: "project-a", inspectedRunId: null, language: "en" });
-  client.setQueryData(queryKeys.hubState, { hubMode: true, activeProjectId: "project-a", projects: [{ id: "project-a", root: "/a" }, { id: "project-b", root: "/b" }], nodes: [] });
+  client.setQueryData(queryKeys.hubState, { hubMode: true, activeProjectId: "project-a", projects: [{ id: "project-a", root: "/a" }, { id: "project-b", root: "/b" }] });
   client.setQueryData(queryKeys.project("project-a"), { root: "/a", initialized: true });
   client.setQueryData(queryKeys.requirementRuns("project-a", d.state.id), d.state.agentRuns ?? []);
   for (const r of d.state.agentRuns ?? []) {

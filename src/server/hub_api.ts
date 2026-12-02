@@ -1,6 +1,4 @@
-import packageInfo from "../../package.json";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 import { stageUpload } from "../core/attachments.ts";
 import { getProjectStatus, initProject, pruneProjectTraces } from "../core/engine.ts";
@@ -13,20 +11,14 @@ import {
   type AgentAction,
   type AgentRunRecord,
   type PrivacyMode,
-  type RequirementDetail,
   type RunBillingMode,
 } from "../core/types.ts";
 import { isRecord } from "../core/validate.ts";
 import type { HubExecutor } from "../hub/executor.ts";
 import { queryHubInsights, type InsightsQueryFilter } from "../hub/ledger.ts";
-import type { RemoteNodeRegistry } from "../hub/node_bridge.ts";
-import type { NodeUpdates } from "../hub/node_updates.ts";
 import { enrichAgentRunRecord, QUOTA_POOL_LABELS } from "../hub/pricing.ts";
 import {
   browseDirectory,
-  isLocalNodeId,
-  isRemoteNodeId,
-  LOCAL_NODE_ID,
   maskAccessToken,
   readHubConfig,
   registerHubProject,
@@ -38,37 +30,26 @@ import {
   updateHubProjectMeta,
 } from "../hub/registry.ts";
 import { buildInitialProjectRouting, normalizeRoutingConfig } from "../hub/routing.ts";
-import { isSourceRevisionPublished } from "../core/revision.ts";
 import { clearModelCooldown, readModelTelemetry, summarizeTelemetry } from "../hub/telemetry.ts";
 import {
-  type HarnessInfo,
   type HubConfig,
   type HubObservabilityConfig,
   type ModelPriceOverride,
-  type RemoteNodeInfo,
   type RoutingConfig,
 } from "../hub/types.ts";
 import { buildLocalProjectSnapshot, jsonResponse, readBody, type LocalProjectSnapshot } from "./project_api.ts";
-import { createManagementApi } from "./management_api.ts";
 
-export const findProjectId = (cfg: HubConfig, nodeId: string, root: string): string | undefined => {
-  const targetNode = isLocalNodeId(nodeId) ? LOCAL_NODE_ID : nodeId;
-  return cfg.projects.find((p) => (p.nodeId ?? LOCAL_NODE_ID) === targetNode && p.root === root)?.id;
-};
+export const findProjectId = (cfg: HubConfig, root: string): string | undefined =>
+  cfg.projects.find((project) => project.root === root)?.id;
 
 interface HubApiContext {
   defaultRoot: string;
   hubMode: boolean;
   executor: HubExecutor;
-  nodeRegistry: RemoteNodeRegistry;
-  nodeUpdates: NodeUpdates;
-  serverStartedAt: number;
-  revision: string | undefined;
   reloadWebBundle: (opts?: { manual?: boolean; broadcast?: boolean }) => Promise<{ reloaded: boolean }>;
   broadcastUi: (event: Record<string, unknown>) => void;
   ensureWatcherFor: (projectRoot: string) => void;
   handleProjectApi: (req: Request, url: URL, root: string) => Promise<Response | null>;
-  options: { isRevisionPublished?: (revision: string) => boolean | undefined };
 }
 
 interface CachedProjectSnapshot {
@@ -77,32 +58,26 @@ interface CachedProjectSnapshot {
 }
 
 const PROJECT_SNAPSHOT_TTL_MS = 3_000;
-const snapshotCacheKey = (nodeId: string, root: string) => `${nodeId}::${root}`;
 
 export function createHubApiHandler(context: HubApiContext) {
   const {
-    defaultRoot, hubMode, executor, nodeRegistry, nodeUpdates, serverStartedAt,
-    revision, reloadWebBundle, broadcastUi, ensureWatcherFor, handleProjectApi, options,
+    defaultRoot, hubMode, executor, reloadWebBundle, broadcastUi, ensureWatcherFor, handleProjectApi,
   } = context;
-  const management = createManagementApi({ defaultRoot, hubMode, nodeRegistry, handleProjectApi, broadcastUi });
-  const unsubscribeManagementReceipts = nodeRegistry.addRpcResponseObserver((nodeId, payload, response) => {
-    management.observeReceipt(nodeId, payload, response);
-  });
 
   const resolveRequestTarget = (
     req: Request,
     url: URL,
     allowEmpty = false,
-  ): { root: string; nodeId: string; projectId: string | null } | null => {
+  ): { root: string; projectId: string | null } | null => {
     const param = url.searchParams.get("project") ?? req.headers.get("x-workbench-project");
     if (param) {
       const cfg = readHubConfig();
       const byId = cfg.projects.find((p) => p.id === param);
       if (byId) {
-        return { root: byId.root, nodeId: byId.nodeId ?? LOCAL_NODE_ID, projectId: byId.id };
+        return { root: byId.root, projectId: byId.id };
       }
       if (!hubMode && param === "default") {
-        return { root: defaultRoot, nodeId: LOCAL_NODE_ID, projectId: null };
+        return { root: defaultRoot, projectId: null };
       }
       if (allowEmpty) return null;
       throw new WorkbenchError("not_found", `未找到目标项目: ${param}`);
@@ -111,12 +86,12 @@ export function createHubApiHandler(context: HubApiContext) {
       const cfg = readHubConfig();
       const active = cfg.projects.find((p) => p.id === cfg.activeProjectId) ?? cfg.projects[0];
       if (active) {
-        return { root: active.root, nodeId: active.nodeId ?? LOCAL_NODE_ID, projectId: active.id };
+        return { root: active.root, projectId: active.id };
       }
       if (allowEmpty) return null;
       throw new WorkbenchError("not_found", "当前 Hub 尚未纳管任何项目，请先添加本地项目");
     }
-    return { root: defaultRoot, nodeId: LOCAL_NODE_ID, projectId: null };
+    return { root: defaultRoot, projectId: null };
   };
 
   const projectSnapshotCache = new Map<string, CachedProjectSnapshot>();
@@ -135,35 +110,16 @@ export function createHubApiHandler(context: HubApiContext) {
       localRunCounts.set(run.root, (localRunCounts.get(run.root) ?? 0) + 1);
     }
     return cfg.projects.map((entry) => {
-      const nodeId = isLocalNodeId(entry.nodeId) ? LOCAL_NODE_ID : entry.nodeId!;
-      const cached = projectSnapshotCache.get(snapshotCacheKey(nodeId, entry.root))?.snapshot;
-      if (isLocalNodeId(entry.nodeId)) {
-        const status = getProjectStatus(entry.root);
-        return {
-          ...entry,
-          nodeId: LOCAL_NODE_ID,
-          nodeOnline: true,
-          initialized: status.initialized,
-          isGitRepo: fs.existsSync(path.join(entry.root, ".git")),
-          activeCount: cached?.activeCount ?? 0,
-          decisionCount: cached?.decisionCount ?? 0,
-          runningCount: localRunCounts.get(entry.root) ?? 0,
-          routing: status.project?.routing ? normalizeRoutingConfig(status.project.routing) : (cached?.routing ?? null),
-          ...(cached ? {} : { statsPending: true }),
-        };
-      }
-      const node = nodeRegistry.getNode(nodeId);
+      const cached = projectSnapshotCache.get(entry.root)?.snapshot;
+      const status = getProjectStatus(entry.root);
       return {
         ...entry,
-        nodeId,
-        nodeName: node?.name ?? entry.nodeName ?? nodeId,
-        nodeOnline: nodeRegistry.isConnected(nodeId),
-        initialized: cached?.initialized ?? false,
-        isGitRepo: cached?.isGitRepo ?? false,
+        initialized: status.initialized,
+        isGitRepo: fs.existsSync(path.join(entry.root, ".git")),
         activeCount: cached?.activeCount ?? 0,
         decisionCount: cached?.decisionCount ?? 0,
-        runningCount: node?.activeRuns.filter((run) => run.root === entry.root).length ?? cached?.runningCount ?? 0,
-        routing: cached?.routing ?? null,
+        runningCount: localRunCounts.get(entry.root) ?? 0,
+        routing: status.project?.routing ? normalizeRoutingConfig(status.project.routing) : (cached?.routing ?? null),
         ...(cached ? {} : { statsPending: true }),
       };
     });
@@ -190,49 +146,19 @@ export function createHubApiHandler(context: HubApiContext) {
       return { cfg, projects: buildHubProjectsFast(cfg) };
     }
 
-    const isStale = (nodeId: string, root: string): boolean => {
+    const isStale = (root: string): boolean => {
       if (!opts.onlyStale) return true;
-      const cached = projectSnapshotCache.get(snapshotCacheKey(nodeId, root));
+      const cached = projectSnapshotCache.get(root);
       return !cached || Date.now() - cached.at > PROJECT_SNAPSHOT_TTL_MS;
     };
 
-    const remoteGroups = new Map<string, string[]>();
-    for (const p of cfg.projects) {
-      if (isLocalNodeId(p.nodeId)) continue;
-      const nid = p.nodeId!;
-      if (opts.onlyStale && !nodeRegistry.isConnected(nid)) continue;
-      if (!isStale(nid, p.root)) continue;
-      const list = remoteGroups.get(nid) ?? [];
-      list.push(p.root);
-      remoteGroups.set(nid, list);
-    }
-
-    const remoteTask = Promise.all(
-      Array.from(remoteGroups.entries()).map(async ([nid, roots]) => {
-        if (!nodeRegistry.isConnected(nid)) return;
-        try {
-          const res = await nodeRegistry.rpc(nid, { kind: "projects_snapshot", roots }, 8_000);
-          const body = res.bodyJson as { snapshots?: Record<string, LocalProjectSnapshot> } | undefined;
-          if (body?.snapshots) {
-            for (const [root, snapshot] of Object.entries(body.snapshots)) {
-              projectSnapshotCache.set(snapshotCacheKey(nid, root), { snapshot, at: Date.now() });
-            }
-          }
-        } catch {
-          // Remote node timed out or disconnected mid-snapshot; keep the last cached stats.
-        }
-      }),
-    );
-
-    // Local stats must not wait for a slow remote node.
     const localTask = Promise.all(
       cfg.projects
-        .filter((entry) => isLocalNodeId(entry.nodeId))
-        .filter((entry) => isStale(LOCAL_NODE_ID, entry.root))
+        .filter((entry) => isStale(entry.root))
         .map(async (entry) => {
           try {
             const snapshot = await buildLocalProjectSnapshot(entry.root, executor);
-            projectSnapshotCache.set(snapshotCacheKey(LOCAL_NODE_ID, entry.root), { snapshot, at: Date.now() });
+            projectSnapshotCache.set(entry.root, { snapshot, at: Date.now() });
           } catch (error) {
             console.warn(
               `[workbench] 项目统计刷新失败 ${entry.root}: ${error instanceof Error ? error.message : String(error)}`,
@@ -241,7 +167,7 @@ export function createHubApiHandler(context: HubApiContext) {
         }),
     );
 
-    await Promise.all([remoteTask, localTask]);
+    await localTask;
     return { cfg, projects: buildHubProjectsFast(cfg) };
   };
 
@@ -251,9 +177,7 @@ export function createHubApiHandler(context: HubApiContext) {
     const cfg = readHubConfig();
     let refreshAt = Infinity;
     for (const entry of cfg.projects) {
-      if (!isLocalNodeId(entry.nodeId) && !nodeRegistry.isConnected(entry.nodeId!)) continue;
-      const nodeId = isLocalNodeId(entry.nodeId) ? LOCAL_NODE_ID : entry.nodeId!;
-      const cached = projectSnapshotCache.get(snapshotCacheKey(nodeId, entry.root));
+      const cached = projectSnapshotCache.get(entry.root);
       refreshAt = Math.min(refreshAt, cached ? cached.at + PROJECT_SNAPSHOT_TTL_MS + 1 : 0);
     }
     clearTimeout(statsRefreshTimer);
@@ -298,71 +222,11 @@ export function createHubApiHandler(context: HubApiContext) {
     scheduleProjectStatsRefresh();
   };
 
-  const buildAllNodesList = (cfg: HubConfig, localHarnesses: HarnessInfo[]): RemoteNodeInfo[] => {
-    const enrichRuns = (
-      runs: Array<AgentRunRecord & { requirementId: string; root?: string; projectId?: string }>,
-      nid: string,
-      harnesses: HarnessInfo[],
-    ) =>
-      runs.map((r) => ({
-        ...enrichAgentRunRecord(r, undefined, { harnesses, observability: cfg.observability }),
-        projectId: r.projectId ?? (r.root ? findProjectId(cfg, nid, r.root) : undefined),
-      }));
-
-    const localNode: RemoteNodeInfo = {
-      nodeId: LOCAL_NODE_ID,
-      name: "本机",
-      isLocal: true,
-      hostname: os.hostname(),
-      platform: process.platform,
-      connected: true,
-      connectedAt: serverStartedAt,
-      lastSeenAt: Date.now(),
-      harnesses: localHarnesses,
-      activeRuns: enrichRuns(executor.getActiveRuns(), LOCAL_NODE_ID, localHarnesses),
-      workbenchVersion: packageInfo.version,
-      revision,
-    };
-
-    const connected = nodeRegistry.listKnownNodes().map((n) => ({
-      ...n,
-      activeRuns: enrichRuns(n.activeRuns, n.nodeId, n.harnesses),
-      update: nodeUpdates.get(n.nodeId),
-    }));
-    const seenIds = new Set<string>([LOCAL_NODE_ID, ...connected.map((n) => n.nodeId)]);
-
-    const offlineNodes: RemoteNodeInfo[] = [];
-    for (const node of nodeUpdates.offlineNodes()) {
-      if (seenIds.has(node.nodeId)) continue;
-      seenIds.add(node.nodeId);
-      offlineNodes.push({ ...node, update: nodeUpdates.get(node.nodeId) });
-    }
-    for (const proj of cfg.projects) {
-      if (isLocalNodeId(proj.nodeId) || seenIds.has(proj.nodeId!)) continue;
-      seenIds.add(proj.nodeId!);
-      offlineNodes.push({
-        nodeId: proj.nodeId!,
-        name: proj.nodeName ?? proj.nodeId!,
-        isLocal: false,
-        hostname: proj.nodeName ?? proj.nodeId!,
-        platform: "linux",
-        connected: false,
-        connectedAt: null,
-        lastSeenAt: null,
-        harnesses: [],
-        activeRuns: [],
-      });
-    }
-
-    return [localNode, ...connected, ...offlineNodes];
-  };
 
   const handleApi = async (req: Request, url: URL): Promise<Response> => {
     const pathname = url.pathname;
     const method = req.method.toUpperCase();
 
-    const managed = await management.handleHub(req, url);
-    if (managed) return managed;
     if (method === "GET" && pathname === "/api/health") {
       return jsonResponse({ ok: true, root: defaultRoot, serverPid: process.pid, hubMode });
     }
@@ -391,20 +255,6 @@ export function createHubApiHandler(context: HubApiContext) {
         throw new WorkbenchError("invalid_input", "请选择至少一个附件文件");
       }
 
-      if (url.searchParams.get("scope") !== "hub") {
-        const target = resolveRequestTarget(req, url, true);
-        if (target && !isLocalNodeId(target.nodeId)) {
-          const encoded = await Promise.all(
-            files.map(async (file) => ({
-              name: file.name,
-              bytesBase64: Buffer.from(await file.arrayBuffer()).toString("base64"),
-            })),
-          );
-          const res = await nodeRegistry.rpc(target.nodeId, { kind: "upload_stage", files: encoded }, 45_000);
-          return jsonResponse(res.bodyJson, res.status);
-        }
-      }
-
       const inputs = await Promise.all(
         files.map(async (file) => ({
           name: file.name,
@@ -416,21 +266,6 @@ export function createHubApiHandler(context: HubApiContext) {
     }
 
     // --- Hub & Global Discovery/Routing Routes ---
-    const updateNode = pathname.match(/^\/api\/hub\/nodes\/([A-Za-z0-9._-]{1,64})\/update$/);
-    if (method === "POST" && updateNode) {
-      if (!hubMode || !revision || !isRemoteNodeId(updateNode[1])) {
-        throw new WorkbenchError("invalid_input", "Node update requires a Hub running a Git commit and a remote node");
-      }
-      const body = await readBody(req);
-      if (body.revision !== revision) throw new WorkbenchError("revision_conflict", "Hub revision changed; reload before updating the node");
-      if ((options.isRevisionPublished ?? isSourceRevisionPublished)(revision) === false) {
-        throw new WorkbenchError(
-          "revision_conflict",
-          `Hub commit ${revision.slice(0, 7)} has not been pushed to origin yet; run git push first`,
-        );
-      }
-      return jsonResponse(await nodeUpdates.start(updateNode[1], revision), 202);
-    }
     if (method === "GET" && pathname === "/api/hub/state") {
       const wantsStats = url.searchParams.get("stats") !== "0";
       const [{ cfg, projects }, localHarnesses] = await Promise.all([
@@ -443,16 +278,12 @@ export function createHubApiHandler(context: HubApiContext) {
         requestProjectStatsRefresh();
       }
       const telemetry = summarizeTelemetry();
-      const nodes = buildAllNodesList(cfg, localHarnesses);
       const activeId = hubMode ? (cfg.activeProjectId ?? projects[0]?.id ?? null) : null;
       const activeProj = activeId ? projects.find((p) => p.id === activeId) : undefined;
-      const activeNodeId = activeProj?.nodeId ?? LOCAL_NODE_ID;
-      const activeNode = nodes.find((n) => n.nodeId === activeNodeId);
-      const effectiveHarnesses =
-        !isLocalNodeId(activeNodeId) && activeNode
-          ? activeNode.harnesses
-          : localHarnesses;
-      const activeRuns = nodes.flatMap((n) => n.activeRuns);
+      const activeRuns = executor.getActiveRuns().map((run) => ({
+        ...enrichAgentRunRecord(run, undefined, { harnesses: localHarnesses, observability: cfg.observability }),
+        projectId: run.root ? findProjectId(cfg, run.root) : undefined,
+      }));
       let activeRouting: RoutingConfig | null = null;
       if (hubMode) {
         activeRouting = activeProj?.routing ?? null;
@@ -471,11 +302,8 @@ export function createHubApiHandler(context: HubApiContext) {
       return jsonResponse({
         hubMode,
         activeProjectId: activeId,
-        activeNodeId,
         projects: hubMode ? projects : [],
-        nodes,
-        managementWarnings: nodeRegistry.managementWarnings(),
-        harnesses: effectiveHarnesses,
+        harnesses: localHarnesses,
         routing: activeRouting,
         outputLanguage: cfg.outputLanguage ?? DEFAULT_OUTPUT_LANGUAGE,
         giteeTokenConfigured: Boolean(effectiveGiteeToken),
@@ -499,7 +327,6 @@ export function createHubApiHandler(context: HubApiContext) {
             : undefined;
       const cfg = updateHubPreferences({ outputLanguage, giteeAccessToken });
       const effectiveToken = resolveEffectiveGiteeToken(cfg);
-      nodeRegistry.broadcastConfigSync(cfg.outputLanguage ?? DEFAULT_OUTPUT_LANGUAGE, effectiveToken, cfg.observability);
       broadcastUi({ type: "hub.updated", reason: "preferences.updated", at: Date.now() });
       return jsonResponse({
         outputLanguage: cfg.outputLanguage ?? DEFAULT_OUTPUT_LANGUAGE,
@@ -511,34 +338,7 @@ export function createHubApiHandler(context: HubApiContext) {
     if (method === "POST" && pathname === "/api/hub/projects") {
       const body = await readBody(req);
       const rawRoot = typeof body.root === "string" ? body.root : "";
-      const rawNodeId = typeof body.nodeId === "string" ? body.nodeId.trim() : "";
       const initPrivacy = body.initPrivacy === "local" || body.initPrivacy === "tracked" ? (body.initPrivacy as PrivacyMode) : undefined;
-
-      if (rawNodeId && !isLocalNodeId(rawNodeId)) {
-        const node = nodeRegistry.getNode(rawNodeId);
-        if (!node) {
-          throw new WorkbenchError("execution_failed", `远程节点 ${rawNodeId} 当前不在线，无法添加项目`);
-        }
-        const probeRes = await nodeRegistry.rpc(rawNodeId, {
-          kind: "register_probe",
-          root: rawRoot,
-          name: typeof body.name === "string" ? body.name : undefined,
-          initPrivacy,
-        });
-        if (probeRes.status >= 400) {
-          return jsonResponse(probeRes.bodyJson, probeRes.status);
-        }
-        const probe = probeRes.bodyJson as { root: string; name?: string };
-        const { project } = registerHubProject(probe.root, {
-          name: typeof body.name === "string" && body.name.trim() ? body.name : probe.name,
-          activate: body.activate !== false,
-          nodeId: rawNodeId,
-          nodeName: node.name,
-        });
-        broadcastUi({ type: "hub.updated", reason: "project.added", projectId: project.id, at: Date.now() });
-        const { cfg, projects } = await buildHubProjectsSnapshot({ stats: false });
-        return jsonResponse({ project, activeProjectId: cfg.activeProjectId, projects }, 201);
-      }
 
       const { project } = registerHubProject(rawRoot, {
         name: typeof body.name === "string" ? body.name : undefined,
@@ -562,9 +362,7 @@ export function createHubApiHandler(context: HubApiContext) {
     if (method === "POST" && hubActivateMatch) {
       const projectId = decodeURIComponent(hubActivateMatch[1]!);
       const { project } = setActiveHubProject(projectId);
-      if (isLocalNodeId(project.nodeId)) {
-        ensureWatcherFor(project.root);
-      }
+      ensureWatcherFor(project.root);
       broadcastUi({ type: "hub.updated", reason: "project.activated", projectId: project.id, at: project.lastOpenedAt });
       if (url.searchParams.get("summary") === "0") {
         return jsonResponse({ project, activeProjectId: project.id });
@@ -598,31 +396,15 @@ export function createHubApiHandler(context: HubApiContext) {
     }
 
     if (method === "GET" && pathname === "/api/fs/browse") {
-      const nodeParam = url.searchParams.get("node");
-      const target = url.searchParams.get("path") ?? undefined;
-      if (nodeParam && !isLocalNodeId(nodeParam)) {
-        const rpcRes = await nodeRegistry.rpc(nodeParam, { kind: "browse", path: target });
-        return jsonResponse(rpcRes.bodyJson, rpcRes.status);
-      }
-      return jsonResponse(browseDirectory(target));
+      return jsonResponse(browseDirectory(url.searchParams.get("path") ?? undefined));
     }
 
     if (method === "GET" && pathname === "/api/hub/harnesses") {
-      const nodeParam = url.searchParams.get("node");
-      if (nodeParam && !isLocalNodeId(nodeParam)) {
-        const node = nodeRegistry.getNode(nodeParam);
-        return jsonResponse({ harnesses: node?.harnesses ?? [] });
-      }
       const harnesses = await executor.getHarnesses(false);
       return jsonResponse({ harnesses });
     }
 
     if (method === "POST" && pathname === "/api/hub/harnesses/refresh") {
-      const nodeParam = url.searchParams.get("node");
-      if (nodeParam && !isLocalNodeId(nodeParam)) {
-        const rpcRes = await nodeRegistry.rpc(nodeParam, { kind: "refresh_harnesses" }, 45_000);
-        return jsonResponse(rpcRes.bodyJson, rpcRes.status);
-      }
       const harnesses = await executor.getHarnesses(true);
       return jsonResponse({ harnesses });
     }
@@ -641,7 +423,6 @@ export function createHubApiHandler(context: HubApiContext) {
       const parsedDays = daysRaw !== null ? Number(daysRaw) : 7;
       const days = parsedDays === 0 ? 0 : parsedDays === 30 ? 30 : 7;
       const projectIdParam = url.searchParams.get("projectId")?.trim() || undefined;
-      const nodeIdParam = url.searchParams.get("nodeId")?.trim() || undefined;
       const quotaPoolParam = url.searchParams.get("quotaPool")?.trim() || undefined;
       const harnessParam = url.searchParams.get("harness")?.trim() || undefined;
       const actionRaw = url.searchParams.get("action")?.trim() || undefined;
@@ -663,7 +444,6 @@ export function createHubApiHandler(context: HubApiContext) {
       const filter: InsightsQueryFilter = {
         days,
         ...(projectIdParam ? { projectId: projectIdParam } : {}),
-        ...(nodeIdParam ? { nodeId: nodeIdParam } : {}),
         ...(quotaPoolParam ? { quotaPool: quotaPoolParam } : {}),
         ...(harnessParam ? { harness: harnessParam } : {}),
         ...(actionParam ? { action: actionParam } : {}),
@@ -701,11 +481,6 @@ export function createHubApiHandler(context: HubApiContext) {
         patch.pricingOverrides = body.pricingOverrides as Record<string, ModelPriceOverride>;
       }
       const cfg = updateHubObservability(patch);
-      nodeRegistry.broadcastConfigSync(
-        cfg.outputLanguage ?? DEFAULT_OUTPUT_LANGUAGE,
-        resolveEffectiveGiteeToken(cfg),
-        cfg.observability,
-      );
       broadcastUi({ type: "hub.updated", reason: "observability.updated", at: Date.now() });
       return jsonResponse({ observability: cfg.observability ?? {} });
     }
@@ -719,7 +494,7 @@ export function createHubApiHandler(context: HubApiContext) {
           : (cfg.observability?.traceRetentionDays ?? 30);
       const roots = new Set<string>();
       for (const p of cfg.projects) {
-        if (isLocalNodeId(p.nodeId)) roots.add(p.root);
+        roots.add(p.root);
       }
       if (!hubMode && fs.existsSync(path.join(defaultRoot, WORKBENCH_DIR))) {
         roots.add(defaultRoot);
@@ -748,194 +523,6 @@ export function createHubApiHandler(context: HubApiContext) {
 
     // --- Project-Scoped Routes (?project=<id> or default) ---
     const target = resolveRequestTarget(req, url)!;
-    const managedProject = await management.handleProject(req, url, target);
-    if (managedProject) return managedProject;
-    if (!isLocalNodeId(target.nodeId)) {
-      const cfg = readHubConfig();
-      const giteeToken = resolveEffectiveGiteeToken(cfg);
-      const outputLanguage = cfg.outputLanguage ?? DEFAULT_OUTPUT_LANGUAGE;
-      const res = await nodeRegistry.forwardProjectHttp(
-        target.nodeId,
-        target.root,
-        req,
-        url,
-        outputLanguage,
-        giteeToken,
-        cfg.observability,
-      );
-      if (method !== "GET") return res;
-
-      const reqMatch = /^\/api\/requirements\/(REQ-\d{3,})(?:\/(.*))?$/.exec(pathname);
-      if (!reqMatch) return res;
-      const reqId = reqMatch[1]!;
-      const sub = reqMatch[2] ?? "";
-      const remoteNode = nodeRegistry.listConnectedNodes().find((n) => n.nodeId === target.nodeId);
-      const remoteHarnesses = remoteNode?.harnesses ?? [];
-      const activeForReq = (remoteNode?.activeRuns ?? []).filter(
-        (r) => r.requirementId === reqId && (!r.root || r.root === target.root),
-      );
-
-      const fetchRemoteJson = async (remotePath: string): Promise<Record<string, unknown> | null> => {
-        try {
-          const rpcRes = await nodeRegistry.rpc(
-            target.nodeId,
-            {
-              kind: "project_http",
-              method: "GET",
-              pathname: remotePath,
-              search: "",
-              projectRoot: target.root,
-              outputLanguage,
-              ...(giteeToken !== undefined ? { giteeAccessToken: giteeToken } : {}),
-              ...(cfg.observability !== undefined ? { observability: cfg.observability } : {}),
-            },
-            15_000,
-          );
-          if (rpcRes.status >= 200 && rpcRes.status < 300 && isRecord(rpcRes.bodyJson)) {
-            return rpcRes.bodyJson as Record<string, unknown>;
-          }
-        } catch {
-          // Best-effort remote fallback for older nodes.
-        }
-        return null;
-      };
-
-      const enrichRemoteRuns = async (runs: AgentRunRecord[]): Promise<AgentRunRecord[]> => {
-        const mergedMap = new Map<string, AgentRunRecord>();
-        for (const r of runs) mergedMap.set(r.id, r);
-        for (const active of activeForReq) {
-          const existing = mergedMap.get(active.id);
-          mergedMap.set(active.id, existing ? { ...existing, ...active } : active);
-        }
-        const merged = Array.from(mergedMap.values()).sort(
-          (a, b) => a.startedAt - b.startedAt || a.id.localeCompare(b.id),
-        );
-        // Fetch raw logs only for the most recent runs missing structured usage (running first, up to 8 runs).
-        const needLog = merged
-          .filter((r) => !r.usage)
-          .sort((a, b) => (a.status === "running" ? -1 : 1) - (b.status === "running" ? -1 : 1) || b.startedAt - a.startedAt)
-          .slice(0, 8);
-        const logMap = new Map<string, string>();
-        await Promise.all(
-          needLog.map(async (r) => {
-            const detail = await fetchRemoteJson(`/api/requirements/${reqId}/runs/${encodeURIComponent(r.id)}`);
-            if (detail && typeof detail.log === "string") {
-              logMap.set(r.id, detail.log);
-            }
-          }),
-        );
-        return merged.map((r) =>
-          enrichAgentRunRecord(r, logMap.get(r.id), {
-            harnesses: remoteHarnesses,
-            observability: cfg.observability,
-          }),
-        );
-      };
-
-      if (sub === "" && res.ok) {
-        const body = (await res.json().catch(() => null)) as Record<string, unknown> | null;
-        if (body && isRecord(body.detail) && isRecord((body.detail as { state?: unknown }).state)) {
-          const detailObj = body.detail as unknown as RequirementDetail;
-          const enrichedRuns = await enrichRemoteRuns(detailObj.state.agentRuns ?? []);
-          return jsonResponse({
-            ...body,
-            detail: {
-              ...detailObj,
-              state: {
-                ...detailObj.state,
-                agentRuns: enrichedRuns,
-              },
-            },
-          });
-        }
-        return jsonResponse(body ?? {});
-      }
-
-      if (sub === "runs") {
-        if (res.ok) {
-          const body = (await res.json().catch(() => null)) as { runs?: AgentRunRecord[] } | null;
-          const runs = Array.isArray(body?.runs) ? body.runs : [];
-          return jsonResponse({ runs: await enrichRemoteRuns(runs) });
-        }
-        if (res.status === 404) {
-          const detailBody = await fetchRemoteJson(`/api/requirements/${reqId}`);
-          const detailObj =
-            detailBody && isRecord(detailBody.detail) ? (detailBody.detail as unknown as RequirementDetail) : null;
-          const baseRuns = Array.isArray(detailObj?.state?.agentRuns) ? detailObj.state.agentRuns : [];
-          return jsonResponse({ runs: await enrichRemoteRuns(baseRuns) });
-        }
-      }
-
-      const traceMatch = /^runs\/([^/]+)\/trace$/.exec(sub);
-      if (traceMatch) {
-        const runId = decodeURIComponent(traceMatch[1]!);
-        if (res.ok) {
-          const body = (await res.json().catch(() => null)) as Record<string, unknown> | null;
-          if (body && isRecord(body.record)) {
-            const rec = body.record as unknown as AgentRunRecord;
-            const log = !rec.usage
-              ? ((await fetchRemoteJson(`/api/requirements/${reqId}/runs/${encodeURIComponent(runId)}`))?.log as
-                  | string
-                  | undefined)
-              : undefined;
-            return jsonResponse({
-              ...body,
-              record: enrichAgentRunRecord(rec, log, { harnesses: remoteHarnesses, observability: cfg.observability }),
-            });
-          }
-          return jsonResponse(body ?? {});
-        }
-        if (res.status === 404) {
-          const detailBody = await fetchRemoteJson(`/api/requirements/${reqId}`);
-          const detailObj =
-            detailBody && isRecord(detailBody.detail) ? (detailBody.detail as unknown as RequirementDetail) : null;
-          const baseRun =
-            detailObj?.state?.agentRuns?.find((r) => r.id === runId) ??
-            activeForReq.find((r) => r.id === runId) ??
-            null;
-          const runDetail = await fetchRemoteJson(`/api/requirements/${reqId}/runs/${encodeURIComponent(runId)}`);
-          const log = typeof runDetail?.log === "string" ? runDetail.log : undefined;
-          const rawRecord = (baseRun ?? (isRecord(runDetail?.record) ? (runDetail.record as unknown as AgentRunRecord) : null));
-          const record = rawRecord
-            ? enrichAgentRunRecord(rawRecord, log, { harnesses: remoteHarnesses, observability: cfg.observability })
-            : null;
-          return jsonResponse({
-            runId,
-            live: record?.status === "running",
-            hasTrace: false,
-            record,
-            events: [],
-            nextSeq: 0,
-            totalEvents: 0,
-            hasMore: false,
-          });
-        }
-      }
-
-      const contextMatch = /^runs\/([^/]+)\/context$/.exec(sub);
-      if (contextMatch && res.status === 404) {
-        const runId = decodeURIComponent(contextMatch[1]!);
-        return jsonResponse({ runId, hasContext: false, context: null });
-      }
-
-      const runDetailMatch = /^runs\/([^/]+)$/.exec(sub);
-      if (runDetailMatch && res.ok) {
-        const body = (await res.json().catch(() => null)) as { record?: AgentRunRecord; log?: string } | null;
-        if (body && isRecord(body.record)) {
-          return jsonResponse({
-            record: enrichAgentRunRecord(body.record, body.record.usage ? undefined : body.log, {
-              harnesses: remoteHarnesses,
-              observability: cfg.observability,
-            }),
-            log: body.log ?? "",
-          });
-        }
-        return jsonResponse(body ?? {});
-      }
-
-      return res;
-    }
-
     const handled = await handleProjectApi(req, url, target.root);
     if (handled) return handled;
 
@@ -944,7 +531,6 @@ export function createHubApiHandler(context: HubApiContext) {
 
   return Object.assign(handleApi, {
     stop() {
-      unsubscribeManagementReceipts();
       stopped = true;
       statsRefreshRequested = false;
       clearTimeout(statsRefreshTimer);

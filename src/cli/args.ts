@@ -17,6 +17,19 @@ export function resolveForegroundServePort(portFlag: string | boolean | undefine
   return typeof portFlag === "string" ? Number(portFlag) : DEFAULT_FOREGROUND_SERVE_PORT;
 }
 
+const BOOLEAN_FLAGS: Record<string, true> = {
+  json: true,
+  diff: true,
+  local: true,
+  tracked: true,
+  all: true,
+  help: true,
+  "fast-track": true,
+  sota: true,
+  global: true,
+  hub: true,
+};
+
 export function parseCliArgs(argv: string[]): ParsedArgs {
   const flags = new Map<string, string | boolean>();
   const positionals: string[] = [];
@@ -44,8 +57,7 @@ export function parseCliArgs(argv: string[]): ParsedArgs {
       } else {
         const key = token.slice(2);
         const next = argv[i + 1];
-        const booleanFlags = new Set(["json", "diff", "local", "tracked", "all", "help", "fast-track", "sota", "global"]);
-        const isBoolean = booleanFlags.has(key) || (key === "hub" && positionals[0] !== "node");
+        const isBoolean = Object.hasOwn(BOOLEAN_FLAGS, key);
         if (!isBoolean && next !== undefined && !next.startsWith("--")) {
           flags.set(key, next);
           i += 1;

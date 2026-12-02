@@ -474,7 +474,7 @@ describe("native user service ownership and lifecycle", () => {
 });
 
 describe("service-aware CLI routing in isolated child environments", () => {
-  async function child(commands: string[][], failure = false) {
+  async function child(commands: string[][], failure = false, asJson = true) {
     const root = tempDirectory();
     const home = path.join(root, "home");
     const hub = path.join(root, "hub");
@@ -507,7 +507,7 @@ describe("service-aware CLI routing in isolated child environments", () => {
       const results = [];
       try { await manager.installUserService({ port: ${port} }); } catch (e) { if (!${JSON.stringify(failure)}) throw e; }
       const commands = ${JSON.stringify(commands)};
-      for (const command of commands) results.push(await runCli([...(command[0] === "service" ? [] : ["--root", ${JSON.stringify(root)}]), "--json", ...command.map(arg => arg === "INSTALLED_PORT" ? "${port}" : arg)], manager));
+      for (const command of commands) results.push(await runCli([...(command[0] === "service" ? [] : ["--root", ${JSON.stringify(root)}]), ...${JSON.stringify(asJson ? ["--json"] : [])}, ...command.map(arg => arg === "INSTALLED_PORT" ? "${port}" : arg)], manager));
       server?.stop(true);
       process.stdout.write("RESULT=" + JSON.stringify({ results, calls }) + "\\n");
     `;
@@ -555,6 +555,31 @@ describe("service-aware CLI routing in isolated child environments", () => {
     const result = await child([["service", "unknown"], ["service", "install", "--unknown"], ["service", "install", "--host", "bad host!"], ["service", "install", "--port", "0"], ["service", "install", "--port", "65536"], ["service", "install", "--port"], ["service", "install", "--port", "2.5"], ["service", "status", "extra"]]);
     expect(result.results).toEqual([1, 1, 1, 1, 1, 1, 1, 1]);
     expect(result.stderr).toContain('"code": "invalid_input"');
+  });
+
+  test("password reset keeps LAN browser and bearer access guidance", async () => {
+    const result = await child([["service", "password"]], false, false);
+    expect(result.results).toEqual([0]);
+    expect(result.stdout).toContain("局域网访问密码");
+    expect(result.stdout).toContain("浏览器登录");
+    expect(result.stdout).toContain("Authorization: Bearer");
+    expect(result.stdout).not.toMatch(/--token|reconnect|WSL2/);
+
+    const jsonResult = await child([["service", "password"]]);
+    expect(jsonResult.results).toEqual([0]);
+    const credentials = JSON.parse(jsonResult.stdout.slice(0, jsonResult.stdout.indexOf("RESULT=")));
+    expect(typeof credentials.password).toBe("string");
+    expect(credentials.password.length).toBeGreaterThan(0);
+  });
+
+  test("help describes only local Hub commands and removed commands are rejected", async () => {
+    const help = await child([["help"]]);
+    expect(help.results).toEqual([0]);
+    expect(help.stdout).toContain("service install");
+    expect(help.stdout).not.toMatch(/\bnode\b|reconnect|--token/);
+    const removed = await child([["node", "status"]]);
+    expect(removed.results).toEqual([1]);
+    expect(removed.stderr).toContain('"code": "invalid_input"');
   });
 
   test("installUserService supports explicit --host 0.0.0.0 with auth credentials and lanUrl", async () => {

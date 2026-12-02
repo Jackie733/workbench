@@ -2,7 +2,7 @@
 
 # Workbench — Resident Multi-Project Hub & Multi-Model Routing Workbench (v5.0)
 
-A local-first, always-on, agent-agnostic **Spec & Verification Workbench Hub** built on **Lightweight SDD + VDD**. It lets you coordinate **multiple local Git projects** and **multiple AI subscription quotas (ChatGPT Plus / Google AI Pro / QoderCN / OpenCode Go / omp)** inside one resident three-column web command center — humans keep the two decisive checkpoints (design approval and real-evidence acceptance), while the hub routes each stage to the most suitable model for execution, discussion, and cross-review.
+A single-machine, always-on, agent-agnostic **Spec & Verification Workbench Hub** built on **Lightweight SDD + VDD**. It lets you coordinate **multiple local Git projects** and **multiple AI subscription quotas (ChatGPT Plus / Google AI Pro / QoderCN / OpenCode Go / omp)** inside one resident three-column web command center — humans keep the two decisive checkpoints (design approval and real-evidence acceptance), while the hub routes each stage to the most suitable model for execution, discussion, and cross-review.
 
 `omp` is only one optional integration adapter, not a host and not a required dependency: any installed coding agent CLI (`codex` / `qodercn` / `opencode` / `agy` / `omp`) can be dispatched.
 
@@ -24,9 +24,9 @@ Repository: [Jackie733/workbench](https://github.com/Jackie733/workbench).
    - **Non-linear co-design**: hover any section of `spec.md`, `design.md`, or an acceptance criterion to add an inline **`[💬 annotate / ask]`** note; the discussion rail separates **Ask** (read-only) from **Refine** (which re-proposes the design and opens a `vN-1 → vN` diff). Humans can also edit `design.md` directly.
 4. **Verification-driven with human sovereignty**
    - No agent (CLI, MCP, or hub child process) can forge a `passed` status or replace a human clicking `approve`, `fast_track`, or `accept`. Cross-model review verdicts (`pass / concern / block`) and verification evidence are bound to the current `specHash` and workspace Git snapshot fingerprint, and are marked `stale` as soon as code changes.
-5. **LAN access and remote nodes**
+5. **Password-protected LAN access**
    - The hub listens on `127.0.0.1` only by default; LAN access requires an explicit `wb service install --host 0.0.0.0`, and every non-loopback client must authenticate with the access password (browser login or `Authorization: Bearer <password>`).
-   - `wb service password` generates or resets that LAN password, which is also the `wb node install --token` secret. WSL2 and similar environments can install the lightweight bridge with the `wb node` commands to attach their files and commands to the primary hub.
+   - `wb service password` generates or resets that LAN password. The Hub executes all project operations on its own machine; WSL2 or other hosts run their own independent multi-project Hub.
 6. **Self-evolution, GitHub integration, and output language**
    - **Playbook**: acceptance notes, rejections, and human annotations settle into a project-level `.workbench/playbook.md` and are injected into later handoffs so agents stop repeating known dead ends.
    - **Pain-point inbox**: `wb issue "<description>"` records defects in Workbench itself into `~/.workbench-hub/evolution/inbox.jsonl` (fingerprint-deduplicated) for human triage, then evolves it in an isolated Git worktree sandbox.
@@ -61,14 +61,7 @@ wb service password
 
 Non-loopback clients must log in with that password. Only a scrypt hash is stored in `<hubDir>/auth.json` (mode `0600`, directory `0700`); the plaintext never enters service definitions or logs. **Do not** bind `0.0.0.0` as a fallback for local access problems.
 
-To attach WSL2 (or similar) files and commands to a primary hub, install the remote node service with the same access password:
-
-```sh
-wb node install --hub http://192.168.1.10:4318 --token <access-password>
-wb node status
-```
-
-The remote node service is independent of the primary hub service: `wb service stop/uninstall` neither stops nor uninstalls the node, and vice versa.
+Each Hub manages only projects on its own machine. Run a separate Hub inside WSL2 or on another host when its local repositories and agent CLIs are needed.
 
 Full installation, start/stop, update, log, backup, uninstall, and Windows MCP configuration details live in the [deployment guide](docs/DEPLOYMENT.md). Once installed, `wb start/open/stop/restart` are executed by the service manager, and `wb status` reports both manager and hub health.
 
@@ -112,7 +105,7 @@ bun run typecheck
 | :--- | :--- |
 | [Chinese README](README.zh-CN.md) | Fully equivalent Chinese version of this document |
 | [Design specification](docs/DESIGN.md) | v5.0 hub positioning, multi-harness routing matrix, two-tier handoff, co-design loop, and command-center UI |
-| [Deployment guide](docs/DEPLOYMENT.md) | macOS/Linux/WSL2 user services, LAN access and remote nodes, real HTTP/WS/MCP checks, Windows clients, and recovery boundaries |
+| [Deployment guide](docs/DEPLOYMENT.md) | macOS/Linux/WSL2 user services, LAN access, real HTTP/WS/MCP checks, Windows clients, and recovery boundaries |
 | [Domain contract](docs/DOMAIN_CONTRACT.md) | `.workbench/` and `~/.workbench-hub/` storage layers, invariants, and verification/sovereignty gates |
 | [Implementation tasks](docs/TASKS.md) | Phase 1 (`WB-01`–`WB-07`) and Phase 2 (`WB-08`–`WB-12`) progress and measured evidence |
 | [Historical archive](docs/archive/README.md) | Legacy Tern-Luau design (archived 2026-11-16) kept for reference only |

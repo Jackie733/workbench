@@ -24,7 +24,7 @@ test("cost shares stay in dollars and missing measurements remain visibly incomp
   process.env.WORKBENCH_HUB_DIR = hub;
   const now = Date.now();
   const entry = (runId: string, patch: Partial<RunLedgerEntry>): RunLedgerEntry => ({
-    schemaVersion: 1, runId, projectRoot: "/project", projectId: "project", nodeId: "local",
+    schemaVersion: 1, runId, projectRoot: "/project", projectId: "project",
     requirementId: "REQ-001", action: "design", harness: "codex", model: "model",
     quotaPool: "paid", billingMode: "api", status: "succeeded",
     startedAt: now - 1000, endedAt: now, durationMs: 1000,
@@ -70,7 +70,7 @@ test("cost shares stay in dollars and missing measurements remain visibly incomp
   }
 });
 
-test("an empty selected window does not hide the independent 84-day history", () => {
+test("historical node metadata does not hide the independent 84-day history", () => {
   hub = fs.mkdtempSync(path.join(os.tmpdir(), "wb-insights-history-"));
   process.env.WORKBENCH_HUB_DIR = hub;
   const now = Date.now();

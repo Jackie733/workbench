@@ -26,7 +26,7 @@ function tempHub(inWorktree = false): string {
 
 function entry(id: string, patch: Partial<RunLedgerEntry> = {}): RunLedgerEntry {
   return {
-    schemaVersion: 1, runId: id, projectRoot: "/tmp/real-project", nodeId: "local", requirementId: "REQ-001",
+    schemaVersion: 1, runId: id, projectRoot: "/tmp/real-project", requirementId: "REQ-001",
     action: "implement", harness: "codex", model: "gpt-5.4", quotaPool: "openai-codex", billingMode: "subscription",
     status: "succeeded", startedAt: now - 1000, endedAt: now, durationMs: 1000,
     apiCostUsd: 0, equivalentCostUsd: 0, costSource: "unknown", ...patch,
@@ -59,7 +59,7 @@ describe("insights ledger correctness", () => {
     expect(fs.readFileSync(runLedgerFilePath()).equals(before)).toBe(true);
   });
 
-  test("durably deduplicates by node and run, keeps another node's same run ID, and propagates append failures", () => {
+  test("durably deduplicates local runs, retains historical node-scoped IDs, and propagates append failures", () => {
     tempHub();
     appendRunLedger(entry("RUN-DUP"));
     const originalSize = fs.statSync(runLedgerFilePath()).size;
@@ -70,7 +70,7 @@ describe("insights ledger correctness", () => {
     expect(readRunLedger({ now })).toHaveLength(2);
     const lines = fs.readFileSync(runLedgerFilePath(), "utf8").trim().split("\n");
     expect(lines).toHaveLength(3);
-    expect(readRunLedger({ now }).find((run) => run.nodeId === "local")?.equivalentCostUsd).toBe(123);
+    expect(readRunLedger({ now }).find((run) => run.nodeId === undefined)?.equivalentCostUsd).toBe(123);
     fs.rmSync(runLedgerFilePath());
     fs.mkdirSync(runLedgerFilePath());
     expect(() => appendRunLedger(entry("RUN-FAIL"))).toThrow();
@@ -93,24 +93,134 @@ describe("insights ledger correctness", () => {
     tempHub();
     appendRunLedger(entry("RUN-LEGACY-PROJECT", { projectId: undefined }));
     appendRunLedger(entry("RUN-OTHER-STATUS", { status: "failed" }));
-    appendRunLedger(entry("RUN-OTHER-NODE", { nodeId: "other" }));
-    const result = queryHubInsights({ days: 7, now, projectId: "project-a", nodeId: "local", status: "succeeded" }, { projects: [{ id: "project-a", name: "Real project", root: "/tmp/real-project" }] });
+    appendRunLedger(entry("RUN-OTHER-PROJECT", { projectRoot: "/tmp/another-project" }));
+    const result = queryHubInsights({ days: 7, now, projectId: "project-a", status: "succeeded" }, { projects: [{ id: "project-a", name: "Real project", root: "/tmp/real-project" }] });
     expect(result.kpi.totalRuns).toBe(1);
     expect(result.heatmap.reduce((sum, cell) => sum + cell.runs, 0)).toBe(1);
     expect(result.heatmap.find((cell) => cell.runs === 1)?.coverage).toEqual(result.kpi.coverage);
   });
 
-  test("never infers project identity across nodes that happen to use the same root", () => {
+  test("reads historical node metadata and deduplicates old JSONL without exposing node filters", () => {
     tempHub();
-    appendRunLedger(entry("RUN-REGISTERED", { nodeId: "registered-node" }));
-    appendRunLedger(entry("RUN-UNREGISTERED", { nodeId: "unregistered-node" }));
-    const options = { projects: [{ id: "registered-project", name: "Registered", root: "/tmp/real-project", nodeId: "registered-node" }] };
-    const selected = queryHubInsights({ days: 7, now, projectId: "registered-project" }, options);
+    const historical = entry("RUN-LEGACY", { nodeId: "local", nodeName: "Old local label", equivalentCostUsd: 1, costSource: "reported" });
+    const remoteHistory = entry("RUN-LEGACY", { nodeId: "old-machine", nodeName: "Old machine", equivalentCostUsd: 2, costSource: "reported" });
+    const file = runLedgerFilePath();
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, [
+      JSON.stringify(historical), "{malformed historical row",
+      JSON.stringify(remoteHistory), JSON.stringify({ ...historical, equivalentCostUsd: 3 }),
+    ].join("\n") + "\n");
+    const before = fs.readFileSync(file);
+    const history = readRunLedger({ now });
+    expect(history).toHaveLength(2);
+    expect(history.find((run) => run.nodeId === "local")).toMatchObject({ nodeName: "Old local label", equivalentCostUsd: 3 });
+    expect(history.find((run) => run.nodeId === "old-machine")).toMatchObject({ nodeName: "Old machine", equivalentCostUsd: 2 });
+    const selected = queryHubInsights({ days: 7, now, projectId: "registered-project" }, {
+      projects: [{ id: "registered-project", name: "Registered local", root: "/tmp/real-project" }],
+    });
     expect(selected.kpi.totalRuns).toBe(1);
+    expect(selected.kpi.equivalentCostUsd).toBe(3);
     expect(selected.heatmap.reduce((sum, cell) => sum + cell.runs, 0)).toBe(1);
-    const unregistered = queryHubInsights({ days: 7, now, projectId: "registered-project", nodeId: "unregistered-node" }, options);
-    expect(unregistered.kpi.totalRuns).toBe(0);
-    expect(unregistered.heatmap.every((cell) => cell.runs === 0)).toBe(true);
+    expect(selected.topRequirements).toHaveLength(1);
+    expect(selected.topRequirements[0]).toMatchObject({ projectId: "registered-project", projectName: "Registered local", runs: 1 });
+    expect(selected.topRequirements[0]).not.toHaveProperty("nodeId");
+    expect(selected.filter).not.toHaveProperty("nodeId");
+    expect(selected.facets).not.toHaveProperty("nodes");
+    expect(fs.readFileSync(file)).toEqual(before);
+    appendRunLedger(entry("RUN-LEGACY", { equivalentCostUsd: 4, costSource: "reported" }));
+    expect(readRunLedger({ now })).toHaveLength(2);
+    expect(queryHubInsights({ days: 7, now }, { projects: [] }).kpi.equivalentCostUsd).toBe(6);
+  });
+
+  test("resolves same-root history only for local entries and excludes remote history from every project-filtered rollup", () => {
+    tempHub();
+    appendRunLedger(entry("RUN-LOCAL", { usage: usage(100), usageSource: "reported" }));
+    appendRunLedger(entry("RUN-OLD-LOCAL", { nodeId: "local", usage: usage(200), usageSource: "reported" }));
+    appendRunLedger(entry("RUN-REMOTE", {
+      nodeId: "old-machine", usage: usage(900), usageSource: "reported",
+      equivalentCostUsd: 9, costSource: "reported",
+    }));
+    const projects = [{ id: "registered-project", name: "Registered local", root: "/tmp/real-project" }];
+    const all = queryHubInsights({ days: 7, now }, { projects });
+    expect(all.kpi.totalRuns).toBe(3);
+    expect(all.topRequirements).toHaveLength(2);
+    expect(all.topRequirements.find((r) => r.projectId === "registered-project")).toMatchObject({
+      projectName: "Registered local", runs: 2, tokens: 300,
+    });
+    expect(all.topRequirements.find((r) => r.projectId !== "registered-project")).toMatchObject({
+      projectName: "real-project", projectRoot: "/tmp/real-project", runs: 1, tokens: 900,
+    });
+    expect(all.facets.projects).toEqual([{ id: "registered-project", name: "Registered local" }]);
+
+    const selected = queryHubInsights({ days: 7, now, projectId: "registered-project" }, { projects });
+    expect(selected.kpi).toMatchObject({ totalRuns: 2, totalTokens: 300, equivalentCostUsd: 0 });
+    expect(selected.topRequirements).toHaveLength(1);
+    expect(selected.topRequirements[0]).toMatchObject({ projectId: "registered-project", runs: 2, tokens: 300 });
+    expect(selected.dailySeries.reduce((sum, day) => sum + day.runs, 0)).toBe(2);
+    expect(selected.heatmap.reduce((sum, day) => sum + day.runs, 0)).toBe(2);
+    expect(selected.byAction).toMatchObject([{ action: "implement", runs: 2, tokens: 300 }]);
+    expect(selected.byQuotaPool).toMatchObject([{ runs: 2, tokens: 300 }]);
+    expect(selected.byHarness).toMatchObject([{ runs: 2, tokens: 300 }]);
+    expect(selected.byModel).toMatchObject([{ runs: 2, avgTokens: 150 }]);
+  });
+
+  test("keeps unresolved local and remote requirement rankings and churn diagnostics separate by historical machine", () => {
+    tempHub();
+    const names = ["Local history", "Remote A", "Remote B"];
+    for (const [index, nodeId] of [undefined, "old-a", "old-b"].entries()) {
+      for (let i = 0; i < 2; i++) {
+        appendRunLedger(entry(`RUN-SHARED-${i}`, {
+          nodeId: index === 0 && i === 1 ? "local" : nodeId,
+          projectName: names[index], action: "fix",
+          usage: usage((index + 1) * 100), usageSource: "reported",
+          equivalentCostUsd: index + 1, costSource: "reported",
+        }));
+      }
+    }
+    const result = queryHubInsights({ days: 7, now }, { projects: [] });
+    expect(readRunLedger({ now })).toHaveLength(6);
+    expect(result.kpi).toMatchObject({ totalRuns: 6, totalTokens: 1200, equivalentCostUsd: 12 });
+    expect(result.topRequirements).toHaveLength(3);
+    expect(result.topRequirements.map((r) => ({
+      projectName: r.projectName, requirementId: r.requirementId, runs: r.runs,
+      tokens: r.tokens, equivalentCostUsd: r.equivalentCostUsd,
+    }))).toEqual([
+      { projectName: "Remote B", requirementId: "REQ-001", runs: 2, tokens: 600, equivalentCostUsd: 6 },
+      { projectName: "Remote A", requirementId: "REQ-001", runs: 2, tokens: 400, equivalentCostUsd: 4 },
+      { projectName: "Local history", requirementId: "REQ-001", runs: 2, tokens: 200, equivalentCostUsd: 2 },
+    ]);
+    expect(new Set(result.topRequirements.map((r) => r.projectId)).size).toBe(3);
+    expect(result.topRequirements.every((r) => r.projectRoot === "/tmp/real-project")).toBe(true);
+    expect(result.diagnostics.filter((d) => d.kind === "fix_churn")).toEqual([]);
+    expect(result.facets.projects).toEqual([]);
+  });
+
+  test("retains explicit historical remote project IDs as selectable identities without borrowing same-root local names", () => {
+    tempHub();
+    const remoteProjectId = "old-machine:/tmp/real-project";
+    appendRunLedger(entry("RUN-OLD-REMOTE", {
+      nodeId: "old-machine", projectId: remoteProjectId, projectName: "Historical remote",
+      equivalentCostUsd: 2, costSource: "reported",
+    }));
+    appendRunLedger(entry("RUN-OLD-REMOTE-2", {
+      nodeId: "old-machine", projectId: remoteProjectId, equivalentCostUsd: 3, costSource: "reported",
+    }));
+    appendRunLedger(entry("RUN-LOCAL"));
+    const projects = [{ id: "registered-project", name: "Registered local", root: "/tmp/real-project" }];
+    const selected = queryHubInsights({ days: 7, now, projectId: remoteProjectId }, { projects });
+    expect(selected.kpi).toMatchObject({ totalRuns: 2, equivalentCostUsd: 5 });
+    expect(selected.topRequirements).toHaveLength(1);
+    expect(selected.topRequirements[0]).toMatchObject({
+      projectId: remoteProjectId, projectName: "Historical remote", runs: 2, equivalentCostUsd: 5,
+    });
+    expect(selected.heatmap.reduce((sum, day) => sum + day.runs, 0)).toBe(2);
+    expect(selected.facets.projects).toEqual([
+      { id: "registered-project", name: "Registered local" },
+      { id: remoteProjectId, name: "Historical remote" },
+    ]);
+    const local = queryHubInsights({ days: 7, now, projectId: "registered-project" }, { projects });
+    expect(local.kpi.totalRuns).toBe(1);
+    expect(local.topRequirements).toMatchObject([{ projectId: "registered-project", runs: 1 }]);
   });
 
   for (const localNow of ["2026-03-10T00:30:00", "2026-11-03T00:30:00"]) {
@@ -237,19 +347,25 @@ describe("insights ledger correctness", () => {
     await appendThreadMessage(root, thread.id, { actor: "agent", message: "Linked response", runId: "RUN-THREAD-LINKED", focusedReqId: done.state.id });
     await updateProjectThread(root, thread.id, { archived: true });
     const scanned: RunLedgerEntry[] = [];
-    scanProjectRunLedgerEntries([{ root }], "remote-node", (run) => scanned.push(run));
+    scanProjectRunLedgerEntries([{ root }], (run) => scanned.push(run));
     expect(scanned).toHaveLength(4);
-    expect(scanned.every((run) => run.nodeId === "remote-node")).toBe(true);
+    expect(scanned.every((run) => run.nodeId === undefined && run.nodeName === undefined)).toBe(true);
     expect(scanned.find((run) => run.runId === "RUN-DONE")).toMatchObject({ durationMs: 0, costSource: "unknown" });
     expect(scanned.find((run) => run.runId === "RUN-DONE")?.toolCallsCount).toBeUndefined();
     expect(scanned.find((run) => run.runId === "RUN-THREAD")?.requirementId).toBe("");
     expect(scanned.find((run) => run.runId === "RUN-THREAD-LINKED")?.requirementId).toBe(done.state.id);
-    expect(() => scanProjectRunLedgerEntries([{ root }], "remote-node", () => { throw new Error("durability failed"); })).toThrow("durability failed");
+    expect(() => scanProjectRunLedgerEntries([{ root }], () => { throw new Error("durability failed"); })).toThrow("durability failed");
     const result = queryHubInsights({ days: 0, now }, { projects: [{ id: "historical", name: "Historical", root }] });
     expect(result.kpi.totalRuns).toBe(4);
     expect(result.kpi.coverage.usageRuns).toBe(0);
     expect(result.topRequirements).toHaveLength(2);
     expect(fs.existsSync(runLedgerFilePath())).toBe(false);
+    appendRunLedger({ ...scanned.find((run) => run.runId === "RUN-DONE")!, nodeId: "local", nodeName: "Historical local" });
+    const historicalBytes = fs.readFileSync(runLedgerFilePath());
+    const recovered = queryHubInsights({ days: 0, now }, { projects: [{ id: "historical", name: "Historical", root }] });
+    expect(recovered.kpi.totalRuns).toBe(4);
+    expect(recovered.topRequirements).toHaveLength(2);
+    expect(fs.readFileSync(runLedgerFilePath())).toEqual(historicalBytes);
   });
 
   test("validates and persists usage provenance through state and run JSON, without inventing provenance for old usage", async () => {

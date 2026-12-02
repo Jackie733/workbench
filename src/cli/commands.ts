@@ -40,15 +40,6 @@ import { executeWorkbenchTool } from "../mcp/tools.ts";
 import { ensureAuthCredentials, isLoopbackBind, resetAuthPassword } from "../server/auth.ts";
 import { startWorkbenchServer } from "../server/index.ts";
 import { getDaemonStatus, lanUrlFor, openUrlInBrowser, startDaemon, stopDaemon } from "./daemon.ts";
-import {
-  createNodeServiceManager,
-  defaultNodeIdentity,
-  promptNodePassword,
-  readNodeConfig,
-  runNodeForeground,
-  startDetachedNode,
-  type NodeConfig,
-} from "./node_service.ts";
 import type * as userService from "./service.ts";
 import { resolveForegroundServePort, type ParsedArgs } from "./args.ts";
 import { parseJsonValue, printResult, readScreenshotManifest, readValueOrFile, stageCliAttachments } from "./helpers.ts";
@@ -70,7 +61,7 @@ export async function executeCliCommand(parsed: ParsedArgs, root: string, asJson
         if (asJson) {
           printResult({ password }, true);
         } else {
-          process.stdout.write(`已生成新的局域网访问密码（同样用于 wb node --token）：\n\n  ${password}\n\n请妥善保存；浏览器登录或 WSL2 接入时输入此密码即可。\n`);
+          process.stdout.write(`已生成新的局域网访问密码：\n\n  ${password}\n\n请妥善保存；浏览器登录或使用 Authorization: Bearer 访问时输入此密码即可。\n`);
         }
         return 0;
       }
@@ -103,88 +94,6 @@ export async function executeCliCommand(parsed: ParsedArgs, root: string, asJson
           process.stderr.write(`\n局域网密码已存在；如需查看或重置，请运行：wb service password\n`);
         }
       }
-      return 0;
-    }
-
-    case "node": {
-      const action = parsed.positionals[0];
-      if (!action || !["install", "start", "stop", "restart", "reconnect", "status", "uninstall", "connect"].includes(action) || parsed.positionals.length !== 1) {
-        throw new WorkbenchError(
-          "invalid_input",
-          "用法: wb node install --hub <url> [--token <pwd>] [--id <id>] [--name <name>] | start | stop | restart | reconnect | status | uninstall | connect",
-        );
-      }
-      const allowedFlags = new Set(action === "reconnect" ? ["json", "root"] : ["json", "root", "hub", "token", "id", "name"]);
-      for (const flag of parsed.flags.keys()) {
-        if (!allowedFlags.has(flag)) throw new WorkbenchError("invalid_input", `未知 node 参数: --${flag}`);
-      }
-      const nodeMgr = createNodeServiceManager();
-      if (action === "reconnect") {
-        const result = await nodeMgr.reconnect(() => {
-          if (asJson) throw new WorkbenchError("invalid_input", "请在交互终端运行 wb node reconnect 更新 Hub 访问密码。");
-          return promptNodePassword();
-        });
-        if (asJson) {
-          printResult(result, true);
-        } else if (result.connected) {
-          printResult(`节点 ${result.nodeName} 已连接到 Hub。`, false);
-        } else {
-          const detail = result.lastError ? `（${result.lastError}）` : "";
-          throw new WorkbenchError("execution_failed", `凭据验证成功，节点尚未建立 WebSocket 连接${detail}。`);
-        }
-        return result.connected ? 0 : 1;
-      }
-      if (action === "status" || action === "stop" || action === "uninstall" || action === "restart") {
-        const result = await nodeMgr.controlService(action);
-        printResult(result, asJson);
-        return 0;
-      }
-
-      const existingCfg = readNodeConfig();
-      const defaults = defaultNodeIdentity();
-      const hubFlag = parsed.flags.get("hub");
-      const tokenFlag = parsed.flags.get("token");
-      const idFlag = parsed.flags.get("id");
-      const nameFlag = parsed.flags.get("name");
-      const hubUrl = typeof hubFlag === "string" && hubFlag.trim() ? hubFlag.trim() : existingCfg?.hubUrl;
-      const token = typeof tokenFlag === "string" && tokenFlag.trim() ? tokenFlag.trim() : existingCfg?.token;
-      const nodeId = typeof idFlag === "string" && idFlag.trim() ? idFlag.trim() : existingCfg?.nodeId ?? defaults.nodeId;
-      const nodeName = typeof nameFlag === "string" && nameFlag.trim() ? nameFlag.trim() : existingCfg?.nodeName ?? defaults.nodeName;
-
-      if (action === "install") {
-        if (!hubUrl) {
-          throw new WorkbenchError("invalid_input", "请提供主控 Hub 地址，例如: wb node install --hub http://192.168.1.10:4318 --token <密码>");
-        }
-        const cfg: NodeConfig = { schemaVersion: 1, hubUrl, ...(token ? { token } : {}), nodeId, nodeName };
-        const status = await nodeMgr.installService(cfg);
-        printResult(status, asJson);
-        return 0;
-      }
-
-      if (action === "start") {
-        if (nodeMgr.readInstallation() && typeof hubFlag !== "string" && typeof tokenFlag !== "string") {
-          const status = await nodeMgr.controlService("start");
-          printResult(status, asJson);
-          return 0;
-        }
-        if (!hubUrl) {
-          throw new WorkbenchError("invalid_input", "尚未配置远程节点；请传入 --hub http://<ubuntu-ip>:4318 --token <密码>");
-        }
-        const cfg: NodeConfig = { schemaVersion: 1, hubUrl, ...(token ? { token } : {}), nodeId, nodeName };
-        const status = await startDetachedNode(cfg);
-        printResult(status, asJson);
-        return 0;
-      }
-
-      // action === "connect"
-      if (!hubUrl) {
-        throw new WorkbenchError("invalid_input", "尚未配置远程节点；请传入 --hub http://<ubuntu-ip>:4318 --token <密码>");
-      }
-      const cfg: NodeConfig = { schemaVersion: 1, hubUrl, ...(token ? { token } : {}), nodeId, nodeName };
-      if (!asJson) {
-        process.stderr.write(`正在以节点 ${cfg.nodeName} (${cfg.nodeId}) 连接 Hub: ${cfg.hubUrl} ...\n`);
-      }
-      await runNodeForeground(cfg);
       return 0;
     }
 

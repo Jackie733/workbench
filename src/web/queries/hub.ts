@@ -149,7 +149,6 @@ export function useHubStateQuery(enabled = true) {
       applyHubState(hub, snapshotStartedAt);
       return hub;
     },
-    refetchInterval: (query) => query.state.data?.nodes?.some((node) => node.update?.phase === "running") ? 3_000 : false,
     enabled,
   });
 }
@@ -157,9 +156,7 @@ export function useHubStateQuery(enabled = true) {
 export function useProjectQuery(activeProjectId: string | null) {
   const { data: hub } = useHubStateQuery();
   const projectId = activeProjectId ?? (hub?.hubMode ? hub.activeProjectId ?? hub.projects[0]?.id ?? null : null);
-  const activeProj = hub?.projects.find((p) => p.id === projectId);
-  const nodeOffline = Boolean(hub?.hubMode && activeProj && activeProj.nodeOnline === false);
-  const enabled = hub !== undefined && (!hub.hubMode || hub.projects.length > 0) && !nodeOffline;
+  const enabled = hub !== undefined && (!hub.hubMode || hub.projects.length > 0);
   return useQuery({
     queryKey: queryKeys.project(projectId),
     queryFn: async ({ signal, queryKey: [, requestProjectId] }) => {
@@ -248,22 +245,20 @@ export async function switchProject(pid: string): Promise<void> {
   });
 }
 
-export async function openAddProjectModal(preferredNodeId?: string): Promise<void> {
+export async function openAddProjectModal(): Promise<void> {
   const ui = useUiStore.getState();
   ui.setSidebarOpen(false);
-  const nodeId = preferredNodeId && preferredNodeId !== "local" ? preferredNodeId : "local";
   try {
-    const browse = await api.browseFs(undefined, nodeId);
+    const browse = await api.browseFs();
     ui.setModal({
       kind: "add_project",
-      nodeId,
       browse,
       pathInput: browse.currentPath,
       nameInput: "",
       initPrivacy: "local",
     });
   } catch (err) {
-    ui.setModal({ kind: "add_project", nodeId, browse: null, pathInput: "", nameInput: "", initPrivacy: "local" });
+    ui.setModal({ kind: "add_project", browse: null, pathInput: "", nameInput: "", initPrivacy: "local" });
     ui.showToastError(err);
   }
 }

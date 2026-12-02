@@ -39,8 +39,6 @@ export interface LocalProjectSnapshot {
 
 export function httpStatusForError(code: WorkbenchErrorCode): number {
   switch (code) {
-    case "node_offline":
-      return 503;
     case "not_initialized":
     case "invalid_input":
     case "invalid_path":
@@ -57,7 +55,6 @@ export function httpStatusForError(code: WorkbenchErrorCode): number {
     case "acceptance_gate_failed":
     case "lock_timeout":
     case "capability_unsupported":
-    case "node_paused":
       return 409;
     case "corrupt_record":
     case "unsupported_schema":
@@ -292,7 +289,7 @@ export async function rebuildWebBundleSilently(
 
 /**
  * Creates a reusable handler for all project-scoped Workbench API routes.
- * Shared identically by the Hub server (local projects) and `wb node` (remote projects).
+ * Shared by all local projects served by the Hub.
  */
 
 export interface ProjectApiContext {

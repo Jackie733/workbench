@@ -289,9 +289,7 @@ export async function applyThreadActionAction(
         requestStartedAt,
       );
     }
-    if (res.designStartErrorCode === "node_paused") {
-      ui.showToastKey("archive.threadPaused", undefined, true);
-    } else if (res.designStartError) {
+    if (res.designStartError) {
       ui.showToast(res.designStartError, true);
     } else if (res.action.result?.warning) {
       ui.showToast(res.action.result.warning);
@@ -356,8 +354,7 @@ export async function applyThreadActionsBatchAction(
   const okCount = res.results.filter((r) => r.ok).length;
   const failCount = res.results.length - okCount;
   for (const item of res.results) {
-    if (item.designStartErrorCode === "node_paused") ui.showToastKey("archive.threadPaused", undefined, true);
-    else if (item.designStartError) ui.showToast(item.designStartError, true);
+    if (item.designStartError) ui.showToast(item.designStartError, true);
   }
   if (failCount > 0) {
     const firstErr = res.results.find((r) => !r.ok)?.error?.message ?? "";

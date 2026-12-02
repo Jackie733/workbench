@@ -55,10 +55,6 @@ import type {
   HubObservabilityConfig,
   HubProjectEntry,
   ModelTarget,
-  ManagementOperation,
-  NodeDiagnostics,
-  NodeUpdateStatus,
-  RemoteNodeInfo,
   RoutingConfig,
 } from "../hub/types.ts";
 
@@ -119,7 +115,6 @@ export interface ProjectInfoResponse {
 }
 
 export interface HubProjectSummary extends HubProjectEntry {
-  nodeOnline?: boolean;
   initialized: boolean;
   isGitRepo: boolean;
   activeCount: number;
@@ -133,9 +128,7 @@ export interface HubProjectSummary extends HubProjectEntry {
 export interface HubStateResponse {
   hubMode: boolean;
   activeProjectId: string | null;
-  activeNodeId?: string;
   projects: HubProjectSummary[];
-  nodes?: RemoteNodeInfo[];
   harnesses: HarnessInfo[];
   routing: RoutingConfig | null;
   outputLanguage?: OutputLanguage;
@@ -143,7 +136,6 @@ export interface HubStateResponse {
   giteeTokenMasked?: string | null;
   activeRuns: Array<AgentRunRecord & { requirementId: string; root?: string; projectId?: string }>;
   cooldownCount?: number;
-  managementWarnings?: string[];
 }
 
 export interface ProjectSandboxItem extends SandboxRecord {
@@ -172,15 +164,13 @@ export interface BrowseResponse {
   entries: BrowseEntry[];
 }
 
-export interface ManagementResult {
-  operation: ManagementOperation;
-  detail?: RequirementDetail;
-  receipt?: ManagementReceipt;
+export interface RequirementArchiveResult {
+  detail: RequirementDetail;
+  summary?: RequirementSummary;
+  receipt: ManagementReceipt;
 }
 
 export interface RequirementArchivePreview {
-  nodeId: string;
-  projectId: string;
   title: string;
   revision: number;
   stage: Stage;
@@ -228,8 +218,7 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   const projectId = explicitProject === "default" ? null : explicitProject ?? activeProjectScope;
   const method = init?.method ?? "GET";
   const mutation = method !== "GET" && !target.pathname.startsWith("/api/auth/");
-  const nodeControl = /^\/api\/hub\/(?:nodes\/[^/]+\/(?:update|admission)|management-operations\/[^/]+\/(?:reconcile|retire))$/.test(target.pathname);
-  const finish = mutation && !nodeControl ? queryRefreshQueue.begin(projectId) : undefined;
+  const finish = mutation ? queryRefreshQueue.begin(projectId) : undefined;
   try {
     const resp = await fetch(url, {
       ...init,
@@ -267,23 +256,11 @@ export const api = {
       opts?.stats === false ? "/api/hub/state?stats=0" : "/api/hub/state",
       { signal: opts?.signal },
     ),
-  updateNode: ({ nodeId, revision }: { nodeId: string; revision: string }) =>
-    requestJson<NodeUpdateStatus>(`/api/hub/nodes/${encodeURIComponent(nodeId)}/update`, { method: "POST", body: JSON.stringify({ revision }) }),
-  getNodeDiagnostics: (nodeId: string, signal?: AbortSignal) =>
-    requestJson<NodeDiagnostics>(`/api/hub/nodes/${encodeURIComponent(nodeId)}/diagnostics`, { signal }),
-  setNodeAdmission: (nodeId: string, input: { paused: boolean; expectedRevision: number; operationId: string }) =>
-    requestJson<ManagementResult>(`/api/hub/nodes/${encodeURIComponent(nodeId)}/admission`, { method: "POST", body: JSON.stringify(input) }),
-  listManagementOperations: (nodeId?: string, signal?: AbortSignal) =>
-    requestJson<{ operations: ManagementOperation[] }>(`/api/hub/management-operations${nodeId ? `?node=${encodeURIComponent(nodeId)}` : ""}`, { signal }),
-  reconcileManagementOperation: (operationId: string) =>
-    requestJson<ManagementResult>(`/api/hub/management-operations/${encodeURIComponent(operationId)}/reconcile`, { method: "POST" }),
-  retireManagementOperation: (operationId: string) =>
-    requestJson<{ operation: ManagementOperation }>(`/api/hub/management-operations/${encodeURIComponent(operationId)}/retire`, { method: "POST", body: JSON.stringify({ acknowledgeUnknown: true }) }),
   getRequirementArchivePreview: (projectId: string, id: string, signal?: AbortSignal) =>
     requestJson<RequirementArchivePreview>(`/api/requirements/${encodeURIComponent(id)}/archive-preview?project=${encodeURIComponent(projectId)}`, { signal }),
-  setRequirementArchive: (projectId: string, id: string, input: { archived: boolean; expectedRevision: number; operationId: string }) =>
-    requestJson<ManagementResult>(`/api/requirements/${encodeURIComponent(id)}/archive?project=${encodeURIComponent(projectId)}`, { method: "POST", body: JSON.stringify(input) }),
-  addHubProject: (input: { root: string; name?: string; initPrivacy?: PrivacyMode; activate?: boolean; nodeId?: string }) =>
+  setRequirementArchive: (projectId: string, id: string, input: { archived: boolean; expectedRevision: number; operationId?: string }) =>
+    requestJson<RequirementArchiveResult>(`/api/requirements/${encodeURIComponent(id)}/archive?project=${encodeURIComponent(projectId)}`, { method: "POST", body: JSON.stringify(input) }),
+  addHubProject: (input: { root: string; name?: string; initPrivacy?: PrivacyMode; activate?: boolean }) =>
     requestJson<{ project: HubProjectEntry; activeProjectId: string | null; projects: HubProjectSummary[] }>("/api/hub/projects", {
       method: "POST",
       body: JSON.stringify(input),
@@ -303,17 +280,14 @@ export const api = {
       `/api/hub/projects/${encodeURIComponent(projectId)}`,
       { method: "DELETE" },
     ),
-  browseFs: (targetPath?: string, nodeId?: string) => {
+  browseFs: (targetPath?: string) => {
     const params = new URLSearchParams();
     if (targetPath) params.set("path", targetPath);
-    if (nodeId && nodeId !== "local") params.set("node", nodeId);
     const qs = params.toString();
     return requestJson<BrowseResponse>(qs ? `/api/fs/browse?${qs}` : "/api/fs/browse");
   },
-  refreshHarnesses: (nodeId?: string) => {
-    const qs = nodeId && nodeId !== "local" ? `?node=${encodeURIComponent(nodeId)}` : "";
-    return requestJson<{ harnesses: HarnessInfo[] }>(`/api/hub/harnesses/refresh${qs}`, { method: "POST" });
-  },
+  refreshHarnesses: () =>
+    requestJson<{ harnesses: HarnessInfo[] }>("/api/hub/harnesses/refresh", { method: "POST" }),
   saveRouting: (routing: RoutingConfig, projectId?: string | null) =>
     requestJson<{ routing: RoutingConfig }>(withProjectParam("/api/project/routing", projectId), {
       method: "PUT",
@@ -343,7 +317,6 @@ export const api = {
     const qs = new URLSearchParams();
     if (filter.days !== undefined) qs.set("days", String(filter.days));
     if (filter.projectId) qs.set("projectId", filter.projectId);
-    if (filter.nodeId) qs.set("nodeId", filter.nodeId);
     if (filter.quotaPool) qs.set("quotaPool", filter.quotaPool);
     if (filter.harness) qs.set("harness", filter.harness);
     if (filter.action) qs.set("action", filter.action);
@@ -712,7 +685,6 @@ export const api = {
       sandbox?: SandboxRecord;
       run?: AgentRunRecord;
       target?: ModelTarget;
-      dispatchError?: { code: "node_paused" };
     }>(
       withProjectParam(`/api/requirements/${encodeURIComponent(id)}/approve`, projectId),
       { method: "POST", body: JSON.stringify(input) },

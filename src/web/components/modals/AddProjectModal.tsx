@@ -1,4 +1,4 @@
-import { Folder, GitBranch, Info, Laptop, Server } from "lucide-react";
+import { Folder, GitBranch } from "lucide-react";
 import type { PrivacyMode } from "../../../core/types.ts";
 import { api, setApiProjectScope } from "../../api.ts";
 import { runBusy } from "../../queries.ts";
@@ -6,15 +6,12 @@ import { t } from "../../i18n.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
 import { Icon } from "../Icon.tsx";
 import { ModalShell } from "../Primitives.tsx";
-import { Alert, AlertDescription, AlertTitle } from "../ui/alert.tsx";
 import { AsyncButton } from "../ui/async-button.tsx";
 import { Badge } from "../ui/badge.tsx";
 import { Button } from "../ui/button.tsx";
 import { DialogFooter, DialogHeader, DialogPanel, DialogTitle } from "../ui/dialog.tsx";
 import { Input } from "../ui/input.tsx";
 import { Label } from "../ui/label.tsx";
-import { RadioGroupPrimitive, RadioPrimitive } from "../ui/radio-group.tsx";
-import { SegmentedControl, SegmentedControlItem } from "../ui/segmented-control.tsx";
 import { SimpleSelect } from "../ui/select.tsx";
 import { ScrollArea } from "../ui/scroll-area.tsx";
 import type { ModalCommonProps, ModalVariant } from "./shared.ts";
@@ -22,24 +19,19 @@ import type { ModalCommonProps, ModalVariant } from "./shared.ts";
 export function AddProjectModal({ m, common }: { m: ModalVariant<"add_project">; common: ModalCommonProps }) {
   const { language, busy, setModal, close, closeSubmitted, showToastKey, setActiveProjectId, setSelectedId, setSelectedDiffFile, setQuery, hub, project } = common;
   const browse = m.browse;
-  const nodes = hub?.nodes ?? [];
-  const connectedNodes = nodes.filter((n) => n.isLocal || n.connected);
-  const selectedNodeId = m.nodeId || "local";
-  const originHint = typeof window !== "undefined" ? window.location.origin : "http://<ubuntu-ip>:4318";
 
-  const browseDir = async (targetPath?: string, nodeOverride?: string) => {
-    const targetNode = nodeOverride ?? selectedNodeId;
+  const browseDir = async (targetPath?: string) => {
     try {
-      const next = await api.browseFs(targetPath, targetNode);
+      const next = await api.browseFs(targetPath);
       setModal((prev) =>
         prev?.kind === "add_project"
-          ? { ...prev, nodeId: targetNode, browse: next, pathInput: next.currentPath }
+          ? { ...prev, browse: next, pathInput: next.currentPath }
           : prev,
       );
     } catch (err) {
       setModal((prev) =>
         prev?.kind === "add_project"
-          ? { ...prev, nodeId: targetNode, browse: null, pathInput: "" }
+          ? { ...prev, browse: null, pathInput: "" }
           : prev,
       );
       useUiStore.getState().showToastError(err);
@@ -58,7 +50,6 @@ export function AddProjectModal({ m, common }: { m: ModalVariant<"add_project">;
         root: rootPath,
         name: m.nameInput.trim() || undefined,
         initPrivacy: m.initPrivacy === "none" ? undefined : m.initPrivacy,
-        ...(selectedNodeId !== "local" ? { nodeId: selectedNodeId } : {}),
       });
       if (useUiStore.getState().activeProjectId !== originalUi.activeProjectId || useUiStore.getState().modalInstanceId !== originalUi.modalInstanceId) return out;
       setApiProjectScope(out.project.id);
@@ -81,69 +72,10 @@ export function AddProjectModal({ m, common }: { m: ModalVariant<"add_project">;
           <DialogTitle className="flex items-center gap-2">
             <span>{t(language, "addProject.title")}</span>
           </DialogTitle>
-          <Button
-            variant="ghost"
-            size="xs"
-            type="button"
-            data-testid="toggle-node-help-btn"
-            onClick={() =>
-              setModal((prev) => (prev?.kind === "add_project" ? { ...prev, showNodeHelp: !prev.showNodeHelp } : prev))
-            }
-          >
-            {m.showNodeHelp ? t(language, "addProject.helpClose") : t(language, "addProject.helpOpen")}
-          </Button>
         </div>
       </DialogHeader>
 
       <DialogPanel className="space-y-3">
-        {(connectedNodes.length > 1 || selectedNodeId !== "local") && (
-          <div>
-            <Label className="mb-1 block text-xs text-muted-foreground font-normal">
-              {t(language, "addProject.nodeLabel")}
-            </Label>
-            <SegmentedControl
-              size="sm"
-              aria-label={t(language, "addProject.nodeAria")}
-              data-testid="add-project-node-tabs"
-              render={
-                <RadioGroupPrimitive
-                  className="flex flex-wrap items-center"
-                  value={selectedNodeId}
-                  onValueChange={(next) => {
-                    if (next) void browseDir(undefined, next);
-                  }}
-                />
-              }
-            >
-              {connectedNodes.map((n) => (
-                <SegmentedControlItem
-                  key={n.nodeId}
-                  render={<RadioPrimitive.Root value={n.nodeId} data-testid={`add-project-node-${n.nodeId}`} />}
-                >
-                  <Icon icon={n.isLocal ? Server : Laptop} size={14} /> {n.name}
-                </SegmentedControlItem>
-              ))}
-            </SegmentedControl>
-          </div>
-        )}
-
-        {m.showNodeHelp && (
-          <Alert variant="info" data-testid="node-connect-guide">
-            <Icon icon={Info} size={14} />
-            <AlertTitle>{t(language, "addProject.helpTitle")}</AlertTitle>
-            <AlertDescription className="space-y-1.5">
-              <div>{t(language, "addProject.helpDesc")}</div>
-              <pre className="whitespace-pre-wrap font-mono text-xs">
-                {`wb node install --hub ${originHint} --token <${t(language, "addProject.installToken")}> --id wsl-work --name "WSL"`}
-              </pre>
-              <div className="muted">
-                {t(language, "addProject.helpNotePrefix")}
-                <code>wb service password</code>
-                {t(language, "addProject.helpNoteSuffix")}
-              </div>
-            </AlertDescription>
-          </Alert>
-        )}
 
         <div>
           <Label htmlFor="add-project-path" className="mb-1 block text-xs text-muted-foreground font-normal">

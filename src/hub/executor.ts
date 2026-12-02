@@ -55,8 +55,6 @@ export class HubExecutor {
   private readonly plainTextFallbackHarnesses = new Set<HarnessId>();
   private readonly rpcFallbackHarnesses = new Set<HarnessId>();
   private readonly listeners = new Set<(ev: RunExecutorEvent) => void>();
-  private readonly runAdmissionGuards = new Set<() => void>();
-  private pendingRunStarts = 0;
   private readonly cliEntryPath: string;
   private readonly commandBuilder?: CustomCommandBuilder;
   private readonly getHubPreferences?: () => {
@@ -65,7 +63,6 @@ export class HubExecutor {
   };
   private readonly onTelemetryOutcome?: (outcome: TelemetryOutcomeInput) => void;
   private readonly onLedgerEntry?: (entry: RunLedgerEntry) => void;
-  private readonly nodeId?: string;
   private readonly hasCustomInitialHarnesses: boolean;
   private readonly discoverQuickFn: () => HarnessInfo[];
   private readonly discoverFullFn: (signal?: AbortSignal) => Promise<HarnessInfo[]>;
@@ -87,7 +84,6 @@ export class HubExecutor {
     };
     onTelemetryOutcome?: (outcome: TelemetryOutcomeInput) => void;
     onLedgerEntry?: (entry: RunLedgerEntry) => void;
-    nodeId?: string;
   } = {}) {
     this.cliEntryPath = options.cliEntryPath ?? path.resolve(import.meta.dir, "../cli/index.ts");
     this.commandBuilder = options.commandBuilder;
@@ -96,7 +92,6 @@ export class HubExecutor {
     this.getHubPreferences = options.getHubPreferences;
     this.onTelemetryOutcome = options.onTelemetryOutcome;
     this.onLedgerEntry = options.onLedgerEntry;
-    this.nodeId = options.nodeId;
     this.hasCustomInitialHarnesses = Boolean(options.initialHarnesses);
     if (options.initialHarnesses) {
       this.cachedHarnesses = options.initialHarnesses;
@@ -108,13 +103,6 @@ export class HubExecutor {
     this.listeners.add(fn);
     return () => this.listeners.delete(fn);
   }
-
-  addRunAdmissionGuard(guard: () => void): () => void {
-    this.runAdmissionGuards.add(guard);
-    return () => this.runAdmissionGuards.delete(guard);
-  }
-
-  getPendingRunCount(): number { return this.pendingRunStarts; }
 
   private emit(ev: RunExecutorEvent): void {
     for (const fn of this.listeners) {
@@ -224,7 +212,7 @@ export class HubExecutor {
       try {
         if (this.onLedgerEntry) {
           this.onLedgerEntry(ledgerEntry);
-        } else if (!this.nodeId) {
+        } else {
           appendRunLedger(ledgerEntry);
         }
       } catch {
@@ -386,7 +374,6 @@ export class HubExecutor {
       cliEntryPath: this.cliEntryPath,
       commandBuilder: this.commandBuilder,
       getHubPreferences: this.getHubPreferences,
-      nodeId: this.nodeId,
       emit: (ev) => this.emit(ev),
       resolveSpawnCommand: (opts) => this.resolveSpawnCommand(opts),
       createRunTimeoutController: (job, idleTimeoutMs, maxDurationMs, isFinalized) =>
@@ -402,10 +389,7 @@ export class HubExecutor {
   }
 
   async startRun(input: StartRunInput): Promise<{ run: AgentRunRecord; detail: RequirementDetail; target: ModelTarget }> {
-    for (const guard of this.runAdmissionGuards) guard();
-    this.pendingRunStarts++;
-    try { return await executeRequirementRun(this.getHost(), input); }
-    finally { this.pendingRunStarts--; }
+    return executeRequirementRun(this.getHost(), input);
   }
 
   /**
@@ -415,10 +399,7 @@ export class HubExecutor {
   async startThreadRun(
     input: StartThreadRunInput,
   ): Promise<{ run: AgentRunRecord; thread: ProjectThread; target: ModelTarget }> {
-    for (const guard of this.runAdmissionGuards) guard();
-    this.pendingRunStarts++;
-    try { return await executeThreadRun(this.getHost(), input); }
-    finally { this.pendingRunStarts--; }
+    return executeThreadRun(this.getHost(), input);
   }
 
   private killProcessGroup(job: ActiveJob): void {

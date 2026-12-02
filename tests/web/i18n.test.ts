@@ -115,6 +115,28 @@ describe("i18n catalogs", () => {
 });
 
 describe("preference storage", () => {
+  test("legacy node grouping falls back to none while status remains supported", async () => {
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+    let saved = "node";
+    Object.defineProperty(globalThis, "localStorage", {
+      configurable: true,
+      value: { getItem: (key: string) => key === "wb-project-group" ? saved : null, setItem: () => {} },
+    });
+    try {
+      // Fresh module instances exercise startup-only storage reads; static imports run before this fixture.
+      const legacyModule = "../../src/web/stores/uiStore.ts?legacy-group";
+      const legacy = await import(legacyModule);
+      expect(legacy.useUiStore.getState().projectGroup).toBe("none");
+      saved = "status";
+      const statusModule = "../../src/web/stores/uiStore.ts?status-group";
+      const status = await import(statusModule);
+      expect(status.useUiStore.getState().projectGroup).toBe("status");
+    } finally {
+      if (descriptor) Object.defineProperty(globalThis, "localStorage", descriptor);
+      else Reflect.deleteProperty(globalThis, "localStorage");
+    }
+  });
+
   test("missing, invalid, or unreadable preferences resolve to Simplified Chinese", () => {
     expect(DEFAULT_UI_LANGUAGE).toBe("zh-CN");
     expect(readStoredUiLanguage({ getItem: () => null, setItem: () => {} })).toBe("zh-CN");

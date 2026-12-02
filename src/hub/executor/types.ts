@@ -173,7 +173,6 @@ export interface ExecutorHost {
     outputLanguage?: OutputLanguage;
     observability?: HubObservabilityConfig;
   };
-  readonly nodeId?: string;
   emit(ev: RunExecutorEvent): void;
   resolveSpawnCommand(opts: {
     target: ModelTarget;

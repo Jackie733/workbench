@@ -204,7 +204,7 @@ export interface DiscussionEntry {
 
 export interface ManagementReceipt {
   operationId: string;
-  action: "pause" | "resume" | "archive" | "restore";
+  action: "archive" | "restore";
   expectedRevision: number;
   appliedRevision: number;
   appliedAt: number;

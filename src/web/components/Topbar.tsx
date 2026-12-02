@@ -3,7 +3,6 @@ import { useMutation } from "@tanstack/react-query";
 import {
   ArrowLeft,
   BarChart3,
-  Laptop,
   LayoutDashboard,
   LogOut,
   PanelLeftClose,
@@ -31,7 +30,6 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from "./ui/alert-dialog.tsx";
-import { Badge } from "./ui/badge.tsx";
 import { Button } from "./ui/button.tsx";
 
 export function Topbar() {
@@ -89,9 +87,7 @@ export function Topbar() {
   const hasSidebar = Boolean(isHub || project?.initialized);
   const noHubProject = Boolean(hub?.hubMode && hub.projects.length === 0);
   const activeSummary = hub?.projects.find((p) => p.id === (activeProjectId ?? hub.activeProjectId)) ?? hub?.projects[0];
-  const isRemoteProj = Boolean(activeSummary?.nodeId && activeSummary.nodeId !== "local");
-  const remoteOffline = Boolean(hub?.hubMode && activeSummary && activeSummary.nodeOnline === false);
-  const projectReady = Boolean(project?.initialized && !noHubProject && !remoteOffline);
+  const projectReady = Boolean(project?.initialized && !noHubProject);
   const projName = noHubProject
     ? ""
     : (activeSummary?.name ?? project?.project?.name ?? project?.root.split("/").pop() ?? "");
@@ -154,20 +150,6 @@ export function Topbar() {
               </>
             ) : (
               <span className="brand truncate max-w-[220px]">{projName}</span>
-            )}
-            {isRemoteProj && activeSummary && (
-              <Badge
-                size="sm"
-                variant={activeSummary.nodeOnline === false ? "warning" : "info"}
-                title={t(language, "topbar.nodeTitle", {
-                  node: activeSummary.nodeName ?? activeSummary.nodeId ?? "",
-                  root: activeSummary.root,
-                })}
-                data-testid="topbar-node-badge"
-              >
-                <Icon icon={Laptop} size={14} /> {activeSummary.nodeName ?? activeSummary.nodeId}
-                {activeSummary.nodeOnline === false ? t(language, "topbar.offlineSuffix") : ""}
-              </Badge>
             )}
           </div>
         )}

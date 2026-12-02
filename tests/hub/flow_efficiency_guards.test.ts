@@ -476,7 +476,7 @@ tests/core/delivery.test.ts:
     const assertionLog = `
 === Failed Test File Outputs ===
 
---- tests/hub/node_bridge.test.ts (exit 1) ---
+--- tests/hub/hub.test.ts (exit 1) ---
 error: expect(received).toContain(expected)
 Expected substring: "active task"
 `;

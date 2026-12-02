@@ -7,7 +7,7 @@ import { applyApiMutation, applyRequirementResult, createQueryRefreshQueue, matc
 import { useUiStore } from "../../src/web/stores/uiStore.ts";
 import { queryClient, queryKeys } from "../../src/web/queries/cache.ts";
 
-const hub = { hubMode: true, projects: [{ id: "甲", root: "/repo", nodeId: "local" }, { id: "乙", root: "/repo", nodeId: "远端" }] } as HubStateResponse;
+const hub = { hubMode: true, projects: [{ id: "甲", root: "/repo/a" }, { id: "乙", root: "/repo/b" }] } as HubStateResponse;
 
 describe("事件和查询键归属", () => {
   test("运行、上下文、沙盒及统计使用各自的项目键位置", () => {
@@ -15,10 +15,9 @@ describe("事件和查询键归属", () => {
     for (const key of [["requirement", "甲", "REQ-001"], ["requirement", "runs", "甲", "REQ-001"], ["requirement", "runContext", "甲", "REQ-001", "运行"], ["project", "sandboxes", "甲"], ["hub", "insights", {}], ["hub", "insights", { projectId: "甲" }]]) expect(matchesQueryImpact(key, impact)).toBe(true);
     for (const key of [["requirement", "乙", "REQ-001"], ["requirement", "runs", "甲", "REQ-002"], ["project", "sandboxes", "乙"], ["hub", "insights", { projectId: "乙" }], ["hub", "insights", "pricing"], ["auth", "status"]]) expect(matchesQueryImpact(key, impact)).toBe(false);
   });
-  test("根目录必须结合节点定位，未知事件不归给当前项目", () => {
-    expect(resolveEventProject({ root: "/repo", nodeId: "远端" }, hub)).toBe("乙");
-    expect(resolveEventProject({ root: "/repo" }, hub)).toBeUndefined();
-    expect(resolveEventProject({ root: "/repo", nodeId: "未注册" }, hub)).toBeUndefined();
+  test("本机根目录定位项目，未知事件不归给当前项目", () => {
+    expect(resolveEventProject({ root: "/repo/b" }, hub)).toBe("乙");
+    expect(resolveEventProject({ root: "/unknown" }, hub)).toBeUndefined();
     expect(resolveEventProject({ projectId: "甲" }, hub)).toBe("甲");
   });
   test("讨论运行结束不默认刷新需求，日志不发重型查询", () => {
@@ -42,29 +41,24 @@ describe("事件和查询键归属", () => {
     const config = eventQueryImpact({ type: "hub.updated", reason: "preferences.updated" }, hub)!;
     expect(matchesQueryImpact(["requirements", "甲", "all"], config)).toBe(false);
   });
-  test("管理回执广播刷新目标归档列表、详情、节点诊断及台账，不串同号需求", () => {
-    const impact = eventQueryImpact({ type: "hub.updated", reason: "management.operation", nodeId: "远端", projectId: "乙", requirementId: "REQ-001" }, hub)!;
+  test("归档恢复广播刷新目标列表和详情，不串同号需求", () => {
+    const impact = eventQueryImpact({ type: "workbench.updated", reason: "requirement.restored", projectId: "乙", requirementId: "REQ-001" }, hub)!;
     for (const key of [
       ["requirements", "乙", "all"], ["requirements", "乙", "archived"], ["requirement", "乙", "REQ-001"],
       ["requirementArchivePreview", "乙", "REQ-001"], ["project", "sandboxes", "乙"], ["hub", "state"],
-      ["hub", "nodeDiagnostics", "远端"], ["hub", "managementOperations", "远端"], ["hub", "managementOperations", "all"],
     ]) expect(matchesQueryImpact(key, impact)).toBe(true);
     for (const key of [
       ["requirements", "甲", "archived"], ["requirement", "甲", "REQ-001"], ["requirement", "乙", "REQ-002"],
-      ["requirementArchivePreview", "甲", "REQ-001"], ["hub", "nodeDiagnostics", "别的节点"], ["hub", "managementOperations", "别的节点"],
+      ["requirementArchivePreview", "甲", "REQ-001"],
     ]) expect(matchesQueryImpact(key, impact)).toBe(false);
   });
-  test("单项目的显式 default 管理目标映射原 null 缓存，接单事件不重读项目需求", () => {
+  test("单项目显式 default 目标映射 null 缓存", () => {
     const single = { ...hub, hubMode: false };
-    const archive = eventQueryImpact({ type: "workbench.updated", reason: "requirement.archive", projectId: "default", nodeId: "local", requirementId: "REQ-001" }, single)!;
+    const archive = eventQueryImpact({ type: "workbench.updated", reason: "requirement.archive", projectId: "default", requirementId: "REQ-001" }, single)!;
     expect(archive.projectId).toBeNull();
     expect(matchesQueryImpact(["requirements", null, "archived"], archive)).toBe(true);
     expect(matchesQueryImpact(["requirementArchivePreview", "default", "REQ-001"], archive)).toBe(true);
     expect(matchesQueryImpact(["requirements", "甲", "archived"], archive)).toBe(false);
-    const admission = eventQueryImpact({ type: "hub.updated", reason: "management.operation", nodeId: "远端" }, hub)!;
-    expect(matchesQueryImpact(["hub", "nodeDiagnostics", "远端"], admission)).toBe(true);
-    expect(matchesQueryImpact(["hub", "managementOperations", "all"], admission)).toBe(true);
-    expect(matchesQueryImpact(["requirements", "乙", "archived"], admission)).toBe(false);
   });
 });
 
@@ -117,17 +111,13 @@ describe("短期刷新合并", () => {
 });
 
 describe("归档权威结果与查询隔离", () => {
-  test("未知管理结果不能消费正文，广播也不能把操作当成成功", async () => {
+  test("本地归档结果直接同步目标项目缓存", async () => {
     const key = queryKeys.requirement("甲", "REQ-001");
     const result = { detail: { state: { id: "REQ-001", revision: 3 } } } as RequirementResult;
-    const operation = { operationId: "6240f091-2f9e-419f-822f-98a0dc595b59", action: "archive", nodeId: "local", projectId: "甲", requirementId: "REQ-001", expectedRevision: 2, requestedAt: 1, status: "unknown" };
     try {
-      await applyApiMutation(new URL("http://localhost/api/requirements/REQ-001/archive?project=甲"), "POST", "甲", { ...result, operation });
-      expect(queryClient.getQueryData(key)).toBeUndefined();
-      expect(eventQueryImpact({ type: "hub.updated", reason: "management.operation", projectId: "甲", nodeId: "local", requirementId: "REQ-001" }, hub)?.areas).toContain("managementOperations");
-      expect(queryClient.getQueryData(key)).toBeUndefined();
-      await applyApiMutation(new URL("http://localhost/api/requirements/REQ-001/archive?project=甲"), "POST", "甲", { ...result, operation: { ...operation, status: "succeeded" } });
+      await applyApiMutation(new URL("http://localhost/api/requirements/REQ-001/archive?project=甲"), "POST", "甲", result as unknown as Record<string, unknown>);
       expect(queryClient.getQueryData<RequirementResult>(key)?.detail.state.revision).toBe(3);
+      expect(queryClient.getQueryData(queryKeys.requirement("乙", "REQ-001"))).toBeUndefined();
     } finally { queryRefreshQueue.clear(); queryClient.clear(); }
   });
   test("历史列表项目切换取消旧查询，旧修订不能覆盖同项目新结果", async () => {

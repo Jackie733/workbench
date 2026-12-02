@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import type { AgentAction, AgentRunRecord, CascadeSyncItemResult, RequirementDetail, RequirementTier, SandboxDriftInfo } from "../../core/types.ts";
 import type { ModelTarget } from "../../hub/types.ts";
 import { api, ApiClientError, type HubStateResponse, type ProjectInfoResponse } from "../api.ts";
@@ -115,60 +115,42 @@ export async function approveAndImplement(
     }, requestProjectId);
   });
   if (!res) return false;
-  if (res.dispatchError?.code === "node_paused") {
-    useUiStore.getState().showToastKey("error.nodeApprovedPaused", undefined, true);
-    return true;
-  }
   if (res.run && res.target) {
     recordStartedRun(reqId, res.run, res.target, "implement", {
       projectId: requestProjectId,
       requestStartedAt,
     });
   } else {
-    // 兼容尚未支持 autoImplement 的旧服务端或远程节点：退回浏览器侧补发实施调度。
+    // Older local responses may require browser-side implementation dispatch.
     await triggerActiveRun(reqId, "implement", { projectId: requestProjectId });
   }
   return true;
 }
 
-export function getRequirementArchiveDisabledReason(
-  hub: HubStateResponse | undefined,
-  projectId: string | null,
-): "archive.loading" | "archive.offline" | "archive.unsupported" | null {
-  if (!hub) return "archive.loading";
-  if (!hub.hubMode) return null;
-  const project = hub.projects.find((item) => item.id === (projectId ?? hub.activeProjectId));
-  if (!project) return "archive.unsupported";
-  if (!project.nodeId || project.nodeId === "local") return null;
-  const node = hub.nodes?.find((item) => item.nodeId === project.nodeId);
-  if (!node?.connected) return "archive.offline";
-  return node.managementReady && node.capabilities?.includes("requirement.archive.v1")
-    ? null
-    : "archive.unsupported";
+export function useRequirementArchivePreviewQuery(projectId: string, id: string, enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.requirementArchivePreview(projectId, id),
+    queryFn: ({ signal }) => api.getRequirementArchivePreview(projectId, id, signal),
+    enabled,
+    staleTime: 0,
+    refetchOnMount: "always",
+    retry: false,
+  });
+}
+
+export function useSetRequirementArchiveMutation() {
+  return useMutation({
+    mutationFn: ({ projectId, id, input }: { projectId: string; id: string; input: Parameters<typeof api.setRequirementArchive>[2] }) =>
+      api.setRequirementArchive(projectId, id, input),
+    retry: false,
+  });
 }
 
 export function useRequirementsQuery(activeProjectId: string | null, scope: Scope, enabled: boolean) {
   const fetchScope = scope === "decisions" ? "all" : scope;
   return useQuery({
     queryKey: queryKeys.requirements(activeProjectId, fetchScope),
-    queryFn: async ({ signal, queryKey: [, projectId] }) => {
-      const hub = queryClient.getQueryData<HubStateResponse>(queryKeys.hubState);
-      const project = hub?.projects.find((item) => item.id === projectId);
-      // Older remote nodes exclude archives from all; archive.v1 supports their separate history query.
-      const includeHistory = fetchScope === "all" && project?.nodeId && project.nodeId !== "local" &&
-        getRequirementArchiveDisabledReason(hub, projectId) === null;
-      if (!includeHistory) return api.listRequirements(projectId, fetchScope, signal);
-      const [list, history] = await Promise.all([
-        api.listRequirements(projectId, fetchScope, signal),
-        api.listRequirements(projectId, "archived", signal),
-      ]);
-      const items = new Map(list.items.map((item) => [item.id, item]));
-      for (const item of history.items) {
-        const current = items.get(item.id);
-        if (!current || item.revision > current.revision) items.set(item.id, item);
-      }
-      return { ...list, items: [...items.values()].sort((a, b) => b.updatedAt - a.updatedAt || b.id.localeCompare(a.id)) };
-    },
+    queryFn: ({ signal, queryKey: [, projectId] }) => api.listRequirements(projectId, fetchScope, signal),
     enabled,
   });
 }

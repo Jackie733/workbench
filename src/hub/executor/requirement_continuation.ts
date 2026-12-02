@@ -76,7 +76,7 @@ export async function continueRequirementRun({
       });
       return "started";
     } catch (error) {
-      if (error instanceof WorkbenchError && (error.code === "node_paused" || error.code === "corrupt_record")) return "paused";
+      if (error instanceof WorkbenchError && error.code === "corrupt_record") return "paused";
       console.warn(`[workbench] 自动续跑启动失败 ${id}/${runId}:`, error);
       return "rejected";
     }

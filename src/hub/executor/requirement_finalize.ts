@@ -594,7 +594,6 @@ export async function finalizeRequirementRun({
       schemaVersion: 1,
       runId,
       projectRoot: base,
-      nodeId: host.nodeId ?? "local",
       requirementId: id,
       requirementTitle: (postRunDetail ?? latestReq ?? currentDetail).state.title,
       action: input.action,

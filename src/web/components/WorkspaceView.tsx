@@ -38,7 +38,6 @@ import {
   useProjectQuery,
   useRequirementQuery,
 } from "../queries.ts";
-import { getRequirementArchiveDisabledReason } from "../queries/requirement_execution.ts";
 import {
   collectModelOptions,
   completionLabel,
@@ -131,10 +130,9 @@ export function WorkspaceView() {
 
   const { state: s, validity } = d;
   const isArchived = Boolean(s.archivedAt);
-  const archiveDisabledReason = getRequirementArchiveDisabledReason(hub, activeProjectId);
   const archiveProjectId = hub?.hubMode ? activeProjectId ?? hub.activeProjectId : "default";
   const openRestoreDialog = () => {
-    if (!archiveProjectId || archiveDisabledReason) return;
+    if (!archiveProjectId) return;
     setMoreMenuOpen(false);
     setModal({ kind: "requirement_restore", projectId: archiveProjectId, id: s.id });
   };
@@ -583,14 +581,13 @@ export function WorkspaceView() {
               {isArchived && (
                 <MenuItem
                   nativeButton
-                  disabled={busy || runningThis || Boolean(archiveDisabledReason)}
+                  disabled={busy || runningThis}
                   onClick={openRestoreDialog}
-                  render={<button type="button" data-testid="menu-restore-btn" title={archiveDisabledReason ? t(language, archiveDisabledReason) : undefined} />}
+                  render={<button type="button" data-testid="menu-restore-btn" />}
                 >
                   {t(language, "archive.restore")}
                 </MenuItem>
               )}
-              {isArchived && archiveDisabledReason && <div className="muted xs max-w-64 px-2 py-1">{t(language, archiveDisabledReason)}</div>}
               <MenuSeparator />
               <MenuItem
                 nativeButton
@@ -681,8 +678,7 @@ export function WorkspaceView() {
         <section className="banner" data-testid="archived-requirement-banner">
           <div className="space-y-2">
             <p>{t(language, "archive.readOnly")}</p>
-            {archiveDisabledReason && <p className="muted xs">{t(language, archiveDisabledReason)}</p>}
-            <Button type="button" size="sm" data-testid="restore-requirement-btn" disabled={busy || Boolean(archiveDisabledReason)} onClick={openRestoreDialog}>
+            <Button type="button" size="sm" data-testid="restore-requirement-btn" disabled={busy} onClick={openRestoreDialog}>
               {t(language, "archive.restore")}
             </Button>
           </div>

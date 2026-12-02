@@ -39,37 +39,9 @@ function ensureHubDir(): string {
   return dir;
 }
 
-export const LOCAL_NODE_ID = "local";
-
-export function isLocalNodeId(nodeId?: string | null): boolean {
-  const trimmed = nodeId?.trim();
-  return !trimmed || trimmed === LOCAL_NODE_ID;
-}
-
-export function isRemoteNodeId(nodeId: unknown): nodeId is string {
-  return typeof nodeId === "string" && !isLocalNodeId(nodeId) && /^[A-Za-z0-9._-]{1,64}$/.test(nodeId);
-}
-
-/** Node labels are display-only; the legacy default prefix "Windows WSL2" is shown as "WSL". */
-export function formatNodeLabel(name: string): string {
-  return name.replace(/^Windows\s+WSL2(?=\s*\(|$)/i, "WSL");
-}
-
-function normalizeRemoteRoot(root: string): string {
-  const trimmed = root.trim();
-  if (!trimmed || /[\0\r\n]/.test(trimmed)) {
-    throw new WorkbenchError("invalid_path", "远程项目根目录路径无效");
-  }
-  if (trimmed.length > 1 && /[\\/]+$/.test(trimmed) && !/^[A-Za-z]:[\\/]+$/.test(trimmed)) {
-    return trimmed.replace(/[\\/]+$/, "");
-  }
-  return trimmed;
-}
-
-function projectIdForRoot(canonical: string, nodeId?: string): string {
+function projectIdForRoot(canonical: string): string {
   const slug = path.basename(canonical).replace(/[^A-Za-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 24) || "repo";
-  const key = isLocalNodeId(nodeId) ? canonical : `${nodeId!.trim()}::${canonical}`;
-  const hash = createHash("sha256").update(key, "utf8").digest("hex").slice(0, 8);
+  const hash = createHash("sha256").update(canonical, "utf8").digest("hex").slice(0, 8);
   return `${slug}-${hash}`;
 }
 
@@ -96,18 +68,20 @@ export function readHubConfig(): HubConfig {
       if (!p || typeof p !== "object") continue;
       const obj = p as Record<string, unknown>;
       if (typeof obj.id !== "string" || typeof obj.root !== "string") continue;
-      const nodeId = typeof obj.nodeId === "string" && !isLocalNodeId(obj.nodeId) ? obj.nodeId.trim() : undefined;
-      const nodeName = typeof obj.nodeName === "string" && obj.nodeName.trim() ? formatNodeLabel(obj.nodeName.trim()) : undefined;
-      const dedupeKey = `${nodeId ?? LOCAL_NODE_ID}::${obj.root}`;
-      if ((!nodeId && !fs.existsSync(obj.root)) || seenKeys.has(dedupeKey)) continue;
-      seenKeys.add(dedupeKey);
+      if (obj.nodeId !== undefined && obj.nodeId !== "local") continue;
+      let root: string;
+      try {
+        root = canonicalRoot(obj.root);
+      } catch {
+        continue;
+      }
+      if (seenKeys.has(root)) continue;
+      seenKeys.add(root);
       const pinned = obj.pinned === true ? true : undefined;
       projects.push({
         id: obj.id,
-        name: typeof obj.name === "string" && obj.name.trim() ? obj.name.trim() : path.basename(obj.root),
-        root: obj.root,
-        ...(nodeId ? { nodeId } : {}),
-        ...(nodeName ? { nodeName } : {}),
+        name: typeof obj.name === "string" && obj.name.trim() ? obj.name.trim() : path.basename(root),
+        root,
         addedAt: typeof obj.addedAt === "number" ? obj.addedAt : Date.now(),
         lastOpenedAt: typeof obj.lastOpenedAt === "number" ? obj.lastOpenedAt : Date.now(),
         ...(pinned ? { pinned: true } : {}),
@@ -145,19 +119,16 @@ export function writeHubConfig(config: HubConfig): HubConfig {
 
 export function registerHubProject(
   root: string,
-  options: { name?: string; activate?: boolean; nodeId?: string; nodeName?: string } = {},
+  options: { name?: string; activate?: boolean } = {},
 ): { config: HubConfig; project: HubProjectEntry } {
-  const local = isLocalNodeId(options.nodeId);
-  const nodeId = local ? undefined : options.nodeId!.trim();
-  const nodeName = !local && options.nodeName?.trim() ? options.nodeName.trim() : undefined;
-  const base = local ? canonicalRoot(root) : normalizeRemoteRoot(root);
+  const base = canonicalRoot(root);
   const config = readHubConfig();
   const now = Date.now();
-  const existingIdx = config.projects.findIndex((p) => (p.nodeId ?? LOCAL_NODE_ID) === (nodeId ?? LOCAL_NODE_ID) && p.root === base);
+  const existingIdx = config.projects.findIndex((p) => p.root === base);
 
   let project: HubProjectEntry;
   let inferredName = options.name?.trim();
-  if (local && !inferredName) {
+  if (!inferredName) {
     try {
       const projFile = path.join(base, WORKBENCH_DIR, "project.json");
       if (fs.existsSync(projFile)) {
@@ -173,18 +144,14 @@ export function registerHubProject(
     project = {
       ...prev,
       name: inferredName || prev.name,
-      ...(nodeId ? { nodeId } : {}),
-      ...(nodeName ? { nodeName } : prev.nodeName ? { nodeName: prev.nodeName } : {}),
       lastOpenedAt: now,
     };
     config.projects[existingIdx] = project;
   } else {
     project = {
-      id: projectIdForRoot(base, nodeId),
+      id: projectIdForRoot(base),
       name: inferredName || path.basename(base) || "project",
       root: base,
-      ...(nodeId ? { nodeId } : {}),
-      ...(nodeName ? { nodeName } : {}),
       addedAt: now,
       lastOpenedAt: now,
     };

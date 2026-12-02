@@ -6,24 +6,27 @@ import { join } from "node:path";
 import {
   cancelRequirement, createRequirement, getRequirement, getRequirementArchivePreview, initProject,
   listRequirements, reopenRequirement, setRequirementArchived, startAgentRun, finishAgentRun,
-  propose,
   listRequirementAgentRuns,
+  type RequirementArchiveInput,
 } from "../../src/core/engine.ts";
+import { projectRequirementSummary } from "../../src/core/engine/shared.ts";
 import { atomicWriteJson } from "../../src/core/fs.ts";
-import { WorkbenchError } from "../../src/core/errors.ts";
 import { pendingDeliverySettlement } from "../../src/core/completion.ts";
 import { inspectRequirementSandboxRegistration, listProjectSandboxes, sandboxKey, sandboxRegistryPath, writeSandboxes } from "../../src/core/sandbox.ts";
 import { listRequirementIds, mutateRequirement, readProject } from "../../src/core/store.ts";
-import { MAX_TIMELINE, type AgentRunRecord, type RequirementScope } from "../../src/core/types.ts";
+import { MAX_TIMELINE, type AgentRunRecord, type ManagementReceipt, type RequirementDetail, type RequirementScope, type RequirementSummary } from "../../src/core/types.ts";
 import { isRecord, validateRequirementState } from "../../src/core/validate.ts";
 import { executeWorkbenchTool } from "../../src/mcp/tools.ts";
-import { appendThreadMessage, createProjectThread, extractThreadActions } from "../../src/core/threads.ts";
 import { HubExecutor } from "../../src/hub/executor.ts";
 import { createProjectApiHandler } from "../../src/server/project_api.ts";
+import { registerHubProject } from "../../src/hub/registry.ts";
+import { startWorkbenchServer, type WorkbenchServerHandle } from "../../src/server/index.ts";
 
 const dirs: string[] = [];
+const servers: WorkbenchServerHandle[] = [];
 const previousHubDir = process.env.WORKBENCH_HUB_DIR;
 afterEach(() => {
+  servers.splice(0).forEach((server) => server.stop());
   dirs.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true }));
   if (previousHubDir === undefined) delete process.env.WORKBENCH_HUB_DIR;
   else process.env.WORKBENCH_HUB_DIR = previousHubDir;
@@ -233,7 +236,7 @@ describe("recoverable requirement archive", () => {
     await expect(setRequirementArchived(root, "REQ-999", input(1))).rejects.toMatchObject({ code: "not_found" });
   });
 
-  test("generic UUID receipts and exhausted revisions obey management ledger contracts", async () => {
+  test("generic UUID receipts and exhausted revisions obey local archive contracts", async () => {
     const { root, id, state } = await fixture();
     const out = await setRequirementArchived(root, id, {
       ...input(state.revision), operationId: "00000000-0000-0000-0000-000000000001",
@@ -318,32 +321,7 @@ describe("recoverable requirement archive", () => {
     expect(readFileSync(file)).toEqual(runBytes);
   });
 
-  test("single and batch thread actions preserve creation and expose pause dispatch code", async () => {
-    const { root } = await fixture("planning");
-    class PausedExecutor extends HubExecutor {
-      override async startRun(): Promise<never> { throw new WorkbenchError("node_paused", "Node paused"); }
-    }
-    const api = handler(new PausedExecutor({ initialHarnesses: [] }));
-    for (const batch of [false, true]) {
-      const thread = await createProjectThread(root, { title: "Create requirement without dispatch" });
-      const proposal = extractThreadActions("```workbench-actions\n" + JSON.stringify([
-        { kind: "create_requirement", payload: { title: "Created but paused", kind: "feature", spec: "Keep the accepted creation" } },
-      ]) + "\n```");
-      const { message } = await appendThreadMessage(root, thread.id, { actor: "agent", message: proposal.cleanMarkdown, actions: proposal.actions });
-      const actionId = message.actions![0]!.id;
-      const path = `/api/project/threads/${thread.id}/actions/${batch ? "apply-batch" : `${actionId}/apply`}?project=default`;
-      const response = await request(root, path, batch
-        ? { messageId: message.id, items: [{ actionId, startDesign: true }] }
-        : { messageId: message.id, startDesign: true }, api);
-      expect(response?.status).toBe(200);
-      const result: unknown = await response!.json();
-      if (batch) expect(result).toMatchObject({ results: [{ ok: true, designStartErrorCode: "node_paused" }] });
-      else expect(result).toMatchObject({ designStartErrorCode: "node_paused" });
-    }
-    expect(listRequirements(root, { scope: "all" }).filter((item) => item.title === "Created but paused")).toHaveLength(2);
-  });
-
-  test("archive HTTP handler checks this node's executor, even without a persisted run", async () => {
+  test("archive HTTP handler checks the local executor, even without a persisted run", async () => {
     const { root, id, state } = await fixture();
     class ActiveExecutor extends HubExecutor {
       override getActiveRuns(target?: string) {
@@ -373,23 +351,154 @@ describe("recoverable requirement archive", () => {
     expect(readProject(root).nextNumber).toBe(2);
   });
 
-  test("approval survives a pause at dispatch and reports explicit not-started status", async () => {
-    const { root, id, state } = await fixture("planning");
-    const proposed = await propose(root, id, { expectedRevision: state.revision, designMarkdown: "# Design\nImplement the requirement",
-      criteria: [{ description: "Human checks expected behavior", kind: "manual", steps: "Verify the result", required: true }] });
-    class PausedExecutor extends HubExecutor {
-      override async startRun(): Promise<never> {
-        throw new WorkbenchError("node_paused", "Node paused");
-      }
+  test.each([false, true])("local server archive-preview and archive preserve receipts and idempotency (hubMode=%s)", async (hubMode) => {
+    const { root, id, state } = await fixture();
+    let serverRoot = root;
+    const projectId = hubMode ? registerHubProject(root).project.id : "default";
+    if (hubMode) {
+      serverRoot = temp();
+      await initProject(serverRoot, { name: "Other local project", privacyMode: "local" });
+      await createRequirement(serverRoot, { goal: "Same requirement ID in another project" });
+      registerHubProject(serverRoot);
     }
-    const response = await request(root, `/api/requirements/${id}/approve?project=default`, {
-      expectedRevision: proposed.state.revision, autoImplement: true, createSandbox: false,
-    }, handler(new PausedExecutor({ initialHarnesses: [] })));
-    expect(response?.status).toBe(200);
-    expect(await response!.json()).toMatchObject({ detail: { state: { stage: "coding" } }, dispatchError: { code: "node_paused" } });
-    expect(getRequirement(root, id).state.approval).not.toBeNull();
-    expect(getRequirement(root, id).state.agentRuns ?? []).toEqual([]);
-  });
+    const server = await startWorkbenchServer({
+      root: serverRoot, port: 0, writeDiscovery: false, hubMode,
+      executor: new HubExecutor({ initialHarnesses: [] }),
+    });
+    servers.push(server);
+    const base = `${server.url}/api/requirements/${id}`;
+    const scope = `project=${encodeURIComponent(projectId)}`;
+    const stateFile = join(root, ".workbench", "items", id, "state.json");
+    const post = (command: RequirementArchiveInput) => fetch(`${base}/archive?${scope}`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(command),
+    });
+    const before = readFileSync(stateFile);
+    const previewResponse = await fetch(`${base}/archive-preview?${scope}`);
+    expect(previewResponse.status).toBe(200);
+    const preview = await previewResponse.json();
+    expect(preview).toMatchObject({ title: state.title, revision: state.revision,
+      stage: "cancelled", archivedAt: null, acceptedAt: null, sandbox: { status: "none" } });
+    expect(preview).not.toHaveProperty("nodeId");
+    expect(preview).not.toHaveProperty("projectId");
+    expect(readFileSync(stateFile)).toEqual(before);
+    expect((await post(input(state.revision - 1))).status).toBe(409);
+    expect(readFileSync(stateFile)).toEqual(before);
+
+    type ArchiveResult = { detail: RequirementDetail; summary: RequirementSummary; receipt: ManagementReceipt };
+    const command = input(state.revision);
+    const archiveResponse = await post(command);
+    expect(archiveResponse.status).toBe(200);
+    const archived = await archiveResponse.json() as ArchiveResult;
+    expect(Object.keys(archived).sort()).toEqual(["detail", "receipt", "summary"]);
+    expect(archived.receipt).toMatchObject({ operationId: command.operationId, action: "archive",
+      expectedRevision: state.revision, appliedRevision: state.revision + 1 });
+    expect(archived.detail.state).toMatchObject({ id, stage: "cancelled", revision: archived.receipt.appliedRevision,
+      archivedAt: archived.receipt.appliedAt });
+    expect(archived.summary).toMatchObject({ id, revision: archived.receipt.appliedRevision, archivedAt: archived.receipt.appliedAt });
+    expect(archived.summary).toEqual(projectRequirementSummary(archived.detail));
+    expect(archived.detail.state.timeline.at(-1)?.managementReceipt).toEqual(archived.receipt);
+    const archivedBytes = readFileSync(stateFile);
+    const replayResponse = await post(command);
+    expect(replayResponse.status).toBe(200);
+    expect(await replayResponse.json()).toEqual(archived);
+    expect(readFileSync(stateFile)).toEqual(archivedBytes);
+
+    const restorePreview = await fetch(`${base}/archive-preview?${scope}`);
+    expect(restorePreview.status).toBe(200);
+    expect(await restorePreview.json()).toMatchObject({ revision: archived.receipt.appliedRevision,
+      archivedAt: archived.receipt.appliedAt, stage: "cancelled" });
+    const restoreCommand = input(archived.receipt.appliedRevision, false);
+    const restoreResponse = await post(restoreCommand);
+    expect(restoreResponse.status).toBe(200);
+    const restored = await restoreResponse.json() as ArchiveResult;
+    expect(restored.receipt).toMatchObject({ operationId: restoreCommand.operationId, action: "restore",
+      expectedRevision: archived.receipt.appliedRevision, appliedRevision: archived.receipt.appliedRevision + 1 });
+    expect(restored.detail.state.archivedAt).toBeUndefined();
+    expect(restored.summary.archivedAt).toBeUndefined();
+    expect(restored.summary).toEqual(projectRequirementSummary(restored.detail));
+    expect(restored.detail.state.stage).toBe("cancelled");
+    expect(restored.detail.state.timeline.at(-1)?.managementReceipt).toEqual(restored.receipt);
+    const restoredBytes = readFileSync(stateFile);
+    expect(await (await post(restoreCommand)).json()).toEqual(restored);
+    const oldReplay = await (await post(command)).json() as ArchiveResult;
+    expect(oldReplay.receipt).toEqual(archived.receipt);
+    expect(oldReplay.detail.state.revision).toBe(restored.receipt.appliedRevision);
+    expect(oldReplay.detail.state.archivedAt).toBeUndefined();
+    expect(oldReplay.summary.archivedAt).toBeUndefined();
+    expect(oldReplay.summary).toEqual(projectRequirementSummary(oldReplay.detail));
+    expect(readFileSync(stateFile)).toEqual(restoredBytes);
+    if (hubMode) {
+      expect(getRequirement(serverRoot, id).state.stage).toBe("planning");
+      expect(getRequirement(serverRoot, id).state.archivedAt).toBeUndefined();
+    }
+  }, 20_000);
+
+  test.each([false, true])("archive writes reject cross-origin simple requests without changing state (hubMode=%s)", async (hubMode) => {
+    const { root, id } = await fixture();
+    const projectId = hubMode ? registerHubProject(root).project.id : "default";
+    const server = await startWorkbenchServer({
+      root, port: 0, writeDiscovery: false, hubMode, executor: new HubExecutor({ initialHarnesses: [] }),
+    });
+    servers.push(server);
+    const endpoint = `${server.url}/api/requirements/${id}/archive?project=${projectId}`;
+    const stateFile = join(root, ".workbench", "items", id, "state.json");
+    const rejectedHeaders: Record<string, string>[] = [
+      { Origin: "https://attacker.invalid" },
+      { Origin: "null" },
+      { "Sec-Fetch-Site": "cross-site" },
+    ];
+    for (const archived of [true, false]) {
+      const before = readFileSync(stateFile);
+      const command = input(getRequirement(root, id).state.revision, archived);
+      for (const headers of rejectedHeaders) {
+        const response = await fetch(endpoint, {
+          method: "POST", headers: { "Content-Type": "text/plain", ...headers }, body: JSON.stringify(command),
+        });
+        expect(response.status).toBe(403);
+        expect(readFileSync(stateFile)).toEqual(before);
+      }
+      const response = await fetch(endpoint, {
+        method: "POST", headers: { "Content-Type": "application/json", Origin: new URL(server.url).origin },
+        body: JSON.stringify(command),
+      });
+      expect(response.status).toBe(200);
+      expect(getRequirement(root, id).state.archivedAt !== undefined).toBe(archived);
+    }
+  }, 20_000);
+
+  test("obsolete node WebSocket handshakes are rejected while UI broadcasts remain available", async () => {
+    const { root, id, state } = await fixture();
+    const server = await startWorkbenchServer({
+      root, port: 0, writeDiscovery: false, executor: new HubExecutor({ initialHarnesses: [] }),
+    });
+    servers.push(server);
+    const response = await fetch(`${server.url}/ws?role=node`, {
+      headers: {
+        Upgrade: "websocket", Connection: "Upgrade", "Sec-WebSocket-Version": "13",
+        "Sec-WebSocket-Key": Buffer.from("0123456789abcdef").toString("base64"),
+      },
+    });
+    expect(response.status).toBe(400);
+    const socket = new WebSocket(server.url.replace(/^http/, "ws") + "/ws?role=ui");
+    try {
+      const opened = Promise.withResolvers<void>();
+      socket.onopen = () => opened.resolve();
+      socket.onerror = () => opened.reject(new Error("UI WebSocket failed to open"));
+      await opened.promise;
+      const update = Promise.withResolvers<Record<string, unknown>>();
+      socket.onmessage = (event) => {
+        const message = JSON.parse(String(event.data));
+        if (message.reason === "requirement.archived") update.resolve(message);
+      };
+      const archived = await fetch(`${server.url}/api/requirements/${id}/archive`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input(state.revision)),
+      });
+      expect(archived.status).toBe(200);
+      expect(await update.promise).toMatchObject({ root, id, reason: "requirement.archived" });
+    } finally {
+      socket.close();
+    }
+  }, 20_000);
 
   test("HTTP and MCP archive reads reject invalid scopes; no archived item is silently lost", async () => {
     const { root, id, state } = await fixture();

@@ -5,15 +5,11 @@ import {
   Clock,
   FolderPlus,
   GitPullRequest,
-  Info,
   Link2,
   Search,
-  WifiOff,
 } from "lucide-react";
 import type { OutputLanguage } from "../../core/types.ts";
-import type { HubProjectSummary } from "../api.ts";
 import { t, translateRef } from "../i18n.ts";
-import { copyTextToClipboard } from "../lib/clipboard.ts";
 import {
   backHome,
   initProjectSubmit,
@@ -56,69 +52,6 @@ import { SegmentedControl, SegmentedControlItem } from "./ui/segmented-control.t
 import { SimpleSelect } from "./ui/select.tsx";
 import { ScrollArea } from "./ui/scroll-area.tsx";
 
-export function RemoteNodeOfflineCard({ project }: { project: HubProjectSummary }) {
-  const language = useUiStore((s) => s.language);
-  const showToastKey = useUiStore((s) => s.showToastKey);
-  const { refetch } = useHubStateQuery();
-  const nodeLabel = project.nodeName ?? project.nodeId ?? "remote";
-  const reconnectCommand = "wb node reconnect";
-  return (
-    <Card className="mx-auto my-8 max-w-xl rounded-xl shadow-xs" data-testid="remote-node-offline-card">
-      <CardHeader>
-        <CardTitle className="flex items-center gap-2 text-base">
-          <Icon icon={WifiOff} size={20} />
-          <span>{t(language, "remote.title", { node: nodeLabel })}</span>
-        </CardTitle>
-        <CardDescription>
-          {t(language, "remote.descPrefix")}
-          <strong>{project.name}</strong>
-          {t(language, "remote.descMiddle")}
-          <code>{project.root}</code>
-          {t(language, "remote.descMid2")}
-          <strong>{nodeLabel}</strong>
-          {t(language, "remote.descSuffix")}
-        </CardDescription>
-      </CardHeader>
-      <CardPanel>
-        <Alert variant="info" className="text-xs">
-          <Icon icon={Info} size={14} />
-          <AlertDescription className="text-foreground">
-            <div>{t(language, "remote.reconnect", { node: nodeLabel })}</div>
-            <div className="mt-1.5 flex flex-wrap items-center gap-2">
-              <code className="select-all">{reconnectCommand}</code>
-              <AsyncButton
-                type="button"
-                size="xs"
-                variant="ghost"
-                onAction={async () => {
-                  const copied = await copyTextToClipboard(reconnectCommand);
-                  showToastKey(copied ? "fallback.copied" : "remote.copyFailed", undefined, !copied);
-                }}
-              >
-                {t(language, "common.copy")}
-              </AsyncButton>
-            </div>
-          </AlertDescription>
-        </Alert>
-      </CardPanel>
-      <CardFooter>
-        <AsyncButton
-          type="button"
-          variant="outline"
-          data-testid="remote-node-refresh-btn"
-          onAction={async () => {
-            const { data } = await refetch({ throwOnError: true });
-            if (data?.projects.find((item) => item.id === project.id)?.nodeOnline === false) {
-              showToastKey("remote.stillOffline");
-            }
-          }}
-        >
-          {t(language, "remote.refresh")}
-        </AsyncButton>
-      </CardFooter>
-    </Card>
-  );
-}
 
 export function EmptyHubCard() {
   const language = useUiStore((s) => s.language);

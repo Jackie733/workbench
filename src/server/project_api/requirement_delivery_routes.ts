@@ -12,6 +12,7 @@ import {
   validateRequirementArchiveInput,
 } from "../../core/engine.ts";
 import { WorkbenchError } from "../../core/errors.ts";
+import { projectRequirementSummary } from "../../core/engine/shared.ts";
 import { observeGitSnapshot } from "../../core/git.ts";
 import { detectGitRemoteProvider, extractGiteeOwner, parseGiteeRepoFromRemoteUrl, viewGiteeIssue } from "../../core/gitee.ts";
 import {
@@ -33,7 +34,7 @@ export async function handleRequirementDeliveryRoutes(req: Request, url: URL, me
 
   if (method === "POST" && sub === "archive") {
     const input = validateRequirementArchiveInput(await readBody(req));
-    // In-memory runs are authoritative on this node, never the Hub's cached view.
+    // In-memory runs are authoritative for this local project.
     const runIds = deps.executor.getActiveRuns(base).filter((run) => run.requirementId === id).map((run) => run.id);
     if (input.archived && runIds.length > 0 &&
       !getRequirement(base, id).state.timeline.some((event) => event.managementReceipt?.operationId === input.operationId)) {
@@ -42,7 +43,7 @@ export async function handleRequirementDeliveryRoutes(req: Request, url: URL, me
     const result = await setRequirementArchived(base, id, input);
     deps.broadcastUi({ type: "hub.updated", reason: input.archived ? "requirement.archived" : "requirement.restored", root: base, id, at: Date.now() });
     deps.broadcastUi({ type: "workbench.updated", reason: input.archived ? "requirement.archived" : "requirement.restored", root: base, id, at: Date.now() });
-    return jsonResponse(result);
+    return jsonResponse({ ...result, summary: projectRequirementSummary(result.detail) });
   }
   if (method === "GET" && sub === "delivery") {
     const preview = await getRequirementDeliveryPreview(base, id, {

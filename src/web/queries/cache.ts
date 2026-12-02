@@ -15,8 +15,6 @@ export const queryClient = new QueryClient({
 export const queryKeys = {
   authStatus: ["auth", "status"] as const,
   hubState: ["hub", "state"] as const,
-  nodeDiagnostics: (nodeId: string) => ["hub", "nodeDiagnostics", nodeId] as const,
-  managementOperations: (nodeId?: string) => ["hub", "managementOperations", nodeId ?? "all"] as const,
   requirementArchivePreview: (projectId: string, id: string) => ["requirementArchivePreview", projectId, id] as const,
   project: (projectId: string | null) => ["project", projectId] as const,
   projectSandboxes: (projectId: string | null) => ["project", "sandboxes", projectId] as const,

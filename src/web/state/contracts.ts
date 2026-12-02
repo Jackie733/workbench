@@ -8,7 +8,7 @@ export type MainView = "workspace" | "insights";
 export type WorkspaceTab = "spec" | "diff" | "changes" | "timeline" | "audit";
 export type DrawerTab = "discuss" | "console" | "diff";
 export type ProjectSortMode = "attention" | "recent" | "name" | "added";
-export type ProjectGroupMode = "none" | "node" | "status";
+export type ProjectGroupMode = "none" | "status";
 export type DiffViewMode = "split" | "unified";
 
 export interface CriterionDraft {
@@ -54,12 +54,10 @@ export type ModalState =
   | { kind: "lifecycle"; action: "cancel" | "reopen"; reason: string; preserveApproval?: boolean }
   | {
       kind: "add_project";
-      nodeId: string;
       browse: BrowseResponse | null;
       pathInput: string;
       nameInput: string;
       initPrivacy: PrivacyMode | "none";
-      showNodeHelp?: boolean;
     }
   | {
       kind: "routing";

@@ -103,7 +103,6 @@ export function readRunLedger(filter: InsightsQueryFilter = {}): RunLedgerEntry[
     .filter((e) => {
       if (e.status === "running" || e.startedAt > now || (minTs !== null && e.startedAt < minTs)) return false;
       if (filter.projectId && e.projectId !== filter.projectId) return false;
-      if (filter.nodeId && e.nodeId !== filter.nodeId) return false;
       if (filter.quotaPool && e.quotaPool !== filter.quotaPool) return false;
       if (filter.harness && e.harness !== filter.harness) return false;
       if (filter.action && e.action !== filter.action) return false;
@@ -117,7 +116,6 @@ export function readRunLedger(filter: InsightsQueryFilter = {}): RunLedgerEntry[
 /** Recover ended runs from authoritative project state without mutating it. Callback failures propagate. */
 export function scanProjectRunLedgerEntries(
   projects: Array<{ id?: string; name?: string; root: string }>,
-  nodeId: string,
   onEntry: (entry: RunLedgerEntry) => void,
 ): void {
   const observability = readHubConfig().observability;
@@ -131,7 +129,6 @@ export function scanProjectRunLedgerEntries(
         ...(project.id ? { projectId: project.id } : {}),
         ...(project.name ? { projectName: project.name } : {}),
         projectRoot: project.root,
-        nodeId,
         requirementId,
         requirementTitle,
         ...(threadId || enriched.threadId ? { threadId: threadId || enriched.threadId } : {}),

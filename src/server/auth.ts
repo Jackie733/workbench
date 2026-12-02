@@ -10,7 +10,7 @@ import { resolveHubDir } from "../hub/registry.ts";
  *
  * Trust boundary: same-user loopback clients (CLI, MCP, omp bridge, deploy checks) stay
  * frictionless; any non-loopback client must present a session cookie (browser login) or
- * `Authorization: Bearer <password|session>` (remote nodes / scripts). Loopback exemption
+ * `Authorization: Bearer <password|session>` (scripts). Loopback exemption
  * additionally requires a loopback/Host-bound hostname so DNS-rebinding pages cannot ride it.
  * Credentials live in `<hubDir>/auth.json` (0600 inside the 0700 hubDir); only a scrypt hash
  * is stored, never the plaintext password.
