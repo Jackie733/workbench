@@ -314,6 +314,7 @@ export const messages = {
   "deliver.forceWithLeaseWarn": "检测到远端同名分支存在历史分叉或旧提交，直接推送将被拒绝；勾选此项可安全更新该 PR 分支。",
   "deliver.largeAheadWarn": "当前分支领先目标分支 {base} 共 {count} 个提交，请确认目标基线分支无误后再创建 PR，避免带入大量无关历史提交。",
   "deliver.driftWarn": "沙箱分支落后主干 {count} 个提交{conflict}，建议先同步主干再创建/更新 PR。",
+  "deliver.driftWarnLocalMerge": "沙箱分支落后主干 {count} 个提交{conflict}，建议先同步主干再合入。",
   "deliver.driftConflictSuffix": "（含 {count} 个文件冲突）",
   "deliver.driftSyncBtn": "一键同步主干",
   "deliver.driftResolveBtn": "退回并让 Agent 解冲突",

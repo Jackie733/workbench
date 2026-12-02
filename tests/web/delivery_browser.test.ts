@@ -911,4 +911,120 @@ describe("post-acceptance delivery wrap-up UI", () => {
       await page.close();
     }
   }, { timeout: 30_000 });
+
+  test("sandbox local-merge modal renders compact neutral hints with row-aligned sync action and merge-mode copy", async () => {
+    makeTempHub();
+    const repo = makeGitRepo();
+    execFileSync("git", ["branch", "-M", "main"], { cwd: repo, stdio: "ignore" });
+    await initProject(repo, { name: "CompactDeliverHints", privacyMode: "local" });
+    await updateProjectConfig(repo, {
+      github: { repo: "acme/workbench", defaultBaseBranch: "main" },
+    });
+    await createRequirement(repo, {
+      goal: "Compact deliver modal hints",
+      criteria: [{ id: "AC-1", description: "passes", required: true, command: "echo ok" }],
+    });
+    await propose(repo, "REQ-001", { designMarkdown: "# Design", actor: "agent" });
+    const base = await observeGitSnapshot(repo);
+    await approveDesign(repo, "REQ-001", { baseline: base });
+
+    const sandbox = await createOrReuseWorktree(repo, "REQ-001");
+    // 沙箱中制造两个 WIP 检查点提交，用于触发 WIP 压缩提示。
+    for (const version of [2, 3]) {
+      fs.writeFileSync(path.join(sandbox.worktreePath, "app.ts"), `export const v = ${version};\n`);
+      execFileSync("git", ["add", "app.ts"], { cwd: sandbox.worktreePath, stdio: "ignore" });
+      execFileSync("git", ["commit", "-m", `wip(checkpoint ${version - 1})`], {
+        cwd: sandbox.worktreePath,
+        stdio: "ignore",
+      });
+    }
+    await runVerification(repo, "REQ-001", { command: "echo ok", criterionIds: ["AC-1"] });
+    await acceptRequirement(repo, "REQ-001", {
+      currentCodeSnapshotHash: (await observeGitSnapshot(sandbox.worktreePath))!.fingerprint,
+    });
+    // 主干在沙箱创建后继续前进，制造「沙箱落后主干」状态。
+    fs.writeFileSync(path.join(repo, "main-only.ts"), "export const mainOnly = true;\n");
+    execFileSync("git", ["add", "main-only.ts"], { cwd: repo, stdio: "ignore" });
+    execFileSync("git", ["commit", "-m", "main: advance baseline"], { cwd: repo, stdio: "ignore" });
+
+    const server = await startWorkbenchServer({ root: repo, port: 0, writeDiscovery: false });
+    servers.push(server);
+
+    expect(HAS_BROWSER).toBe(true);
+    const page = await browser!.newPage();
+    try {
+      await page.setViewport({ width: 1360, height: 860 });
+      await page.goto(server.url, { waitUntil: "networkidle2" });
+      await page.click('[data-action="set-scope"][data-value="active"]');
+      await page.waitForSelector('[data-testid="req-row-REQ-001"]', { timeout: 10_000 });
+      await page.click('[data-testid="req-row-REQ-001"]');
+      await page.waitForSelector('[data-testid="open-deliver-btn"]', { timeout: 15_000 });
+      await page.click('[data-testid="open-deliver-btn"]');
+      await page.waitForSelector('[data-testid="deliver-modal"]', { timeout: 10_000 });
+      await page.waitForSelector('[data-testid="deliver-wip-squash-hint"]', { timeout: 10_000 });
+      await page.waitForSelector('[data-testid="deliver-drift-callout"]', { timeout: 10_000 });
+      // 初始模式可能因远端可用而默认为 PR；显式切换到「合入本地主干」验证模式文案。
+      await page.click('[data-testid="deliver-mode-local-merge"]');
+      await page.waitForFunction(
+        () =>
+          (document.querySelector('[data-testid="deliver-drift-callout"]')?.textContent ?? "").includes(
+            "建议先同步主干再合入",
+          ),
+        { timeout: 10_000 },
+      );
+
+      const hints = await page.evaluate(() => {
+        const rect = (el: Element | null) => {
+          if (!el) return null;
+          const r = el.getBoundingClientRect();
+          return { top: r.top, bottom: r.bottom, left: r.left, right: r.right, height: r.height, width: r.width };
+        };
+        const wip = document.querySelector('[data-testid="deliver-wip-squash-hint"]') as HTMLElement | null;
+        const drift = document.querySelector('[data-testid="deliver-drift-callout"]') as HTMLElement | null;
+        const description = drift?.querySelector('[data-slot="alert-description"]') as HTMLElement | null;
+        const driftText = description?.querySelector("span") ?? null;
+        const syncBtn = drift?.querySelector('[data-testid="deliver-sync-base-btn"]') ?? null;
+        const group = document.querySelector('[data-testid="deliver-hints"]') as HTMLElement | null;
+        const modalText = document.querySelector('[data-testid="deliver-modal"]')?.textContent ?? "";
+        return {
+          wipClass: wip?.className ?? "",
+          wipIsAlert: Boolean(wip?.querySelector('[data-slot="alert"]')),
+          wipRect: rect(wip),
+          driftRect: rect(drift),
+          driftTextRect: rect(driftText),
+          syncBtnRect: rect(syncBtn),
+          groupRect: rect(group),
+          descriptionFlexDirection: description ? getComputedStyle(description).flexDirection : "",
+          driftText: drift?.textContent ?? "",
+          modalText,
+        };
+      });
+
+      // 说明类提示已改为轻量中性紧凑条，而不再是大尺寸彩色 Alert 卡片。
+      expect(hints.wipClass).toContain("bg-muted/40");
+      expect(hints.wipClass).toContain("py-1.5");
+      expect(hints.wipIsAlert).toBe(false);
+      expect(hints.wipRect?.height ?? 0).toBeLessThan(80);
+      expect(hints.groupRect?.height ?? 0).toBeLessThan(170);
+
+      // 基线滞后提示使用本地合入语义，且不再重复 PR 推送或已有提交说明。
+      expect(hints.driftText).toContain("建议先同步主干再合入");
+      expect(hints.driftText).not.toContain("创建/更新 PR");
+      expect(hints.modalText).not.toContain("推送现有提交至远端");
+      expect(hints.modalText).not.toContain("工作区干净");
+
+      // 左侧文案与右侧同步按钮在同一行左右对齐，而非上下居中堆叠。
+      expect(hints.descriptionFlexDirection).toBe("row");
+      expect(hints.driftTextRect).not.toBeNull();
+      expect(hints.syncBtnRect).not.toBeNull();
+      const textCenter = (hints.driftTextRect!.top + hints.driftTextRect!.bottom) / 2;
+      const buttonCenter = (hints.syncBtnRect!.top + hints.syncBtnRect!.bottom) / 2;
+      expect(Math.abs(textCenter - buttonCenter)).toBeLessThan(10);
+      expect(hints.syncBtnRect!.left).toBeGreaterThanOrEqual(hints.driftTextRect!.right - 1);
+      expect(hints.syncBtnRect!.right).toBeLessThanOrEqual(hints.driftRect!.right + 1);
+      await page.screenshot({ path: "/tmp/workbench-deliver-compact-hints.png", fullPage: true });
+    } finally {
+      await page.close();
+    }
+  }, { timeout: 30_000 });
 });

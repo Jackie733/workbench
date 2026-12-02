@@ -47,6 +47,12 @@ export function DeliverModal({ m, common }: { m: ModalVariant<"deliver">; common
   const prPlatformLabel = isGiteeDelivery ? "Gitee" : "GitHub";
   const wipCount = deliveryPreview?.wipCommitCount ?? 0;
   const treeMismatch = deliveryPreview?.treeMatchesAcceptance === false;
+  const drift = deliveryPreview?.sandboxDrift ?? null;
+  const showWipHint = sandboxActive && wipCount > 0;
+  const showDriftHint = sandboxActive && Boolean(drift && (drift.behindCount > 0 || drift.conflictFiles.length > 0));
+  // 本地合入且存在 WIP 检查点时，压缩提示已说明提交去向，不再重复「已有先行提交」。
+  const showExistingCommitsHint = canSubmitExistingCommits && !(isLocalMerge && wipCount > 0);
+  const showTopHints = treeMismatch || showWipHint || showDriftHint || showExistingCommitsHint;
 
   const toggleFile = (filePath: string) => {
     setModal((prev) => {
@@ -245,67 +251,101 @@ export function DeliverModal({ m, common }: { m: ModalVariant<"deliver">; common
       </DialogHeader>
 
       <DialogPanel className="space-y-3">
-        {treeMismatch && (
-          <Alert variant="error" data-testid="deliver-tree-mismatch-warn">
-            <Icon icon={AlertTriangle} size={14} />
-            <AlertDescription>{deliveryPreview?.treeMismatchReason || t(language, "deliver.treeMismatchWarn")}</AlertDescription>
-          </Alert>
+        {showTopHints && (
+          <div className="space-y-1.5" data-testid="deliver-hints">
+            {treeMismatch && (
+              <Alert
+                variant="error"
+                className="rounded-lg px-3 py-2 text-xs"
+                data-testid="deliver-tree-mismatch-warn"
+              >
+                <Icon icon={AlertTriangle} size={14} />
+                <AlertDescription>
+                  <span>{deliveryPreview?.treeMismatchReason || t(language, "deliver.treeMismatchWarn")}</span>
+                </AlertDescription>
+              </Alert>
+            )}
+
+            {showWipHint && (
+              <div
+                className="rounded-lg border border-border/60 bg-muted/40 px-3 py-1.5 text-xs text-muted-foreground"
+                data-testid="deliver-wip-squash-hint"
+              >
+                <div className="flex items-start gap-2 leading-relaxed">
+                  <Icon icon={Info} size={14} className="mt-0.5 shrink-0 opacity-70" />
+                  <span>{t(language, "deliver.wipSquashHint", { count: wipCount })}</span>
+                </div>
+              </div>
+            )}
+
+            {showDriftHint && drift && (
+              <Alert
+                variant={drift.conflictFiles.length > 0 ? "error" : "warning"}
+                className="items-center rounded-lg px-3 py-2 text-xs"
+                data-testid="deliver-drift-callout"
+              >
+                <Icon icon={AlertTriangle} size={14} />
+                <AlertDescription className="flex flex-row flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
+                  <span className="min-w-0 flex-1">
+                    {t(language, isLocalMerge ? "deliver.driftWarnLocalMerge" : "deliver.driftWarn", {
+                      count: drift.behindCount,
+                      conflict:
+                        drift.conflictFiles.length > 0
+                          ? t(language, "deliver.driftConflictSuffix", {
+                              count: drift.conflictFiles.length,
+                            })
+                          : "",
+                    })}
+                  </span>
+                  {drift.canAutoSync ? (
+                    <AsyncButton
+                      variant="default"
+                      size="xs"
+                      type="button"
+                      data-testid="deliver-sync-base-btn"
+                      disabled={busy}
+                      onAction={() => syncSandboxBaseAction(detail.state.id)}
+                    >
+                      {t(language, "deliver.driftSyncBtn")}
+                    </AsyncButton>
+                  ) : (
+                    <AsyncButton
+                      variant="default"
+                      size="xs"
+                      type="button"
+                      data-testid="deliver-resolve-conflict-btn"
+                      disabled={busy}
+                      onAction={async () => {
+                        await dispatchSyncBaseWithAgent(detail, drift);
+                        closeSubmitted();
+                      }}
+                    >
+                      {t(language, "deliver.driftResolveBtn")}
+                    </AsyncButton>
+                  )}
+                </AlertDescription>
+              </Alert>
+            )}
+
+            {showExistingCommitsHint && (
+              <div className="rounded-lg border border-border/60 bg-muted/40 px-3 py-1.5 text-xs text-muted-foreground">
+                <div className="flex items-start gap-2 leading-relaxed">
+                  <Icon icon={Info} size={14} className="mt-0.5 shrink-0 opacity-70" />
+                  <span>
+                    {t(language, "deliver.existingCommitsPrefix")}
+                    <strong className="font-medium">{deliveryPreview?.aheadCommitsCount}</strong>
+                    {t(
+                      language,
+                      isLocalMerge
+                        ? "deliver.existingCommitsLocalMergeSuffix"
+                        : "deliver.existingCommitsSuffix",
+                    )}
+                  </span>
+                </div>
+              </div>
+            )}
+          </div>
         )}
-        {sandboxActive && wipCount > 0 && (
-          <Alert variant="info" data-testid="deliver-wip-squash-hint">
-            <Icon icon={Info} size={14} />
-            <AlertDescription>{t(language, "deliver.wipSquashHint", { count: wipCount })}</AlertDescription>
-          </Alert>
-        )}
-        {sandboxActive &&
-          deliveryPreview?.sandboxDrift &&
-          (deliveryPreview.sandboxDrift.behindCount > 0 || deliveryPreview.sandboxDrift.conflictFiles.length > 0) && (
-            <Alert
-              variant={deliveryPreview.sandboxDrift.conflictFiles.length > 0 ? "error" : "warning"}
-              data-testid="deliver-drift-callout"
-            >
-              <Icon icon={AlertTriangle} size={14} />
-              <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
-                <span>
-                  {t(language, "deliver.driftWarn", {
-                    count: deliveryPreview.sandboxDrift.behindCount,
-                    conflict:
-                      deliveryPreview.sandboxDrift.conflictFiles.length > 0
-                        ? t(language, "deliver.driftConflictSuffix", {
-                            count: deliveryPreview.sandboxDrift.conflictFiles.length,
-                          })
-                        : "",
-                  })}
-                </span>
-                {deliveryPreview.sandboxDrift.canAutoSync ? (
-                  <AsyncButton
-                    variant="default"
-                    size="xs"
-                    type="button"
-                    data-testid="deliver-sync-base-btn"
-                    disabled={busy}
-                    onAction={() => syncSandboxBaseAction(detail.state.id)}
-                  >
-                    {t(language, "deliver.driftSyncBtn")}
-                  </AsyncButton>
-                ) : (
-                  <AsyncButton
-                    variant="default"
-                    size="xs"
-                    type="button"
-                    data-testid="deliver-resolve-conflict-btn"
-                    disabled={busy}
-                    onAction={async () => {
-                      await dispatchSyncBaseWithAgent(detail, deliveryPreview.sandboxDrift!);
-                      closeSubmitted();
-                    }}
-                  >
-                    {t(language, "deliver.driftResolveBtn")}
-                  </AsyncButton>
-                )}
-              </AlertDescription>
-            </Alert>
-          )}
 
         {!isLocalMerge && (candidates.length > 0 || !canSubmitExistingCommits) && (
           <div className="space-y-1.5">
@@ -369,17 +409,6 @@ export function DeliverModal({ m, common }: { m: ModalVariant<"deliver">; common
           </div>
         )}
 
-        {canSubmitExistingCommits && (
-          <Alert variant="info">
-            <Icon icon={Info} size={14} />
-            <AlertDescription>
-              {t(language, "deliver.existingCommitsPrefix")}
-              <strong>{deliveryPreview?.aheadCommitsCount}</strong>
-              {t(language, "deliver.existingCommitsSuffix")}
-            </AlertDescription>
-          </Alert>
-        )}
-
         {(isLocalMerge || candidates.length > 0 || !canSubmitExistingCommits || (sandboxActive && createPr && wipCount > 0)) && (
           <div>
             <Label className="mb-1 block text-xs text-muted-foreground font-normal">
@@ -428,7 +457,7 @@ export function DeliverModal({ m, common }: { m: ModalVariant<"deliver">; common
             {!sandboxActive &&
               (deliveryPreview?.aheadCommitsCount ?? 0) >= 20 &&
               (m.baseBranch ?? deliveryPreview?.baseBranch) === deliveryPreview?.baseBranch && (
-                <Alert variant="warning" data-testid="deliver-large-ahead-warn">
+                <Alert variant="warning" className="rounded-lg px-3 py-2 text-xs" data-testid="deliver-large-ahead-warn">
                   <Icon icon={AlertTriangle} size={14} />
                   <AlertDescription>
                     {t(language, "deliver.largeAheadWarn", {

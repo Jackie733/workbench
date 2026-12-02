@@ -393,6 +393,7 @@ export const messages = {
   "deliver.otherBadge": "工作区其他",
   "deliver.existingCommitsPrefix": "当前分支已有 ",
   "deliver.existingCommitsSuffix": " 个先行提交且工作区干净，将直接推送现有提交至远端并创建 PR。",
+  "deliver.existingCommitsLocalMergeSuffix": " 个提交且工作区干净，将直接压缩合入本地主干。",
   "deliver.commitLabel": "Git 提交说明（Commit Message）",
   "deliver.branchLabel": "推送源分支",
   "deliver.baseLabel": "目标 Base 分支",
