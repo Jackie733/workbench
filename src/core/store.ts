@@ -447,6 +447,8 @@ export function listAgentRuns(root: string, id: string, options: { strict?: bool
   }
   for (const entry of entries) {
     if (!entry.name.startsWith("run-") || !entry.name.endsWith(".json") || (!options.strict && !entry.isFile())) continue;
+    // Context snapshots share the directory, but are not run metadata.
+    if (entry.name.endsWith(".context.json")) continue;
     try {
       const filePath = resolveSafePath(base, `${WORKBENCH_DIR}/items/${id}/runs/${entry.name}`);
       const rec = validateAgentRunRecord(readJsonStrict<unknown>(filePath, 256 * 1024));

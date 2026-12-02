@@ -252,6 +252,28 @@ describe("recoverable requirement archive", () => {
     })).receipt).toEqual(out.receipt);
   });
 
+  test("accepted requirements with run context snapshots can archive without changing run artifacts", async () => {
+    const { root, id, state } = await fixture("done");
+    const runs = join(root, ".workbench", "items", id, "runs");
+    const record: AgentRunRecord = { ...run("completed"), status: "succeeded", endedAt: 2, exitCode: 0, durationMs: 1 };
+    const metadataPath = join(runs, `run-${record.id}.json`);
+    const contextPath = join(runs, `run-${record.id}.context.json`);
+    atomicWriteJson(metadataPath, record);
+    // Context has a larger size limit and a different schema from run metadata.
+    const context = JSON.stringify({ runId: record.id, prompt: "x".repeat(300 * 1024) });
+    writeFileSync(contextPath, context);
+    const metadata = readFileSync(metadataPath);
+    expect(listRequirementAgentRuns(root, id)).toEqual([record]);
+    const archived = await setRequirementArchived(root, id, input(state.revision));
+    expect(listRequirements(root, { scope: "active" })).toEqual([]);
+    expect(listRequirements(root, { scope: "archived" })).toEqual([
+      expect.objectContaining({ id, archivedAt: archived.receipt.appliedAt }),
+    ]);
+    expect(archived.detail.state.acceptance).toEqual(state.acceptance);
+    expect(readFileSync(metadataPath)).toEqual(metadata);
+    expect(readFileSync(contextPath, "utf8")).toBe(context);
+  });
+
   test("file-only run metadata is strict for archive but ordinary history stays tolerant", async () => {
     const { root, id, state } = await fixture();
     const runs = join(root, ".workbench", "items", id, "runs");
