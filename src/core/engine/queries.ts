@@ -15,9 +15,11 @@ import {
   type RequirementBundle,
 } from "../store.ts";
 import {
+  REQUIREMENT_SCOPES,
   type AgentRunRecord,
   type RequirementDetail,
   type RequirementSummary,
+  type RequirementScope,
   type RunContextSnapshot,
   type RunTraceEvent,
   type Stage,
@@ -34,7 +36,8 @@ export interface CorruptRequirementEntry {
 export function listRequirements(
   root: string,
   options: {
-    scope?: "active" | "done" | "cancelled" | "all";
+    scope?: RequirementScope;
+    includeArchived?: boolean;
     stage?: Stage;
     currentCodeSnapshotHash?: string | null;
     codeSnapshotsById?: ReadonlyMap<string, string | null>;
@@ -43,6 +46,9 @@ export function listRequirements(
 ): RequirementSummary[] {
   const ids = listRequirementIds(root);
   const scope = options.scope ?? "active";
+  if (!(REQUIREMENT_SCOPES as readonly string[]).includes(scope)) {
+    throw new WorkbenchError("invalid_input", `无效的 scope: ${String(scope)}`);
+  }
   const snapshot = options.currentCodeSnapshotHash ?? null;
   const summaries: RequirementSummary[] = [];
 
@@ -58,7 +64,8 @@ export function listRequirements(
     }
     const stage = bundle.state.stage;
     const completion = deriveRequirementCompletion(bundle.state);
-    if (!matchesRequirementScope({ stage, completion }, scope)) continue;
+    if (!(scope === "all" && options.includeArchived) &&
+      !matchesRequirementScope({ stage, completion, archivedAt: bundle.state.archivedAt }, scope)) continue;
     if (options.stage && stage !== options.stage) continue;
     const effectiveSnapshot = options.codeSnapshotsById?.has(id)
       ? (options.codeSnapshotsById.get(id) ?? null)

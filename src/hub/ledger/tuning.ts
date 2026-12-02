@@ -205,7 +205,7 @@ export function computeTuningReport(options: { roots?: string[]; hubDir?: string
   for (const root of scannedProjects) {
     let summaries: ReturnType<typeof listRequirements> = [];
     try {
-      summaries = listRequirements(root, { scope: "all" });
+      summaries = listRequirements(root, { scope: "all", includeArchived: true });
     } catch {
       continue;
     }

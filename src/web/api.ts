@@ -16,6 +16,7 @@ import type {
   ProjectGiteeConfig,
   ProjectGitHubConfig,
   ProjectMetadata,
+  ManagementReceipt,
   ProjectThread,
   ProjectVerificationConfig,
   ProjectWorktreeConfig,
@@ -24,6 +25,7 @@ import type {
   RequirementGitHubLink,
   RequirementGitHubPrLink,
   RequirementKind,
+  RequirementScope,
   RequirementSummary,
   RequirementTier,
   RunContextSnapshot,
@@ -52,6 +54,8 @@ import type {
   HubObservabilityConfig,
   HubProjectEntry,
   ModelTarget,
+  ManagementOperation,
+  NodeDiagnostics,
   NodeUpdateStatus,
   RemoteNodeInfo,
   RoutingConfig,
@@ -130,6 +134,7 @@ export interface HubStateResponse {
   giteeTokenMasked?: string | null;
   activeRuns: Array<AgentRunRecord & { requirementId: string; root?: string; projectId?: string }>;
   cooldownCount?: number;
+  managementWarnings?: string[];
 }
 
 export interface ProjectSandboxItem extends SandboxRecord {
@@ -156,6 +161,24 @@ export interface BrowseResponse {
   isGitRepo: boolean;
   workbenchInitialized: boolean;
   entries: BrowseEntry[];
+}
+
+export interface ManagementResult {
+  operation: ManagementOperation;
+  detail?: RequirementDetail;
+  receipt?: ManagementReceipt;
+}
+
+export interface RequirementArchivePreview {
+  nodeId: string;
+  projectId: string;
+  title: string;
+  revision: number;
+  stage: Stage;
+  archivedAt: number | null;
+  acceptedAt: number | null;
+  completion: NonNullable<RequirementDetail["completion"]>;
+  sandbox: { status: "none" | "registered" | "missing" | "unknown"; branch?: string };
 }
 
 export { ApiClientError };
@@ -192,10 +215,12 @@ async function requestForm<T>(url: string, form: FormData): Promise<T> {
 
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   const target = new URL(url, "http://workbench.local");
-  const projectId = target.searchParams.get("project") ?? activeProjectScope;
+  const explicitProject = target.searchParams.get("project");
+  const projectId = explicitProject === "default" ? null : explicitProject ?? activeProjectScope;
   const method = init?.method ?? "GET";
   const mutation = method !== "GET" && !target.pathname.startsWith("/api/auth/");
-  const finish = mutation ? queryRefreshQueue.begin(projectId) : undefined;
+  const nodeControl = /^\/api\/hub\/(?:nodes\/[^/]+\/(?:update|admission)|management-operations\/[^/]+\/(?:reconcile|retire))$/.test(target.pathname);
+  const finish = mutation && !nodeControl ? queryRefreshQueue.begin(projectId) : undefined;
   try {
     const resp = await fetch(url, {
       ...init,
@@ -235,6 +260,20 @@ export const api = {
     ),
   updateNode: ({ nodeId, revision }: { nodeId: string; revision: string }) =>
     requestJson<NodeUpdateStatus>(`/api/hub/nodes/${encodeURIComponent(nodeId)}/update`, { method: "POST", body: JSON.stringify({ revision }) }),
+  getNodeDiagnostics: (nodeId: string, signal?: AbortSignal) =>
+    requestJson<NodeDiagnostics>(`/api/hub/nodes/${encodeURIComponent(nodeId)}/diagnostics`, { signal }),
+  setNodeAdmission: (nodeId: string, input: { paused: boolean; expectedRevision: number; operationId: string }) =>
+    requestJson<ManagementResult>(`/api/hub/nodes/${encodeURIComponent(nodeId)}/admission`, { method: "POST", body: JSON.stringify(input) }),
+  listManagementOperations: (nodeId?: string, signal?: AbortSignal) =>
+    requestJson<{ operations: ManagementOperation[] }>(`/api/hub/management-operations${nodeId ? `?node=${encodeURIComponent(nodeId)}` : ""}`, { signal }),
+  reconcileManagementOperation: (operationId: string) =>
+    requestJson<ManagementResult>(`/api/hub/management-operations/${encodeURIComponent(operationId)}/reconcile`, { method: "POST" }),
+  retireManagementOperation: (operationId: string) =>
+    requestJson<{ operation: ManagementOperation }>(`/api/hub/management-operations/${encodeURIComponent(operationId)}/retire`, { method: "POST", body: JSON.stringify({ acknowledgeUnknown: true }) }),
+  getRequirementArchivePreview: (projectId: string, id: string, signal?: AbortSignal) =>
+    requestJson<RequirementArchivePreview>(`/api/requirements/${encodeURIComponent(id)}/archive-preview?project=${encodeURIComponent(projectId)}`, { signal }),
+  setRequirementArchive: (projectId: string, id: string, input: { archived: boolean; expectedRevision: number; operationId: string }) =>
+    requestJson<ManagementResult>(`/api/requirements/${encodeURIComponent(id)}/archive?project=${encodeURIComponent(projectId)}`, { method: "POST", body: JSON.stringify(input) }),
   addHubProject: (input: { root: string; name?: string; initPrivacy?: PrivacyMode; activate?: boolean; nodeId?: string }) =>
     requestJson<{ project: HubProjectEntry; activeProjectId: string | null; projects: HubProjectSummary[] }>("/api/hub/projects", {
       method: "POST",
@@ -417,9 +456,9 @@ export const api = {
       method: "POST",
       body: JSON.stringify(input),
     }),
-  listRequirements: (projectId: string | null, scope: "active" | "done" | "cancelled" | "all", signal?: AbortSignal) =>
+  listRequirements: (projectId: string | null, scope: RequirementScope, signal?: AbortSignal) =>
     requestJson<{ items: RequirementSummary[]; codeSnapshotHash: string | null }>(
-      withProjectParam(`/api/requirements?scope=${encodeURIComponent(scope)}`, projectId), { signal },
+      scope === "archived" ? `/api/requirements?scope=archived&project=${encodeURIComponent(projectId ?? "default")}` : withProjectParam(`/api/requirements?scope=${encodeURIComponent(scope)}`, projectId), { signal },
     ),
   createRequirement: (input: {
     goal: string;
@@ -644,6 +683,7 @@ export const api = {
       sandbox?: SandboxRecord;
       run?: AgentRunRecord;
       target?: ModelTarget;
+      dispatchError?: { code: "node_paused" };
     }>(
       withProjectParam(`/api/requirements/${encodeURIComponent(id)}/approve`, projectId),
       { method: "POST", body: JSON.stringify(input) },
@@ -904,6 +944,7 @@ export const api = {
       requirement?: RequirementDetail;
       designRun?: AgentRunRecord;
       designStartError?: string;
+      designStartErrorCode?: string;
     }>(
       withProjectParam(
         `/api/project/threads/${encodeURIComponent(threadId)}/actions/${encodeURIComponent(actionId)}/apply`, projectId
@@ -931,6 +972,7 @@ export const api = {
         requirement?: RequirementDetail;
         designRun?: AgentRunRecord;
         designStartError?: string;
+        designStartErrorCode?: string;
         error?: { code: string; message: string; details?: Record<string, unknown> };
       }>;
     }>(withProjectParam(`/api/project/threads/${encodeURIComponent(threadId)}/actions/apply-batch`, projectId), {

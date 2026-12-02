@@ -162,6 +162,7 @@ export async function handleThreadRoutes(req: Request, url: URL, method: string,
             return {
               ...resItem,
               designStartError: err instanceof Error ? err.message : String(err),
+              ...(err instanceof WorkbenchError && err.code === "node_paused" ? { designStartErrorCode: "node_paused" } : {}),
             };
           }
         }),
@@ -205,6 +206,7 @@ export async function handleThreadRoutes(req: Request, url: URL, method: string,
 
       let designRun: AgentRunRecord | undefined;
       let designStartError: string | undefined;
+      let designStartErrorCode: "node_paused" | undefined;
       if (
         body.startDesign === true &&
         out.action.kind === "create_requirement" &&
@@ -219,6 +221,7 @@ export async function handleThreadRoutes(req: Request, url: URL, method: string,
           designRun = runOut.run;
         } catch (err) {
           designStartError = err instanceof Error ? err.message : String(err);
+          if (err instanceof WorkbenchError && err.code === "node_paused") designStartErrorCode = "node_paused";
         }
       }
 
@@ -238,6 +241,7 @@ export async function handleThreadRoutes(req: Request, url: URL, method: string,
         ...out,
         ...(designRun ? { designRun } : {}),
         ...(designStartError ? { designStartError } : {}),
+        ...(designStartErrorCode ? { designStartErrorCode } : {}),
       });
     }
 

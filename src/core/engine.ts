@@ -7,6 +7,12 @@ export {
   updateProjectConfig,
 } from "./engine/project.ts";
 export {
+  type RequirementArchiveInput,
+  validateRequirementArchiveInput,
+  setRequirementArchived,
+  getRequirementArchivePreview,
+} from "./engine/archive.ts";
+export {
   type CorruptRequirementEntry,
   listRequirements,
   getRequirement,

@@ -100,7 +100,7 @@ export function ChangesVerifyTab({
               <div className="xs">{review.summary}</div>
             </div>
             <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-              {revValid.effectiveState === "current" && review.verdict !== "pass" && (
+              {!s.archivedAt && revValid.effectiveState === "current" && review.verdict !== "pass" && (
                 <AsyncButton
                   size="xs"
                   type="button"

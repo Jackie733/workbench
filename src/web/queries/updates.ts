@@ -1,12 +1,12 @@
-import type { HarnessInfo, HubObservabilityConfig, RoutingConfig } from "../../hub/types.ts";
+import type { HarnessInfo, HubObservabilityConfig, ManagementOperation, RoutingConfig } from "../../hub/types.ts";
 import type { Query, QueryClient, QueryKey } from "@tanstack/react-query";
 import { matchesRequirementScope } from "../../core/completion.ts";
-import type { AgentRunRecord, OutputLanguage, ProjectMetadata, ProjectThread, RequirementDetail, RequirementSummary, SandboxDriftInfo, ThreadSummary } from "../../core/types.ts";
+import type { AgentRunRecord, OutputLanguage, ProjectMetadata, ProjectThread, RequirementDetail, RequirementScope, RequirementSummary, SandboxDriftInfo, ThreadSummary } from "../../core/types.ts";
 import type { HubPricingResponse, HubProjectSummary, HubStateResponse, ProjectInfoResponse } from "../api.ts";
 import { useUiStore } from "../stores/uiStore.ts";
 import { queryClient, queryKeys } from "./cache.ts";
 
-type Area = "requirements" | "requirement" | "runs" | "diff" | "delivery" | "sandboxes" | "project" | "threads" | "thread" | "insights" | "pricing" | "hub" | "github" | "gitee";
+type Area = "requirements" | "requirement" | "runs" | "diff" | "delivery" | "sandboxes" | "project" | "threads" | "thread" | "insights" | "pricing" | "hub" | "github" | "gitee" | "nodeDiagnostics" | "managementOperations";
 export interface QueryImpact {
   projectId?: string | null;
   nodeId?: string;
@@ -16,6 +16,7 @@ export interface QueryImpact {
 }
 
 export function queryProjectId(key: QueryKey): string | null | undefined {
+  if (key[0] === "requirementArchivePreview") return key[1] === "default" ? null : key[1] as string;
   if (key[0] === "requirement" && (key[1] === "runs" || key[1] === "runContext")) return key[2] as string | null;
   if (key[0] === "project" && key[1] === "sandboxes") return key[2] as string | null;
   if (key[0] === "github" || key[0] === "gitee") return key[2] as string | null;
@@ -27,6 +28,10 @@ export function matchesQueryImpact(key: QueryKey, impact: QueryImpact): boolean 
   let area = key[0] as Area;
   if (String(key[0]) === "auth") return false;
   if (area === "hub") {
+    if (key[1] === "nodeDiagnostics" || key[1] === "managementOperations") {
+      return (!impact.areas || impact.areas.includes(key[1])) &&
+        (!impact.nodeId || key[2] === "all" || key[2] === impact.nodeId);
+    }
     if (key[1] === "insights") {
       if (key[2] === "pricing") return impact.areas?.includes("pricing") === true || (impact.projectId === undefined && !impact.areas);
       const filter = key[2] as { projectId?: string; nodeId?: string } | undefined;
@@ -37,6 +42,7 @@ export function matchesQueryImpact(key: QueryKey, impact: QueryImpact): boolean 
     return !impact.areas || impact.areas.includes("hub");
   }
   if (area === "requirement" && (key[1] === "runs" || key[1] === "runContext")) area = "runs";
+  if (key[0] === "requirementArchivePreview") area = "requirement";
   if (area === "project" && key[1] === "sandboxes") area = "sandboxes";
   if (impact.areas && !impact.areas.includes(area)) return false;
   if (impact.projectId !== undefined && queryProjectId(key) !== impact.projectId) return false;
@@ -134,7 +140,7 @@ export async function applyRequirementResult(projectId: string | null, result: R
       const old = list.items.find((i) => i.id === id);
       if (old && old.revision > summary.revision) continue;
       const items = list.items.filter((i) => i.id !== id);
-      if (matchesRequirementScope(summary, listKey[2] as "all" | "active" | "done" | "cancelled")) items.push(summary);
+      if (matchesRequirementScope(summary, listKey[2] as RequirementScope)) items.push(summary);
       items.sort((a, b) => b.updatedAt - a.updatedAt || b.id.localeCompare(a.id));
       client.setQueryData(listKey, { ...list, items });
     }
@@ -161,6 +167,7 @@ export async function applyThreadResult(projectId: string | null, result: { thre
 }
 
 interface MutationResult extends Partial<RequirementResult> {
+  operation?: ManagementOperation;
   parent?: RequirementDetail;
   parentSummary?: RequirementSummary;
   created?: RequirementDetail[];
@@ -191,6 +198,20 @@ interface MutationResult extends Partial<RequirementResult> {
 export async function applyApiMutation(url: URL, method: string, projectId: string | null, raw: Record<string, unknown>): Promise<void> {
   const data = raw as MutationResult;
   const path = url.pathname;
+  // Retirement acknowledges uncertainty; even a late receipt in its response is not a requirement write.
+  if (/\/management-operations\/[^/]+\/retire$/.test(path)) {
+    refreshQueries({ areas: ["managementOperations"] });
+    return;
+  }
+  const managementWrite = path.endsWith("/archive") || /\/nodes\/[^/]+\/admission$/.test(path) || /\/management-operations\/[^/]+\/reconcile$/.test(path);
+  if (managementWrite || data.operation) {
+    const operation = data.operation;
+    refreshQueries({ ...(operation ? { nodeId: operation.nodeId } : {}), areas: ["hub", "nodeDiagnostics", "managementOperations"] });
+    // A delivered request, HTTP 202, or broadcast is not a confirmed write.
+    if (!operation || operation.status !== "succeeded") return;
+    projectId = operation.projectId === "default" ? null : operation.projectId ?? projectId;
+    if (operation.requirementId) refreshQueries({ projectId, nodeId: operation.nodeId, requirementIds: [operation.requirementId], areas: ["requirement", "requirements", "sandboxes", "diff", "delivery"] }, true);
+  }
   const reqId = /^\/api\/requirements\/(REQ-\d+)/.exec(path)?.[1];
   const threadId = /^\/api\/project\/threads\/([^/]+)/.exec(path)?.[1];
   const hub = queryClient.getQueryData<HubStateResponse>(queryKeys.hubState);

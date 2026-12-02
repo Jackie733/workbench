@@ -7,7 +7,7 @@ import { isRecord } from "../../core/validate.ts";
 import type { HubExecutor, CustomCommandBuilder, TelemetryOutcomeInput } from "../executor.ts";
 import type { RunLedgerEntry } from "../ledger.ts";
 import type { NodeUpdateReport } from "../../cli/node_update.ts";
-import type { HarnessInfo, HubObservabilityConfig } from "../types.ts";
+import type { HarnessInfo, HubObservabilityConfig, NodeCapability } from "../types.ts";
 
 export function ledgerPayloadDigest(entry: RunLedgerEntry): string {
   const serialized = JSON.stringify(entry, (_key, value: unknown) =>
@@ -15,12 +15,28 @@ export function ledgerPayloadDigest(entry: RunLedgerEntry): string {
   return createHash("sha256").update(serialized).digest("hex");
 }
 
+export { NODE_CAPABILITIES, filterNodeCapabilities } from "../types.ts";
+
+export function requiredNodeCapability(payload: Omit<NodeRpcRequest, "type" | "reqId">): NodeCapability | null {
+  if (payload.kind === "management_diagnostics") return "node.diagnostics.v1";
+  if (payload.kind === "management_admission") return "node.admission.v1";
+  if (payload.kind !== "project_http") return null;
+  if (/^\/api\/requirements\/[^/]+\/(?:archive|archive-preview)$/.test(payload.pathname ?? "") ||
+      ((payload.pathname ?? "") === "/api/requirements" && new URLSearchParams(payload.search).get("scope") === "archived")) {
+    return "requirement.archive.v1";
+  }
+  return null;
+}
+
 export interface NodeRpcRequest {
   type: "node.rpc.request";
   reqId: string;
-  kind: "browse" | "register_probe" | "projects_snapshot" | "refresh_harnesses" | "upload_stage" | "project_http" | "update_start" | "update_status";
+  kind: "browse" | "register_probe" | "projects_snapshot" | "refresh_harnesses" | "upload_stage" | "project_http" | "update_start" | "update_status" | "management_diagnostics" | "management_admission";
   updateId?: string;
   revision?: string;
+  paused?: boolean;
+  expectedRevision?: number;
+  operationId?: string;
   path?: string;
   root?: string;
   name?: string;

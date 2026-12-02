@@ -7,6 +7,7 @@ import {
   propose,
 } from "../core/engine.ts";
 import { WorkbenchError } from "../core/errors.ts";
+import { REQUIREMENT_SCOPES, type RequirementScope } from "../core/types.ts";
 import { canonicalRoot } from "../core/fs.ts";
 import { observeGitSnapshot, resolveProjectRequirementSnapshots } from "../core/git.ts";
 import { checkLanguageMismatchWarning, normalizeOutputLanguage, resolveEffectiveOutputLanguage } from "../core/language.ts";
@@ -34,7 +35,7 @@ export const WORKBENCH_TOOL_DEFINITIONS: McpToolDefinition[] = [
       properties: {
         scope: {
           type: "string",
-          enum: ["active", "done", "cancelled", "all"],
+          enum: [...REQUIREMENT_SCOPES],
           description: "Filter scope (defaults to 'active').",
         },
         stage: {
@@ -206,8 +207,8 @@ export async function executeWorkbenchTool(
   switch (name) {
     case "wb_list": {
       assertAllowedKeys(args, ["scope", "stage"], name);
-      const scope = args.scope as "active" | "done" | "cancelled" | "all" | undefined;
-      if (scope !== undefined && !["active", "done", "cancelled", "all"].includes(scope)) {
+      const scope = args.scope as RequirementScope | undefined;
+      if (scope !== undefined && !(REQUIREMENT_SCOPES as readonly unknown[]).includes(scope)) {
         throw new WorkbenchError("invalid_input", `无效的 scope: ${String(scope)}`);
       }
       const stage = args.stage as Stage | undefined;

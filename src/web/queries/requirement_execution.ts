@@ -115,6 +115,10 @@ export async function approveAndImplement(
     }, requestProjectId);
   });
   if (!res) return false;
+  if (res.dispatchError?.code === "node_paused") {
+    useUiStore.getState().showToastKey("error.nodeApprovedPaused", undefined, true);
+    return true;
+  }
   if (res.run && res.target) {
     recordStartedRun(reqId, res.run, res.target, "implement", {
       projectId: requestProjectId,
@@ -125,6 +129,22 @@ export async function approveAndImplement(
     await triggerActiveRun(reqId, "implement", { projectId: requestProjectId });
   }
   return true;
+}
+
+export function getRequirementArchiveDisabledReason(
+  hub: HubStateResponse | undefined,
+  projectId: string | null,
+): "archive.loading" | "archive.offline" | "archive.unsupported" | null {
+  if (!hub) return "archive.loading";
+  if (!hub.hubMode) return null;
+  const project = hub.projects.find((item) => item.id === (projectId ?? hub.activeProjectId));
+  if (!project) return "archive.unsupported";
+  if (!project.nodeId || project.nodeId === "local") return null;
+  const node = hub.nodes?.find((item) => item.nodeId === project.nodeId);
+  if (!node?.connected) return "archive.offline";
+  return node.managementReady && node.capabilities?.includes("requirement.archive.v1")
+    ? null
+    : "archive.unsupported";
 }
 
 export function useRequirementsQuery(activeProjectId: string | null, scope: Scope, enabled: boolean) {

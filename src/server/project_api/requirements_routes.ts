@@ -8,6 +8,7 @@ import {
   type CorruptRequirementEntry,
 } from "../../core/engine.ts";
 import { WorkbenchError, type StructuredMessageRef } from "../../core/errors.ts";
+import { REQUIREMENT_SCOPES, type RequirementScope } from "../../core/types.ts";
 import { observeGitSnapshot, resolveProjectRequirementSnapshots } from "../../core/git.ts";
 import {
   detectGitRemoteProvider,
@@ -26,7 +27,11 @@ import { ProjectApiContext, jsonResponse, readBody, readStringArray } from "./sh
 export async function handleRequirementsCollectionRoutes(req: Request, url: URL, method: string, pathname: string, base: string, ctx: ProjectApiContext): Promise<Response | null> {
   const { deps, tryCreateAndLinkIssue, resolveGiteeToken, resolveRemoteUrl } = ctx;
   if (method === "GET" && pathname === "/api/requirements") {
-    const scope = (url.searchParams.get("scope") ?? "active") as "active" | "done" | "cancelled" | "all";
+    const rawScope = url.searchParams.get("scope") ?? "active";
+    if (!(REQUIREMENT_SCOPES as readonly string[]).includes(rawScope)) {
+      throw new WorkbenchError("invalid_input", `无效的 scope: ${rawScope}`);
+    }
+    const scope = rawScope as RequirementScope;
     const stageParam = url.searchParams.get("stage");
     const { baseSnapshot: snapshot, byReqId } = await resolveProjectRequirementSnapshots(base);
     const corruptItems: CorruptRequirementEntry[] = [];
@@ -137,6 +142,7 @@ export async function handleRequirementsCollectionRoutes(req: Request, url: URL,
       const snapshot = await observeGitSnapshot(base);
       const existingList = listRequirements(base, {
         scope: "all",
+        includeArchived: true,
         currentCodeSnapshotHash: snapshot?.fingerprint ?? null,
       });
       const existingMatch = existingList.find(
@@ -215,6 +221,7 @@ export async function handleRequirementsCollectionRoutes(req: Request, url: URL,
     // Avoid importing the exact same GitHub Issue twice if an active/existing requirement already tracks it.
     const existingList = listRequirements(base, {
       scope: "all",
+      includeArchived: true,
       currentCodeSnapshotHash: snapshot?.fingerprint ?? null,
     });
     const existingMatch = existingList.find(

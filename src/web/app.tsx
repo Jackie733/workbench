@@ -42,6 +42,7 @@ import { useStreamStore } from "./stores/streamStore.ts";
 import { useUiStore } from "./stores/uiStore.ts";
 import { applyDocumentLanguage, describeClientError, t } from "./i18n.ts";
 import { countHubAttention, formatAttentionDocumentTitle } from "./notifications/attention.ts";
+import { getRequirementArchiveDisabledReason } from "./queries/requirement_execution.ts";
 
 class RootErrorBoundary extends Component<
   { children: ReactNode },
@@ -175,6 +176,12 @@ function WorkbenchShell() {
   const shellWide = mainView === "insights";
 
   const { data: allReqList, isError: reqListError } = useRequirementsQuery(activeProjectId, "all", projectReady);
+  const archiveDisabledReason = getRequirementArchiveDisabledReason(hub, activeProjectId);
+  const { data: archivedReqList, isError: archivedListError } = useRequirementsQuery(
+    activeProjectId, "archived", projectReady && scope === "archived" && !archiveDisabledReason,
+  );
+  const viewReqList = scope === "archived" ? archivedReqList : allReqList;
+  const viewListError = scope === "archived" ? archivedListError : reqListError;
   const {
     data: selectedReqData,
     isError: selectedReqIsError,
@@ -206,8 +213,8 @@ function WorkbenchShell() {
   }, [projectReady, selectedId, selectedReqNotFound]);
 
   const defaultId = useMemo(() => {
-    if (!projectReady || selectedId !== null || !allReqList) return null;
-    const allItems = allReqList.items.filter(
+    if (!projectReady || selectedId !== null || !viewReqList || (scope === "archived" && archiveDisabledReason)) return null;
+    const allItems = viewReqList.items.filter(
       (item) =>
         !isRequirementNotFoundError(
           queryClient.getQueryState(queryKeys.requirement(activeProjectId, item.id))?.error,
@@ -219,9 +226,8 @@ function WorkbenchShell() {
       scope === "decisions"
         ? partitionPendingDecisions(filterRequirementsByScope(allItems, "active"), runsList, activeProjectId).humanPending
         : filterRequirementsByScope(allItems, scope);
-    const candidates = scope === "active" || scopedItems.length > 0 ? scopedItems : allItems;
-    return pickDefaultRequirementId(candidates, runsList, activeProjectId);
-  }, [projectReady, selectedId, scope, allReqList, activeRuns, activeProjectId]);
+    return scope === "archived" ? scopedItems[0]?.id ?? null : pickDefaultRequirementId(scopedItems, runsList, activeProjectId);
+  }, [projectReady, selectedId, scope, viewReqList, archiveDisabledReason, activeRuns, activeProjectId]);
 
   useEffect(() => {
     const ui = useUiStore.getState();
@@ -278,8 +284,10 @@ function WorkbenchShell() {
                   <WorkspaceView />
                 ) : suppressDefaultSelection ? (
                   <RequirementListHomeCard />
-                ) : !allReqList || defaultId ? (
-                  reqListError && !allReqList ? (
+                ) : scope === "archived" && archiveDisabledReason ? (
+                  <p className="muted" role="status">{t(language, archiveDisabledReason)}</p>
+                ) : !viewReqList || defaultId ? (
+                  viewListError && !viewReqList ? (
                     <p className="muted" role="alert">
                       {t(language, "home.loadFailed")}
                     </p>
@@ -289,8 +297,10 @@ function WorkbenchShell() {
                       language={language}
                     />
                   )
+                ) : scope === "archived" ? (
+                  <p className="muted" data-testid="archived-empty">{t(language, "archive.empty")}</p>
                 ) : (
-                  <EmptyRequirementsCard hasHistory={allReqList.items.length > 0} />
+                  <EmptyRequirementsCard hasHistory={viewReqList.items.length > 0} />
                 )}
               </div>
               </ScrollArea>

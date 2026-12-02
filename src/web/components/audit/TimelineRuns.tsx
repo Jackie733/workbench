@@ -147,7 +147,7 @@ export function TimelineRunsTabInner({
                 <span className={`timeline-rail-dot tone-${cat}`} aria-hidden="true" />
                 <div style={{ display: "flex", justifyContent: "space-between", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
                   <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-                    <strong className="text-[13px] font-medium">{ev.summary}</strong>
+                    <strong className="text-[13px] font-medium">{ev.kind === "requirement_archived" ? t(language, "archive.timelineArchived") : ev.kind === "requirement_restored" ? t(language, "archive.timelineRestored") : ev.summary}</strong>
                     {ev.runId && (
                       <Button
                         type="button"

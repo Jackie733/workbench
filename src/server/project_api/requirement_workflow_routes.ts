@@ -228,9 +228,14 @@ export async function handleRequirementWorkflowRoutes(req: Request, url: URL, me
           run: started.run,
           target: started.target,
         });
-      } catch {
-        // 批准已经提交，不能让启动失败回滚或吞掉批准结果；由前端退回原 /run 入口并提示失败原因。
-        return jsonResponse({ detail, ...(sandbox ? { sandbox } : {}) });
+      } catch (error) {
+        // Approval is committed even when admission changes before dispatch.
+        return jsonResponse({
+          detail,
+          ...(sandbox ? { sandbox } : {}),
+          ...(error instanceof WorkbenchError && error.code === "node_paused"
+            ? { dispatchError: { code: "node_paused" } } : {}),
+        });
       }
     }
     return jsonResponse({ detail, ...(sandbox ? { sandbox } : {}) });

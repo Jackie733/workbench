@@ -38,6 +38,7 @@ import {
   useProjectQuery,
   useRequirementQuery,
 } from "../queries.ts";
+import { getRequirementArchiveDisabledReason } from "../queries/requirement_execution.ts";
 import {
   collectModelOptions,
   completionLabel,
@@ -129,6 +130,14 @@ export function WorkspaceView() {
   }
 
   const { state: s, validity } = d;
+  const isArchived = Boolean(s.archivedAt);
+  const archiveDisabledReason = getRequirementArchiveDisabledReason(hub, activeProjectId);
+  const archiveProjectId = hub?.hubMode ? activeProjectId ?? hub.activeProjectId : "default";
+  const openArchiveDialog = (archived: boolean) => {
+    if (!archiveProjectId || archiveDisabledReason) return;
+    setMoreMenuOpen(false);
+    setModal({ kind: "requirement_archive", projectId: archiveProjectId, id: s.id, archived });
+  };
   const stageMeta = STAGE_META[s.stage];
   const { banner } = validity;
   const tier = s.tier ?? "standard";
@@ -419,6 +428,7 @@ export function WorkspaceView() {
                   {t(language, "ws.runLockMenuHint")}
                 </div>
               )}
+              {!isArchived && <>
               <MenuItem
                 disabled={runningThis}
                 nativeButton
@@ -448,6 +458,7 @@ export function WorkspaceView() {
               >
                 {t(language, "ws.menu.editDesign")}
               </MenuItem>
+              </>}
               <MenuItem
                 nativeButton
                 onClick={() => void openHandoff(s.id)}
@@ -478,7 +489,7 @@ export function WorkspaceView() {
                     {t(language, "ws.menu.enableSandbox")}
                   </MenuItem>
                 )}
-              {!s.github?.issue ? (
+              {!isArchived && (!s.github?.issue ? (
                 <MenuItem
                   disabled={runningThis}
                   nativeButton
@@ -511,7 +522,7 @@ export function WorkspaceView() {
                 >
                   {t(language, "ws.menu.syncIssue", { number: s.github.issue.number })}
                 </MenuItem>
-              ) : null}
+              ) : null)}
               {s.stage === "planning" && (
                 <MenuItem
                   disabled={runningThis}
@@ -552,7 +563,7 @@ export function WorkspaceView() {
                   </MenuItem>
                 </>
               )}
-              {(s.stage === "done" || s.stage === "cancelled") && (
+              {!isArchived && (s.stage === "done" || s.stage === "cancelled") && (
                 <MenuItem
                   disabled={runningThis}
                   nativeButton
@@ -569,6 +580,17 @@ export function WorkspaceView() {
                   {t(language, "ws.menu.reopen")}
                 </MenuItem>
               )}
+              {(isArchived || s.stage === "cancelled" || (s.stage === "done" && s.acceptance)) && (
+                <MenuItem
+                  nativeButton
+                  disabled={busy || runningThis || Boolean(archiveDisabledReason)}
+                  onClick={() => openArchiveDialog(!isArchived)}
+                  render={<button type="button" data-testid="menu-archive-btn" title={archiveDisabledReason ? t(language, archiveDisabledReason) : undefined} />}
+                >
+                  {t(language, isArchived ? "archive.restore" : "archive.archive")}
+                </MenuItem>
+              )}
+              {archiveDisabledReason && <div className="muted xs max-w-64 px-2 py-1">{t(language, archiveDisabledReason)}</div>}
               <MenuSeparator />
               <MenuItem
                 nativeButton
@@ -611,6 +633,7 @@ export function WorkspaceView() {
                   PR #{s.github.pr.number} · {formatPrStateLabel(language, s.github.pr.state)}
                 </MenuItem>
               )}
+              {!isArchived && (
               <MenuItem
                 nativeButton
                 disabled={busy || runningThis || s.stage === "done" || s.stage === "cancelled"}
@@ -619,6 +642,7 @@ export function WorkspaceView() {
               >
                 <Icon icon={Zap} size={14} /> {t(language, tier === "sota" ? "tier.sota" : "tier.standard")}
               </MenuItem>
+              )}
             </MenuPopup>
           </Menu>
         </div>
@@ -653,6 +677,17 @@ export function WorkspaceView() {
         </Button>
       </div>
 
+      {isArchived ? (
+        <section className="banner" data-testid="archived-requirement-banner">
+          <div className="space-y-2">
+            <p>{t(language, "archive.readOnly")}</p>
+            {archiveDisabledReason && <p className="muted xs">{t(language, archiveDisabledReason)}</p>}
+            <Button type="button" size="sm" data-testid="restore-requirement-btn" disabled={busy || Boolean(archiveDisabledReason)} onClick={() => openArchiveDialog(false)}>
+              {t(language, "archive.restore")}
+            </Button>
+          </div>
+        </section>
+      ) : (
       <section className={`banner ${banner.tone}${runningThis ? " ws-execution-running" : ""}`} data-testid="action-banner">
         {activeRun ? (
           <LiveAgentRows run={activeRun} headline={headline} />
@@ -785,6 +820,7 @@ export function WorkspaceView() {
           </PopoverPopup>
         </Popover>
       </section>
+      )}
       </div>
       {approval && s.stage === "planning" && (
         <ApprovalConfirmation

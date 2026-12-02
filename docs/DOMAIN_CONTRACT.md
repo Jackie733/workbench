@@ -49,6 +49,9 @@
 ├── hub.log                       # 守护进程运行日志（按大小自动轮转截断）
 ├── hub.json                      # 多项目注册表 + 输出语言 / Gitee Token / 可观测性配置（无 routing 字段）
 ├── sandboxes.json                # 活跃 Git Worktree 隔离沙箱登记表
+├── node-inventory.json           # 节点最后已知身份、版本与能力；离线快照不授权管理操作
+├── management-operations.json    # 人工接单/归档操作凭据与未决结果，不保存正文或路径
+├── node-management/<scope>/      # 节点按 Hub origin + nodeId 隔离的持久接单状态
 ├── worktrees/<REQ-ID>/           # 隔离 Git Worktree 沙箱目录
 └── telemetry/
     ├── model-stats.json          # 各 Harness/Model 胜率、耗时与限流冷却账本（异步旁路写入）
@@ -110,6 +113,8 @@ v5 新增在 `state.json` 上的结构（向后兼容旧记录，缺失时默认
 - **内容树快照指纹与 WIP/交付核对（Flow P1/P2 新增）**：代码快照基于 Git 内容树（`sha256("tree:<treeOid>\n")`）剥离 `HEAD` commit hash，沙箱自动 WIP 检查点与历史压缩（squash）只要内容树不变即复用验证与验收结论；交付前校验文件范围与内容树，范围或树变化时阻断直接复用并要求重验；合入本地主干或 PR 合并落地后再清理沙箱，取消含未交付改动时保留沙箱直至人工显式丢弃，并仅自动快进无改动的干净兄弟沙箱（脏沙箱温和标记 `drifted`）。
 - **验收与端到端完成分离**：持久阶段 `done` 仅表示已验收；列表与详情返回核心派生的 `completion: { status, reason }`，状态为 `not_accepted / pending_delivery / pending_wrapup / complete / unknown`。`scope=done` 仅返回 `complete`；`scope=active` 包含已验收但未闭环、待核实的需求，不包含取消项。普通读取不访问远端，也不因沙箱目录消失而推断交付成功。
 - **交付收尾证据**：可选 `deliverySettlement` 保存 `{ acceptedAt, mode, targetBranch, landedCommit, landedAt, mainSync, sandboxCleanup, reason }`。`mode` 为 `local / local_merge / pr / null`；步骤为 `pending / complete / not_required`；证据必须绑定当前验收时间。仅在目标主干落地已确认、适用同步与清理均完成后派生 `complete`。`DeliveryRecord` 本身只证明提交动作；创建 PR、关闭但未合并 PR 均不证明完成。重开时清除收尾证据。旧记录无足够证据时显示待核实，通过显式核实或 PR 同步补齐，不批量重开或伪造历史交付。
+- **可恢复归档**：`archivedAt?` 是正的安全整数毫秒时间，仅允许已验收 `done` 或 `cancelled`。归档不改变阶段、验收、交付或 `completion`，不移动目录、不删除证据、不释放沙箱或分支，也不是额外备份；既有 trace 保留策略不变。常规各 scope（包括 `all`）排除已归档记录，`archived` 单独列出；按 ID 历史读取、父子引用与全库 Issue 去重仍包含归档。恢复只移除标记，不重开需求。
+- **管理操作凭据**：接单与归档使用 UUID 和 CAS revision，成功返回 `{operationId,action,expectedRevision,appliedRevision,appliedAt}`；`action` 为 `pause/resume/archive/restore`。归档/恢复凭据同时保存在需求时间线。单项目 API 的 `default` 只是别名，台账另以仓库标识绑定原项目；切换仓库不能重放或核实另一仓库的操作。Hub 台账的 `submitted/unknown` 不能显示为成功；断线、超时或普通 500 均不足以证明未写入。核实只读取原目标的匹配凭据，不自动重发。无法取得凭据时，人可确认将 `unknown` 标记为 `retired`，释放未决容量，但结果仍未知，不宣称成功或失败、不重发操作；后续收到匹配凭据仍可确认成功。保留窗口不是永久去重保证。
 - **交付证据门禁**：缺少验收快照或快照无文件时，仍须核对验收指纹；无法取得指纹时拒绝交付，提交后另核对实际提交内容及目标分支落地。未配置目标时，仅接受远端默认引用或已有 `main` / `master`，不能把任意当前分支推断为交付目标。历史交付核实还须确认已验收文件仍在当前目标树中，不能只检查曾经存在的提交祖先。
 - **调优验证（Flow P3 新增）**：`scripts/tuning-report.ts` 与 `computeTuningReport` 联合 `runs-ledger.jsonl` 与项目状态，按轨道（`plan_first` / `fast_track` / `bug`）及 Harness 输出调用次数、可观测 Token（缺失显式记为未知）、验收耗时与重开率。
 
@@ -131,6 +136,7 @@ v5 新增在 `state.json` 上的结构（向后兼容旧记录，缺失时默认
   - **`plan_first`（标准模式）**：必须存在对应当前 `specHash` 与当前 `design.md` 摘要的人工批准记录（`approval`），方可进入 `coding`。当 `spec.md`、`criteria` 或 `design.md` 发生实质修改时，旧批准自动失效并回退至 `planning`。
   - **`fast_track`（快速通道）**：必须由人类在 UI 显式点击授权后方可从 `planning` 直接进入 `coding`，允许无 `design.md`，但仍须绑定需求目标与必需验收条件。
 - **终态与重新打开**：`done` 与 `cancelled` 允许人工显式 `reopen`；`cancelled` 记录可选 `cancelReason`。
+- **归档并发不变量**：项目锁内禁止已归档需求进入 `planning/coding` 或引入新 `running` 记录；归档时仍有运行则拒绝，必须先核实或结束运行，不能强清记录。已有运行的收尾记账不受阻断。
 
 ### 3.3 验证驱动与证据真实性（Verification Truthfulness）
 - **禁止口头声明完成**：任何 Agent（无论是通过 MCP、`wb` CLI 还是 `codex`/`qodercn`/`opencode` 子进程）均不得直接将验收条件标为 `passed`。

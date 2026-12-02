@@ -459,7 +459,7 @@ export async function executeCliCommand(parsed: ParsedArgs, root: string, asJson
         const remoteRepo = projectMeta?.github?.repo ?? parseGitHubRepoFromRemoteUrl(await getGitRemoteUrl(root));
         const issue = await viewGitHubIssue({ root, repo: remoteRepo, issueRef });
         const snap = await observeGitSnapshot(root);
-        const existing = listRequirements(root, { scope: "all", currentCodeSnapshotHash: snap?.fingerprint ?? null }).find(
+        const existing = listRequirements(root, { scope: "all", includeArchived: true, currentCodeSnapshotHash: snap?.fingerprint ?? null }).find(
           (i) => i.github?.repo === issue.repo && i.github?.issue?.number === issue.number,
         );
         if (existing) {

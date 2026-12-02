@@ -7,6 +7,9 @@ import {
   linkRequirementGitHubIssue,
   reconcileRequirementDelivery,
   reopenRequirement,
+  getRequirementArchivePreview,
+  setRequirementArchived,
+  validateRequirementArchiveInput,
 } from "../../core/engine.ts";
 import { WorkbenchError } from "../../core/errors.ts";
 import { observeGitSnapshot } from "../../core/git.ts";
@@ -24,6 +27,23 @@ import { ProjectApiContext, jsonResponse, readBody, rebuildWebBundleSilently } f
 
 export async function handleRequirementDeliveryRoutes(req: Request, url: URL, method: string, sub: string, id: string, base: string, ctx: ProjectApiContext): Promise<Response | null> {
   const { deps, resolveGiteeToken, resolveRemoteUrl, trySyncIssueMilestone } = ctx;
+  if (method === "GET" && sub === "archive-preview") {
+    return jsonResponse(getRequirementArchivePreview(base, id));
+  }
+
+  if (method === "POST" && sub === "archive") {
+    const input = validateRequirementArchiveInput(await readBody(req));
+    // In-memory runs are authoritative on this node, never the Hub's cached view.
+    const runIds = deps.executor.getActiveRuns(base).filter((run) => run.requirementId === id).map((run) => run.id);
+    if (input.archived && runIds.length > 0 &&
+      !getRequirement(base, id).state.timeline.some((event) => event.managementReceipt?.operationId === input.operationId)) {
+      throw new WorkbenchError("invalid_transition", "需求仍有运行，不能归档", { runIds });
+    }
+    const result = await setRequirementArchived(base, id, input);
+    deps.broadcastUi({ type: "hub.updated", reason: input.archived ? "requirement.archived" : "requirement.restored", root: base, id, at: Date.now() });
+    deps.broadcastUi({ type: "workbench.updated", reason: input.archived ? "requirement.archived" : "requirement.restored", root: base, id, at: Date.now() });
+    return jsonResponse(result);
+  }
   if (method === "GET" && sub === "delivery") {
     const preview = await getRequirementDeliveryPreview(base, id, {
       ...deps.githubDeps,

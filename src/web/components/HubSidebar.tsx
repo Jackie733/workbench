@@ -18,6 +18,7 @@ import { DEFAULT_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH, useUiStore
 import { BrandMark } from "./BrandMark.tsx";
 import { HomeView } from "./HomeView.tsx";
 import { Icon } from "./Icon.tsx";
+import { NodeManagementDialog, NodeUpdateEntryContext } from "./modals/NodeManagementDialog.tsx";
 import {
   AlertDialog,
   AlertDialogClose,
@@ -66,6 +67,7 @@ export function HubSidebar({ layoutRef }: { layoutRef?: RefObject<HTMLDivElement
   const [pendingPins, setPendingPins] = useState(() => new Map<string, boolean>());
   const [nodeUpdateTarget, setNodeUpdateTarget] = useState<NodeUpdateTarget | null>(null);
   const [nodeUpdateOpen, setNodeUpdateOpen] = useState(false);
+  const [managedNodeId, setManagedNodeId] = useState<string | null>(null);
   const resizerRef = useRef<HTMLDivElement | null>(null);
   const [maxWidth, setMaxWidth] = useState<number>(MAX_SIDEBAR_WIDTH);
   const recentSnapshotRef = useRef<Map<string, number>>(new Map());
@@ -547,10 +549,11 @@ export function HubSidebar({ layoutRef }: { layoutRef?: RefObject<HTMLDivElement
               <HomeView />
             </div>
           )}
+          {!isHub && <Button type="button" size="xs" variant="ghost" data-testid="node-manage-local" onClick={() => setManagedNodeId("local")}>{t(language, "nodeManagement.history")}</Button>}
 
           {isHub && (
             <div className="sb-section sb-section-bottom sb-footer-compact">
-              {remoteNodes.length > 0 && (
+              {nodes.length > 0 && (
                 <div className="sb-harnesses" data-testid="hub-nodes-list">
                   {nodes.map((n) => {
                     const running = n.update?.phase === "running";
@@ -562,6 +565,7 @@ export function HubSidebar({ layoutRef }: { layoutRef?: RefObject<HTMLDivElement
                           <span className="sb-harness-name" style={{ fontFamily: "var(--sans)" }}>{n.name}</span>
                           {n.revision && <code className="muted xs" title={n.revision}>{n.revision.slice(0, 7)}</code>}
                           <span className="muted xs">{n.connected ? t(language, "common.online") : t(language, "common.offline")}</span>
+                          <Button type="button" size="xs" variant="ghost" data-testid={`node-manage-${n.nodeId}`} onClick={() => setManagedNodeId(n.nodeId)}>{t(language, n.isLocal ? "nodeManagement.history" : "nodeManagement.manage")}</Button>
                         </div>
                         {canUpdate && !running && (
                           <>
@@ -660,6 +664,17 @@ export function HubSidebar({ layoutRef }: { layoutRef?: RefObject<HTMLDivElement
           />
         )}
       </aside>
+      {managedNodeId && (
+        <NodeUpdateEntryContext.Provider value={(nodeId) => {
+          const node = nodes.find((item) => item.nodeId === nodeId);
+          if (!node || !hubRevision) return;
+          resetNodeUpdate();
+          setNodeUpdateTarget({ nodeId, name: node.name, revision: hubRevision });
+          setNodeUpdateOpen(true);
+        }}>
+          <NodeManagementDialog nodeId={managedNodeId} open onOpenChange={(open) => { if (!open) setManagedNodeId(null); }} />
+        </NodeUpdateEntryContext.Provider>
+      )}
       <AlertDialog open={nodeUpdateOpen} onOpenChange={handleNodeUpdateOpenChange}>
         <AlertDialogPopup data-testid="node-update-dialog">
           <AlertDialogHeader>

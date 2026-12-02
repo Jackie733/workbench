@@ -5,7 +5,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { createRequirement, finishAgentRun, initProject, startAgentRun } from "../../src/core/engine.ts";
+import { cancelRequirement, createRequirement, finishAgentRun, initProject, startAgentRun } from "../../src/core/engine.ts";
 import { atomicWriteJson } from "../../src/core/fs.ts";
 import { isRecord } from "../../src/core/validate.ts";
 import { createNodeServiceManager, defaultNodeIdentity, nodeRuntimePath, readNodeConfig, writeNodeConfig } from "../../src/cli/node_service.ts";
@@ -16,6 +16,8 @@ import { readHubConfig, registerHubProject } from "../../src/hub/registry.ts";
 import type { HarnessInfo, RemoteNodeInfo } from "../../src/hub/types.ts";
 import { resetAuthPassword } from "../../src/server/auth.ts";
 import { startWorkbenchServer, type WorkbenchServerHandle } from "../../src/server/index.ts";
+import { createHash, randomUUID } from "node:crypto";
+import type { NodeDiagnostics } from "../../src/hub/types.ts";
 
 const tempDirs: string[] = [];
 const servers: WorkbenchServerHandle[] = [];
@@ -809,4 +811,168 @@ describe("cross-machine Hub + outbound remote node bridge (wb node)", () => {
       }),
     ).rejects.toThrow("XDG_CONFIG_HOME 必须是绝对路径");
   });
+});
+
+describe("node management socket authority and isolated admission", () => {
+  test("requires the current socket hello, checks archive reads, and observes only same-socket late receipts", async () => {
+    process.env.WORKBENCH_HUB_DIR = makeTempDir("wb-capability-hub-");
+    const registry = new RemoteNodeRegistry();
+    const sent: Array<Record<string, unknown>> = [];
+    const socket = { send: (text: string) => sent.push(JSON.parse(text)), close: () => {} } as unknown as ServerWebSocket<unknown>;
+    const replacement = { send: (text: string) => sent.push(JSON.parse(text)), close: () => {} } as unknown as ServerWebSocket<unknown>;
+    const meta = { nodeId: "capability-node", name: "Capabilities", hostname: "fixture", platform: "linux", outputLanguage: "en" as const };
+    const callbacks: RemoteNodeCallbacks = { onEvent: () => {}, onStatusChanged: () => {}, onTelemetry: () => {} };
+    const observed: unknown[] = [];
+    const unsubscribe = registry.addRpcResponseObserver((_id, payload, response) => observed.push({ payload, response }));
+    try {
+      registry.registerSocket(socket, meta);
+      await expect(registry.rpc(meta.nodeId, { kind: "management_diagnostics" })).rejects.toMatchObject({ code: "capability_unsupported" });
+      registry.handleMessage(socket, meta.nodeId, JSON.stringify({ type: "node.hello", name: "Old node" }), callbacks);
+      await expect(registry.rpc(meta.nodeId, { kind: "project_http", method: "GET", pathname: "/api/requirements", search: "?scope=archived" })).rejects.toMatchObject({ code: "capability_unsupported" });
+      registry.handleMessage(socket, meta.nodeId, JSON.stringify({ type: "node.hello", capabilities: ["node.admission.v1", "node.admission.v1", "arbitrary.command"] }), callbacks);
+      expect(registry.getNode(meta.nodeId)?.capabilities).toEqual(["node.admission.v1"]);
+      const payload = { kind: "management_admission" as const, paused: true, expectedRevision: 0, operationId: randomUUID() };
+      await expect(registry.rpc(meta.nodeId, payload, 1)).rejects.toThrow();
+      const request = sent.find((item) => item.type === "node.rpc.request")!;
+      registry.handleMessage(socket, meta.nodeId, JSON.stringify({ type: "node.rpc.response", reqId: request.reqId, status: 200, bodyJson: { receipt: {} } }), callbacks);
+      expect(observed).toHaveLength(1);
+      registry.registerSocket(replacement, meta);
+      registry.handleMessage(socket, meta.nodeId, JSON.stringify({ type: "node.hello", capabilities: ["node.admission.v1"] }), callbacks);
+      registry.handleMessage(socket, meta.nodeId, JSON.stringify({ type: "node.rpc.response", reqId: request.reqId, status: 200 }), callbacks);
+      expect(observed).toHaveLength(1);
+      await expect(registry.rpc(meta.nodeId, payload)).rejects.toMatchObject({ code: "capability_unsupported" });
+      registry.handleClose(replacement, meta.nodeId, callbacks);
+      await expect(registry.rpc(meta.nodeId, payload)).rejects.toMatchObject({ code: "node_offline" });
+      expect(registry.listKnownNodes()[0]).toMatchObject({ connected: false, managementReady: false, capabilities: ["node.admission.v1"] });
+    } finally { unsubscribe(); registry.stopAll(); }
+  });
+
+  test("socket replacement while reading a project body cannot inherit archive authority", async () => {
+    process.env.WORKBENCH_HUB_DIR = makeTempDir("wb-capability-body-");
+    const registry = new RemoteNodeRegistry();
+    const sent: string[] = [];
+    const socket = { send: (text: string) => sent.push(text), close: () => {} } as unknown as ServerWebSocket<unknown>;
+    const replacement = { send: (text: string) => sent.push(text), close: () => {} } as unknown as ServerWebSocket<unknown>;
+    const meta = { nodeId: "body-node", name: "Body", hostname: "fixture", platform: "linux", outputLanguage: "en" as const };
+    const callbacks: RemoteNodeCallbacks = { onEvent: () => {}, onStatusChanged: () => {}, onTelemetry: () => {} };
+    const body = Promise.withResolvers<string>();
+    try {
+      registry.registerSocket(socket, meta);
+      registry.handleMessage(socket, meta.nodeId, JSON.stringify({ type: "node.hello", capabilities: ["requirement.archive.v1"] }), callbacks);
+      const req = { method: "POST", text: () => body.promise } as unknown as Request;
+      const pending = registry.forwardProjectHttp(meta.nodeId, "/fixture", req, new URL("http://hub/api/requirements/REQ-001/archive"), "en");
+      registry.registerSocket(replacement, meta); sent.length = 0; body.resolve("{}");
+      await expect(pending).rejects.toMatchObject({ code: "capability_unsupported" });
+      expect(sent).toEqual([]);
+    } finally { registry.stopAll(); }
+  });
+
+  test("outbound child persists pause, drains cancellation, rejects writes, guards accepted runs and survives restart", async () => {
+    const hubDir = makeTempDir("wb-management-hub-");
+    const nodeDir = makeTempDir("wb-management-node-");
+    process.env.WORKBENCH_HUB_DIR = hubDir;
+    const repo = makeGitRepo("management-project");
+    await initProject(repo, { name: "Management", privacyMode: "local" });
+    await createRequirement(repo, { goal: "Keep accepted work, reject newly paused work" });
+    await createRequirement(repo, { goal: "Archive maintenance remains available during pause" });
+    const cancelled = await cancelRequirement(repo, "REQ-002", { reason: "Fixture terminal requirement" });
+    const registry = new RemoteNodeRegistry();
+    const callbacks: RemoteNodeCallbacks = { onEvent: () => {}, onStatusChanged: () => {}, onTelemetry: () => {} };
+    const hub = Bun.serve<{ nodeId: string }>({
+      hostname: "127.0.0.1", port: 0,
+      fetch(req, server) {
+        const nodeId = new URL(req.url).searchParams.get("nodeId")!;
+        return server.upgrade(req, { data: { nodeId } }) ? undefined : new Response(null, { status: 400 });
+      },
+      websocket: {
+        open(socket) { registry.registerSocket(socket, { nodeId: socket.data.nodeId, name: "Management", hostname: "fixture", platform: "linux", outputLanguage: "en" }); },
+        message(socket, message) { registry.handleMessage(socket, socket.data.nodeId, message, callbacks); },
+        close(socket) { registry.handleClose(socket, socket.data.nodeId, callbacks); },
+      },
+    });
+    const nodeId = "isolated-management";
+    const hubUrl = `http://127.0.0.1:${hub.port}`;
+    const messages: Array<Record<string, unknown>> = [];
+    let child: Subprocess | undefined;
+    const spawnNode = () => {
+      child = Bun.spawn([process.execPath, path.join(import.meta.dir, "fixtures/management_node.ts"), hubUrl, nodeId], {
+        env: { ...process.env, WORKBENCH_HUB_DIR: nodeDir }, stdout: "ignore", stderr: "pipe",
+        ipc(message) { if (isRecord(message)) messages.push(message); },
+      });
+    };
+    const command = async (type: string, reply: string, extra: Record<string, unknown> = {}) => {
+      messages.length = 0; child!.send({ type, ...extra });
+      await waitForBridgeState(() => messages.some((message) => message.type === reply));
+    };
+    const rpc = (payload: Parameters<RemoteNodeRegistry["rpc"]>[1]) => registry.rpc(nodeId, payload);
+    const diagnostics = async () => (await rpc({ kind: "management_diagnostics" })).bodyJson as NodeDiagnostics;
+    const admission = (paused: boolean, expectedRevision: number, operationId = randomUUID()) =>
+      rpc({ kind: "management_admission", paused, expectedRevision, operationId });
+    const project = (method: string, pathname: string, body?: unknown) => rpc({ kind: "project_http", projectRoot: repo,
+      method, pathname, ...(body === undefined ? {} : { bodyText: JSON.stringify(body) }) });
+    try {
+      spawnNode();
+      await waitForBridgeState(() => registry.getNode(nodeId)?.managementReady === true);
+      expect((await diagnostics()).admission?.paused).toBe(false);
+      const threadResult = await project("POST", "/api/project/threads", { title: "Existing thread" });
+      const threadBody = threadResult.bodyJson;
+      if (!isRecord(threadBody) || !isRecord(threadBody.thread) || typeof threadBody.thread.id !== "string") throw new Error("Thread fixture missing ID");
+      const threadId = threadBody.thread.id;
+      await command("arm_run_barrier", "barrier_armed");
+      const accepted = project("POST", "/api/requirements/REQ-001/run", { action: "ask", harness: "codex", model: "fixture-model", message: "Already accepted" });
+      await waitForBridgeState(() => messages.some((message) => message.type === "run_waiting"));
+      expect((await admission(true, 0)).status).toBe(200);
+      await command("continue", "continued");
+      expect(await accepted).toMatchObject({ status: 409, bodyJson: { error: { code: "node_paused" } } });
+      expect((await diagnostics()).activeRunCount).toBe(0);
+      expect((await diagnostics()).admission?.paused).toBe(true);
+      expect((await project("GET", "/api/requirements")).status).toBe(200);
+      expect((await project("POST", "/api/requirements", { goal: "must not be created" }))).toMatchObject({ status: 409, bodyJson: { error: { code: "node_paused" } } });
+      expect((await project("POST", "/api/project/threads", { title: "must not be created" }))).toMatchObject({ status: 409, bodyJson: { error: { code: "node_paused" } } });
+      expect((await project("POST", "/api/requirements/REQ-001/runs/missing/cancel")).status).toBe(200);
+      expect((await project("POST", `/api/project/threads/${threadId}/runs/missing/cancel`)).status).toBe(200);
+      expect((await project("POST", `/api/project/threads/${threadId}/messages`, { message: "must not be sent" }))).toMatchObject({ status: 409, bodyJson: { error: { code: "node_paused" } } });
+      const archiveId = randomUUID();
+      const archived = await project("POST", "/api/requirements/REQ-002/archive", { archived: true, expectedRevision: cancelled.state.revision, operationId: archiveId });
+      expect(archived).toMatchObject({ status: 200, bodyJson: { receipt: { operationId: archiveId, action: "archive" }, detail: { state: { stage: "cancelled", archivedAt: expect.any(Number) } } } });
+      expect((await project("GET", "/api/requirements/REQ-002")).status).toBe(200);
+      const inputId = randomUUID();
+      expect((await admission(false, 1, inputId)).status).toBe(200);
+      expect((await admission(false, 1, inputId)).bodyJson).toEqual((await admission(false, 1, inputId)).bodyJson);
+      expect((await admission(true, 1, inputId)).status).toBe(409);
+      const running = await project("POST", "/api/requirements/REQ-001/run", { action: "ask", harness: "codex", model: "fixture-model", message: "Cancellable fixture" });
+      expect(running.status).toBe(202);
+      await waitForBridgeState(async () => (await diagnostics()).activeRunCount === 1);
+      const runId = registry.getNode(nodeId)!.activeRuns[0]!.id;
+      expect((await admission(true, 2)).status).toBe(200);
+      expect((await project("POST", `/api/requirements/REQ-001/runs/${runId}/cancel`)).bodyJson).toMatchObject({ cancelled: true });
+      await waitForBridgeState(async () => (await diagnostics()).activeRunCount === 0);
+      await command("update_blocked", "update_changed", { blocked: true });
+      expect((await diagnostics())).toMatchObject({ admission: { paused: true }, updateBlocksWork: true, updatePhase: "preparing" });
+      expect((await admission(false, 3))).toMatchObject({ status: 409, bodyJson: { error: { code: "node_paused", details: { messageKey: "error.nodeUpdating" } } } });
+      expect((await project("POST", "/api/requirements/REQ-001/archive", {})).status).toBe(409);
+      await command("update_blocked", "update_changed", { blocked: false });
+      await command("drop_next_management_response", "drop_armed");
+      const lostId = randomUUID();
+      await expect(registry.rpc(nodeId, { kind: "management_admission", paused: true, expectedRevision: 3, operationId: lostId }, 200)).rejects.toThrow();
+      await waitForBridgeState(() => registry.getNode(nodeId)?.managementReady === true);
+      expect((await diagnostics()).admission).toMatchObject({ paused: true, revision: 4, lastReceipt: { operationId: lostId } });
+      expect((await admission(true, 3, lostId)).status).toBe(200);
+      child!.send({ type: "stop" }); await child!.exited;
+      await waitForBridgeState(() => !registry.isConnected(nodeId));
+      spawnNode(); await waitForBridgeState(() => registry.getNode(nodeId)?.managementReady === true);
+      expect((await diagnostics()).admission).toMatchObject({ paused: true, revision: 4 });
+      const scope = createHash("sha256").update(`${new URL(hubUrl.replace("http:", "ws:")).origin}\n${nodeId}`).digest("hex");
+      const admissionFile = path.join(nodeDir, "node-management", scope, "admission.json");
+      fs.writeFileSync(admissionFile, "{");
+      expect(await diagnostics()).toMatchObject({ admission: null, admissionError: "corrupt_record" });
+      expect((await project("POST", "/api/requirements", { goal: "corruption must fail closed" }))).toMatchObject({ status: 500, bodyJson: { error: { code: "corrupt_record" } } });
+      expect((await project("GET", "/api/requirements")).status).toBe(200);
+      expect((await admission(false, 4)).status).toBe(500);
+      expect(fs.readFileSync(admissionFile, "utf8")).toBe("{");
+    } finally {
+      if (child && child.exitCode === null) { child.send({ type: "stop" }); await child.exited; }
+      registry.stopAll(); await hub.stop(true);
+    }
+  }, { timeout: 15_000 });
 });

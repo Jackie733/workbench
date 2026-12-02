@@ -258,7 +258,7 @@ export async function handleProjectRoutes(req: Request, url: URL, method: string
       deps.giteeDeps,
     );
     const existingReqs = isProjectInitialized(base)
-      ? listRequirements(base, { scope: "all" })
+      ? listRequirements(base, { scope: "all", includeArchived: true })
       : [];
     const importedByIdent = new Map<string, string>();
     for (const reqItem of existingReqs) {

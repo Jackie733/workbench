@@ -77,10 +77,12 @@ export {
   TRACKS,
   REQUIREMENT_KINDS,
   REQUIREMENT_TIERS,
+  REQUIREMENT_SCOPES,
 } from "./types/requirement.ts";
 
 export type {
   Stage,
+  RequirementScope,
   Track,
   RequirementKind,
   RequirementTier,
@@ -100,6 +102,7 @@ export type {
   TimelineEventKind,
   DiscussionKind,
   DiscussionEntry,
+  ManagementReceipt,
   TimelineEvent,
   RequirementState,
   RequirementSummary,

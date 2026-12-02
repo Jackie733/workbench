@@ -26,11 +26,13 @@ import {
   useProjectSandboxesQuery,
   useRequirementsQuery,
 } from "../queries.ts";
+import { getRequirementArchiveDisabledReason } from "../queries/requirement_execution.ts";
 import {
   filteredItems,
   filterRequirementsByScope,
   findActiveRequirementRun,
   isBlockingDecisionRequirement,
+  partitionPendingDecisions,
   orderUnifiedRequirements,
   progressDetail,
   relativeTime,
@@ -327,24 +329,32 @@ export function HomeView() {
   const prevProjectRef = useRef(activeProjectId);
 
   const { data: project } = useProjectQuery(activeProjectId);
+  const { data: hub } = useHubStateQuery();
+  const archiveDisabledReason = getRequirementArchiveDisabledReason(hub, activeProjectId);
+  const { data: archivedReqList, isError: archivedListError } = useRequirementsQuery(
+    activeProjectId, "archived", Boolean(project?.initialized && scope === "archived" && !archiveDisabledReason),
+  );
   const { data: allReqList, isError: reqListError } = useRequirementsQuery(activeProjectId, "all", Boolean(project?.initialized));
   const { data: sandboxesData } = useProjectSandboxesQuery(activeProjectId, Boolean(project?.initialized));
 
   const allBaseItems = useMemo(() => allReqList?.items ?? [], [allReqList]);
+  const viewReqList = scope === "archived" ? archivedReqList : allReqList;
+  const reqListFailed = scope === "archived" ? archivedListError : reqListError;
+  const listBaseItems = scope === "archived" ? archivedReqList?.items ?? [] : allBaseItems;
   const activeBaseItems = filterRequirementsByScope(allBaseItems, "active");
   const mergeOrder = sandboxesData?.mergeOrder ?? null;
   const activeSandboxes = useMemo(() => sandboxesData?.sandboxes ?? [], [sandboxesData]);
   const activeRunList = useMemo(() => Object.values(activeRuns), [activeRuns]);
 
-  const { items: listSource, pendingDecisions, pendingIdSet } = useMemo(() => orderUnifiedRequirements({
-    allItems: allBaseItems,
+  const { items: listSource, pendingIdSet } = useMemo(() => orderUnifiedRequirements({
+    allItems: listBaseItems,
     scope,
     runs: activeRunList,
     projectId: activeProjectId,
-  }), [allBaseItems, scope, activeRunList, activeProjectId]);
+  }), [listBaseItems, scope, activeRunList, activeProjectId]);
 
   const activeCnt = activeBaseItems.length;
-  const decisionCnt = pendingDecisions.length;
+  const decisionCnt = partitionPendingDecisions(activeBaseItems, activeRunList, activeProjectId).humanPending.length;
   const doneCnt = filterRequirementsByScope(allBaseItems, "done").length;
   const scopeCounts = {
     active: activeCnt,
@@ -413,7 +423,10 @@ export function HomeView() {
               aria-label={t(language, "sidebar.requirementsTitle")}
               value={scope}
               onValueChange={(next) => {
-                if (next) setScope(next as Scope);
+                if (next) {
+                  if (scope === "archived") useUiStore.getState().setSelectedId(null);
+                  setScope(next as Scope);
+                }
               }}
             />
           }
@@ -438,7 +451,7 @@ export function HomeView() {
                       ? t(language, "home.scope.decisions")
                       : sc === "done"
                         ? t(language, "home.scope.done")
-                        : t(language, "home.scope.all")}
+                        : t(language, "archive.allUnarchived")}
                 </span>
                 {allReqList && (
                   <span className="sb-scope-count" data-testid={`scope-count-${sc}`}>
@@ -452,6 +465,24 @@ export function HomeView() {
             </SegmentedControlItem>
           ))}
         </SegmentedControl>
+        <Button
+          type="button"
+          size="xs"
+          variant="link"
+          data-testid="scope-archived"
+          aria-pressed={scope === "archived"}
+          disabled={Boolean(archiveDisabledReason)}
+          title={archiveDisabledReason ? t(language, archiveDisabledReason) : undefined}
+          onClick={() => {
+            if (scope !== "archived") useUiStore.getState().setSelectedId(null);
+            setScope("archived");
+          }}
+        >
+          {t(language, "archive.scope")}
+        </Button>
+        {archiveDisabledReason && (
+          <p className="muted xs" data-testid="archive-unavailable">{t(language, archiveDisabledReason)}</p>
+        )}
       </div>
 
       <ScrollArea
@@ -468,8 +499,10 @@ export function HomeView() {
         }}
       >
         <div id="home-body">
-          {!allReqList ? (
-            reqListError ? (
+          {scope === "archived" && archiveDisabledReason ? (
+            <p className="muted xs" role="status">{t(language, archiveDisabledReason)}</p>
+          ) : !viewReqList ? (
+            reqListFailed ? (
               <p className="muted xs" role="alert">
                 {t(language, "home.loadFailed")}
               </p>
@@ -479,9 +512,11 @@ export function HomeView() {
           ) : listSource.length === 0 ? (
             <div className="sb-empty-box py-6 px-3 text-center" data-testid="sb-empty-state">
               <p className="muted xs" style={{ margin: "0 0 10px" }}>
-                {allBaseItems.length === 0
-                  ? t(language, "home.emptyTitle")
-                  : scope === "decisions"
+                {scope === "archived"
+                  ? t(language, "archive.empty")
+                  : allBaseItems.length === 0
+                    ? t(language, "home.emptyTitle")
+                    : scope === "decisions"
                     ? t(language, "home.emptyDecisions")
                     : scope === "done"
                       ? t(language, "home.emptyDone")
@@ -516,7 +551,7 @@ export function HomeView() {
                 const sbItem = sandboxMap.get(item.id);
                 const wrappingUp = item.completion?.status === "pending_wrapup" ||
                   (item.stage === "done" && item.github?.pr?.state === "merged");
-                const canAutoSync = !wrappingUp && Boolean(sbItem?.drift?.canAutoSync);
+                const canAutoSync = !item.archivedAt && !wrappingUp && Boolean(sbItem?.drift?.canAutoSync);
                 const reasonKey = mergeInfo ? (`home.orderReason.${mergeInfo.entry.reason}` as const) : null;
                 const reasonTone = mergeInfo
                   ? mergeInfo.entry.reason === "main_conflict"

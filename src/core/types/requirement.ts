@@ -14,6 +14,9 @@ export const STAGES = [
 
 export type Stage = (typeof STAGES)[number];
 
+export const REQUIREMENT_SCOPES = ["active", "done", "cancelled", "all", "archived"] as const;
+export type RequirementScope = (typeof REQUIREMENT_SCOPES)[number];
+
 export const TRACKS = ["plan_first", "fast_track"] as const;
 
 export type Track = (typeof TRACKS)[number];
@@ -175,7 +178,9 @@ export type TimelineEventKind =
   | "agent_run_started"
   | "agent_run_finished"
   | "agent_handoff"
-  | "design_review_submitted";
+  | "design_review_submitted"
+  | "requirement_archived"
+  | "requirement_restored";
 
 export type DiscussionKind = "chat" | "annotation" | "refine_summary";
 
@@ -197,6 +202,14 @@ export interface DiscussionEntry {
   handoffMode?: RunHandoffMode;
 }
 
+export interface ManagementReceipt {
+  operationId: string;
+  action: "pause" | "resume" | "archive" | "restore";
+  expectedRevision: number;
+  appliedRevision: number;
+  appliedAt: number;
+}
+
 export interface TimelineEvent {
   id: string;
   at: number;
@@ -205,6 +218,7 @@ export interface TimelineEvent {
   summary: string;
   detail?: string;
   runId?: string;
+  managementReceipt?: ManagementReceipt;
 }
 
 export interface RequirementState {
@@ -220,6 +234,7 @@ export interface RequirementState {
   kind?: RequirementKind;
   tier: RequirementTier;
   revision: number;
+  archivedAt?: number;
   specHash: string;
   designVersion: number;
   designHash: string;
@@ -270,6 +285,7 @@ export interface RequirementSummary {
   kind?: RequirementKind;
   tier: RequirementTier;
   revision: number;
+  archivedAt?: number;
   designVersion: number;
   criteriaCount: number;
   requiredTotal: number;

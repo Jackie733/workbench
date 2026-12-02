@@ -1,9 +1,9 @@
 import type { GiteeIssueFilter } from "../../core/gitee.ts";
-import type { AttachmentMeta, GitRemoteProvider, OutputLanguage, PrivacyMode, RequirementKind, RequirementTier, ReviewVerdict, Track } from "../../core/types.ts";
+import type { AttachmentMeta, GitRemoteProvider, OutputLanguage, PrivacyMode, RequirementKind, RequirementScope, RequirementTier, ReviewVerdict, Track } from "../../core/types.ts";
 import type { RoutingConfig } from "../../hub/types.ts";
 import type { BrowseResponse, GiteeIssueListItem } from "../api.ts";
 
-export type Scope = "active" | "decisions" | "done" | "cancelled" | "all";
+export type Scope = RequirementScope | "decisions";
 export type MainView = "workspace" | "insights";
 export type WorkspaceTab = "spec" | "diff" | "changes" | "timeline" | "audit";
 export type DrawerTab = "discuss" | "console" | "diff";
@@ -22,6 +22,7 @@ export interface CriterionDraft {
 
 export type ModalState =
   | null
+  | { kind: "requirement_archive"; projectId: string; id: string; archived: boolean }
   | {
       kind: "new_req";
       goal: string;

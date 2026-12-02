@@ -21,6 +21,9 @@ import { browseDirectory, resolveHubDir } from "../registry.ts";
 import { buildInitialProjectRouting } from "../routing.ts";
 import type { HubObservabilityConfig } from "../types.ts";
 import { buildNodeWebSocketUrl, ledgerPayloadDigest, type NodeClientHandle, type NodeClientOptions, type NodeRpcRequest, type NodeRpcResponse } from "./protocol.ts";
+import { NODE_CAPABILITIES } from "../types.ts";
+import { NodeAdmissionStore, projectNodeDiagnostics, requiresNodeAdmission, validateNodeAdmissionInput } from "../node_management.ts";
+import { requiredNodeCapability } from "./protocol.ts";
 
 /**
  * Starts the lightweight outbound Workbench Node client (designed for Windows WSL2).
@@ -237,10 +240,44 @@ export function startWorkbenchNodeClient(options: NodeClientOptions): NodeClient
   });
 
   let inFlight = 0;
+  let inFlightProjectRequests = 0;
   let queued: { id: string; until: number } | undefined;
+  const admissionStore = new NodeAdmissionStore(resolveHubDir(), ledgerScope);
+  const updateBlocksWork = (): boolean => {
+    if (queued && (queued.until <= Date.now() || options.updates?.read()?.id === queued.id)) queued = undefined;
+    return Boolean(queued || options.updates?.blocksWork(revision));
+  };
+  const removeAdmissionGuard = executor.addRunAdmissionGuard(() => {
+    admissionStore.assertWorkAllowed();
+    if (updateBlocksWork()) {
+      throw new WorkbenchError("node_paused", "Node update in progress or requires repair", { messageKey: "error.nodeUpdating" });
+    }
+  });
 
   const handleRpc = async (req: NodeRpcRequest, work: boolean): Promise<NodeRpcResponse> => {
     try {
+      const capability = requiredNodeCapability(req);
+      if (capability && !NODE_CAPABILITIES.includes(capability)) {
+        throw new WorkbenchError("capability_unsupported", "Unsupported node management capability");
+      }
+      if (req.kind === "management_diagnostics" || req.kind === "management_admission") {
+        const allowed = req.kind === "management_diagnostics"
+          ? ["type", "reqId", "kind"] : ["type", "reqId", "kind", "paused", "expectedRevision", "operationId"];
+        if (Object.keys(req).some((key) => !allowed.includes(key))) {
+          throw new WorkbenchError("invalid_input", "Unexpected node management options");
+        }
+        if (req.kind === "management_diagnostics") {
+          return { type: "node.rpc.response", reqId: req.reqId, status: 200,
+            bodyJson: projectNodeDiagnostics(admissionStore, { sourceRevision: revision,
+              activeRunCount: executor.getActiveRuns().length, inFlightProjectRequests,
+              updatePhase: options.updates?.read()?.phase ?? null, updateBlocksWork: updateBlocksWork() }) };
+        }
+        validateNodeAdmissionInput(req);
+        if (updateBlocksWork()) throw new WorkbenchError("node_paused", "Node update blocks admission changes", { messageKey: "error.nodeUpdating" });
+        const result = admissionStore.set(req);
+        sendEnvelope({ type: "node.event", event: { type: "hub.updated", reason: "node.admission", nodeId, at: Date.now() } });
+        return { type: "node.rpc.response", reqId: req.reqId, status: 200, bodyJson: result };
+      }
       if (req.kind === "update_status" && options.updates) {
         return { type: "node.rpc.response", reqId: req.reqId, status: 200, bodyJson: options.updates.read() ?? null };
       }
@@ -251,7 +288,7 @@ export function startWorkbenchNodeClient(options: NodeClientOptions): NodeClient
         const report = options.updates.read();
         const launching = queued && queued.until > Date.now() && queued.id !== report?.id;
         const preparing = report?.phase === "preparing" && options.updates.blocksWork(revision);
-        if (launching || preparing || inFlight || executor.getActiveRuns().length) {
+        if (launching || preparing || inFlight || executor.getPendingRunCount() || executor.getActiveRuns().length) {
           throw new WorkbenchError("revision_conflict", "The node is busy; wait for current requests, tasks or updates to finish");
         }
         queued = { id: req.updateId, until: Date.now() + 20_000 };
@@ -263,12 +300,10 @@ export function startWorkbenchNodeClient(options: NodeClientOptions): NodeClient
         }
         return { type: "node.rpc.response", reqId: req.reqId, status: 202 };
       }
-      if (work && options.updates) {
-        if (queued && (queued.until <= Date.now() || options.updates.read()?.id === queued.id)) queued = undefined;
-        if (queued || options.updates.blocksWork(revision)) {
-          throw new WorkbenchError("revision_conflict", "Node update in progress or requires repair; work is paused");
-        }
+      if (work && updateBlocksWork()) {
+        throw new WorkbenchError("revision_conflict", "Node update in progress or requires repair; work is paused");
       }
+      if (requiresNodeAdmission(req)) admissionStore.assertWorkAllowed();
       if (req.kind === "browse") {
         const result = browseDirectory(req.path);
         return { type: "node.rpc.response", reqId: req.reqId, status: 200, bodyJson: result };
@@ -449,6 +484,7 @@ export function startWorkbenchNodeClient(options: NodeClientOptions): NodeClient
           workbenchVersion: version,
           revision,
           updateEnabled: Boolean(options.updates && revision),
+          capabilities: [...NODE_CAPABILITIES],
           harnesses: quick,
           activeRuns: executor.getActiveRuns(),
         });
@@ -542,9 +578,13 @@ export function startWorkbenchNodeClient(options: NodeClientOptions): NodeClient
         const request = parsed as unknown as NodeRpcRequest;
         const work = request.kind === "project_http" || request.kind === "register_probe" || request.kind === "upload_stage";
         if (work) inFlight++;
+        if (request.kind === "project_http") inFlightProjectRequests++;
         void handleRpc(request, work).then((resp) => {
           if (ws === socket && !stopped) sendEnvelope(resp as unknown as Record<string, unknown>);
-        }).finally(() => { if (work) inFlight--; });
+        }).finally(() => {
+          if (work) inFlight--;
+          if (request.kind === "project_http") inFlightProjectRequests--;
+        });
       }
     });
 
@@ -617,6 +657,7 @@ export function startWorkbenchNodeClient(options: NodeClientOptions): NodeClient
         w.reject(new WorkbenchError("execution_failed", "远程节点已停止"));
       }
       unsubExecutor();
+      removeAdmissionGuard();
       executor.stopAllRuns();
       for (const t of watchDebounces.values()) clearTimeout(t);
       watchDebounces.clear();

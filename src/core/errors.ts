@@ -11,6 +11,9 @@ export type WorkbenchErrorCode =
   | "approval_required"
   | "acceptance_gate_failed"
   | "corrupt_record"
+  | "node_offline"
+  | "capability_unsupported"
+  | "node_paused"
   | "unsupported_schema"
   | "lock_timeout"
   | "execution_failed";

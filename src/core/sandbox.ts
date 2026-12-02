@@ -4,6 +4,8 @@ import * as path from "node:path";
 import { WorkbenchError } from "./errors.ts";
 import { atomicWriteJson, canonicalRoot, readJsonStrict, withFileLockSync } from "./fs.ts";
 import { assertRequirementId } from "./validate.ts";
+import { isRecord, isSafeText, REQUIREMENT_ID_RE, SHA256_RE } from "./validate/primitives.ts";
+import { GIT_BRANCH_RE } from "./validate/git.ts";
 
 export interface SandboxRecord {
   projectRoot: string;
@@ -89,6 +91,52 @@ export function readSandboxes(): Record<string, SandboxRecord> {
       return {};
     }
     return {};
+  }
+}
+
+const SANDBOX_RECORD_FIELDS: Record<string, true> = {
+  projectRoot: true, requirementId: true, worktreePath: true, branch: true, createdAt: true,
+  baseHead: true, lastCleanSyncFingerprint: true, lastCleanSyncAcceptedHash: true,
+  setupStatus: true, setupError: true, copiedFiles: true,
+};
+
+/** Strict read-only projection; malformed or inaccessible registries never prove absence. */
+export function inspectRequirementSandboxRegistration(
+  projectRoot: string,
+  requirementId: string,
+): { status: "none" | "registered" | "missing" | "unknown"; branch?: string } {
+  const key = sandboxKey(projectRoot, requirementId);
+  let raw: unknown;
+  try {
+    raw = readJsonStrict<unknown>(sandboxRegistryPath(), 256 * 1024);
+  } catch (error) {
+    return { status: error instanceof WorkbenchError && error.code === "not_found" ? "none" : "unknown" };
+  }
+  if (!isRecord(raw)) return { status: "unknown" };
+  for (const [recordKey, record] of Object.entries(raw)) {
+    if (!isRecord(record) || Object.keys(record).some((field) => !Object.hasOwn(SANDBOX_RECORD_FIELDS, field)) ||
+      !isSafeText(record.projectRoot, 4096) || !path.isAbsolute(record.projectRoot) || path.resolve(record.projectRoot) !== record.projectRoot ||
+      !isSafeText(record.worktreePath, 4096) || !path.isAbsolute(record.worktreePath) || path.resolve(record.worktreePath) !== record.worktreePath ||
+      typeof record.requirementId !== "string" || !REQUIREMENT_ID_RE.test(record.requirementId) ||
+      recordKey !== `${record.projectRoot}::${record.requirementId}` ||
+      typeof record.branch !== "string" || !GIT_BRANCH_RE.test(record.branch) || record.branch.includes("//") || record.branch === "HEAD" ||
+      !Number.isSafeInteger(record.createdAt) || (record.createdAt as number) < 0 ||
+      (record.baseHead !== undefined && (typeof record.baseHead !== "string" || !/^[0-9a-f]{40,64}$/i.test(record.baseHead))) ||
+      (record.lastCleanSyncFingerprint !== undefined && (typeof record.lastCleanSyncFingerprint !== "string" || !SHA256_RE.test(record.lastCleanSyncFingerprint))) ||
+      (record.lastCleanSyncAcceptedHash !== undefined && (typeof record.lastCleanSyncAcceptedHash !== "string" || !SHA256_RE.test(record.lastCleanSyncAcceptedHash))) ||
+      (record.setupStatus !== undefined && !["ok", "failed", "skipped"].includes(String(record.setupStatus))) ||
+      (record.setupError !== undefined && !isSafeText(record.setupError, 32 * 1024, true)) ||
+      (record.copiedFiles !== undefined && (!Array.isArray(record.copiedFiles) || record.copiedFiles.some((file) => !isSafeText(file, 4096))))) {
+      return { status: "unknown" };
+    }
+  }
+  if (!Object.hasOwn(raw, key)) return { status: "none" };
+  const record = raw[key] as unknown as SandboxRecord;
+  try {
+    const stat = fs.lstatSync(record.worktreePath);
+    return { status: !stat.isSymbolicLink() && stat.isDirectory() ? "registered" : "unknown", branch: record.branch };
+  } catch (error) {
+    return { status: (error as NodeJS.ErrnoException).code === "ENOENT" ? "missing" : "unknown", branch: record.branch };
   }
 }
 

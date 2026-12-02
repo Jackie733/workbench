@@ -4,7 +4,7 @@ import { queryClient, queryKeys } from "./cache.ts";
 import { queryRefreshQueue, refreshQueries, type QueryImpact } from "./updates.ts";
 
 export function resolveEventProject(event: Record<string, unknown>, hub?: HubStateResponse): string | null | undefined {
-  if (typeof event.projectId === "string") return event.projectId;
+  if (typeof event.projectId === "string") return event.projectId === "default" && hub && !hub.hubMode ? null : event.projectId;
   if (typeof event.root === "string" && typeof event.nodeId === "string") {
     const project = hub?.projects.find((p) => p.root === event.root && (p.nodeId ?? "local") === event.nodeId);
     if (project) return project.id;
@@ -29,6 +29,8 @@ export function eventQueryImpact(event: Record<string, unknown>, hub?: HubStateR
     if (!reason) return {};
     if (reason === "observability.updated") return { areas: ["pricing", "insights", "requirement", "runs"] };
     if (reason === "observability.pruned") return { areas: ["insights", "runs", "thread"] };
+    if (/management|admission/.test(reason)) return { ...impact, areas: ["hub", "nodeDiagnostics", "managementOperations", ...(id ? ["requirement", "requirements", "sandboxes"] as const : [])] };
+    if (/node/.test(reason)) return { ...impact, areas: ["hub", "nodeDiagnostics", "managementOperations"] };
     // Hub 配置和节点事件不触发需求正文或列表重读。
     return { ...impact, areas: reason === "preferences.updated" ? ["hub", "project", "gitee"] : ["hub"] };
   }
@@ -43,6 +45,7 @@ export function eventQueryImpact(event: Record<string, unknown>, hub?: HubStateR
       areas: changes.areas,
     };
   }
+  if (/archiv|restor|management/.test(reason)) return { ...impact, areas: ["requirement", "requirements", "sandboxes", "hub", "nodeDiagnostics", "managementOperations"] };
   if (reason.startsWith("project.")) return { ...impact, areas: ["project", "hub", "github", "gitee"] };
   if (reason === "runs.pruned") return { ...impact, areas: ["runs", "thread", "insights"] };
   if (reason.startsWith("thread.")) return { ...impact, areas: ["thread", "threads"] };
@@ -88,5 +91,5 @@ export function refreshForEvent(event: Record<string, unknown>): void {
 /** 首次连接与重连都经这一入口，只发起一次数据补偿。 */
 export function compensateConnection(): void {
   queryRefreshQueue.clear();
-  refreshQueries({ areas: ["project", "sandboxes", "requirements", "requirement", "runs", "threads", "thread", "diff", "delivery", "insights", "pricing", "github", "gitee"] });
+  refreshQueries({ areas: ["project", "sandboxes", "requirements", "requirement", "runs", "threads", "thread", "diff", "delivery", "insights", "pricing", "github", "gitee", "nodeDiagnostics", "managementOperations"] });
 }

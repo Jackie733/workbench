@@ -1,4 +1,5 @@
 import { setRequirementNeedsHuman } from "../../core/engine.ts";
+import { WorkbenchError } from "../../core/errors.ts";
 import type { observeGitSnapshot } from "../../core/git.ts";
 import type { AgentRunRecord, RequirementDetail } from "../../core/types.ts";
 import type { parseReviewOutput } from "../post_run.ts";
@@ -52,16 +53,17 @@ export async function continueRequirementRun({
   const alreadyRunning = () =>
     host.getActiveRuns(base).some((r) => r.requirementId === id && (r.action === "ask") === isAskTrack);
 
-  const dispatchContinuation = async (next: StartRunInput): Promise<boolean> => {
+  const dispatchContinuation = async (next: StartRunInput): Promise<"started" | "paused" | "rejected"> => {
     try {
       await host.startRun({
         ...next,
         attentionChainStartSignature: job.attentionBeforeSignature ?? null,
       });
-      return true;
+      return "started";
     } catch (error) {
+      if (error instanceof WorkbenchError && (error.code === "node_paused" || error.code === "corrupt_record")) return "paused";
       console.warn(`[workbench] 自动续跑启动失败 ${id}/${runId}:`, error);
-      return false;
+      return "rejected";
     }
   };
 
@@ -74,7 +76,8 @@ export async function continueRequirementRun({
       disableRpcStdio: true,
       isInternalRetry: true,
     });
-    if (dispatched) return { chainContinues: true };
+    if (dispatched === "paused") return { chainContinues: alreadyRunning() };
+    if (dispatched === "started") return { chainContinues: true };
   }
 
   if (shouldRetryPlainText && !alreadyRunning()) {
@@ -86,7 +89,8 @@ export async function continueRequirementRun({
       forcePlainText: true,
       isInternalRetry: true,
     });
-    if (dispatched) return { chainContinues: true };
+    if (dispatched === "paused") return { chainContinues: alreadyRunning() };
+    if (dispatched === "started") return { chainContinues: true };
   }
 
   if (sessionExpired && !alreadyRunning()) {
@@ -95,7 +99,8 @@ export async function continueRequirementRun({
       forceFreshSession: true,
       isInternalRetry: true,
     });
-    if (dispatched) return { chainContinues: true };
+    if (dispatched === "paused") return { chainContinues: alreadyRunning() };
+    if (dispatched === "started") return { chainContinues: true };
   }
 
   if (canRescueReviewFormat && nativeSessionId && !alreadyRunning()) {
@@ -113,7 +118,8 @@ export async function continueRequirementRun({
         reasoningEffort: target.reasoningEffort,
       },
     });
-    if (dispatched) return { chainContinues: true };
+    if (dispatched === "paused") return { chainContinues: alreadyRunning() };
+    if (dispatched === "started") return { chainContinues: true };
   }
 
   if (bugPausedReason && postRunDetail?.state.kind === "bug" && postRunDetail.state.stage === "coding") {
@@ -179,7 +185,8 @@ export async function continueRequirementRun({
           ...(reviewFixCycle > 0 ? { reviewFixCycle } : {}),
           ...(nextHealAttempt >= 2 ? { forceFreshSession: true } : {}),
         });
-        if (dispatched) return { chainContinues: true };
+        if (dispatched === "paused") return { chainContinues: alreadyRunning() };
+        if (dispatched === "started") return { chainContinues: true };
       }
     } catch {
       // Ignore routing errors on auto-heal.
@@ -241,7 +248,8 @@ export async function continueRequirementRun({
             isAutoReview: true,
             dispatchReasonOverride: "auto_design_review",
           });
-          if (dispatched) return { chainContinues: true };
+          if (dispatched === "paused") return { chainContinues: alreadyRunning() };
+          if (dispatched === "started") return { chainContinues: true };
         }
       }
     } catch {
@@ -287,7 +295,8 @@ export async function continueRequirementRun({
           reviewFixCycle: 1,
           dispatchReasonOverride: "auto_review_fix",
         });
-        if (dispatched) return { chainContinues: true };
+        if (dispatched === "paused") return { chainContinues: alreadyRunning() };
+        if (dispatched === "started") return { chainContinues: true };
       }
     } catch {
       // Ignore routing errors on auto review fix.
@@ -374,7 +383,8 @@ export async function continueRequirementRun({
               ? { reviewFixCycle: 1, dispatchReasonOverride: "auto_re_review" as const }
               : { reviewFixCycle: 0 }),
           });
-          if (dispatched) return { chainContinues: true };
+          if (dispatched === "paused") return { chainContinues: alreadyRunning() };
+          if (dispatched === "started") return { chainContinues: true };
         }
       }
     } catch {
@@ -425,7 +435,8 @@ export async function continueRequirementRun({
           failedQuotaPools: nextFailedPools,
           ...(input.dispatchReasonOverride ? {} : { dispatchReasonOverride: "auto_fallback" }),
         });
-        if (dispatched) return { chainContinues: true };
+        if (dispatched === "paused") return { chainContinues: alreadyRunning() };
+        if (dispatched === "started") return { chainContinues: true };
       }
     } catch {
       // Ignore routing errors on auto-fallback.

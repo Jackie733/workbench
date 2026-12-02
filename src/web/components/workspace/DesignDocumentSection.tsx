@@ -60,7 +60,7 @@ export function DesignDocumentSection({
             })}
           </h3>
           <div className="flex gap-1.5 items-center flex-wrap">
-            {d.designMarkdown.trim() && s.stage !== "cancelled" && !editingDesign && (
+            {!s.archivedAt && d.designMarkdown.trim() && s.stage !== "cancelled" && !editingDesign && (
               <Button
                 size="xs"
                 variant="ghost"
@@ -153,7 +153,7 @@ export function DesignDocumentSection({
         ) : d.designMarkdown.trim() ? (
           <MarkdownView
             markdown={d.designMarkdown}
-            annotatable
+            annotatable={!s.archivedAt}
             docLabel="design.md"
             annotationCounts={annotationCounts}
             onAnnotate={openAnnotate}

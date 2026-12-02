@@ -235,6 +235,7 @@ export async function switchProject(pid: string): Promise<void> {
   if (pid === ui.activeProjectId) return;
   await runBusy(async () => {
     const { project } = await api.activateHubProject(pid);
+    await queryClient.cancelQueries({ queryKey: queryKeys.requirements(ui.activeProjectId, "archived"), exact: true });
     setApiProjectScope(pid);
     ui.setActiveProjectId(pid);
     useDraftStore.getState().setProjectScope(pid);

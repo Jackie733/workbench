@@ -1,4 +1,4 @@
-import type { DeliverySettlement, RequirementCompletion, RequirementState, Stage } from "./types.ts";
+import type { DeliverySettlement, RequirementCompletion, RequirementScope, RequirementState, Stage } from "./types.ts";
 
 export function pendingDeliverySettlement(acceptedAt: number): DeliverySettlement {
   return {
@@ -49,13 +49,15 @@ export function completionProgress(completion: RequirementCompletion): { text: s
 }
 
 export function matchesRequirementScope(
-  item: { stage: Stage; completion?: RequirementCompletion },
-  scope: "all" | "active" | "done" | "cancelled",
+  item: { stage: Stage; completion?: RequirementCompletion; archivedAt?: number },
+  scope: RequirementScope,
 ): boolean {
+  if (item.archivedAt !== undefined) return scope === "archived";
   switch (scope) {
     case "all": return true;
     case "active": return item.stage !== "cancelled" && !(item.stage === "done" && item.completion?.status === "complete");
     case "done": return item.stage === "done" && item.completion?.status === "complete";
     case "cancelled": return item.stage === "cancelled";
+    case "archived": return false;
   }
 }

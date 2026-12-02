@@ -118,6 +118,7 @@ export function projectRequirementSummary(detail: Pick<RequirementDetail, "state
     kind: state.kind ?? "feature",
     tier: state.tier,
     revision: state.revision,
+    ...(state.archivedAt !== undefined ? { archivedAt: state.archivedAt } : {}),
     designVersion: state.designVersion,
     criteriaCount: state.criteria.length,
     requiredTotal: validity.coverage.requiredTotal,

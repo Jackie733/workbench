@@ -55,6 +55,8 @@ export class HubExecutor {
   private readonly plainTextFallbackHarnesses = new Set<HarnessId>();
   private readonly rpcFallbackHarnesses = new Set<HarnessId>();
   private readonly listeners = new Set<(ev: RunExecutorEvent) => void>();
+  private readonly runAdmissionGuards = new Set<() => void>();
+  private pendingRunStarts = 0;
   private readonly cliEntryPath: string;
   private readonly commandBuilder?: CustomCommandBuilder;
   private readonly getHubPreferences?: () => {
@@ -106,6 +108,13 @@ export class HubExecutor {
     this.listeners.add(fn);
     return () => this.listeners.delete(fn);
   }
+
+  addRunAdmissionGuard(guard: () => void): () => void {
+    this.runAdmissionGuards.add(guard);
+    return () => this.runAdmissionGuards.delete(guard);
+  }
+
+  getPendingRunCount(): number { return this.pendingRunStarts; }
 
   private emit(ev: RunExecutorEvent): void {
     for (const fn of this.listeners) {
@@ -393,7 +402,10 @@ export class HubExecutor {
   }
 
   async startRun(input: StartRunInput): Promise<{ run: AgentRunRecord; detail: RequirementDetail; target: ModelTarget }> {
-    return executeRequirementRun(this.getHost(), input);
+    for (const guard of this.runAdmissionGuards) guard();
+    this.pendingRunStarts++;
+    try { return await executeRequirementRun(this.getHost(), input); }
+    finally { this.pendingRunStarts--; }
   }
 
   /**
@@ -403,7 +415,10 @@ export class HubExecutor {
   async startThreadRun(
     input: StartThreadRunInput,
   ): Promise<{ run: AgentRunRecord; thread: ProjectThread; target: ModelTarget }> {
-    return executeThreadRun(this.getHost(), input);
+    for (const guard of this.runAdmissionGuards) guard();
+    this.pendingRunStarts++;
+    try { return await executeThreadRun(this.getHost(), input); }
+    finally { this.pendingRunStarts--; }
   }
 
   private killProcessGroup(job: ActiveJob): void {

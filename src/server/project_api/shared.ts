@@ -38,6 +38,8 @@ export interface LocalProjectSnapshot {
 
 export function httpStatusForError(code: WorkbenchErrorCode): number {
   switch (code) {
+    case "node_offline":
+      return 503;
     case "not_initialized":
     case "invalid_input":
     case "invalid_path":
@@ -53,6 +55,8 @@ export function httpStatusForError(code: WorkbenchErrorCode): number {
     case "approval_required":
     case "acceptance_gate_failed":
     case "lock_timeout":
+    case "capability_unsupported":
+    case "node_paused":
       return 409;
     case "corrupt_record":
     case "unsupported_schema":

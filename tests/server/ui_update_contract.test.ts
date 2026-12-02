@@ -3,7 +3,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { listRequirements } from "../../src/core/engine.ts";
+import { cancelRequirement, listRequirements } from "../../src/core/engine.ts";
 import { projectRequirementSummary } from "../../src/core/engine/shared.ts";
 import { classifyWorkbenchFile, mergeUiFileChanges } from "../../src/core/ui_changes.ts";
 import { HubExecutor } from "../../src/hub/executor.ts";
@@ -12,6 +12,8 @@ import { registerHubProject } from "../../src/hub/registry.ts";
 import { startWorkbenchServer, type WorkbenchServerHandle } from "../../src/server/index.ts";
 import { createProjectApiHandler } from "../../src/server/project_api.ts";
 import { makeUiFixture } from "../helpers/ui_updates.ts";
+import { randomUUID } from "node:crypto";
+import { isRecord } from "../../src/core/validate.ts";
 
 const fixtures: Awaited<ReturnType<typeof makeUiFixture>>[] = [];
 const servers: WorkbenchServerHandle[] = [];
@@ -39,6 +41,25 @@ describe("界面更新响应契约", () => {
     expect(split.createdSummaries).toEqual(split.created.map(projectRequirementSummary));
     const thread = await post("/api/project/threads", { title: "响应讨论" });
     expect(thread.threadSummary).toMatchObject({ id: thread.thread.id, title: "响应讨论", messageCount: 0 });
+  });
+  test("归档和恢复响应摘要与同作用域列表完全一致", async () => {
+    const fixture = await makeUiFixture(); fixtures.push(fixture);
+    const cancelled = await cancelRequirement(fixture.root, fixture.detail.state.id, { reason: "人工维护" });
+    const handler = createProjectApiHandler({ executor: new HubExecutor({ initialHarnesses: [] }), broadcastUi: () => {}, ensureWatcherFor: () => {}, getHubOutputLanguage: () => "zh-CN", reloadWebBundle: async () => ({ reloaded: false }) });
+    let revision = cancelled.state.revision;
+    for (const archived of [true, false]) {
+      const url = new URL(`http://localhost/api/requirements/${cancelled.state.id}/archive?project=default`);
+      const response = await handler(new Request(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ archived, expectedRevision: revision, operationId: randomUUID() }) }), url, fixture.root);
+      expect(response?.status).toBe(200);
+      const result: unknown = await response!.json();
+      if (!isRecord(result) || !isRecord(result.summary) || !isRecord(result.receipt)) throw new Error("缺少归档响应摘要或凭据");
+      const listed = listRequirements(fixture.root, { scope: archived ? "archived" : "cancelled" }).find((item) => item.id === cancelled.state.id);
+      if (!listed) throw new Error("对应列表缺少目标需求");
+      expect(result.summary).toEqual({ ...listed });
+      expect(result.summary.archivedAt).toBe(archived ? result.receipt.appliedAt : undefined);
+      if (typeof result.summary.revision !== "number") throw new Error("缺少修订号");
+      revision = result.summary.revision;
+    }
   });
   test("共享分类器保留混合变化；日志、锁、原子改名和缺失文件名处理正确", () => {
     expect(classifyWorkbenchFile("items/REQ-001/runs/运行.log")).toBeNull();

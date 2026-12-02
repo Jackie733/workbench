@@ -52,5 +52,14 @@ describe("completion evidence", () => {
     expect(matchesRequirementScope({ stage: "done" }, "done")).toBe(false);
     expect(matchesRequirementScope({ stage: "done" }, "active")).toBe(true);
     expect(matchesRequirementScope({ stage: "cancelled" }, "active")).toBe(false);
+    for (const stage of ["planning", "coding", "done", "cancelled"] as const) {
+      for (const status of ["not_accepted", "unknown", "pending_delivery", "pending_wrapup", "complete"] as const) {
+        const item = { stage, completion: { status, reason: null } };
+        expect(matchesRequirementScope(item, "archived")).toBe(false);
+        for (const scope of ["all", "active", "done", "cancelled", "archived"] as const) {
+          expect(matchesRequirementScope({ ...item, archivedAt: 123 }, scope)).toBe(scope === "archived");
+        }
+      }
+    }
   });
 });

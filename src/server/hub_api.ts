@@ -49,6 +49,7 @@ import {
   type RoutingConfig,
 } from "../hub/types.ts";
 import { buildLocalProjectSnapshot, jsonResponse, readBody, type LocalProjectSnapshot } from "./project_api.ts";
+import { createManagementApi } from "./management_api.ts";
 
 export const findProjectId = (cfg: HubConfig, nodeId: string, root: string): string | undefined => {
   const targetNode = isLocalNodeId(nodeId) ? LOCAL_NODE_ID : nodeId;
@@ -83,6 +84,10 @@ export function createHubApiHandler(context: HubApiContext) {
     defaultRoot, hubMode, executor, nodeRegistry, nodeUpdates, serverStartedAt,
     revision, reloadWebBundle, broadcastUi, ensureWatcherFor, handleProjectApi, options,
   } = context;
+  const management = createManagementApi({ defaultRoot, hubMode, nodeRegistry, handleProjectApi, broadcastUi });
+  const unsubscribeManagementReceipts = nodeRegistry.addRpcResponseObserver((nodeId, payload, response) => {
+    management.observeReceipt(nodeId, payload, response);
+  });
 
   const resolveRequestTarget = (
     req: Request,
@@ -319,7 +324,7 @@ export function createHubApiHandler(context: HubApiContext) {
       revision,
     };
 
-    const connected = nodeRegistry.listConnectedNodes().map((n) => ({
+    const connected = nodeRegistry.listKnownNodes().map((n) => ({
       ...n,
       activeRuns: enrichRuns(n.activeRuns, n.nodeId, n.harnesses),
       update: nodeUpdates.get(n.nodeId),
@@ -356,6 +361,8 @@ export function createHubApiHandler(context: HubApiContext) {
     const pathname = url.pathname;
     const method = req.method.toUpperCase();
 
+    const managed = await management.handleHub(req, url);
+    if (managed) return managed;
     if (method === "GET" && pathname === "/api/health") {
       return jsonResponse({ ok: true, root: defaultRoot, serverPid: process.pid, hubMode });
     }
@@ -467,6 +474,7 @@ export function createHubApiHandler(context: HubApiContext) {
         activeNodeId,
         projects: hubMode ? projects : [],
         nodes,
+        managementWarnings: nodeRegistry.managementWarnings(),
         harnesses: effectiveHarnesses,
         routing: activeRouting,
         outputLanguage: cfg.outputLanguage ?? DEFAULT_OUTPUT_LANGUAGE,
@@ -740,6 +748,8 @@ export function createHubApiHandler(context: HubApiContext) {
 
     // --- Project-Scoped Routes (?project=<id> or default) ---
     const target = resolveRequestTarget(req, url)!;
+    const managedProject = await management.handleProject(req, url, target);
+    if (managedProject) return managedProject;
     if (!isLocalNodeId(target.nodeId)) {
       const cfg = readHubConfig();
       const giteeToken = resolveEffectiveGiteeToken(cfg);
@@ -934,6 +944,7 @@ export function createHubApiHandler(context: HubApiContext) {
 
   return Object.assign(handleApi, {
     stop() {
+      unsubscribeManagementReceipts();
       stopped = true;
       statsRefreshRequested = false;
       clearTimeout(statsRefreshTimer);

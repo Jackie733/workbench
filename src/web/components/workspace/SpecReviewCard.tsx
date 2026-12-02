@@ -108,6 +108,7 @@ export function SpecReviewCard({
               )}
             </>
           )}
+          {!s.archivedAt && <>
           <AsyncButton
             size="xs"
             variant={!isReviewCurrent ? "default" : "ghost"}
@@ -128,6 +129,7 @@ export function SpecReviewCard({
           >
             {t(language, "review.freshRerun")}
           </AsyncButton>
+          </>}
           <Button
             size="xs"
             variant="ghost"

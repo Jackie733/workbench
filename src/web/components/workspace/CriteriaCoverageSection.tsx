@@ -128,6 +128,7 @@ export function CriteriaCoverageSection({
                   )}
                 </div>
                 <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                  {!s.archivedAt && (
                   <Button
                     size={critAnnotCount > 0 ? "xs" : "icon-xs"}
                     variant="ghost"
@@ -141,6 +142,7 @@ export function CriteriaCoverageSection({
                     <Icon icon={MessageSquare} size={14} />
                     {critAnnotCount > 0 && <span className="md-annot-count">{critAnnotCount}</span>}
                   </Button>
+                  )}
                   {!item.criterion.command && s.stage === "coding" && (
                     <AsyncButton
                       size="xs"

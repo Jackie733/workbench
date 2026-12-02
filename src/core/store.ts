@@ -428,7 +428,7 @@ export function readAgentRun(
   return { record, log };
 }
 
-export function listAgentRuns(root: string, id: string): AgentRunRecord[] {
+export function listAgentRuns(root: string, id: string, options: { strict?: boolean } = {}): AgentRunRecord[] {
   const base = canonicalRoot(root);
   assertRequirementId(id);
   const bundle = readRequirementBundle(base, id);
@@ -437,17 +437,34 @@ export function listAgentRuns(root: string, id: string): AgentRunRecord[] {
     byId.set(r.id, r);
   }
   const runsDir = resolveSafePath(base, `${WORKBENCH_DIR}/items/${id}/runs`);
-  for (const entry of listDirSafe(runsDir)) {
-    if (!entry.isFile() || !entry.name.startsWith("run-") || !entry.name.endsWith(".json")) continue;
+  let entries: fs.Dirent[];
+  try {
+    entries = options.strict ? fs.readdirSync(runsDir, { withFileTypes: true }) : listDirSafe(runsDir);
+  } catch (error) {
+    if (!options.strict) throw error;
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") entries = [];
+    else throw new WorkbenchError("corrupt_record", "无法核实需求运行记录", { requirementId: id });
+  }
+  for (const entry of entries) {
+    if (!entry.name.startsWith("run-") || !entry.name.endsWith(".json") || (!options.strict && !entry.isFile())) continue;
     try {
       const filePath = resolveSafePath(base, `${WORKBENCH_DIR}/items/${id}/runs/${entry.name}`);
       const rec = validateAgentRunRecord(readJsonStrict<unknown>(filePath, 256 * 1024));
+      if (options.strict && entry.name !== `run-${rec.id}.json`) {
+        throw new WorkbenchError("corrupt_record", "运行文件名与记录 ID 不一致");
+      }
       const prev = byId.get(rec.id);
-      if (!prev || (prev.status === "running" && rec.status !== "running") || rec.endedAt !== null) {
+      // Safety checks must retain a running record from either source, even when they disagree.
+      if (options.strict && prev?.status === "running") continue;
+      if (!prev || (options.strict && rec.status === "running") ||
+          (prev.status === "running" && rec.status !== "running") || rec.endedAt !== null) {
         byId.set(rec.id, rec);
       }
-    } catch {
-      // Skip unreadable or partial run metadata files safely.
+    } catch (error) {
+      if (options.strict) {
+        throw new WorkbenchError("corrupt_record", "需求运行记录损坏，无法安全归档", { requirementId: id, runFile: entry.name });
+      }
+      // Ordinary history listing still skips unreadable or partial metadata safely.
     }
   }
   return Array.from(byId.values()).sort((a, b) => a.startedAt - b.startedAt || a.id.localeCompare(b.id));
@@ -678,6 +695,10 @@ export async function mutateRequirement(
       );
     }
 
+    const wasArchived = bundle.state.archivedAt !== undefined;
+    const runningIds = wasArchived
+      ? new Set((bundle.state.agentRuns ?? []).filter((run) => run.status === "running").map((run) => run.id))
+      : null;
     const now = Date.now();
     const result = await mutator(bundle, now);
     const nextState: RequirementState = {
@@ -685,6 +706,16 @@ export async function mutateRequirement(
       revision: bundle.state.revision + 1,
       updatedAt: now,
     };
+    if (nextState.archivedAt !== undefined &&
+      !(nextState.stage === "cancelled" || (nextState.stage === "done" && nextState.acceptance))) {
+      throw new WorkbenchError("invalid_transition", "已归档需求不能重新进入开发阶段，请先恢复");
+    }
+    if (runningIds) {
+      if ((nextState.agentRuns ?? []).some((run) => run.status === "running" && !runningIds.has(run.id)) ||
+        (result.runWrite?.record.status === "running" && !runningIds.has(result.runWrite.record.id))) {
+        throw new WorkbenchError("invalid_transition", "已归档需求不能启动新运行，请先恢复");
+      }
+    }
     const itemRel = `${WORKBENCH_DIR}/items/${id}`;
 
     let stateForWrite = nextState;

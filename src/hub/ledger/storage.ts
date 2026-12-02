@@ -170,7 +170,7 @@ export function scanProjectRunLedgerEntries(
     };
     let requirements: RequirementSummary[] = [];
     try {
-      requirements = listRequirements(project.root, { scope: "all" });
+      requirements = listRequirements(project.root, { scope: "all", includeArchived: true });
     } catch {
       // A missing project does not prevent recovery from the others.
     }

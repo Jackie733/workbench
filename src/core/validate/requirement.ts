@@ -198,6 +198,8 @@ export function validateRequirementState(raw: unknown, expectedId?: string): Req
     (raw.kind !== undefined && !REQUIREMENT_KINDS.includes(raw.kind as RequirementKind)) ||
     !REQUIREMENT_TIERS.includes(raw.tier as RequirementTier) ||
     !isSafeInt(raw.revision, 1) ||
+    (raw.archivedAt !== undefined && (!isSafeInt(raw.archivedAt, 1) ||
+      !(raw.stage === "cancelled" || (raw.stage === "done" && raw.acceptance !== null && raw.acceptance !== undefined)))) ||
     typeof raw.specHash !== "string" ||
     !SHA256_RE.test(raw.specHash) ||
     !isSafeInt(raw.designVersion, 0) ||
@@ -251,6 +253,21 @@ export function validateRequirementState(raw: unknown, expectedId?: string): Req
       (ev.runId !== undefined && (typeof ev.runId !== "string" || !TOKEN_ID_RE.test(ev.runId)))
     ) {
       throw new WorkbenchError("corrupt_record", "timeline 记录损坏");
+    }
+    if (ev.managementReceipt !== undefined) {
+      const receipt = ev.managementReceipt;
+      if (!isRecord(receipt) ||
+        Object.keys(receipt).some((key) => !["operationId", "action", "expectedRevision", "appliedRevision", "appliedAt"].includes(key)) ||
+        typeof receipt.operationId !== "string" ||
+        !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(receipt.operationId) ||
+        !isSafeInt(receipt.expectedRevision, 0) ||
+        !isSafeInt(receipt.appliedRevision, 1) ||
+        receipt.appliedRevision !== receipt.expectedRevision + 1 ||
+        !isSafeInt(receipt.appliedAt, 1) || receipt.appliedAt !== ev.at ||
+        !((receipt.action === "archive" && ev.kind === "requirement_archived") ||
+          (receipt.action === "restore" && ev.kind === "requirement_restored"))) {
+        throw new WorkbenchError("corrupt_record", "timeline 管理凭据损坏");
+      }
     }
   }
   return raw as unknown as RequirementState;

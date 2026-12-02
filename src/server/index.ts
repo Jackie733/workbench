@@ -315,12 +315,18 @@ export async function startWorkbenchServer(options: {
         }
         // Static assets stay public so the login view itself can load.
       }
-      if (req.method === "POST" && /^\/api\/hub\/nodes\/[^/]+\/update$/.test(url.pathname)) {
+      const managementWrite = req.method === "POST" && (
+        /^\/api\/hub\/nodes\/[^/]+\/(?:update|admission)$/.test(url.pathname) ||
+        /^\/api\/requirements\/[^/]+\/archive$/.test(url.pathname) ||
+        /^\/api\/hub\/management-operations\/[^/]+\/(?:reconcile|retire)$/.test(url.pathname));
+      const managementRead = req.method === "GET" && (
+        /^\/api\/hub\/nodes\/[^/]+\/diagnostics$/.test(url.pathname) ||
+        url.pathname === "/api/hub/management-operations");
+      if (managementWrite || managementRead) {
         const cookie = req.headers.get("cookie");
-        // A node bearer credential is not a browser session, and cross-origin forms cannot trigger updates.
-        if (req.headers.get("origin") !== url.origin ||
-            (!local && (!cookie || !isAuthenticated(new Request(url, { headers: { cookie } }))))) {
-          return jsonResponse({ error: { code: "unauthorized", message: "Node updates require a same-origin Hub browser session" } }, 403);
+        const browserSession = local || (!!cookie && isAuthenticated(new Request(url, { headers: { cookie } })));
+        if (!browserSession || (managementWrite && req.headers.get("origin") !== url.origin)) {
+          return jsonResponse({ error: { code: "unauthorized", message: "Management requires a same-origin Hub browser session" } }, 403);
         }
       }
 

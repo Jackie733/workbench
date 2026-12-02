@@ -75,11 +75,11 @@ export function SpecDesignTab({
     left: number;
   } | null>(null);
 
-  const editingSpec = useDraftStore((s) => s.editingSpec);
+  const editingSpec = useDraftStore((s) => s.editingSpec) && !d.state.archivedAt;
   const specDraftTitle = useDraftStore((s) => s.specDraftTitle);
   const specDraftBody = useDraftStore((s) => s.specDraftBody);
   const specDraftCriteria = useDraftStore((s) => s.specDraftCriteria);
-  const editingDesign = useDraftStore((s) => s.editingDesign);
+  const editingDesign = useDraftStore((s) => s.editingDesign) && !d.state.archivedAt;
   const designDraftBody = useDraftStore((s) => s.designDraftBody);
   const startEditSpec = useDraftStore((s) => s.startEditSpec);
   const cancelEditSpec = useDraftStore((s) => s.cancelEditSpec);
@@ -92,6 +92,7 @@ export function SpecDesignTab({
 
   const { state: s } = d;
   const activeVer = designViewVersion ?? s.designVersion;
+  const isArchived = Boolean(s.archivedAt);
   const review = s.reviewReport;
 
   const openAnnotate = (anchor: string, initialMessage = "") => {
@@ -196,7 +197,7 @@ export function SpecDesignTab({
     };
   }, []);
 
-  const canEditAttachments = s.acceptance === null && s.stage !== "done";
+  const canEditAttachments = !isArchived && s.acceptance === null && s.stage !== "done";
   const attachments = s.attachments ?? [];
 
   const addAttachments = async (metas: Array<{ id: string }>) => {
@@ -303,7 +304,7 @@ export function SpecDesignTab({
 
   return (
     <div ref={specContainerRef}>
-      {selectionBar && (
+      {selectionBar && !isArchived && (
         <div
           className="selection-quick-bar"
           data-testid="selection-quick-bar"
@@ -481,7 +482,7 @@ export function SpecDesignTab({
         </section>
       )}
 
-      <InlineDecisionCard d={d} runLocked={runLocked} confirmApproval={confirmApproval} />
+      {!isArchived && <InlineDecisionCard d={d} runLocked={runLocked} confirmApproval={confirmApproval} />}
 
       {s.humanDecisions && s.humanDecisions.length > 0 && (
         <section className="adopted-decisions-bar" data-testid="adopted-decisions-card">
@@ -678,7 +679,7 @@ export function SpecDesignTab({
         ) : (
           <MarkdownView
             markdown={d.specMarkdown}
-            annotatable
+            annotatable={!isArchived}
             docLabel="spec.md"
             annotationCounts={annotationCounts}
             onAnnotate={openAnnotate}

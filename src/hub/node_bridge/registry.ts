@@ -10,6 +10,8 @@ import { enrichAgentRunRecord } from "../pricing.ts";
 import { formatNodeLabel, readHubConfig } from "../registry.ts";
 import type { HarnessInfo, HubObservabilityConfig, RemoteNodeInfo } from "../types.ts";
 import { ledgerPayloadDigest, type NodeRpcRequest, type NodeRpcResponse, type RemoteNodeCallbacks } from "./protocol.ts";
+import { filterNodeCapabilities, requiredNodeCapability } from "./protocol.ts";
+import { NodeInventory, isValidNodeHello } from "../node_inventory.ts";
 
 interface PendingRpc {
   resolve: (res: NodeRpcResponse) => void;
@@ -21,6 +23,7 @@ interface ConnectedNode {
   ws: ServerWebSocket<any>;
   info: RemoteNodeInfo;
   pendingRpcs: Map<string, PendingRpc>;
+  managementRequests: Map<string, Omit<NodeRpcRequest, "type" | "reqId">>;
 }
 
 /**
@@ -30,6 +33,8 @@ interface ConnectedNode {
 export class RemoteNodeRegistry {
   private readonly nodes = new Map<string, ConnectedNode>();
   private readonly pingTimer: ReturnType<typeof setInterval>;
+  private readonly inventory = new NodeInventory();
+  private readonly rpcResponseObservers = new Set<(nodeId: string, payload: Omit<NodeRpcRequest, "type" | "reqId">, response: NodeRpcResponse) => void>();
 
   constructor() {
     this.pingTimer = setInterval(() => {
@@ -43,6 +48,19 @@ export class RemoteNodeRegistry {
       }
     }, 15_000);
     this.pingTimer.unref?.();
+  }
+
+  addRpcResponseObserver(observer: (nodeId: string, payload: Omit<NodeRpcRequest, "type" | "reqId">, response: NodeRpcResponse) => void): () => void {
+    this.rpcResponseObservers.add(observer);
+    return () => this.rpcResponseObservers.delete(observer);
+  }
+
+  managementWarnings(): string[] { return this.inventory.warnings(); }
+
+  listKnownNodes(): RemoteNodeInfo[] {
+    const nodes = new Map(this.inventory.list().map((node) => [node.nodeId, node]));
+    for (const node of this.listConnectedNodes()) nodes.set(node.nodeId, node);
+    return [...nodes.values()];
   }
 
   registerSocket(
@@ -61,6 +79,7 @@ export class RemoteNodeRegistry {
   ): void {
     const prev = this.nodes.get(meta.nodeId);
     if (prev && prev.ws !== ws) {
+      this.inventory.observe(prev.info, true);
       this.rejectPending(prev, `远程节点 ${meta.name} 已建立新连接`);
       try {
         prev.ws.close(1000, "replaced_by_newer_node");
@@ -83,8 +102,11 @@ export class RemoteNodeRegistry {
         harnesses: prev?.info.harnesses ?? [],
         activeRuns: [],
         workbenchVersion: meta.workbenchVersion,
+        capabilities: [],
+        managementReady: false,
       },
       pendingRpcs: new Map(),
+      managementRequests: new Map(),
     });
     try {
       ws.send(
@@ -123,6 +145,7 @@ export class RemoteNodeRegistry {
     }
 
     if (parsed.type === "node.hello") {
+      if (!isValidNodeHello({ ...entry.info, ...parsed })) return;
       if (typeof parsed.name === "string" && parsed.name.trim()) entry.info.name = formatNodeLabel(parsed.name.trim());
       if (typeof parsed.hostname === "string" && parsed.hostname.trim()) entry.info.hostname = parsed.hostname.trim();
       if (typeof parsed.platform === "string" && parsed.platform.trim()) entry.info.platform = parsed.platform.trim();
@@ -130,6 +153,9 @@ export class RemoteNodeRegistry {
       if (isGitRevision(parsed.revision)) entry.info.revision = parsed.revision.toLowerCase();
       else delete entry.info.revision;
       entry.info.updateEnabled = parsed.updateEnabled === true;
+      entry.info.capabilities = filterNodeCapabilities(parsed.capabilities);
+      entry.info.managementReady = true;
+      this.inventory.observe(entry.info);
       if (Array.isArray(parsed.harnesses)) entry.info.harnesses = parsed.harnesses as HarnessInfo[];
       if (Array.isArray(parsed.activeRuns)) {
         const obs = readHubConfig().observability;
@@ -148,18 +174,25 @@ export class RemoteNodeRegistry {
     }
 
     if (parsed.type === "node.rpc.response" && typeof parsed.reqId === "string") {
-      const pending = entry.pendingRpcs.get(parsed.reqId);
-      if (!pending) return;
-      clearTimeout(pending.timer);
-      entry.pendingRpcs.delete(parsed.reqId);
-      pending.resolve({
-        type: "node.rpc.response",
-        reqId: parsed.reqId,
+      const response: NodeRpcResponse = {
+        type: "node.rpc.response", reqId: parsed.reqId,
         status: typeof parsed.status === "number" ? parsed.status : 500,
         headers: isRecord(parsed.headers) ? (parsed.headers as Record<string, string>) : undefined,
         bodyJson: parsed.bodyJson,
         bodyBase64: typeof parsed.bodyBase64 === "string" ? parsed.bodyBase64 : undefined,
-      });
+      };
+      const payload = entry.managementRequests.get(parsed.reqId);
+      if (payload) {
+        entry.managementRequests.delete(parsed.reqId);
+        for (const observer of this.rpcResponseObservers) {
+          try { observer(nodeId, payload, response); } catch (error) { console.error("Management response observer failed:", error); }
+        }
+      }
+      const pending = entry.pendingRpcs.get(parsed.reqId);
+      if (!pending) return;
+      clearTimeout(pending.timer);
+      entry.pendingRpcs.delete(parsed.reqId);
+      pending.resolve(response);
       return;
     }
 
@@ -195,6 +228,7 @@ export class RemoteNodeRegistry {
   handleClose(ws: ServerWebSocket<any>, nodeId: string, cb: Pick<RemoteNodeCallbacks, "onStatusChanged">): void {
     const entry = this.nodes.get(nodeId);
     if (!entry || entry.ws !== ws) return;
+    this.inventory.observe(entry.info, true);
     this.rejectPending(entry, `远程节点 ${entry.info.name} 已断开连接`);
     this.nodes.delete(nodeId);
     cb.onStatusChanged();
@@ -225,6 +259,7 @@ export class RemoteNodeRegistry {
       ...e.info,
       harnesses: [...e.info.harnesses],
       activeRuns: [...e.info.activeRuns],
+      capabilities: [...(e.info.capabilities ?? [])],
     }));
   }
 
@@ -235,6 +270,7 @@ export class RemoteNodeRegistry {
       ...entry.info,
       harnesses: [...entry.info.harnesses],
       activeRuns: [...entry.info.activeRuns],
+      capabilities: [...(entry.info.capabilities ?? [])],
     };
   }
 
@@ -248,11 +284,15 @@ export class RemoteNodeRegistry {
     timeoutMs = 35_000,
   ): Promise<NodeRpcResponse> {
     const entry = this.nodes.get(nodeId);
+    const capability = requiredNodeCapability(payload);
     if (!entry) {
       throw new WorkbenchError(
-        "execution_failed",
+        capability ? "node_offline" : "execution_failed",
         `远程节点 ${nodeId} 当前不在线，请确认该机器已运行 wb node start 或 wb node install`,
       );
+    }
+    if (capability && (!entry.info.managementReady || !entry.info.capabilities?.includes(capability))) {
+      throw new WorkbenchError("capability_unsupported", `Node does not advertise ${capability}`);
     }
     const reqId = randomUUID();
     const request: NodeRpcRequest = { type: "node.rpc.request", reqId, ...payload };
@@ -263,11 +303,16 @@ export class RemoteNodeRegistry {
         reject(new WorkbenchError("execution_failed", `远程节点 ${entry.info.name} 响应超时 (${Math.round(timeoutMs / 1000)}s)`));
       }, timeoutMs);
       entry.pendingRpcs.set(reqId, { resolve, reject, timer });
+      if (capability) {
+        if (entry.managementRequests.size >= 500) entry.managementRequests.delete(entry.managementRequests.keys().next().value!);
+        entry.managementRequests.set(reqId, payload);
+      }
       try {
         entry.ws.send(JSON.stringify(request));
       } catch (err) {
         clearTimeout(timer);
         entry.pendingRpcs.delete(reqId);
+        entry.managementRequests.delete(reqId);
         reject(
           new WorkbenchError(
             "execution_failed",
@@ -330,6 +375,7 @@ export class RemoteNodeRegistry {
   stopAll(): void {
     clearInterval(this.pingTimer);
     for (const entry of this.nodes.values()) {
+      this.inventory.observe(entry.info, true);
       this.rejectPending(entry, "Hub 服务已停止");
       try {
         entry.ws.close(1001, "hub_stopped");
@@ -341,6 +387,7 @@ export class RemoteNodeRegistry {
   }
 
   private rejectPending(entry: ConnectedNode, reason: string): void {
+    entry.managementRequests.clear();
     for (const [reqId, pending] of entry.pendingRpcs.entries()) {
       clearTimeout(pending.timer);
       pending.reject(new WorkbenchError("execution_failed", reason));
