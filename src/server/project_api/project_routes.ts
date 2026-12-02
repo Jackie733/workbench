@@ -156,6 +156,7 @@ export async function handleProjectRoutes(req: Request, url: URL, method: string
           ? { copyFiles: body.worktree.copyFiles.filter((f): f is string => typeof f === "string") }
           : {}),
         ...(typeof body.worktree.setupScript === "string" ? { setupScript: body.worktree.setupScript } : {}),
+        ...(typeof body.worktree.previewCommand === "string" ? { previewCommand: body.worktree.previewCommand } : {}),
       };
     }
     const project = await updateProjectConfig(base, {

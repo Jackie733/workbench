@@ -1,4 +1,4 @@
-import { appendThreadMessage, extractThreadActions, recordThreadAgentRun } from "../../core/threads.ts";
+import { appendThreadMessage, extractThreadActions, recordThreadAgentRun, updateThreadProviderSession } from "../../core/threads.ts";
 import { MAX_RUN_LOG_BYTES, type AgentRunRecord, type ProjectThread, type RequirementDetail, type RunDispatchReason, type RunHandoffMode } from "../../core/types.ts";
 import { clipHeadTailUtf8 } from "../../core/validate.ts";
 import { isSessionExpiredError } from "../harness_cmd.ts";
@@ -9,13 +9,14 @@ import { isUnsupportedJsonFlagError, stripCliNoise } from "../stream_adapters.ts
 import type { RunTraceCollector } from "../trace_collector.ts";
 import type { ModelTarget } from "../types.ts";
 import { extractNativeSessionIdFromLog } from "./helpers.ts";
-import { globalActiveRunIds, MAX_AUTO_FALLBACK_ATTEMPTS, type ActiveJob, type ExecutorHost, type StartThreadRunInput, type TelemetryOutcomeInput } from "./types.ts";
+import { globalActiveRunIds, MAX_AUTO_FALLBACK_ATTEMPTS, MAX_RESUME_CONTEXT_TOKENS, type ActiveJob, type ExecutorHost, type StartThreadRunInput, type TelemetryOutcomeInput } from "./types.ts";
 
 export async function finalizeThreadRun({
   host, input, base, threadId, runId, target, job, poolInfo, startedAt,
   canResumeSameHarness, useRpcStdio, structuredJsonEnabled, cleanReplyParts,
   readReplyTail, readSessionId, flushOutput, maxDurationMs, idleTimeoutMs,
-  collector, handoffMode, record, focusedReq, dispatchReason, tier, updateThread,
+  collector, handoffMode, record, focusedReq, dispatchReason, tier,
+  targetKey, dispatchSeq, resumedSessionId, updateThread,
 }: Readonly<{
   host: ExecutorHost;
   input: StartThreadRunInput;
@@ -41,6 +42,9 @@ export async function finalizeThreadRun({
   focusedReq: RequirementDetail | null;
   dispatchReason: RunDispatchReason;
   tier: RequirementDetail["state"]["tier"];
+  targetKey: string;
+  dispatchSeq: number;
+  resumedSessionId?: string;
   updateThread: (thread: ProjectThread) => void;
 }>, exitCode: number | null, spawnErr?: string, rpcOpts?: { errorMessage?: string; handshakeFailed?: boolean }) {
   let status: AgentRunRecord["status"] = "failed";
@@ -143,6 +147,7 @@ export async function finalizeThreadRun({
     errorSummary,
   });
 
+  let syncedMessageId: string | undefined;
   try {
     if (status === "succeeded") {
       const cleanAnswer =
@@ -153,32 +158,34 @@ export async function finalizeThreadRun({
         const extracted = extractThreadActions(cleanAnswer);
         const boundedMarkdown = extracted.cleanMarkdown.slice(0, 32 * 1024);
         if (boundedMarkdown.trim() || extracted.actions.length > 0) {
-          updateThread((
-            await appendThreadMessage(base, threadId, {
-              actor: "agent",
-              message: boundedMarkdown,
-              ...(extracted.actions.length > 0 ? { actions: extracted.actions } : {}),
-              focusedReqId: focusedReq?.state.id,
-              anchor: input.anchor,
-              harness: target.harness,
-              model: target.model,
-              runId,
-              durationMs,
-              toolCallsCount: traceSummary.toolCallsCount,
-              handoffMode,
-            })
-          ).thread);
+          const appended = await appendThreadMessage(base, threadId, {
+            actor: "agent",
+            message: boundedMarkdown,
+            ...(extracted.actions.length > 0 ? { actions: extracted.actions } : {}),
+            focusedReqId: focusedReq?.state.id,
+            anchor: input.anchor,
+            harness: target.harness,
+            model: target.model,
+            runId,
+            durationMs,
+            toolCallsCount: traceSummary.toolCallsCount,
+            handoffMode,
+          });
+          syncedMessageId = appended.message.id;
+          updateThread(appended.thread);
         }
       }
     }
 
+    const effectiveSessionId =
+      nativeSessionId ?? (canResumeSameHarness && !sessionExpired ? resumedSessionId : undefined);
     const finishedRecord: AgentRunRecord = {
       ...record,
       status,
       endedAt,
       exitCode,
       durationMs,
-      ...(nativeSessionId ? { nativeSessionId } : {}),
+      ...(effectiveSessionId ? { nativeSessionId: effectiveSessionId } : {}),
       ...(rateLimited ? { rateLimited: true } : {}),
       ...(job.effectiveModel ? { effectiveModel: job.effectiveModel } : {}),
       ...(job.modelFallback ? { modelFallback: true } : {}),
@@ -197,7 +204,44 @@ export async function finalizeThreadRun({
       ...(traceSummary.traceTruncated ? { traceTruncated: true } : {}),
       ...(traceSummary.healthWarnings?.length ? { healthWarnings: traceSummary.healthWarnings } : {}),
     };
-    updateThread(await recordThreadAgentRun(base, threadId, finishedRecord, rawLog));
+    const afterRunThread = await recordThreadAgentRun(base, threadId, finishedRecord, rawLog);
+    updateThread(afterRunThread);
+
+    if (!syncedMessageId && status === "succeeded") {
+      syncedMessageId = afterRunThread.messages[afterRunThread.messages.length - 1]?.id;
+    }
+    if (sessionExpired && resumedSessionId) {
+      const expiredRes = await updateThreadProviderSession(base, threadId, targetKey, {
+        harness: target.harness,
+        model: target.model,
+        sessionId: resumedSessionId,
+        lastSyncedAt: endedAt,
+        lastDispatchId: runId,
+        dispatchSeq,
+        healthy: false,
+      });
+      if (expiredRes.applied) updateThread(expiredRes.thread);
+    } else if (effectiveSessionId) {
+      const isHealthy =
+        status === "succeeded" &&
+        !rateLimited &&
+        !(
+          typeof traceSummary.peakContextTokens === "number" &&
+          traceSummary.peakContextTokens >= MAX_RESUME_CONTEXT_TOKENS
+        );
+      const cursorRes = await updateThreadProviderSession(base, threadId, targetKey, {
+        harness: target.harness,
+        model: target.model,
+        sessionId: effectiveSessionId,
+        ...(syncedMessageId ? { lastSyncedMessageId: syncedMessageId } : {}),
+        lastSyncedRunId: runId,
+        lastSyncedAt: endedAt,
+        lastDispatchId: runId,
+        dispatchSeq,
+        healthy: isHealthy,
+      });
+      if (cursorRes.applied) updateThread(cursorRes.thread);
+    }
   } catch (err) {
     console.error(
       `[workbench] thread finalize failed for ${threadId}/${runId}: ${err instanceof Error ? err.message : String(err)}`,

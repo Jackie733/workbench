@@ -1,6 +1,7 @@
 import type { discoverProjectContext } from "../../core/context.ts";
-import { addDiscussion, finishAgentRun, getRequirement, recordDesignReviewReport, recordReviewReport, resolveDiscussions } from "../../core/engine.ts";
+import { addDiscussion, finishAgentRun, getRequirement, recordDesignReviewReport, recordReviewReport, resolveDiscussions, updateRequirementProviderSession } from "../../core/engine.ts";
 import { observeGitSnapshot } from "../../core/git.ts";
+import { collectStagedScreenshots } from "../../core/screenshots.ts";
 import { MAX_RUN_LOG_BYTES, type AgentRunRecord, type RequirementDetail, type RunDispatchReason, type RunHandoffMode } from "../../core/types.ts";
 import { clipHeadTailUtf8, sanitizeOutput } from "../../core/validate.ts";
 import { commitSandboxWipCheckpoint, reconcileSandboxBaseline, syncRequirementMirrorToSandbox } from "../../core/worktree.ts";
@@ -16,7 +17,7 @@ import type { ModelTarget } from "../types.ts";
 import { extractNativeSessionIdFromLog } from "./helpers.ts";
 import { continueWithAttentionFallback, emitAttentionIfNeeded } from "./attention.ts";
 import { continueRequirementRun } from "./requirement_continuation.ts";
-import { globalActiveRunIds, type ActiveJob, type ExecutorHost, type StartRunInput, type TelemetryOutcomeInput } from "./types.ts";
+import { globalActiveRunIds, MAX_RESUME_CONTEXT_TOKENS, type ActiveJob, type ExecutorHost, type StartRunInput, type TelemetryOutcomeInput } from "./types.ts";
 
 export async function finalizeRequirementRun({
   host, input, base, id, codeRoot, target, job, poolInfo, startedAt, runId,
@@ -24,7 +25,7 @@ export async function finalizeRequirementRun({
   cleanReplyParts, readReplyTail, readSessionId, flushOutput, maxDurationMs, idleTimeoutMs,
   emitCleanChunk, preSpecMarkdown, preDesignMarkdown, projectContext, specHashBefore,
   collector, handoffMode, traceRelPath, contextRelPath, currentDetail, dispatchReason,
-  composition, tier, isAskTrack,
+  composition, tier, isAskTrack, providerSessionKey, dispatchSeq, resumedSessionId,
 }: Readonly<{
   host: ExecutorHost;
   input: StartRunInput;
@@ -61,6 +62,9 @@ export async function finalizeRequirementRun({
   composition: HandoffComposition;
   tier: RequirementDetail["state"]["tier"];
   isAskTrack: boolean;
+  providerSessionKey: string | null;
+  dispatchSeq: number;
+  resumedSessionId?: string;
 }>, exitCode: number | null, spawnErr?: string, rpcOpts?: { errorMessage?: string; handshakeFailed?: boolean }) {
   let status: AgentRunRecord["status"] = "failed";
   let rateLimited = false;
@@ -328,6 +332,44 @@ export async function finalizeRequirementRun({
       noCodeChange = gateResult.noCodeChange;
       unrelatedTimeoutFiles = gateResult.unrelatedTimeoutFiles;
     }
+    // 3. Active Reviewer post-checks (reject mutated workspace/spec evidence & withhold review report)
+    const specChangedInsideLock = latestReq ? latestReq.state.specHash !== specHashBefore : false;
+    const readOnlyReviewMutated = input.action === "review" && !isDesignReview && (codeChanged || specChangedInsideLock);
+    if (readOnlyReviewMutated) {
+      status = "failed";
+      parsedReview = null;
+      reviewParseFailed = false;
+      canRescueReviewFormat = false;
+      errorSummary = "只读 Active Review 运行期间工作区代码或规范发生变化，已拒收本轮审查证据与结论；请清理意外改动后重新审查";
+      appendFinalizeNote(
+        "[workbench] 警告：只读 Active Review 运行期间工作区代码或规范发生变化，已拒收本轮截图与审查结论；请清理意外改动后重新审查。\n",
+      );
+    } else if (
+      input.action === "review" &&
+      !isDesignReview &&
+      exitCode === 0 &&
+      !job.cancelled &&
+      !job.timedOut &&
+      !spawnErr &&
+      !input.reviewFormatRescue &&
+      latestReq
+    ) {
+      try {
+        const collected = await collectStagedScreenshots(base, id, {
+          currentCodeSnapshotHash: snap?.fingerprint ?? null,
+        });
+        if (collected.attached) {
+          appendFinalizeNote(
+            `[workbench] 已自动收录 ${collected.count} 张审查实测截图（来源：WORKBENCH_SCREENSHOT_OUT_DIR）。\n`,
+          );
+          latestReq = getRequirement(base, id, { currentCodeSnapshotHash: snap?.fingerprint ?? null });
+        }
+      } catch (error) {
+        appendFinalizeNote(
+          `[workbench] 自动收录审查截图失败（不影响审查结论）：${error instanceof Error ? error.message : String(error)}\n`,
+        );
+      }
+    }
   } finally {
     job.lockLease?.release();
   }
@@ -341,6 +383,15 @@ export async function finalizeRequirementRun({
     codeChanged,
     errorSummary,
   });
+  const baseWarnings = traceSummary.healthWarnings ?? [];
+  const integrityWarning =
+    input.action === "review" && !isDesignReview && (codeChanged || specChanged)
+      ? "只读 Active Review 运行期间工作区代码或规范发生变化，已拒收本轮审查证据与结论"
+      : null;
+  const healthWarnings =
+    integrityWarning && !baseWarnings.includes(integrityWarning)
+      ? [...baseWarnings, integrityWarning].slice(0, 20)
+      : baseWarnings;
 
   let postRunDetail: RequirementDetail | null = null;
   try {
@@ -386,6 +437,7 @@ export async function finalizeRequirementRun({
           summary: parsedReview.summary,
           markdown: parsedReview.markdown,
           ...(parsedReview.findings ? { findings: parsedReview.findings } : {}),
+          ...(parsedReview.verifiedChecks ? { verifiedChecks: parsedReview.verifiedChecks } : {}),
           reviewedSpecHash: latestReq.state.specHash,
           reviewedCodeSnapshotHash: snap.fingerprint,
           ...(codeRoot !== base && snap.head && !snap.dirty ? { reviewedCommit: snap.head } : {}),
@@ -404,6 +456,8 @@ export async function finalizeRequirementRun({
       }
     }
 
+    const effectiveSessionId =
+      nativeSessionId ?? (canResumeSameHarness && !sessionExpired ? resumedSessionId : undefined);
     const finishedDetail = await finishAgentRun(
       base,
       id,
@@ -413,7 +467,7 @@ export async function finalizeRequirementRun({
         endedAt,
         exitCode,
         durationMs,
-        nativeSessionId,
+        ...(effectiveSessionId ? { nativeSessionId: effectiveSessionId } : {}),
         rateLimited,
         ...(job.effectiveModel ? { effectiveModel: job.effectiveModel } : {}),
         ...(job.modelFallback ? { modelFallback: true } : {}),
@@ -439,12 +493,59 @@ export async function finalizeRequirementRun({
         tracePath: traceRelPath,
         contextPath: contextRelPath,
         ...(traceSummary.traceTruncated ? { traceTruncated: true } : {}),
-        ...(traceSummary.healthWarnings?.length ? { healthWarnings: traceSummary.healthWarnings } : {}),
+        ...(healthWarnings.length ? { healthWarnings } : {}),
       },
       rawLog,
       snap?.fingerprint ?? null,
     );
     postRunDetail = finishedDetail;
+    if (providerSessionKey) {
+      if (sessionExpired && resumedSessionId) {
+        const expiredRes = await updateRequirementProviderSession(
+          base,
+          id,
+          providerSessionKey,
+          {
+            harness: target.harness,
+            model: target.model,
+            sessionId: resumedSessionId,
+            lastSyncedAt: endedAt,
+            lastDispatchId: runId,
+            dispatchSeq,
+            healthy: false,
+          },
+          snap?.fingerprint ?? null,
+        );
+        if (expiredRes.applied) postRunDetail = expiredRes.detail;
+      } else if (effectiveSessionId) {
+        const isHealthy =
+          status === "succeeded" &&
+          !rateLimited &&
+          !job.timedOut &&
+          !(
+            typeof traceSummary.peakContextTokens === "number" &&
+            traceSummary.peakContextTokens >= MAX_RESUME_CONTEXT_TOKENS
+          );
+        const cursorRes = await updateRequirementProviderSession(
+          base,
+          id,
+          providerSessionKey,
+          {
+            harness: target.harness,
+            model: target.model,
+            sessionId: effectiveSessionId,
+            lastSyncedRunId: runId,
+            ...(latestReq?.state.specHash ? { lastSpecHash: latestReq.state.specHash } : {}),
+            lastSyncedAt: endedAt,
+            lastDispatchId: runId,
+            dispatchSeq,
+            healthy: isHealthy,
+          },
+          snap?.fingerprint ?? null,
+        );
+        if (cursorRes.applied) postRunDetail = cursorRes.detail;
+      }
+    }
     host.activeJobs.delete(runId);
     globalActiveRunIds.delete(runId);
 

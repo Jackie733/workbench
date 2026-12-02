@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { acquireCodeRootLock } from "../../core/code_lock.ts";
-import { addDiscussion, getRequirement, saveAgentRunContext, setRequirementNeedsHuman, startAgentRun } from "../../core/engine.ts";
+import { addDiscussion, getRequirement, saveAgentRunContext, setRequirementNeedsHuman, startAgentRunWithReservation } from "../../core/engine.ts";
 import { WorkbenchError } from "../../core/errors.ts";
 import { canonicalRoot, resolveSafePath } from "../../core/fs.ts";
 import { observeGitSnapshot } from "../../core/git.ts";
@@ -176,13 +176,14 @@ export async function executeRequirementRun(
     if (next) target = next;
   }
 
-  // Persist human discussion/annotation if supplied before execution (skip on automatic retries)
+  // Persist human discussion/annotation if supplied before execution (skip on automatic retries/auto-revise)
   if (
     input.message?.trim() &&
     !(input.autoFallbackAttempt && input.autoFallbackAttempt > 0) &&
     !input.isInternalRetry &&
     !input.forcePlainText &&
     !input.reviewFormatRescue &&
+    input.dispatchReasonOverride !== "auto_design_revise" &&
     (input.action === "ask" || input.mode === "refine" || input.action === "design")
   ) {
     const isAskAction = input.action === "ask";
@@ -200,7 +201,7 @@ export async function executeRequirementRun(
   const {
     isDesignReview, handoffMd, postHandoffDetail, outputLanguage, composition,
     canResumeSameHarness, canResumeReviewSession, resumedSessionId, handoffMode, parentRunId, dispatchReason,
-    projectContext, preSpecMarkdown, preDesignMarkdown, prompt,
+    projectContext, preSpecMarkdown, preDesignMarkdown, prompt, providerSessionKey,
   } = await prepareRequirementHandoff({
     host, input, base, id, codeRoot, currentDetail, runsList, prevRun, target, hubOutputLanguage, sessionAffinityApplied,
   });
@@ -302,7 +303,12 @@ export async function executeRequirementRun(
     contextPath: contextRelPath,
   };
 
-  const detail = await startAgentRun(base, id, record, snapshotBefore?.fingerprint ?? null);
+  const started = await startAgentRunWithReservation(base, id, record, {
+    currentCodeSnapshotHash: snapshotBefore?.fingerprint ?? null,
+    ...(providerSessionKey ? { providerSession: { key: providerSessionKey, target } } : {}),
+  });
+  let detail = started.detail;
+  const dispatchSeq = started.dispatchSeq;
   let clearedDetail: RequirementDetail | null = null;
   if (
     detail.state.needsHuman &&
@@ -407,7 +413,9 @@ export async function executeRequirementRun(
   const shimBin = ensureWbShim(host.cliEntryPath);
   const isReadOnly = input.action === "ask" || input.action === "review";
   const screenshotOutDir =
-    input.action === "implement" || input.action === "fix" ? screenshotStagingDir(base, id) : null;
+    input.action === "implement" || input.action === "fix" || (input.action === "review" && !isDesignReview)
+      ? screenshotStagingDir(base, id)
+      : null;
   if (screenshotOutDir) {
     fs.rmSync(screenshotOutDir, { recursive: true, force: true });
     fs.mkdirSync(screenshotOutDir, { recursive: true });
@@ -698,6 +706,25 @@ export async function executeRequirementRun(
     clearTimers();
     if (livenessTimer) clearInterval(livenessTimer);
     if (job.killTimer) clearTimeout(job.killTimer);
+    if (process.platform !== "win32" && job.child.pid) {
+      const pgid = -job.child.pid;
+      let groupAlive = true;
+      try {
+        process.kill(pgid, "SIGTERM");
+      } catch {
+        groupAlive = false;
+      }
+      if (groupAlive) {
+        const reapKillTimer = setTimeout(() => {
+          try {
+            process.kill(pgid, "SIGKILL");
+          } catch {
+            // Process group already reaped.
+          }
+        }, 1500);
+        reapKillTimer.unref?.();
+      }
+    }
 
     return finalizeRequirementRun({
       host, input, base, id, codeRoot, target, job, poolInfo, startedAt, runId,
@@ -714,6 +741,7 @@ export async function executeRequirementRun(
       maxDurationMs, idleTimeoutMs, emitCleanChunk, preSpecMarkdown, preDesignMarkdown,
       projectContext, specHashBefore, collector, handoffMode, traceRelPath, contextRelPath,
       currentDetail, dispatchReason, composition, tier, isAskTrack,
+      providerSessionKey, dispatchSeq, resumedSessionId,
     }, exitCode, spawnErr, rpcOpts);
   };
 

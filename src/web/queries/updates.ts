@@ -6,7 +6,7 @@ import type { HubPricingResponse, HubProjectSummary, HubStateResponse, ProjectIn
 import { useUiStore } from "../stores/uiStore.ts";
 import { queryClient, queryKeys } from "./cache.ts";
 
-type Area = "requirements" | "requirement" | "runs" | "diff" | "delivery" | "sandboxes" | "project" | "threads" | "thread" | "insights" | "pricing" | "hub" | "github" | "gitee" | "nodeDiagnostics" | "managementOperations";
+type Area = "requirements" | "requirement" | "runs" | "diff" | "delivery" | "preview" | "sandboxes" | "project" | "threads" | "thread" | "insights" | "pricing" | "hub" | "github" | "gitee" | "nodeDiagnostics" | "managementOperations";
 export interface QueryImpact {
   projectId?: string | null;
   nodeId?: string;
@@ -20,7 +20,7 @@ export function queryProjectId(key: QueryKey): string | null | undefined {
   if (key[0] === "requirement" && (key[1] === "runs" || key[1] === "runContext")) return key[2] as string | null;
   if (key[0] === "project" && key[1] === "sandboxes") return key[2] as string | null;
   if (key[0] === "github" || key[0] === "gitee") return key[2] as string | null;
-  if (["project", "requirement", "requirements", "thread", "threads", "diff", "delivery"].includes(String(key[0]))) return key[1] as string | null;
+  if (["project", "requirement", "requirements", "thread", "threads", "diff", "delivery", "preview"].includes(String(key[0]))) return key[1] as string | null;
   return undefined;
 }
 
@@ -46,12 +46,12 @@ export function matchesQueryImpact(key: QueryKey, impact: QueryImpact): boolean 
   if (area === "project" && key[1] === "sandboxes") area = "sandboxes";
   if (impact.areas && !impact.areas.includes(area)) return false;
   if (impact.projectId !== undefined && queryProjectId(key) !== impact.projectId) return false;
-  if (["requirement", "runs", "diff", "delivery"].includes(area) && impact.requirementIds) {
+  if (["requirement", "runs", "diff", "delivery", "preview"].includes(area) && impact.requirementIds) {
     const id = area === "runs" ? key[3] : key[2];
     if (!impact.requirementIds.includes(String(id))) return false;
   }
   if (area === "thread" && impact.threadIds && !impact.threadIds.includes(String(key[2]))) return false;
-  return ["project", "requirements", "requirement", "runs", "threads", "thread", "diff", "delivery", "sandboxes", "github", "gitee"].includes(area);
+  return ["project", "requirements", "requirement", "runs", "threads", "thread", "diff", "delivery", "preview", "sandboxes", "github", "gitee"].includes(area);
 }
 
 /** 只保存短期脏查询键；在途查询结束后仍保留一次尾随核对。 */

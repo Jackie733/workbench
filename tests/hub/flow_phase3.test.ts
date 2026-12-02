@@ -692,4 +692,165 @@ fs.writeFileSync(path.join(out, "manifest.json"), JSON.stringify([
       else process.env.WORKBENCH_CHROME_PATH = previousChrome;
     }
   }, 20_000);
+
+  test("WB-25: planning prompt splits spec/design audiences, tightens manual criteria, and design review block auto-converges once", async () => {
+    const repo = makeGitRepo("wb25");
+    const routing = {
+      ...buildInitialProjectRouting(),
+      defaultLead: { primary: { harness: "qodercn" as const, model: "Qwen4-Max" }, fallbacks: [] },
+      sotaLead: { primary: { harness: "qodercn" as const, model: "DeepSeek-V4-Pro" }, fallbacks: [] },
+      reviewer: { primary: { harness: "codex" as const, model: "codex-auto-review" }, fallbacks: [] },
+      autoReview: true,
+      autoHeal: true,
+    };
+    await initProject(repo, { name: "Wb25Repo", privacyMode: "local", routing });
+
+    const createdPromptReq = await createRequirement(repo, { goal: "优化审批页文档分层体验" });
+    const zhPrompt = buildExecutionPrompt(createdPromptReq, "", {
+      root: repo,
+      requirementId: createdPromptReq.state.id,
+      action: "design",
+    }, { outputLanguage: "zh-CN" });
+    expect(zhPrompt).toContain("## 人类速览");
+    expect(zhPrompt).toContain("`spec.md`（面向人类）");
+    expect(zhPrompt).toContain('"required":false,"kind":"manual"');
+
+    const enPrompt = buildExecutionPrompt(createdPromptReq, "", {
+      root: repo,
+      requirementId: createdPromptReq.state.id,
+      action: "design",
+    }, { outputLanguage: "en" });
+    expect(enPrompt).toContain("## Human Summary");
+    expect(enPrompt).toContain("`spec.md` (for humans)");
+    expect(enPrompt).toContain('"required":false,"kind":"manual"');
+
+    const designPromptsByReq: Record<string, string[]> = { "REQ-001": [], "REQ-002": [], "REQ-003": [] };
+    let reviewCallCount = 0;
+
+    const executor = new HubExecutor({
+      initialHarnesses: [
+        makeHarness("qodercn", [{ id: "Qwen4-Max", tier: "balanced" }, { id: "DeepSeek-V4-Pro", tier: "sota" }]),
+        makeHarness("codex", [{ id: "codex-auto-review", tier: "review" }]),
+      ],
+      commandBuilder: (_target, ctx) => {
+        const reqMatch = /REQ-\d+/.exec(ctx.prompt);
+        const reqId = reqMatch ? reqMatch[0] : "REQ-001";
+        if (ctx.action === "design") {
+          designPromptsByReq[reqId] = [...(designPromptsByReq[reqId] ?? []), ctx.prompt];
+          const ver = designPromptsByReq[reqId]!.length;
+          const designFile = path.join(repo, ".workbench/items", reqId, "design.md");
+          const md = [
+            `# 方案 v${ver}`,
+            "",
+            "## 人类速览",
+            `- 核心方案版本 v${ver}`,
+            "",
+            "## 技术实现",
+            `- 细节 v${ver}`,
+            "",
+            "```workbench-criteria",
+            '[{"id":"AC-1","description":"ok","required":true,"command":"echo ok"}]',
+            "```",
+          ].join("\n");
+          return {
+            command: "bash",
+            args: ["-c", `cat <<'EOF' > ${JSON.stringify(designFile)}\n${md}\nEOF\necho design-v${ver}`],
+            displayCommand: `mock-design-v${ver}`,
+          };
+        }
+        reviewCallCount += 1;
+        if (reqId === "REQ-003") {
+          return {
+            command: "bash",
+            args: [
+              "-c",
+              'printf \'%s\\n\' \'```json\' \'{"verdict":"concern","summary":"存在轻微命名权衡","findings":[{"id":"DF-1","severity":"medium","title":"命名可进一步统一"}]}\' \'```\'',
+            ],
+            displayCommand: "mock-design-review-concern",
+          };
+        }
+        return {
+          command: "bash",
+          args: [
+            "-c",
+            'printf \'%s\\n\' \'```json\' \'{"verdict":"block","summary":"缺少原子写锁说明","findings":[{"id":"DF-1","severity":"high","title":"并发写冲突","suggestion":"补充 withProjectWriteLock 约束"}]}\' \'```\'',
+          ],
+          displayCommand: "mock-design-review-block",
+        };
+      },
+    });
+
+    const server = await startWorkbenchServer({ root: repo, port: 0, writeDiscovery: false, hubMode: false, executor });
+    servers.push(server);
+
+    // 1. Standard requirement: manual design review returns `block` -> auto-dispatches 1 `auto_design_revise` -> stops
+    await executor.startRun({ root: repo, requirementId: "REQ-001", action: "design" });
+    await waitUntil(() => getRequirement(repo, "REQ-001").state.designVersion === 1, 10_000, "REQ-001 design v1");
+    const stdTrigger = await apiJson(`${server.url}/api/requirements/REQ-001/design-review`, {
+      method: "POST",
+      body: JSON.stringify({}),
+    });
+    expect(stdTrigger.status).toBe(202);
+    await waitUntil(
+      () =>
+        getRequirement(repo, "REQ-001").state.designVersion === 2 &&
+        executor.getActiveRuns(repo).length === 0,
+      12_000,
+      "REQ-001 auto_design_revise v2",
+    );
+    await new Promise((r) => setTimeout(r, 250));
+    const req1 = getRequirement(repo, "REQ-001");
+    expect(req1.state.stage).toBe("planning");
+    expect(req1.state.designVersion).toBe(2);
+    const req1DesignRuns = (req1.state.agentRuns ?? []).filter((r) => r.action === "design");
+    const req1ReviewRuns = (req1.state.agentRuns ?? []).filter((r) => r.action === "review");
+    expect(req1DesignRuns).toHaveLength(2);
+    expect(req1DesignRuns[1]!.dispatchReason).toBe("auto_design_revise");
+    expect(req1ReviewRuns).toHaveLength(1);
+    expect(designPromptsByReq["REQ-001"]![1]).toContain("缺少原子写锁说明");
+    expect(designPromptsByReq["REQ-001"]![1]).toContain("补充 withProjectWriteLock 约束");
+
+    // 2. SOTA requirement: design v1 -> auto_design_review (block) -> auto_design_revise (v2) -> stops cleanly without looping!
+    await createRequirement(repo, { goal: "重构调度引擎架构", tier: "sota" });
+    await executor.startRun({ root: repo, requirementId: "REQ-002", action: "design" });
+    await waitUntil(
+      () =>
+        getRequirement(repo, "REQ-002").state.designVersion === 2 &&
+        executor.getActiveRuns(repo).length === 0,
+      12_000,
+      "REQ-002 sota auto converge",
+    );
+    await new Promise((r) => setTimeout(r, 300));
+    const req2 = getRequirement(repo, "REQ-002");
+    expect(req2.state.stage).toBe("planning");
+    expect(req2.state.designVersion).toBe(2);
+    const req2DesignRuns = (req2.state.agentRuns ?? []).filter((r) => r.action === "design");
+    const req2ReviewRuns = (req2.state.agentRuns ?? []).filter((r) => r.action === "review");
+    expect(req2DesignRuns).toHaveLength(2);
+    expect(req2DesignRuns[1]!.dispatchReason).toBe("auto_design_revise");
+    expect(req2ReviewRuns).toHaveLength(1);
+    expect(req2ReviewRuns[0]!.dispatchReason).toBe("auto_design_review");
+
+    // 3. `concern` design review must NOT trigger `auto_design_revise`
+    await createRequirement(repo, { goal: "优化列表排序参数" });
+    await executor.startRun({ root: repo, requirementId: "REQ-003", action: "design" });
+    await waitUntil(() => getRequirement(repo, "REQ-003").state.designVersion === 1, 10_000, "REQ-003 design v1");
+    const concernRes = await apiJson(`${server.url}/api/requirements/REQ-003/design-review`, {
+      method: "POST",
+      body: JSON.stringify({}),
+    });
+    expect(concernRes.status).toBe(202);
+    await waitUntil(
+      () =>
+        Boolean(getRequirement(repo, "REQ-003").state.designReviewReport) &&
+        executor.getActiveRuns(repo).length === 0,
+      10_000,
+      "REQ-003 concern review",
+    );
+    await new Promise((r) => setTimeout(r, 250));
+    const req3 = getRequirement(repo, "REQ-003");
+    expect(req3.state.designVersion).toBe(1);
+    expect((req3.state.agentRuns ?? []).filter((r) => r.action === "design")).toHaveLength(1);
+    expect(reviewCallCount).toBe(3);
+  }, 30_000);
 });

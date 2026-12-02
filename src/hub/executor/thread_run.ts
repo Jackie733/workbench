@@ -6,7 +6,7 @@ import { getProjectStatus, getRequirement, listRequirements } from "../../core/e
 import { WorkbenchError } from "../../core/errors.ts";
 import { canonicalRoot, resolveSafePath } from "../../core/fs.ts";
 import { resolveEffectiveOutputLanguage } from "../../core/language.ts";
-import { appendThreadMessage, getProjectThread, recordThreadAgentRun } from "../../core/threads.ts";
+import { appendThreadMessage, getProjectThread, recordThreadAgentRun, recordThreadAgentRunWithReservation } from "../../core/threads.ts";
 import {
   MAX_RUN_LOG_BYTES,
   WORKBENCH_DIR,
@@ -26,7 +26,7 @@ import {
   resolveRunTimeouts,
 } from "../harness_cmd.ts";
 import { resolveModelSpec, resolveQuotaPool } from "../pricing.ts";
-import { buildProjectThreadPrompt } from "../prompt.ts";
+import { buildProjectThreadPrompt, doesThreadDeltaFit } from "../prompt.ts";
 import { readHubConfig } from "../registry.ts";
 import { resolveRouteCandidates } from "../routing.ts";
 import { driveCodexAppServerProcess } from "../codex_app_server.ts";
@@ -111,23 +111,51 @@ export async function executeThreadRun(
     if (next) target = next;
   }
 
-  const canResumeSameHarness = Boolean(
+  const targetKey = `${target.harness}::${target.model}`;
+  const storedCursor = currentThread.providerSessions?.[targetKey];
+  const fallbackLegacyCursor =
+    !storedCursor &&
+    prevRun &&
+    prevRun.harness === target.harness &&
+    prevRun.model === target.model &&
+    isHealthyForNativeResume(prevRun)
+      ? {
+          harness: target.harness,
+          model: target.model,
+          sessionId: prevRun.nativeSessionId!,
+          lastSyncedMessageId: currentThread.messages[currentThread.messages.length - 1]?.id,
+          lastSyncedRunId: prevRun.id,
+          lastSyncedAt: prevRun.endedAt ?? prevRun.startedAt,
+          lastDispatchId: prevRun.id,
+          healthy: true,
+        }
+      : undefined;
+  const activeCursor = storedCursor ?? fallbackLegacyCursor;
+  const matchedCursorRun = activeCursor?.lastSyncedRunId
+    ? runsList.find((r) => r.id === activeCursor.lastSyncedRunId)
+    : activeCursor?.sessionId
+      ? [...runsList].reverse().find((r) => r.nativeSessionId === activeCursor.sessionId)
+      : undefined;
+  const latestSameTargetRun = [...runsList]
+    .reverse()
+    .find(
+      (r) =>
+        r.status !== "running" &&
+        r.harness === target.harness &&
+        r.model === target.model,
+    );
+
+  let canResumeSameHarness = Boolean(
     !input.useFallback &&
       !input.forceFreshSession &&
       !input.forcePlainText &&
       !input.disableRpcStdio &&
-      prevRun &&
-      prevRun.harness === target.harness &&
-      prevRun.model === target.model &&
-      isHealthyForNativeResume(prevRun),
+      activeCursor &&
+      activeCursor.healthy &&
+      activeCursor.sessionId &&
+      (!matchedCursorRun || isHealthyForNativeResume(matchedCursorRun)) &&
+      (!latestSameTargetRun || isHealthyForNativeResume(latestSameTargetRun)),
   );
-  const resumedSessionId = canResumeSameHarness ? prevRun!.nativeSessionId : undefined;
-  const handoffMode: RunHandoffMode = canResumeSameHarness
-    ? "native_resume"
-    : currentThread.messages.length > 0
-      ? "fresh_handoff"
-      : "first_run";
-  const parentRunId = prevRun?.id;
 
   const priorMessages = currentThread.messages;
   const shouldAppendHuman =
@@ -166,6 +194,35 @@ export async function executeThreadRun(
     hubLanguage: hubOutputLanguage,
     contextText: message,
   });
+
+  let deltaMessages: ProjectThread["messages"] | undefined;
+  if (canResumeSameHarness && activeCursor && historyForHandoff.length > 0) {
+    let candidateDelta: ProjectThread["messages"] | null = null;
+    if (activeCursor.lastSyncedMessageId) {
+      const syncIdx = historyForHandoff.findIndex((m) => m.id === activeCursor.lastSyncedMessageId);
+      candidateDelta = syncIdx >= 0 ? historyForHandoff.slice(syncIdx + 1) : null;
+    } else if (activeCursor.lastSyncedAt > 0) {
+      candidateDelta = historyForHandoff.filter((m) => m.at > activeCursor.lastSyncedAt);
+    } else {
+      candidateDelta = [];
+    }
+    if (candidateDelta === null || !doesThreadDeltaFit(candidateDelta, outputLanguage === "en")) {
+      // Missing/overflown delta history: fall back to fresh_handoff so the cursor never skips omitted turns.
+      canResumeSameHarness = false;
+      deltaMessages = undefined;
+    } else if (candidateDelta.length > 0) {
+      deltaMessages = candidateDelta;
+    }
+  }
+
+  const resumedSessionId = canResumeSameHarness ? activeCursor!.sessionId : undefined;
+  const handoffMode: RunHandoffMode = canResumeSameHarness
+    ? "native_resume"
+    : historyForHandoff.length > 0
+      ? "fresh_handoff"
+      : "first_run";
+  const parentRunId = canResumeSameHarness && matchedCursorRun ? matchedCursorRun.id : prevRun?.id;
+
   const requirements = handoffMode === "native_resume"
     ? []
     : listRequirements(base, { scope: "all" }).filter((item) => item.archivedAt === undefined);
@@ -175,6 +232,7 @@ export async function executeThreadRun(
     projectName,
     thread: currentThread,
     priorMessages: historyForHandoff,
+    deltaMessages,
     message,
     focusedReq,
     anchor: input.anchor,
@@ -252,9 +310,15 @@ export async function executeThreadRun(
   let useCodexAppServer = false;
   let child!: ChildProcess;
   let job!: ActiveJob;
+  let dispatchSeq = 1;
 
   try {
-    currentThread = await recordThreadAgentRun(base, threadId, record);
+    const recorded = await recordThreadAgentRunWithReservation(base, threadId, record, {
+      key: targetKey,
+      target,
+    });
+    currentThread = recorded.thread;
+    dispatchSeq = recorded.dispatchSeq;
     persistedRunningRecord = record;
 
     const traceDiskPath = resolveSafePath(base, `${WORKBENCH_DIR}/${traceRelPath}`);
@@ -660,6 +724,7 @@ export async function executeThreadRun(
         if (flushed) handleAdapterResult(flushed);
       },
       maxDurationMs, idleTimeoutMs, collector, handoffMode, record, focusedReq, dispatchReason, tier,
+      targetKey, dispatchSeq, resumedSessionId,
       updateThread: (thread) => {
         currentThread = thread;
       },

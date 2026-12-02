@@ -81,6 +81,9 @@ export async function handleRequirementDeliveryRoutes(req: Request, url: URL, me
         giteeToken: resolveGiteeToken(),
       },
     );
+    if (body.createPr !== true) {
+      deps.previewManager?.stopPreview(base, id, "cleanup");
+    }
     const webState = await rebuildWebBundleSilently(deps, !body.createPr && res.touchesWeb);
     deps.broadcastUi({ type: "workbench.updated", reason: "delivered", root: base, id, at: Date.now() });
     if (res.pr) {
@@ -233,7 +236,10 @@ export async function handleRequirementDeliveryRoutes(req: Request, url: URL, me
   if (method === "POST" && sub === "github/pr-sync") {
     const body = await readBody(req);
     const synced = await syncSandboxPrAndCleanup(
-      base, id, { forceCleanup: body.forceCleanup === true },
+      base, id, {
+        forceCleanup: body.forceCleanup === true,
+        onBeforeCleanup: () => deps.previewManager?.stopPreview(base, id, "cleanup"),
+      },
       { ...deps.githubDeps, giteeDeps: deps.giteeDeps, giteeToken: resolveGiteeToken() },
     );
     const webBundleChanged = (synced.mainUpdated || synced.cleanedSandbox) && synced.touchesWeb;
@@ -267,6 +273,7 @@ export async function handleRequirementDeliveryRoutes(req: Request, url: URL, me
       expectedRevision: typeof body.expectedRevision === "number" ? body.expectedRevision : undefined,
       currentCodeSnapshotHash: snapshot?.fingerprint ?? null,
     });
+    deps.previewManager?.stopPreview(base, id, "cleanup");
     const sandboxCleanup = cleanupSandboxOnCancel(base, id, { discard: body.discardSandbox === true });
     deps.broadcastUi({ type: "hub.updated", reason: "cancelled", root: base, id, at: Date.now() });
     deps.broadcastUi({ type: "workbench.updated", reason: "cancelled", root: base, id, at: Date.now() });

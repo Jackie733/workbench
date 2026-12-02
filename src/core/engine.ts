@@ -87,7 +87,10 @@ export {
 } from "./engine/discussions.ts";
 export {
   startAgentRun,
+  startAgentRunWithReservation,
   finishAgentRun,
   recordReviewReport,
   recordDesignReviewReport,
+  reserveRequirementProviderDispatch,
+  updateRequirementProviderSession,
 } from "./engine/runs.ts";

@@ -55,6 +55,7 @@ export {
 
 export {
   validateAgentRunRecord,
+  validateProviderSessions,
 } from "./validate/runs.ts";
 
 export {

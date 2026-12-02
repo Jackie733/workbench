@@ -45,14 +45,15 @@ export function eventQueryImpact(event: Record<string, unknown>, hub?: HubStateR
       areas: changes.areas,
     };
   }
+  if (reason === "preview.updated") return { ...impact, areas: ["preview"] };
   if (/archiv|restor|management/.test(reason)) return { ...impact, areas: ["requirement", "requirements", "sandboxes", "hub", "nodeDiagnostics", "managementOperations"] };
-  if (reason.startsWith("project.")) return { ...impact, areas: ["project", "hub", "github", "gitee"] };
+  if (reason.startsWith("project.")) return { ...impact, areas: ["project", "preview", "hub", "github", "gitee"] };
   if (reason === "runs.pruned") return { ...impact, areas: ["runs", "thread", "insights"] };
   if (reason.startsWith("thread.")) return { ...impact, areas: ["thread", "threads"] };
-  if (/sandbox\.|delivered|delivery\.|github.pr/.test(reason)) {
+  if (/sandbox\.|delivered|delivery\.|github.pr|cancelled/.test(reason)) {
     // 合入与同步主干会影响同项目其他需求的代码有效性。
     const sharedCode = /applied|merged_local|pr_synced/.test(reason);
-    return { ...impact, ...(sharedCode ? { requirementIds: undefined } : {}), areas: ["requirement", "requirements", "sandboxes", "diff", "delivery", "hub"] };
+    return { ...impact, ...(sharedCode ? { requirementIds: undefined } : {}), areas: ["requirement", "requirements", "sandboxes", "diff", "delivery", "preview", "hub"] };
   }
   if (id) return { ...impact, areas: ["requirement", "requirements", ...(reason === "verified" ? ["runs", "insights"] as const : [])] };
   return { projectId };
@@ -91,5 +92,5 @@ export function refreshForEvent(event: Record<string, unknown>): void {
 /** 首次连接与重连都经这一入口，只发起一次数据补偿。 */
 export function compensateConnection(): void {
   queryRefreshQueue.clear();
-  refreshQueries({ areas: ["project", "sandboxes", "requirements", "requirement", "runs", "threads", "thread", "diff", "delivery", "insights", "pricing", "github", "gitee", "nodeDiagnostics", "managementOperations"] });
+  refreshQueries({ areas: ["project", "sandboxes", "requirements", "requirement", "runs", "threads", "thread", "diff", "delivery", "preview", "insights", "pricing", "github", "gitee", "nodeDiagnostics", "managementOperations"] });
 }

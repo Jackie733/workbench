@@ -297,11 +297,13 @@ function cleanupSandboxWorktree(
 
 async function settleSandboxCleanup(
   base: string, reqId: string, settlement: DeliverySettlement, sandbox: SandboxRecord | null,
+  onBeforeCleanup?: () => void,
 ): Promise<{ detail: RequirementDetail; cleanedSandbox: boolean }> {
   let cleanedSandbox = false;
   if (settlement.landedCommit && settlement.landedAt) {
     try {
       if (sandbox) {
+        onBeforeCleanup?.();
         cleanupSandboxWorktree(base, reqId, sandbox, { landedCommit: settlement.landedCommit });
         cleanedSandbox = true;
       }
@@ -430,7 +432,7 @@ async function requireLocalDeliveryTarget(base: string): Promise<string> {
 export async function mergeSandboxToMain(
   wbRoot: string,
   reqId: string,
-  options: { commitMessage?: string; note?: string; expectedRevision?: number } = {},
+  options: { commitMessage?: string; note?: string; expectedRevision?: number; onBeforeCleanup?: () => void } = {},
 ): Promise<{
   detail: RequirementDetail;
   delivery: NonNullable<RequirementDetail["state"]["delivery"]>;
@@ -467,7 +469,7 @@ export async function mergeSandboxToMain(
         reason: synced ? null : "主目录尚未位于包含交付提交的目标分支，已保留现状",
       };
       await recordDeliverySettlement(base, reqId, { settlement });
-      const settled = await settleSandboxCleanup(base, reqId, settlement, sandbox);
+      const settled = await settleSandboxCleanup(base, reqId, settlement, sandbox, options.onBeforeCleanup);
       const files = existing.state.delivery!.files;
       return {
         detail: settled.detail, delivery: existing.state.delivery!, squashedCount: 0,
@@ -531,7 +533,7 @@ export async function mergeSandboxToMain(
           mainSync: "complete", sandboxCleanup: "pending", reason: null,
         };
         await recordDeliverySettlement(base, reqId, { settlement, expectedRevision: delivered.state.revision });
-        const settled = await settleSandboxCleanup(base, reqId, settlement, sandbox);
+        const settled = await settleSandboxCleanup(base, reqId, settlement, sandbox, options.onBeforeCleanup);
         return {
           detail: settled.detail, delivery, squashedCount: 0,
           touchesWeb: files.some((f) => f.startsWith("src/web/")),
@@ -670,7 +672,9 @@ export async function mergeSandboxToMain(
         settlement, expectedRevision: deliveredDetail.state.revision,
         currentCodeSnapshotHash: postSnap?.fingerprint ?? null,
       });
-      const { detail: updatedDetail } = await settleSandboxCleanup(base, reqId, settlement, sandbox);
+      const { detail: updatedDetail } = await settleSandboxCleanup(
+        base, reqId, settlement, sandbox, options.onBeforeCleanup,
+      );
       const cascadeResults = await cascadeSyncProjectSandboxes(base, reqId, { cleanOnly: true });
 
       const touchesWeb = squashed.files.some((f) => f.startsWith("src/web/"));
@@ -705,7 +709,7 @@ export type SandboxPrSyncDeps = GitHubCommandDeps & {
 export async function syncSandboxPrAndCleanup(
   wbRoot: string,
   reqId: string,
-  options: { forceCleanup?: boolean } = {},
+  options: { forceCleanup?: boolean; onBeforeCleanup?: () => void } = {},
   deps?: SandboxPrSyncDeps,
 ): Promise<{
   detail: RequirementDetail;
@@ -805,7 +809,7 @@ export async function syncSandboxPrAndCleanup(
       }
       // Even failed syncs are durable, and cleanup can resume with no directory.
       await recordDeliverySettlement(base, reqId, { settlement });
-      const settled = await settleSandboxCleanup(base, reqId, settlement, sandbox);
+      const settled = await settleSandboxCleanup(base, reqId, settlement, sandbox, options.onBeforeCleanup);
       detail = settled.detail;
       cleanedSandbox = settled.cleanedSandbox;
       if (detail.state.deliverySettlement?.mainSync === "complete") {
@@ -813,6 +817,7 @@ export async function syncSandboxPrAndCleanup(
       }
     } else if (latestPr.state === "closed" && options.forceCleanup && sandbox) {
       // This is the existing explicit user discard, not successful delivery.
+      options.onBeforeCleanup?.();
       cleanupSandboxWorktree(base, reqId, sandbox, { discard: true });
       cleanedSandbox = true;
     }

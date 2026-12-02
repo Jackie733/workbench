@@ -3,7 +3,7 @@ import { attachmentFileName, formatAttachmentSize } from "../core/attachments.ts
 import { getVerificationEvidence } from "../core/engine.ts";
 import { buildOutputLanguageDirective, buildResumeLanguageReminder, type ResolvedOutputLanguage } from "../core/language.ts";
 import { resolveCodeRoot } from "../core/sandbox.ts";
-import { WORKBENCH_DIR, type AgentAction, type ProjectThread, type RequirementDetail, type RequirementSummary, type RunHandoffMode } from "../core/types.ts";
+import { WORKBENCH_DIR, type AgentAction, type AgentRunRecord, type ProjectThread, type RequirementDetail, type RequirementSummary, type RunHandoffMode } from "../core/types.ts";
 import { sanitizeOutput } from "../core/validate.ts";
 import type { ConflictHandoffContext } from "./handoff.ts";
 
@@ -27,6 +27,50 @@ export interface PromptBuildOptions {
   previousSpecHash?: string | null;
   /** Prior reviewed commit SHA when performing an exact incremental re-review (`fromCommit..HEAD`). */
   incrementalReviewFromCommit?: string | null;
+  /** Intervening runs executed by other models since this native session last synced (WB-26). */
+  crossModelDeltaRuns?: AgentRunRecord[];
+  /** Intervening discussions recorded since this native session last synced (WB-26). */
+  crossModelDeltaDiscussions?: RequirementDetail["state"]["discussions"];
+}
+
+export const MAX_REQ_DELTA_RUNS = 6;
+export const MAX_REQ_DELTA_DISCUSSIONS = 6;
+export const MAX_REQ_DELTA_CHARS = 1800;
+export const MAX_THREAD_DELTA_MESSAGES = 12;
+export const MAX_THREAD_DELTA_BYTES = 5500;
+
+export function formatRequirementDeltaBlock(
+  deltaRuns: AgentRunRecord[],
+  deltaDiscussions: RequirementDetail["state"]["discussions"] | undefined,
+  isEn: boolean,
+): { text: string; fits: boolean } {
+  const safeDiscussions = deltaDiscussions ?? [];
+  if (deltaRuns.length === 0 && safeDiscussions.length === 0) {
+    return { text: "", fits: true };
+  }
+  const deltaLines: string[] = [
+    isEn
+      ? "**Cross-Model Activity Since Your Last Turn (Delta)**:"
+      : "**自你上次运行以来的跨模型执行增量**：",
+  ];
+  for (const r of deltaRuns) {
+    const codeFlag = r.codeChanged ? (isEn ? " (code changed)" : "（代码已改动）") : "";
+    const commitFlag = r.wipCommitHash ? ` @ ${r.wipCommitHash.slice(0, 7)}` : "";
+    const errFlag = r.errorSummary ? `: ${sanitizeOutput(r.errorSummary, 160).text}` : "";
+    deltaLines.push(`- [${r.action}] ${r.harness}/${r.model} → ${r.status}${codeFlag}${commitFlag}${errFlag}`);
+  }
+  for (const d of safeDiscussions) {
+    const anchor = d.anchor ? `[${d.anchor}] ` : "";
+    deltaLines.push(
+      `- (${d.actor}/${d.mode}) ${anchor}${sanitizeOutput(d.message.replace(/\s+/g, " ").trim(), 220).text}`,
+    );
+  }
+  const text = deltaLines.join("\n");
+  const fits =
+    deltaRuns.length <= MAX_REQ_DELTA_RUNS &&
+    safeDiscussions.length <= MAX_REQ_DELTA_DISCUSSIONS &&
+    text.length <= MAX_REQ_DELTA_CHARS;
+  return { text, fits };
 }
 
 /** Builds a concise, high-signal continuation context for native session resume. */
@@ -34,7 +78,11 @@ export function buildCompactResumeContext(
   detail: RequirementDetail,
   input: PromptBuildInput,
   outputLanguage: ResolvedOutputLanguage,
-  options: { previousSpecHash?: string | null } = {},
+  options: {
+    previousSpecHash?: string | null;
+    crossModelDeltaRuns?: AgentRunRecord[];
+    crossModelDeltaDiscussions?: RequirementDetail["state"]["discussions"];
+  } = {},
 ): string {
   const { state, validity } = detail;
   const itemDirHint = `${WORKBENCH_DIR}/items/${state.id}`;
@@ -149,6 +197,14 @@ export function buildCompactResumeContext(
   }
 
   const pendingNotes = (state.discussions ?? []).filter((d) => !d.resolved);
+  const pendingIds = new Set(pendingNotes.slice(-6).map((d) => d.id));
+  const deltaRuns = options.crossModelDeltaRuns ?? [];
+  const deltaDiscussions = (options.crossModelDeltaDiscussions ?? []).filter((d) => !pendingIds.has(d.id));
+  const deltaBlock = formatRequirementDeltaBlock(deltaRuns, deltaDiscussions, isEn);
+  if (deltaBlock.text) {
+    parts.push(deltaBlock.text.slice(0, MAX_REQ_DELTA_CHARS));
+  }
+
   if (pendingNotes.length > 0) {
     parts.push(isEn ? "**Unresolved Annotations**:" : "**待处理批注/讨论**：");
     for (const d of pendingNotes.slice(-6)) {
@@ -193,6 +249,13 @@ export function buildExecutionPrompt(
           `- **按需参考位置（仅在需要时查阅）**：\`${itemDirHint}/spec.md\`、\`${itemDirHint}/design.md\`（${hasDesign ? "已起草" : "尚未起草"}）、\`${itemDirHint}/handoff.md\`${unresolvedCount > 0 ? `（含待处理批注 ${unresolvedCount} 条）` : ""}`,
         ].join("\n");
 
+    const askDelta = options.resumedSession
+      ? formatRequirementDeltaBlock(
+          options.crossModelDeltaRuns ?? [],
+          options.crossModelDeltaDiscussions ?? [],
+          isEn,
+        ).text
+      : "";
     return (
       isEn
         ? [
@@ -203,7 +266,10 @@ export function buildExecutionPrompt(
             buildOutputLanguageDirective(lang, "ask"),
             "",
             ...(options.resumedSession
-              ? [`(Native session resume; on-demand context brief at \`${itemDirHint}/handoff.md\`)`]
+              ? [
+                  `(Native session resume; on-demand context brief at \`${itemDirHint}/handoff.md\`)`,
+                  ...(askDelta ? ["", askDelta.slice(0, MAX_REQ_DELTA_CHARS)] : []),
+                ]
               : [compactAskContext]),
             "",
             input.anchor ? `Anchor: ${input.anchor}` : "",
@@ -217,7 +283,10 @@ export function buildExecutionPrompt(
             buildOutputLanguageDirective(lang, "ask"),
             "",
             ...(options.resumedSession
-              ? [`（同会话原生续接；按需上下文简报位于 \`${itemDirHint}/handoff.md\`）`]
+              ? [
+                  `（同会话原生续接；按需上下文简报位于 \`${itemDirHint}/handoff.md\`）`,
+                  ...(askDelta ? ["", askDelta.slice(0, MAX_REQ_DELTA_CHARS)] : []),
+                ]
               : [compactAskContext]),
             "",
             input.anchor ? `提问锚点：${input.anchor}` : "",
@@ -300,32 +369,32 @@ export function buildExecutionPrompt(
             "",
             "Review Guidelines:",
             `1. Use native file & Git tools to inspect \`${itemDirHint}/spec.md\`, \`${itemDirHint}/design.md\`, actual Git Diff (or \`wb_get({ id: "${reqId}", includeDiff: true })\`), and verification evidence.`,
-            `2. Reuse matching verification logs under \`${itemDirHint}/evidence/\` first; only run ${fastVerifyHint} if evidence is missing or stale.`,
-            "3. Do NOT modify repository files or run background commands (`&` / `run_in_background`). Focus on real bugs, missing requirements, security issues, or test tampering.",
-            "4. Distinguish severities strictly within `spec.md` scope: `block` only for confirmed functional bugs, data/security risks, or unmet automated criteria (for every `block` finding, include minimal reproduction and expected behavior in `detail`/`suggestion`). Manual verification items (`kind: \"manual\"`) are checked by a human AFTER review — seeing them `unverified` during code review is normal and MUST NEVER be marked `block` or `high`. Out-of-scope architecture or non-goal items excluded by `spec.md` MUST NEVER receive `block` (at most `low` advisory findings); use `pass` when acceptable.",
+            `2. Reuse matching verification logs under \`${itemDirHint}/evidence/\` first; when key automated checks are missing/stale, or when runtime/HTTP/UI behavior requires independent active verification, you MAY run ${fastVerifyHint}, ephemeral local server curls, or headless browser checks synchronously inside the current command.`,
+            "3. Repository files MUST stay read-only (`git diff` untouched) and do NOT leave background commands (`&` / `run_in_background`) or orphan servers running. Any ephemeral server or browser process started during active verification MUST be stopped within the same command before exit (e.g. `trap 'kill $PID 2>/dev/null || true' EXIT`). If `$WORKBENCH_SCREENSHOT_OUT_DIR` is set, save UI verification screenshots (`*.png`/`*.jpg`) there to attach them automatically to `screenshots/evidence`. Focus on real bugs, missing requirements, security issues, or test tampering.",
+            "4. Distinguish severities strictly within `spec.md` scope: `block` only for confirmed functional bugs, data/security risks, or unmet automated criteria (for every `block` finding, include minimal reproduction and expected behavior in `detail`/`suggestion`). Manual verification items (`kind: \"manual\"`) are checked by a human AFTER review — seeing them `unverified` during code review is normal and MUST NEVER be marked `block` or `high`. Out-of-scope architecture or non-goal items excluded by `spec.md` MUST NEVER receive `block` (at most `low` advisory findings); use `pass` when acceptable. Report every verified or skipped criterion in `verifiedChecks`.",
             reReviewRuleEn,
             "",
             buildOutputLanguageDirective(lang, "review"),
             "",
             "Append a structured JSON verdict block at the end of your response:",
-            '```json\n{"verdict":"pass"|"concern"|"block","summary":"One-sentence core review summary in English","findings":[{"id":"F-1","severity":"high"|"medium"|"low","title":"Short issue title","detail":"Minimal reproduction and expected behavior","criterionIds":["AC-1"],"files":["src/path.ts:10"],"suggestion":"Concrete fix"}]}\n```',
+            '```json\n{"verdict":"pass"|"concern"|"block","summary":"One-sentence core review summary in English","findings":[{"id":"F-1","severity":"high"|"medium"|"low","title":"Short issue title","detail":"Minimal reproduction and expected behavior","criterionIds":["AC-1"],"files":["src/path.ts:10"],"suggestion":"Concrete fix"}],"verifiedChecks":[{"criterionId":"AC-1","status":"passed"|"failed"|"skipped","method":"Command / HTTP / Browser check","evidence":"Observed exit code, HTTP status, or skip reason"}]}\n```',
             "",
             handoffMarkdown || `Authoritative files: \`${itemDirHint}/spec.md\`, \`${itemDirHint}/design.md\`, \`${itemDirHint}/evidence/\`.`,
           ]
         : [
-            `请作为独立代码审查者（Cross-Model Reviewer）对工作台需求 ${reqId}（${detail.state.title}）执行只读 Code Review。`,
+            `请作为独立代码审查者（Cross-Model Reviewer）对工作台需求 ${reqId}（${detail.state.title}）执行只读 Active Code Review（静态审查 + 自包含运行态主动核验）。`,
             "",
             "审查要求：",
             `1. 使用原生文件与 Git 工具检查 \`${itemDirHint}/spec.md\`、\`${itemDirHint}/design.md\`、实际 Git Diff（或调用 \`wb_get({ id: "${reqId}", includeDiff: true })\`）与验收证据。`,
-            `2. 优先复用匹配证据：先核验 \`${itemDirHint}/evidence/\` 中与当前代码快照一致的验证日志，无需重跑已匹配的耗时测试（仅在证据缺失或过期时按需运行${fastVerifyHint}）。`,
-            "3. 禁止修改任何仓库代码，禁止在后台运行命令（如 `&` 或 `run_in_background`）或等待外部通知；同步完成检查并聚焦真实问题：实现是否满足需求、是否存在功能/安全缺陷、是否存在删改或跳过测试的迹象。",
-            "4. 严格结合 `spec.md` 范围区分严重度：`block` 仅用于确定性功能故障、数据/安全风险或必需自动化验收条件未满足（每条阻塞项请在 `detail`/`suggestion` 中附上最小复现与预期行为）。标注为 `kind: \"manual\"` 的人工核验项由人类在代码审查之后手动核验，审查时处于 `unverified` 属正常状态，严禁将其列为 `block` 或 `high`；超出 `spec.md` 范围或非目标的系统架构建议也严禁打 `block`（最多放 `low` 建议）；若达标直接给 `pass`。",
+            `2. 优先复用匹配证据：先核验 \`${itemDirHint}/evidence/\` 中与当前代码快照一致的验证日志；若关键自动化证据缺失/过期，或需主动复核服务接口与前端交互，可在同一命令内同步运行${fastVerifyHint}、启动临时沙箱服务并用 curl / 无头浏览器实测真实路径。`,
+            "3. 禁止修改任何仓库代码，禁止在后台运行命令（如 `&` 或 `run_in_background`）或遗留孤儿进程/等待外部通知；主动启动的临时服务与浏览器必须在同一命令退出前清理回收（例如使用 `trap 'kill $PID 2>/dev/null || true' EXIT`）。如环境变量 `$WORKBENCH_SCREENSHOT_OUT_DIR` 已设置，可将页面实测截图（`*.png`/`*.jpg`）写入该目录以便自动收录到 `screenshots/evidence`。聚焦真实问题：实现是否满足需求、是否存在功能/安全缺陷、是否存在删改或跳过测试的迹象。",
+            "4. 严格结合 `spec.md` 范围区分严重度：`block` 仅用于确定性功能故障、数据/安全风险或必需自动化验收条件未满足（每条阻塞项请在 `detail`/`suggestion` 中附上最小复现与预期行为）。标注为 `kind: \"manual\"` 的人工核验项由人类在代码审查之后手动核验，审查时处于 `unverified` 属正常状态，严禁将其列为 `block` 或 `high`；超出 `spec.md` 范围或非目标的系统架构建议也严禁打 `block`（最多放 `low` 建议）；若达标直接给 `pass`。请在 `verifiedChecks` 中逐项记录你已核验或跳过的验收条件结果。",
             reReviewRuleZh,
             "",
             buildOutputLanguageDirective(lang, "review"),
             "",
             "请在输出末尾附上一个结构化结论 JSON 块：",
-            '```json\n{"verdict":"pass"|"concern"|"block","summary":"用简体中文写出的一句话核心审查结论","findings":[{"id":"F-1","severity":"high"|"medium"|"low","title":"简明问题描述","detail":"最小复现与预期行为","criterionIds":["AC-1"],"files":["src/path.ts:10"],"suggestion":"具体修复建议"}]}\n```',
+            '```json\n{"verdict":"pass"|"concern"|"block","summary":"用简体中文写出的一句话核心审查结论","findings":[{"id":"F-1","severity":"high"|"medium"|"low","title":"简明问题描述","detail":"最小复现与预期行为","criterionIds":["AC-1"],"files":["src/path.ts:10"],"suggestion":"具体修复建议"}],"verifiedChecks":[{"criterionId":"AC-1","status":"passed"|"failed"|"skipped","method":"运行的命令 / 接口 / 浏览器检查","evidence":"观测到的退出码、状态码或跳过原因"}]}\n```',
             "",
             handoffMarkdown || `权威文件：\`${itemDirHint}/spec.md\`、\`${itemDirHint}/design.md\`、\`${itemDirHint}/evidence/\`。`,
           ]
@@ -368,7 +437,11 @@ export function buildExecutionPrompt(
       : "";
 
     const contextBlock = options.resumedSession
-      ? buildCompactResumeContext(detail, input, lang, { previousSpecHash: options.previousSpecHash })
+      ? buildCompactResumeContext(detail, input, lang, {
+          previousSpecHash: options.previousSpecHash,
+          crossModelDeltaRuns: options.crossModelDeltaRuns,
+          crossModelDeltaDiscussions: options.crossModelDeltaDiscussions,
+        })
       : handoffMarkdown || (isEn ? `Read \`${itemDirHint}/spec.md\` and inspect the codebase.` : `请直接读取 \`${itemDirHint}/spec.md\` 并结合仓库现状调研。`);
     return (
       isEn
@@ -377,9 +450,11 @@ export function buildExecutionPrompt(
             "",
             "Workflow:",
             `1. The full \`spec.md\`, latest feedback, and unresolved annotations are already inlined below — do NOT run \`wb --help\` or \`wb get\`. Inspect only relevant source files (avoid redundant exploration or running full test suites); lightweight read-only checks are allowed.`,
-            `2. Edit \`${itemDirHint}/spec.md\` if needed and write a clear technical plan in \`${itemDirHint}/design.md\` (adapt detail to complexity; skip boilerplate sections).`,
-            "3. Append verifiable acceptance criteria in a fenced `workbench-criteria` JSON block at the end of `design.md` (supports executable `command` or `manual` human-checked items with `steps`). Prefer fast checks (typecheck/lint) plus targeted tests for modified/new modules as `required: true` inner-loop commands; do NOT put slow full-repository E2E suites in `required: true` unless the change alters shared core infrastructure across the whole repo (mark optional full-repo regression as `\"required\": false`):",
-            '```workbench-criteria\n[{"id":"AC-1","description":"Core behavior passes unit test","required":true,"command":"bun test tests/feature.test.ts"},{"id":"AC-2","description":"Visual layout verified","required":true,"kind":"manual","steps":"Open workspace page and verify alignment"}]\n```',
+            `2. Separate audiences cleanly between \`${itemDirHint}/spec.md\` and \`${itemDirHint}/design.md\`:`,
+            `   - \`spec.md\` (for humans): write a plain-language behavior contract — current behavior vs. expected visible behavior after the change, explicit non-goals, and key boundaries/trade-offs; do NOT dump internal file paths, function names, or low-level type jargon into \`spec.md\`.`,
+            `   - \`design.md\` (for coding & review agents): MUST begin at the top with a short \`## Human Summary\` section (3–5 concise plain-language bullets: core approach, user/system impact scope, key risks), followed by the technical implementation plan (adapt detail to complexity; skip boilerplate).`,
+            "3. Append verifiable acceptance criteria in a fenced `workbench-criteria` JSON block at the end of `design.md`: ALL objectively verifiable behavior (logic, state transitions, API contracts, DOM interactions, persistence) MUST be automated via `command` checks (fast typecheck/lint + targeted unit/integration/headless browser tests). Do NOT put slow full-repository E2E suites in `required: true` unless the change alters shared core infrastructure across the whole repo (mark optional full-repo regression as `\"required\": false`). Strictly restrict `\"kind\":\"manual\"` to purely subjective visual/UX judgment or unmockable external environments, default it to `\"required\":false` unless explicitly requested by the human, and briefly state why it cannot be automated:",
+            '```workbench-criteria\n[{"id":"AC-1","description":"Core behavior passes targeted test","required":true,"command":"bun test tests/feature.test.ts"},{"id":"AC-2","description":"Subjective visual polish check (optional; cannot be automated cleanly)","required":false,"kind":"manual","steps":"Open workspace page and verify visual alignment"}]\n```',
             "4. ONLY when genuine architectural/product forks require human sign-off, append an optional `workbench-decisions` JSON block (2-4 options per item, marking one `recommended: true`); when pending decisions exist, you may defer criteria until resolved:",
             '```workbench-decisions\n[{"id":"D-1","question":"Choose storage strategy?","options":[{"id":"opt-a","label":"SQLite local file","description":"Zero external dependency","recommended":true},{"id":"opt-b","label":"JSON file","description":"Simpler diff"}]}]\n```',
             "5. Design only in this turn — do NOT edit business source code. End the turn once design.md is written; Workbench will automatically sync and submit it for human approval.",
@@ -395,9 +470,11 @@ export function buildExecutionPrompt(
             "",
             "工作方式：",
             `1. 下文已直接内联 \`spec.md\` 全文、最新打回意见与未解决批注，无需执行 \`wb --help\` 或 \`wb get\` 反复回读；仅精准调研相关源码（避免无关探索或跑全量耗时测试），可按需运行只读测试或检查命令复现定位。`,
-            `2. 如需细化目标/边界可直接编辑 \`${itemDirHint}/spec.md\`，并在 \`${itemDirHint}/design.md\` 中写出清晰的技术方案（按复杂度自适应详略，无需凑固定模板章节）。`,
-            "3. 在 `design.md` 末尾附带一个 `workbench-criteria` JSON 代码块声明验收条件（支持可执行 `command` 或标注 `kind: \"manual\"` 及人工检查 `steps`）。内循环必需命令（`required: true`）优先选用快速检查（typecheck/lint）与本需求新增/受影响模块的定向测试，普通需求不要把耗时的全仓 E2E 全量测试设为内循环必需阻塞项（除非改动触及全仓共享核心底座，否则全量回归可设为 `\"required\": false`）：",
-            '```workbench-criteria\n[{"id":"AC-1","description":"核心逻辑单元测试通过","required":true,"command":"bun test tests/feature.test.ts"},{"id":"AC-2","description":"页面交互与布局人工核验","required":true,"kind":"manual","steps":"打开工作区页面检查对齐与状态切换"}]\n```',
+            `2. 严格区分 \`${itemDirHint}/spec.md\` 与 \`${itemDirHint}/design.md\` 的受众：`,
+            `   - \`spec.md\`（面向人类）：用大白话写清行为契约——「改前现状 → 改后用户可见变化」、明确不做什么（Non-goals）及关键边界/取舍；不要在 \`spec.md\` 堆砌内部文件路径、函数名或底层类型术语。`,
+            `   - \`design.md\`（面向编码 Agent 与评审者）：顶部必须先写简短的 \`## 人类速览\`（3–5 条精炼人话要点：核心实现思路、影响范围、关键风险），其后再写给研发 Agent 看的技术方案（按复杂度自适应详略，无需凑固定模板章节）。`,
+            "3. 在 `design.md` 末尾附带 `workbench-criteria` JSON 代码块声明验收条件：凡是可客观判定的行为（逻辑、状态流转、接口契约、DOM 交互、持久化）必须写成自动化 `command` 检查（优先选用快速 typecheck/lint 与本需求定向单测/集成/无头浏览器脚本；普通需求勿将耗时全仓 E2E 设为 `required: true`，必要时可设为 `\"required\": false`）。`\"kind\":\"manual\"` 严格限于纯主观视觉/交互手感或无法模拟的外部真实环境，默认设为 `\"required\":false`（除非人类明确要求必需），并在描述/步骤中简述无法自动化的原因：",
+            '```workbench-criteria\n[{"id":"AC-1","description":"核心逻辑定向测试通过","required":true,"command":"bun test tests/feature.test.ts"},{"id":"AC-2","description":"主观视觉与交互手感复核（可选；纯主观体验无法自动化）","required":false,"kind":"manual","steps":"打开工作区页面检查视觉层次与交互手感"}]\n```',
             "4. 仅当存在真正需要人类拍板的选型/边界分叉时，在 `design.md` 末尾可选附带 `workbench-decisions` JSON 代码块（每题 2-4 个选项并标出 `recommended: true`；存在待拍板决策时可暂缓补齐验收条件）：",
             '```workbench-decisions\n[{"id":"D-1","question":"数据持久化选型？","options":[{"id":"opt-a","label":"本地 JSON 文件","description":"零外部依赖、易于审计","recommended":true},{"id":"opt-b","label":"SQLite 数据库","description":"查询更强"}]}]\n```',
             "5. 本轮仅完成设计方案，不要修改业务源码或进入编码实施；方案写完后直接结束本轮，工作台将自动同步文件并提交人类审阅批准。",
@@ -457,7 +534,11 @@ export function buildExecutionPrompt(
   }
 
   const contextBlock = options.resumedSession
-    ? buildCompactResumeContext(detail, input, lang, { previousSpecHash: options.previousSpecHash })
+    ? buildCompactResumeContext(detail, input, lang, {
+        previousSpecHash: options.previousSpecHash,
+        crossModelDeltaRuns: options.crossModelDeltaRuns,
+        crossModelDeltaDiscussions: options.crossModelDeltaDiscussions,
+      })
     : handoffMarkdown || (isEn
         ? `Read \`${itemDirHint}/spec.md\`${detail.designMarkdown.trim() ? ` and \`${itemDirHint}/design.md\`` : ""}.`
         : `请直接读取 \`${itemDirHint}/spec.md\`${detail.designMarkdown.trim() ? ` 与 \`${itemDirHint}/design.md\`` : ""}。`);
@@ -555,6 +636,8 @@ export interface ProjectThreadPromptInput {
   projectName: string;
   thread: ProjectThread;
   priorMessages: ProjectThread["messages"];
+  /** Missing ledger messages from other models since this provider session last synced (WB-26). */
+  deltaMessages?: ProjectThread["messages"];
   message: string;
   focusedReq?: RequirementDetail | null;
   anchor?: string;
@@ -584,26 +667,48 @@ function buildCompactProjectOverview(
   return [intro, ...lines].join("\n").slice(0, 2600);
 }
 
+function formatThreadHistoryLine(m: ProjectThread["messages"][number], isEn: boolean): string {
+  const role = m.actor === "human" ? (isEn ? "User" : "用户") : `${m.harness ?? "Agent"}${m.model ? `/${m.model}` : ""}`;
+  const focus = m.focusedReqId ? ` [${m.focusedReqId}]` : "";
+  const body = m.message.replace(/\s+/g, " ").trim().slice(0, 600);
+  const actNotes = (m.actions ?? []).map((a) => `${a.kind}:${a.status}${a.result?.requirementId ? `(${a.result.requirementId})` : ""}`);
+  const actSuffix = actNotes.length > 0 ? ` {actions: ${actNotes.join(", ")}}` : "";
+  return `- ${role}${focus}: ${body}${actSuffix}`;
+}
+
+export function doesThreadDeltaFit(messages: ProjectThread["messages"], isEn: boolean): boolean {
+  if (messages.length === 0) return true;
+  if (messages.length > MAX_THREAD_DELTA_MESSAGES) return false;
+  let usedBytes = 0;
+  for (const m of messages) {
+    usedBytes += Buffer.byteLength(formatThreadHistoryLine(m, isEn), "utf8");
+    if (usedBytes > MAX_THREAD_DELTA_BYTES) return false;
+  }
+  return true;
+}
+
 function buildThreadHistorySummary(
   messages: ProjectThread["messages"],
   isEn: boolean,
+  options: { isDelta?: boolean } = {},
 ): string {
   if (messages.length === 0) return "";
-  const recent = messages.slice(-10);
+  const isDelta = Boolean(options.isDelta);
+  const recent = messages.slice(isDelta ? -MAX_THREAD_DELTA_MESSAGES : -10);
   const lines: string[] = [
-    isEn ? "**Prior Conversation Summary (model handoff)**:" : "**历史对话上下文摘要（切换模型接力）**：",
+    isDelta
+      ? isEn
+        ? "**Cross-Model Conversation Delta Since Your Last Turn**:"
+        : "**自你上次运行以来的跨模型对话增量**："
+      : isEn
+        ? "**Prior Conversation Summary (model handoff)**:"
+        : "**历史对话上下文摘要（切换模型接力）**：",
   ];
   let usedBytes = 0;
-  const maxBytes = 5500;
   for (const m of recent) {
-    const role = m.actor === "human" ? (isEn ? "User" : "用户") : `${m.harness ?? "Agent"}${m.model ? `/${m.model}` : ""}`;
-    const focus = m.focusedReqId ? ` [${m.focusedReqId}]` : "";
-    const body = m.message.replace(/\s+/g, " ").trim().slice(0, 600);
-    const actNotes = (m.actions ?? []).map((a) => `${a.kind}:${a.status}${a.result?.requirementId ? `(${a.result.requirementId})` : ""}`);
-    const actSuffix = actNotes.length > 0 ? ` {actions: ${actNotes.join(", ")}}` : "";
-    const line = `- ${role}${focus}: ${body}${actSuffix}`;
+    const line = formatThreadHistoryLine(m, isEn);
     const lineBytes = Buffer.byteLength(line, "utf8");
-    if (usedBytes + lineBytes > maxBytes) break;
+    if (usedBytes + lineBytes > MAX_THREAD_DELTA_BYTES) break;
     lines.push(line);
     usedBytes += lineBytes;
   }
@@ -661,6 +766,10 @@ export function buildProjectThreadPrompt(input: ProjectThreadPromptInput): strin
         ? `- Native session resume active. ${buildResumeLanguageReminder(input.outputLanguage)}`
         : `- 当前为同会话原生续接。${buildResumeLanguageReminder(input.outputLanguage)}`,
     );
+    if (input.deltaMessages && input.deltaMessages.length > 0) {
+      const deltaBlock = buildThreadHistorySummary(input.deltaMessages, isEn, { isDelta: true });
+      if (deltaBlock) dynamicParts.push(deltaBlock);
+    }
   } else {
     dynamicParts.push(buildCompactProjectOverview(input.requirements ?? [], isEn));
     if (input.handoffMode === "fresh_handoff" && input.priorMessages.length > 0) {

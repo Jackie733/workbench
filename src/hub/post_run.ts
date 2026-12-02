@@ -22,8 +22,10 @@ import {
   type CriterionInput,
   type DecisionItem,
   type RequirementDetail,
+  type ReviewCheckStatus,
   type ReviewFinding,
   type ReviewVerdict,
+  type ReviewVerifiedCheck,
 } from "../core/types.ts";
 import { normalizeCriteria, sanitizeOutput, validateMarkdownContent } from "../core/validate.ts";
 import {
@@ -38,6 +40,7 @@ export interface ParsedReviewOutput {
   summary: string;
   markdown: string;
   findings?: ReviewFinding[];
+  verifiedChecks?: ReviewVerifiedCheck[];
 }
 
 function parseReviewFindings(rawFindings: unknown): ReviewFinding[] | undefined {
@@ -88,20 +91,69 @@ function parseReviewFindings(rawFindings: unknown): ReviewFinding[] | undefined 
   return out.length > 0 ? out : undefined;
 }
 
+function normalizeCheckStatus(raw: unknown): ReviewCheckStatus | null {
+  if (raw === "passed" || raw === "failed" || raw === "skipped") return raw;
+  if (raw === "pass") return "passed";
+  if (raw === "fail") return "failed";
+  if (raw === "skip") return "skipped";
+  return null;
+}
+
+function parseVerifiedChecks(rawChecks: unknown): ReviewVerifiedCheck[] | undefined {
+  if (!Array.isArray(rawChecks) || rawChecks.length === 0) return undefined;
+  const out: ReviewVerifiedCheck[] = [];
+  for (let idx = 0; idx < rawChecks.length && out.length < 64; idx++) {
+    const item = rawChecks[idx];
+    if (!item || typeof item !== "object") continue;
+    const obj = item as Record<string, unknown>;
+    const rawId =
+      typeof obj.criterionId === "string"
+        ? obj.criterionId.trim()
+        : typeof obj.id === "string"
+          ? obj.id.trim()
+          : "";
+    if (!rawId || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(rawId)) continue;
+    const status = normalizeCheckStatus(obj.status);
+    if (!status) continue;
+    const method =
+      typeof obj.method === "string" && obj.method.trim()
+        ? sanitizeOutput(obj.method.trim(), 480).text.trim()
+        : undefined;
+    const evidence =
+      typeof obj.evidence === "string" && obj.evidence.trim()
+        ? sanitizeOutput(obj.evidence.trim(), 1400).text.trim()
+        : undefined;
+    out.push({
+      criterionId: rawId,
+      status,
+      ...(method ? { method } : {}),
+      ...(evidence ? { evidence } : {}),
+    });
+  }
+  return out.length > 0 ? out : undefined;
+}
+
 export function parseReviewOutput(rawOutput: string): ParsedReviewOutput | null {
   const clean = sanitizeOutput(rawOutput, 256 * 1024).text.trim();
   if (!clean) return null;
   const jsonBlocks = Array.from(clean.matchAll(/```json\s*([\s\S]*?)```/gi));
   for (let i = jsonBlocks.length - 1; i >= 0; i--) {
     try {
-      const parsed = JSON.parse(jsonBlocks[i]![1]!) as { verdict?: string; summary?: string; findings?: unknown };
+      const parsed = JSON.parse(jsonBlocks[i]![1]!) as {
+        verdict?: string;
+        summary?: string;
+        findings?: unknown;
+        verifiedChecks?: unknown;
+      };
       if (parsed.verdict === "pass" || parsed.verdict === "concern" || parsed.verdict === "block") {
         const findings = parseReviewFindings(parsed.findings);
+        const verifiedChecks = parseVerifiedChecks(parsed.verifiedChecks);
         return {
           verdict: parsed.verdict,
           summary: parsed.summary?.trim() || `审查结论：${parsed.verdict}`,
           markdown: clean,
           ...(findings ? { findings } : {}),
+          ...(verifiedChecks ? { verifiedChecks } : {}),
         };
       }
     } catch {

@@ -1,6 +1,6 @@
 import type { ReviewVerdict, ReviewReport, DesignReviewReport } from "./review.ts";
 import type { AcceptanceSnapshotReference, VerificationRecord, ScreenshotBatch, AcceptanceSnapshot } from "./evidence.ts";
-import type { RunHandoffMode, AgentRunRecord } from "./runs.ts";
+import type { RunHandoffMode, AgentRunRecord, ProviderSessionCursor } from "./runs.ts";
 import type { SCHEMA_VERSION, AttachmentMeta } from "./shared.ts";
 import type { DeliveryRecord, DeliverySettlement, RequirementGitHubLink, RequirementCompletion } from "./git.ts";
 import type { UiMessageParams, ValidityReport } from "./validity.ts";
@@ -264,6 +264,8 @@ export interface RequirementState {
   screenshotBatches?: ScreenshotBatch[];
   discussions?: DiscussionEntry[];
   agentRuns?: AgentRunRecord[];
+  /** Per-scope+provider native session cursors for dual-layer context handoff (WB-26). */
+  providerSessions?: Record<string, ProviderSessionCursor>;
   reviewReport?: ReviewReport | null;
   /** Independent heterogeneous design review report; strictly isolated from coding `reviewReport` (WB-22). */
   designReviewReport?: DesignReviewReport | null;

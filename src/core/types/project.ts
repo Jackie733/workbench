@@ -101,6 +101,8 @@ export interface ProjectWorktreeConfig {
   copyFiles?: string[];
   /** Optional shell command executed once inside a newly created worktree (e.g. offline install / CoW clone). */
   setupScript?: string;
+  /** Optional shell command to start an interactive sandbox preview in `codeRoot` with `PORT` / `WORKBENCH_PREVIEW_PORT` / `HOST=127.0.0.1` injected. */
+  previewCommand?: string;
 }
 
 export interface ProjectMetadata {

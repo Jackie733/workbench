@@ -360,4 +360,254 @@ describe("Flow Phase 3 real Chromium E2E (WB-21 – WB-24)", () => {
       await page.close();
     }
   }, 45_000);
+
+  test("WB-25 UI: design summary card renders prominently, full technical design is collapsed by default, and edit works while collapsed", async () => {
+    makeTempHub();
+    const repo = makeGitRepo("wb-fp3-wb25-");
+    await initProject(repo, {
+      name: "Fp3LayeredDesignRepo",
+      privacyMode: "local",
+      routing: { ...buildInitialProjectRouting(), autoReview: false, autoHeal: false },
+    });
+
+    await createRequirement(repo, { goal: "优化审批页文档阅读层次" });
+    await propose(repo, "REQ-001", {
+      designMarkdown: [
+        "# 技术实现蓝图",
+        "",
+        "## 人类速览",
+        "- 首屏仅展示人类速览与行为变化",
+        "- 详细技术实现默认折叠",
+        "",
+        "## 内部模块实现细节",
+        "SECRET_TECHNICAL_DETAIL_MARKER",
+      ].join("\n"),
+      criteria: [{ id: "AC-1", description: "单测通过", required: true, command: "echo ok" }],
+    });
+
+    const server = await startWorkbenchServer({ root: repo, port: 0, writeDiscovery: false, executor: makeMockExecutor() });
+    servers.push(server);
+
+    expect(HAS_BROWSER).toBe(true);
+    const page = await browser!.newPage();
+    const runtimeErrors: string[] = [];
+    page.on("pageerror", (err: Error) => runtimeErrors.push(`pageerror: ${err.message}`));
+    page.on("console", (msg: { type(): string; text(): string }) => {
+      if (msg.type() === "error") runtimeErrors.push(`console.error: ${msg.text()}`);
+    });
+
+    try {
+      await page.setViewport({ width: 1360, height: 900 });
+      await page.goto(server.url, { waitUntil: "networkidle2" });
+
+      await page.waitForSelector('[data-testid="req-row-REQ-001"]', { timeout: 10_000 });
+      await page.click('[data-testid="req-row-REQ-001"]');
+
+      // 1. Human summary card renders prominently and collapsed placeholder hides raw technical body
+      await page.waitForSelector('[data-testid="design-human-summary"]', { timeout: 10_000 });
+      await page.waitForSelector('[data-testid="design-body-collapsed"]', { timeout: 5_000 });
+      const initialState = await page.evaluate(() => ({
+        summaryText: document.querySelector('[data-testid="design-human-summary"]')?.textContent ?? "",
+        bodyText: document.body.textContent ?? "",
+      }));
+      expect(initialState.summaryText).toContain("首屏仅展示人类速览与行为变化");
+      expect(initialState.bodyText).not.toContain("SECRET_TECHNICAL_DETAIL_MARKER");
+
+      // 2. Clicking expand reveals the full technical body, and clicking collapse hides it again
+      await page.click('[data-testid="toggle-design-body-btn"]');
+      await page.waitForFunction(
+        () =>
+          !document.querySelector('[data-testid="design-body-collapsed"]') &&
+          (document.body.textContent ?? "").includes("SECRET_TECHNICAL_DETAIL_MARKER"),
+        { timeout: 5_000 },
+      );
+      await page.click('[data-testid="toggle-design-body-btn"]');
+      await page.waitForSelector('[data-testid="design-body-collapsed"]', { timeout: 5_000 });
+
+      // 3. Clicking edit button directly from header while collapsed opens the editor immediately
+      await page.click('[data-testid="start-edit-design-btn"]');
+      await page.waitForSelector('[data-testid="design-editor"]', { timeout: 5_000 });
+
+      expect(runtimeErrors).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  }, 45_000);
+
+  test("WB-27 UI: Active Reviewer verifiedChecks checklist renders in AcceptanceSummaryPanel and SpecReviewCard", async () => {
+    makeTempHub();
+    const repo = makeGitRepo("wb-fp3-wb27-");
+    await initProject(repo, {
+      name: "Fp3ActiveReviewerUi",
+      privacyMode: "local",
+      routing: { ...buildInitialProjectRouting(), autoReview: false, autoHeal: false },
+    });
+
+    await createRequirement(repo, {
+      goal: "展示 Active Reviewer 主动核验清单",
+      criteria: [
+        { id: "AC-1", description: "Health check passes", required: true, command: "echo ok" },
+        { id: "AC-2", description: "Visual polish", required: false, kind: "manual" },
+      ],
+    });
+    await propose(repo, "REQ-001", { designMarkdown: "# Plan\n\n## 人类速览\n- 实测 API 与界面\n" });
+    await approveDesign(repo, "REQ-001", { baseline: await observeGitSnapshot(repo) });
+    fs.writeFileSync(path.join(repo, "app.ts"), "export const v = 2;\n");
+    await runVerification(repo, "REQ-001", { command: "echo ok", criterionIds: ["AC-1"] });
+
+    const snap = await observeGitSnapshot(repo);
+    const d = getRequirement(repo, "REQ-001");
+    await recordReviewReport(repo, "REQ-001", {
+      reviewerHarness: "codex",
+      reviewerModel: "gpt-5.4",
+      verdict: "pass",
+      summary: "已完成静态与运行态主动审查",
+      markdown: "## Active Review\nPassed runtime checks.",
+      verifiedChecks: [
+        { criterionId: "AC-1", status: "passed", method: "curl /api/health", evidence: "HTTP 200 OK" },
+        { criterionId: "AC-2", status: "skipped", method: "manual UI polish", evidence: "Left to human reviewer" },
+      ],
+      reviewedSpecHash: d.state.specHash,
+      reviewedCodeSnapshotHash: snap!.fingerprint,
+    });
+
+    const server = await startWorkbenchServer({ root: repo, port: 0, writeDiscovery: false, executor: makeMockExecutor() });
+    servers.push(server);
+
+    expect(HAS_BROWSER).toBe(true);
+    const page = await browser!.newPage();
+    const runtimeErrors: string[] = [];
+    page.on("pageerror", (err: Error) => runtimeErrors.push(`pageerror: ${err.message}`));
+    page.on("console", (msg: { type(): string; text(): string }) => {
+      if (msg.type() === "error") runtimeErrors.push(`console.error: ${msg.text()}`);
+    });
+
+    try {
+      await page.setViewport({ width: 1360, height: 900 });
+      await page.goto(server.url, { waitUntil: "networkidle2" });
+
+      await page.waitForSelector('[data-testid="req-row-REQ-001"]', { timeout: 10_000 });
+      await page.click('[data-testid="req-row-REQ-001"]');
+
+      // 1. AcceptanceSummaryPanel displays verifiedChecks
+      await page.waitForSelector('[data-testid="acceptance-verified-checks"]', { timeout: 10_000 });
+      const accChecksText = await page.evaluate(
+        () => document.querySelector('[data-testid="acceptance-verified-checks"]')?.textContent ?? "",
+      );
+      expect(accChecksText).toContain("AC-1");
+      expect(accChecksText).toContain("curl /api/health");
+      expect(accChecksText).toContain("HTTP 200 OK");
+      expect(accChecksText).toContain("AC-2");
+
+      // 2. SpecReviewCard inside Spec & Design tab also displays verifiedChecks
+      await page.click('[data-testid="tab-spec"]');
+      await page.waitForSelector('[data-testid="review-verified-checks"]', { timeout: 10_000 });
+      const revChecksText = await page.evaluate(
+        () => document.querySelector('[data-testid="review-verified-checks"]')?.textContent ?? "",
+      );
+      expect(revChecksText).toContain("AC-1");
+      expect(revChecksText).toContain("curl /api/health");
+      expect(revChecksText).toContain("AC-2");
+
+      expect(runtimeErrors).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  }, 45_000);
+
+  test("WB-28 UI: configures previewCommand in settings, starts live sandbox preview from acceptance panel, and stops cleanly", async () => {
+    makeTempHub();
+    const repo = makeGitRepo("wb-fp3-wb28-");
+    const previewScript = path.join(repo, "wb28_preview_srv.ts");
+    fs.writeFileSync(
+      previewScript,
+      `Bun.serve({ port: Number(process.env.PORT), hostname: "127.0.0.1", fetch: () => new Response("wb28-preview-live") });\n`,
+    );
+    execFileSync("git", ["add", "wb28_preview_srv.ts"], { cwd: repo, stdio: "ignore" });
+    execFileSync("git", ["commit", "-m", "add preview server"], { cwd: repo, stdio: "ignore" });
+
+    await initProject(repo, {
+      name: "Fp3PreviewUi",
+      privacyMode: "local",
+      routing: { ...buildInitialProjectRouting(), autoReview: false, autoHeal: false },
+    });
+    await createRequirement(repo, {
+      goal: "验收页一键沙箱预览端到端验证",
+      criteria: [{ id: "AC-1", description: "Checks pass", required: true, command: "echo ok" }],
+    });
+    await propose(repo, "REQ-001", { designMarkdown: "# Plan\n\n## 人类速览\n- 验证一键预览\n" });
+    await approveDesign(repo, "REQ-001", { baseline: await observeGitSnapshot(repo) });
+    fs.writeFileSync(path.join(repo, "app.ts"), "export const v = 2;\n");
+    await runVerification(repo, "REQ-001", { command: "echo ok", criterionIds: ["AC-1"] });
+
+    const server = await startWorkbenchServer({ root: repo, port: 0, writeDiscovery: false, executor: makeMockExecutor() });
+    servers.push(server);
+
+    expect(HAS_BROWSER).toBe(true);
+    const page = await browser!.newPage();
+    const runtimeErrors: string[] = [];
+    page.on("pageerror", (err: Error) => runtimeErrors.push(`pageerror: ${err.message}`));
+    page.on("console", (msg: { type(): string; text(): string }) => {
+      if (msg.type() === "error") runtimeErrors.push(`console.error: ${msg.text()}`);
+    });
+
+    try {
+      await page.setViewport({ width: 1360, height: 900 });
+      await page.goto(server.url, { waitUntil: "networkidle2" });
+
+      await page.waitForSelector('[data-testid="req-row-REQ-001"]', { timeout: 10_000 });
+      await page.click('[data-testid="req-row-REQ-001"]');
+      await page.waitForSelector('[data-testid="preview-configure-btn"]', { timeout: 10_000 });
+
+      // 1. Open project settings from acceptance panel and save previewCommand
+      await page.click('[data-testid="preview-configure-btn"]');
+      await page.waitForSelector('[data-testid="project-worktree-preview-command"]', { timeout: 10_000 });
+      await page.type('[data-testid="project-worktree-preview-command"]', "bun run wb28_preview_srv.ts");
+      await page.click('[data-testid="save-project-btn"]');
+      await page.waitForSelector('[data-testid="preview-start-btn"]', { timeout: 10_000 });
+
+      // 2. Start preview -> verify live URL & HTTP response
+      await page.click('[data-testid="preview-start-btn"]');
+      await page.waitForSelector('[data-testid="acceptance-preview-status"]', { timeout: 15_000 });
+      await page.waitForSelector('[data-testid="preview-open-link"]', { timeout: 10_000 });
+      const previewUrl = await page.evaluate(
+        () => document.querySelector('[data-testid="preview-open-link"]')?.getAttribute("href") ?? "",
+      );
+      expect(previewUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+/);
+
+      const liveRes = await fetch(previewUrl);
+      expect(liveRes.status).toBe(200);
+      expect(await liveRes.text()).toBe("wb28-preview-live");
+
+      // 3. Keepalive button works and clearing previewCommand while running STILL keeps Stop visible!
+      await page.waitForSelector('[data-testid="preview-keepalive-btn"]', { timeout: 5_000 });
+      await page.click('[data-testid="preview-keepalive-btn"]');
+      await page.evaluate(async () => {
+        await fetch("/api/project/settings", {
+          method: "PATCH",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ worktree: { previewCommand: "" } }),
+        });
+      });
+      // Wait for project query/WS invalidation while confirming Stop remains visible
+      await page.waitForFunction(
+        () =>
+          Boolean(document.querySelector('[data-testid="preview-stop-btn"]')) &&
+          !document.querySelector('[data-testid="preview-start-btn"]'),
+        { timeout: 10_000 },
+      );
+
+      // 4. Stop preview -> verify UI returns to unconfigured configure button after command cleared
+      await page.click('[data-testid="preview-stop-btn"]');
+      await page.waitForSelector('[data-testid="preview-configure-btn"]', { timeout: 10_000 });
+      await page.waitForFunction(
+        () => !document.querySelector('[data-testid="acceptance-preview-status"]'),
+        { timeout: 10_000 },
+      );
+
+      expect(runtimeErrors).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  }, 45_000);
 });

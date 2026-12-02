@@ -1,4 +1,4 @@
-import { type RunHandoffMode, type RunBillingMode, type RunCostSource, type RunDispatchReason, type RunTokenUsage, type RunCostSummary, type AgentRunRecord, AGENT_ACTIONS, type AgentAction } from "../types/runs.ts";
+import { type RunHandoffMode, type RunBillingMode, type RunCostSource, type RunDispatchReason, type RunTokenUsage, type RunCostSummary, type AgentRunRecord, type ProviderSessionCursor, AGENT_ACTIONS, type AgentAction } from "../types/runs.ts";
 import { isRecord, assertSafeExtensionKeys, isSafeInt, isSafeText, TOKEN_ID_RE, THREAD_ID_RE } from "./primitives.ts";
 import { WorkbenchError } from "../errors.ts";
 import { GIT_REF_RE } from "./git.ts";
@@ -20,6 +20,7 @@ const RUN_DISPATCH_REASONS: readonly RunDispatchReason[] = [
   "auto_review_fix",
   "auto_re_review",
   "auto_design_review",
+  "auto_design_revise",
   "design_review",
   "sota_escalate",
   "conflict_resolve",
@@ -116,4 +117,130 @@ export function validateAgentRunRecord(raw: unknown): AgentRunRecord {
   if (raw.usage !== undefined) validateRunTokenUsage(raw.usage);
   if (raw.cost !== undefined) validateRunCostSummary(raw.cost);
   return raw as unknown as AgentRunRecord;
+}
+
+const MAX_PROVIDER_SESSION_CURSORS = 32;
+
+export function validateProviderSessions(
+  raw: unknown,
+  ownerLabel: string,
+): Record<string, ProviderSessionCursor> | undefined {
+  if (raw === undefined) return undefined;
+  if (!isRecord(raw)) {
+    throw new WorkbenchError("corrupt_record", `${ownerLabel}.providerSessions 必须是对象`);
+  }
+  assertSafeExtensionKeys(raw, `${ownerLabel}.providerSessions`, "corrupt_record", 280);
+  const keys = Object.keys(raw);
+  if (keys.length > MAX_PROVIDER_SESSION_CURSORS) {
+    throw new WorkbenchError("corrupt_record", `${ownerLabel}.providerSessions 条目数量超限`);
+  }
+  for (const key of keys) {
+    if (!isSafeText(key, 280)) {
+      throw new WorkbenchError("corrupt_record", `${ownerLabel}.providerSessions 键名无效`);
+    }
+    const entry = raw[key];
+    if (!isRecord(entry)) {
+      throw new WorkbenchError("corrupt_record", `${ownerLabel}.providerSessions[${key}] 必须是对象`);
+    }
+    assertSafeExtensionKeys(entry, `${ownerLabel}.providerSessions.${key}`);
+    const healthy = entry.healthy;
+    const sessionIdValid =
+      typeof entry.sessionId === "string" &&
+      entry.sessionId.length <= 256 &&
+      isSafeText(entry.sessionId, 256, healthy === false);
+    if (
+      !isSafeText(entry.harness, 64) ||
+      !isSafeText(entry.model, 200) ||
+      !sessionIdValid ||
+      (entry.lastSyncedMessageId !== undefined && !isSafeText(entry.lastSyncedMessageId, 128)) ||
+      (entry.lastSyncedRunId !== undefined &&
+        (typeof entry.lastSyncedRunId !== "string" || !TOKEN_ID_RE.test(entry.lastSyncedRunId))) ||
+      (entry.lastSpecHash !== undefined && !isSafeText(entry.lastSpecHash, 128)) ||
+      !isSafeInt(entry.lastSyncedAt, 0) ||
+      !isSafeText(entry.lastDispatchId, 128) ||
+      (entry.dispatchSeq !== undefined && !isSafeInt(entry.dispatchSeq, 0)) ||
+      typeof healthy !== "boolean"
+    ) {
+      throw new WorkbenchError("corrupt_record", `${ownerLabel}.providerSessions[${key}] 字段损坏`);
+    }
+  }
+  return raw as Record<string, ProviderSessionCursor>;
+}
+
+function isLiveReservation(c: ProviderSessionCursor): boolean {
+  return !c.healthy && c.lastSyncedAt === 0 && Boolean(c.lastDispatchId);
+}
+
+function pruneProviderSessionMap(
+  map: Record<string, ProviderSessionCursor>,
+  preserveKey?: string,
+): Record<string, ProviderSessionCursor> {
+  const entries = Object.entries(map);
+  if (entries.length <= MAX_PROVIDER_SESSION_CURSORS) return map;
+  entries.sort((a, b) => {
+    const aProtected = (preserveKey !== undefined && a[0] === preserveKey ? 2 : 0) + (isLiveReservation(a[1]) ? 1 : 0);
+    const bProtected = (preserveKey !== undefined && b[0] === preserveKey ? 2 : 0) + (isLiveReservation(b[1]) ? 1 : 0);
+    if (aProtected !== bProtected) return bProtected - aProtected;
+    return b[1].lastSyncedAt - a[1].lastSyncedAt || (b[1].dispatchSeq ?? 0) - (a[1].dispatchSeq ?? 0);
+  });
+  return Object.fromEntries(entries.slice(0, MAX_PROVIDER_SESSION_CURSORS));
+}
+
+export function reserveProviderSessionCursor(
+  existingMap: Record<string, ProviderSessionCursor> | undefined,
+  key: string,
+  target: { harness: string; model: string },
+  runId: string,
+): { nextMap: Record<string, ProviderSessionCursor>; dispatchSeq: number } {
+  const current = existingMap?.[key];
+  const dispatchSeq = (current?.dispatchSeq ?? 0) + 1;
+  const reserved: ProviderSessionCursor = current
+    ? {
+        ...current,
+        lastDispatchId: runId,
+        dispatchSeq,
+      }
+    : {
+        harness: target.harness,
+        model: target.model,
+        sessionId: "",
+        lastSyncedAt: 0,
+        lastDispatchId: runId,
+        dispatchSeq,
+        healthy: false,
+      };
+  return {
+    nextMap: pruneProviderSessionMap({ ...(existingMap ?? {}), [key]: reserved }, key),
+    dispatchSeq,
+  };
+}
+
+export function applyProviderSessionCursor(
+  existingMap: Record<string, ProviderSessionCursor> | undefined,
+  key: string,
+  cursor: ProviderSessionCursor,
+): { nextMap: Record<string, ProviderSessionCursor>; applied: boolean } {
+  const existing = existingMap?.[key];
+  const existingSeq = existing?.dispatchSeq ?? 0;
+  const incomingSeq = cursor.dispatchSeq ?? 0;
+  if (existingSeq > incomingSeq) {
+    return { nextMap: existingMap ?? {}, applied: false };
+  }
+  if (
+    existing &&
+    existingSeq === incomingSeq &&
+    existing.lastDispatchId &&
+    cursor.lastDispatchId &&
+    existing.lastDispatchId !== cursor.lastDispatchId
+  ) {
+    return { nextMap: existingMap ?? {}, applied: false };
+  }
+  const nextCursor: ProviderSessionCursor = {
+    ...cursor,
+    dispatchSeq: Math.max(existingSeq, incomingSeq),
+  };
+  return {
+    nextMap: pruneProviderSessionMap({ ...(existingMap ?? {}), [key]: nextCursor }, key),
+    applied: true,
+  };
 }

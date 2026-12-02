@@ -41,6 +41,10 @@
 | **WB-22** | 按需异构方案评审（独立存储与非阻断审批）（Flow P3） | WB-18 | `src/core/`, `src/hub/executor.ts`, `src/hub/prompt.ts`, `src/server/`, `src/web/` |
 | **WB-23** | `fast_track` 诚实标示与验收页 4 要素收口（Flow P3） | WB-18, WB-20, WB-21 | `src/core/validity.ts`, `src/web/` |
 | **WB-24** | 轻量经验沉淀（`playbook.md`）、文档对齐与调优验证（Flow P3） | WB-20, WB-21, WB-22, WB-23 | `src/core/engine.ts`, `src/hub/ledger.ts`, `src/web/`, `docs/` |
+| **WB-25** | v3 Phase 1：轻规划分层、严控 `manual` 与方案评审 1 轮自动收敛 | WB-22, WB-24 | `src/hub/prompt.ts`, `src/hub/executor/`, `src/core/`, `src/web/` |
+| **WB-26** | v3 Phase 2：双层上下文交接（Dual-Layer Context Handoff + Dispatch Fencing） | WB-25 | `src/core/`, `src/hub/executor/`, `src/hub/prompt.ts` |
+| **WB-27** | v3 Phase 3：Active Reviewer 主动实测审查与进程组安全回收 | WB-25 | `src/core/types/review.ts`, `src/hub/`, `src/web/` |
+| **WB-28** | v3 Phase 4：一键沙箱预览（`previewCommand` + 自动端口 + 自动回收） | WB-27 | `src/core/types/project.ts`, `src/hub/preview_manager.ts`, `src/server/`, `src/web/` |
 
 ---
 
@@ -459,3 +463,55 @@
 - 人工核验期间保留可见、禁用的验收入口，标明剩余项；完成核验后在同一位置启用。普通验收弹窗使用「取消」，风险放行仍返回处理审查意见。
 - 窄屏设置和导入弹窗允许标签换行；洞察图表在桌面缩至手机宽度后重新适配；无悬停设备默认显示批注与项目操作入口。
 - 回归场景见 `tests/web/{review_flow,flow_phase3,e2e_i18n_layout,run_observability,icons}_browser.test.ts`；外部 CLI 与提供方使用既有隔离测试夹具。
+
+---
+
+## v3 工作流重构与双层上下文交接（WB-25 – WB-28）
+
+> 远程节点主控与 `node_bridge` 桥接能力当前冻结，v3 聚焦本机工作台体验与跨模型续接效率。
+
+### [x] WB-25 v3 Phase 1：轻规划信息分层、严控 `manual` 与方案评审 `block` 自动收敛 1 轮
+
+- **前置依赖**：WB-22, WB-24。
+- **设计映射**：[FLOW.md](FLOW.md) §1.2, §1.3, §1.4, §6。
+- **交付物**：
+  - `src/hub/prompt.ts`：`design` Prompt 严格分离 `spec.md`（人话行为契约，禁止内部符号堆砌）与 `design.md`（顶部固定 `## 人类速览` / `## Human Summary` + 技术细节）；严控 `kind: "manual"`（客观行为强制自动化，`manual` 限于主观/外部不可模拟项且默认 `required: false`）。
+  - `src/core/types/runs.ts`、`src/core/validate/runs.ts`、`src/hub/executor/types.ts`、`src/hub/executor/requirement_continuation.ts`、`src/hub/executor/requirement_run.ts`：新增 `auto_design_revise` 调度原因与 `designReviseCycle` 预算，方案评审返回 `block`（且 `autoHeal !== false`）时自动在同档内修订 1 轮收敛并停回审批关口。
+  - `src/web/components/workspace/`、`src/web/i18n/`、`src/web/styles.css`：审批页前置「方案速览」卡片并默认折叠长方案或含速览方案的 `design.md` 技术正文（保留头部操作按钮并在编辑/对比/锚点跳转时自动展开）。
+- **验收标准**：
+  - `bun run typecheck` 通过；`auto_design_revise` 1 轮封顶单测、`extractDesignSummary` / `shouldCollapseDesignByDefault` 单测与真实 Chromium 审批页折叠/展开/编辑回归全部通过。
+- **执行记录（WB-25 已完成，2026-12-02）**：
+  - 更新 `src/hub/prompt.ts`、`src/core/types/runs.ts`、`src/core/validate/runs.ts`、`src/hub/executor/{types,requirement_run,requirement_continuation}.ts`、`src/web/components/workspace/{shared,SpecDesignTab,DesignDocumentSection}.tsx`、`src/web/i18n/catalogs/{zh-CN,en}/workspace.ts`、`src/web/styles.css`、`docs/FLOW.md`、`docs/TASKS.md` 及测试文件 `tests/hub/flow_phase3.test.ts`、`tests/web/render.test.ts`、`tests/web/flow_phase3_browser.test.ts`。
+  - 最终编辑后实测：`bun run typecheck` 通过；`tests/hub/flow_phase3.test.ts`、`tests/web/render.test.ts`、`tests/web/i18n.test.ts`（30 pass, 0 fail）与 `tests/core/engine.test.ts`、`tests/hub/flow_phase2.test.ts`、`tests/hub/flow_efficiency_guards.test.ts`（37 pass, 0 fail）全部通过；真实 Chromium 隔离运行 `tests/web/flow_phase3_browser.test.ts`（4 pass, 0 fail）、`tests/web/flow_phase2_browser.test.ts`（3 pass, 0 fail）与 `tests/web/discuss_workspace_browser.test.ts`（1 pass, 0 fail）全部通过；`tests/web/icons_browser.test.ts` 中 `AC-3` 与 `home toolbar` 通过（`AC-4` 仅在 `Topbar` 主题切换按钮及全页横向图标裁剪处触发与本任务无关的既有基线失败）。
+
+### [x] WB-26 v3 Phase 2：双层上下文交接（Dual-Layer Context Handoff + Dispatch Fencing）
+
+- **前置依赖**：WB-25。
+- **设计映射**：[FLOW.md](FLOW.md) §6；[DOMAIN_CONTRACT.md](DOMAIN_CONTRACT.md)。
+- **交付物**：
+  - `src/core/types/{runs,threads,requirement}.ts`、`src/core/validate/{runs,threads,requirement}.ts`、`src/core/threads.ts`、`src/core/engine/runs.ts`：新增 `ProviderSessionCursor` 游标持久化与 `dispatchSeq` 单调递增防栅栏（Fencing），按 `${harness}::${model}`（话题级）和 `${scope}::${harness}::${model}`（需求级隔离 `design / coding / ask`）维护独立会话游标并拦截滞后写回。
+  - `src/hub/prompt.ts`、`src/hub/executor/{thread_run,thread_finalize,requirement_handoff,requirement_run,requirement_finalize}.ts`：实现跨模型 `A → B → A` 切回时的原生会话复用 + 缺失增量（Delta）同步、会话过期自动标不健康并降级重试、`revisePlan` / `design→implement` 严格隔离，以及手写/异常运行健康态兜底校验。
+- **执行记录（WB-26 已完成，2026-12-02）**：
+  - 新增 `tests/hub/dual_layer_handoff.test.ts`，扩展 `tests/hub/thread_executor.test.ts` 与 `docs/DOMAIN_CONTRACT.md`。
+  - 最终编辑后实测：`bun run typecheck` 通过（0 errors）；`bun test tests/core/engine.test.ts tests/hub/thread_executor.test.ts tests/hub/dual_layer_handoff.test.ts tests/hub/flow_phase2.test.ts tests/hub/flow_phase3.test.ts tests/hub/flow_efficiency_guards.test.ts tests/hub/run_guards.test.ts tests/hub/agent_autonomy.test.ts` 共 **71 pass, 0 fail**（643 expects）。
+
+### [x] WB-27 v3 Phase 3：Active Reviewer 主动实测审查与进程组安全回收
+
+- **前置依赖**：WB-25。
+- **设计映射**：[FLOW.md](FLOW.md) §3.2, §6；[DOMAIN_CONTRACT.md](DOMAIN_CONTRACT.md)。
+- **交付物**：放开代码 Reviewer 在沙箱内以随机端口临时启服务实测并回收进程树，支持审查阶段截图归档与结构化 `verifiedChecks` 实测证据清单展示。
+- **执行记录（WB-27 已完成，2026-12-02）**：
+  - 更新 `src/core/types/review.ts`、`src/core/types.ts`、`src/core/validate/requirement.ts`、`src/core/engine/runs.ts`、`src/hub/post_run.ts`、`src/hub/prompt.ts`、`src/hub/executor/{requirement_handoff,requirement_run,requirement_finalize}.ts`、`src/web/components/workspace/{shared,AcceptanceSummaryPanel,SpecReviewCard}.tsx`、`src/web/i18n/catalogs/{zh-CN,en}/workspace.ts`、`docs/FLOW.md`、`docs/DOMAIN_CONTRACT.md`。
+  - 新增 `tests/hub/active_reviewer.test.ts` 与 `tests/web/flow_phase3_browser.test.ts` 中的 `WB-27 UI` 用例，覆盖 Active Reviewer Prompt 契约、`verifiedChecks` 解析与持久化、`-pgid` 孤儿进程组清剿、`WORKBENCH_SCREENSHOT_OUT_DIR` 审查截图收录、只读工作区变更 `healthWarnings` 告警及双视图 UI 渲染。
+  - 最终编辑后实测：`bun run typecheck` 通过（0 errors）；`tests/hub/active_reviewer.test.ts`、`tests/hub/run_guards.test.ts`、`tests/hub/flow_phase3.test.ts`、`tests/hub/flow_efficiency_guards.test.ts`、`tests/web/i18n.test.ts` 共 **52 pass, 0 fail**（2407 expects）；真实 Chromium 隔离运行 `tests/web/flow_phase3_browser.test.ts` 共 **5 pass, 0 fail**（32 expects）。
+
+### [x] WB-28 v3 Phase 4：一键沙箱预览（`previewCommand` + 自动端口 + 自动回收）
+
+- **前置依赖**：WB-27。
+- **设计映射**：[FLOW.md](FLOW.md) §4.1, §6；[DOMAIN_CONTRACT.md](DOMAIN_CONTRACT.md)。
+- **交付物**：项目级 `previewCommand` 配置、`PreviewManager` 端口探测/生命周期管理/空闲回收与验收页一键沙箱预览入口。
+- **执行记录（WB-28 已完成，2026-12-02）**：
+  - 更新 `src/core/types/project.ts`、`src/core/validate/project.ts`、`src/core/engine/project.ts`、`src/server/project_api/{shared,project_routes,requirement_execution_routes,requirement_delivery_routes}.ts`、`src/server/index.ts`，并新增 `src/hub/preview.ts`（`PreviewManager`：自动分配空闲端口、TCP 就绪探测、滚动 `logTail`、幂等启停、`-pgid` 进程组回收、15 分钟空闲自动回收及删沙箱/合入/交付/PR 同步清理/取消自动回收）。
+  - 更新 `src/web/{api,queries,queries/cache,queries/updates,queries/event_updates,queries/requirement_execution,queries/requirements,state/contracts}.ts`、`src/web/components/RoutingSettingsModal.tsx`、`src/web/components/workspace/AcceptanceSummaryPanel.tsx` 与双语字典 `src/web/i18n/catalogs/{zh-CN,en}/{collaboration,workspace}.ts`，打通项目配置持久化、WS 局部失效与验收页一键启停/打开预览体验。
+  - 同步更新 `docs/FLOW.md`、`docs/DOMAIN_CONTRACT.md`，新增 `tests/hub/preview_manager.test.ts` 与 `tests/web/flow_phase3_browser.test.ts` 中的 `WB-28 UI` 真实 Chromium 回归用例。
+  - 最终编辑后实测：`bun run typecheck` 通过（0 errors）；`tests/hub/preview_manager.test.ts`、`tests/hub/active_reviewer.test.ts`、`tests/hub/dual_layer_handoff.test.ts`、`tests/hub/flow_phase3.test.ts`、`tests/core/engine.test.ts`、`tests/web/i18n.test.ts`、`tests/web/typography_contract.test.ts`、`tests/server/delivery_silent_refresh.test.ts`、`tests/server/ui_update_contract.test.ts` 共 **74 pass, 0 fail**（2662 expects）；真实 Chromium 隔离运行 `tests/web/flow_phase3_browser.test.ts`（含 `WB-25` / `WB-27` / `WB-28` UI）共 **6 pass, 0 fail**（37 expects）。

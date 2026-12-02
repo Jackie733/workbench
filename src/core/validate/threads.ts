@@ -4,7 +4,7 @@ import { normalizeTitle } from "./input.ts";
 import { WorkbenchError } from "../errors.ts";
 import { MAX_SPEC_BYTES, SCHEMA_VERSION, MAX_THREAD_MESSAGES, MAX_THREAD_RUNS } from "../types/shared.ts";
 import { REQUIREMENT_KINDS, type RequirementKind, REQUIREMENT_TIERS, type RequirementTier } from "../types/requirement.ts";
-import { isFiniteNonNeg, RUN_HANDOFF_MODES, validateAgentRunRecord } from "./runs.ts";
+import { isFiniteNonNeg, RUN_HANDOFF_MODES, validateAgentRunRecord, validateProviderSessions } from "./runs.ts";
 import type { RunHandoffMode } from "../types/runs.ts";
 
 const THREAD_ACTION_STATUSES: readonly ThreadActionStatus[] = ["pending", "applied", "dismissed"];
@@ -168,6 +168,7 @@ export function validateProjectThread(raw: unknown, expectedId?: string): Projec
   }
   for (const msg of raw.messages) validateThreadMessage(msg);
   for (const run of raw.agentRuns) validateAgentRunRecord(run);
+  validateProviderSessions(raw.providerSessions, "thread.json");
   return raw as unknown as ProjectThread;
 }
 

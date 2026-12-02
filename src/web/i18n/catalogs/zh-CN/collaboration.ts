@@ -436,6 +436,8 @@ export const messages = {
   "routing.worktreeSetupScriptPlaceholder": "例如: bun install --frozen-lockfile（留空跳过）",
   "routing.worktreeCopyFilesLabel": "自动复制的已忽略本地文件（逗号分隔）",
   "routing.worktreeCopyFilesPlaceholder": "例如: .env, .env.local",
+  "routing.worktreePreviewCommandLabel": "沙箱一键预览命令（previewCommand，注入 PORT / HOST）",
+  "routing.worktreePreviewCommandPlaceholder": "例如: bun run dev -- --port $PORT（留空禁用）",
   "ws.parentLink": "父架构：{id}",
   "spec.subReqsTitle": "关联子需求（已完成 {done}/{total}）",
   "spec.spawnBtn": "拆分为子需求",

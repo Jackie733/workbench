@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Lock, Terminal } from "lucide-react";
-import type { AgentRunRecord, RequirementDetail, Stage } from "../../../core/types.ts";
+import type { AgentRunRecord, RequirementDetail, ReviewVerifiedCheck, Stage } from "../../../core/types.ts";
 import { t } from "../../i18n.ts";
 import { cancelRun } from "../../queries.ts";
 import { STAGE_META } from "../../state.ts";
@@ -266,4 +266,132 @@ export function buildSpawnDrafts(d: RequirementDetail): Array<{ title: string; g
   }
   flush();
   return out.length > 0 ? out.slice(0, 12) : [{ title: "", goal: "" }];
+}
+
+const SUMMARY_HEADING_RE = /^(#{2,3})\s+(?:人类速览|方案速览|速览|human\s+summary|tl;?dr|executive\s+summary)\s*#*$/i;
+const TRAILING_BLOCK_FENCE_RE = /^```(?:workbench-criteria|workbench-decisions)\b/i;
+
+export function extractDesignSummary(designMarkdown: string): { summaryMarkdown: string | null; lineCount: number } {
+  const trimmed = designMarkdown.trim();
+  if (!trimmed) return { summaryMarkdown: null, lineCount: 0 };
+
+  const lines = trimmed.split(/\r?\n/);
+  let visibleLines = 0;
+  let openFence: { char: "`" | "~"; len: number } | null = null;
+  let inCriteriaOrDecisionFence = false;
+  let captureLevel: number | null = null;
+  const captured: string[] = [];
+
+  for (const line of lines) {
+    const tLine = line.trim();
+    if (!openFence) {
+      const openMatch = /^(`{3,}|~{3,})(.*)$/.exec(tLine);
+      if (openMatch) {
+        const marker = openMatch[1]!;
+        const char = marker[0] as "`" | "~";
+        const info = openMatch[2] ?? "";
+        // CommonMark: backtick fence info strings cannot contain backticks.
+        if (char === "~" || !info.includes("`")) {
+          openFence = { char, len: marker.length };
+          inCriteriaOrDecisionFence = TRAILING_BLOCK_FENCE_RE.test(tLine);
+        }
+      }
+    } else {
+      const closeMatch =
+        openFence.char === "`" ? /^(`{3,})\s*$/.exec(tLine) : /^(~{3,})\s*$/.exec(tLine);
+      if (closeMatch && closeMatch[1]!.length >= openFence.len) {
+        openFence = null;
+        if (inCriteriaOrDecisionFence) {
+          inCriteriaOrDecisionFence = false;
+          continue;
+        }
+      }
+    }
+
+    if (!inCriteriaOrDecisionFence) {
+      visibleLines += 1;
+    }
+
+    if (!openFence) {
+      const headingMatch = /^(#{1,6})\s+(.+)$/.exec(tLine);
+      if (headingMatch) {
+        const level = headingMatch[1]!.length;
+        if (captureLevel !== null) {
+          if (level <= captureLevel) {
+            captureLevel = null;
+          }
+        }
+        if (captureLevel === null && captured.length === 0) {
+          const summaryMatch = SUMMARY_HEADING_RE.exec(tLine);
+          if (summaryMatch) {
+            captureLevel = summaryMatch[1]!.length;
+            continue;
+          }
+        }
+      }
+    }
+
+    if (captureLevel !== null && !inCriteriaOrDecisionFence) {
+      captured.push(line);
+    }
+  }
+
+  const summaryMarkdown = captured.join("\n").trim() || null;
+  return {
+    summaryMarkdown,
+    lineCount: visibleLines > 0 ? visibleLines : lines.length,
+  };
+}
+
+export const DESIGN_AUTO_COLLAPSE_MIN_LINES = 16;
+
+export function shouldCollapseDesignByDefault(summary: {
+  summaryMarkdown: string | null;
+  lineCount: number;
+}): boolean {
+  return Boolean(summary.summaryMarkdown) || summary.lineCount >= DESIGN_AUTO_COLLAPSE_MIN_LINES;
+}
+
+export function ReviewVerifiedChecksList({
+  checks,
+  language,
+  testId,
+  compact = false,
+}: {
+  checks: ReviewVerifiedCheck[];
+  language: "zh-CN" | "en";
+  testId: string;
+  compact?: boolean;
+}) {
+  if (checks.length === 0) return null;
+  return (
+    <div className={compact ? "acceptance-subband space-y-2" : "mb-2.5 space-y-1.5"} data-testid={testId}>
+      <div className="text-xs font-semibold text-muted-foreground">
+        {t(language, "review.verifiedChecksTitle")}
+      </div>
+      <div className="space-y-1.5">
+        {checks.map((chk, idx) => {
+          const variant =
+            chk.status === "passed" ? "success" : chk.status === "failed" ? "error" : "secondary";
+          const statusLabel = t(language, `review.checkStatus.${chk.status}`);
+          return (
+            <div
+              key={`${chk.criterionId}-${idx}`}
+              className="flex flex-col gap-0.5 rounded-md border border-border/70 bg-muted/20 px-2.5 py-1.5 text-xs"
+              data-testid={`${testId}-item-${chk.criterionId}`}
+            >
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Badge variant={variant} size="sm">{statusLabel}</Badge>
+                <code className="font-mono text-xs font-semibold">{chk.criterionId}</code>
+                {chk.method && <span className="font-mono text-xs text-muted-foreground">{chk.method}</span>}
+              </div>
+              {chk.evidence && (
+                <div className="text-xs leading-snug text-muted-foreground">{chk.evidence}</div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
 }

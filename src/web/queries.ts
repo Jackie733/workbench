@@ -47,6 +47,7 @@ export {
   useRequirementQuery,
   useDiffQuery,
   useDeliveryQuery,
+  usePreviewQuery,
   triggerActiveRun,
   recordStartedRun,
   resolveActiveRunnerSelection,

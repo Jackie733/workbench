@@ -1,9 +1,9 @@
 import { isRecord, assertSafeExtensionKeys, TOKEN_ID_RE, isSafeInt, isSafeText, SHA256_RE, isSafeHttpsUrl, REQUIREMENT_ID_RE } from "./primitives.ts";
-import { isFiniteNonNeg, RUN_HANDOFF_MODES, validateAgentRunRecord } from "./runs.ts";
+import { isFiniteNonNeg, RUN_HANDOFF_MODES, validateAgentRunRecord, validateProviderSessions } from "./runs.ts";
 import { type DiscussionEntry, STAGES, type Stage, type RequirementState, TRACKS, type Track, REQUIREMENT_KINDS, type RequirementKind, REQUIREMENT_TIERS, type RequirementTier, type TimelineEvent } from "../types/requirement.ts";
 import { WorkbenchError } from "../errors.ts";
 import type { RunHandoffMode } from "../types/runs.ts";
-import { type ReviewFinding, REVIEW_FINDING_SEVERITIES, type ReviewFindingSeverity, type ReviewReport, REVIEW_VERDICTS, type ReviewVerdict, type DesignReviewReport } from "../types/review.ts";
+import { REVIEW_CHECK_STATUSES, type ReviewCheckStatus, type ReviewFinding, REVIEW_FINDING_SEVERITIES, type ReviewFindingSeverity, type ReviewReport, REVIEW_VERDICTS, type ReviewVerdict, type ReviewVerifiedCheck, type DesignReviewReport } from "../types/review.ts";
 import { GIT_REF_RE, GITEE_ISSUE_IDENT_RE, GITEE_ENTERPRISE_RE, GITHUB_REPO_RE } from "./git.ts";
 import type { RequirementGitHubIssueLink, RequirementGitHubPrLink, RequirementGitHubLink } from "../types/git.ts";
 import { GIT_REMOTE_PROVIDERS, type GitRemoteProvider } from "../types/project.ts";
@@ -63,6 +63,21 @@ function validateReviewFinding(raw: unknown): ReviewFinding {
   return raw as unknown as ReviewFinding;
 }
 
+function validateReviewVerifiedCheck(raw: unknown): ReviewVerifiedCheck {
+  if (!isRecord(raw)) throw new WorkbenchError("corrupt_record", "reviewReport.verifiedChecks 字段无效");
+  assertSafeExtensionKeys(raw, "reviewReport.verifiedCheck");
+  if (
+    typeof raw.criterionId !== "string" ||
+    !TOKEN_ID_RE.test(raw.criterionId) ||
+    !REVIEW_CHECK_STATUSES.includes(raw.status as ReviewCheckStatus) ||
+    (raw.method !== undefined && !isSafeText(raw.method, 500)) ||
+    (raw.evidence !== undefined && !isSafeText(raw.evidence, 1500, true))
+  ) {
+    throw new WorkbenchError("corrupt_record", "reviewReport.verifiedChecks 记录损坏");
+  }
+  return raw as unknown as ReviewVerifiedCheck;
+}
+
 function validateReviewReport(raw: unknown): ReviewReport | null {
   if (raw === null || raw === undefined) return null;
   if (!isRecord(raw)) throw new WorkbenchError("corrupt_record", "reviewReport 字段无效");
@@ -76,6 +91,7 @@ function validateReviewReport(raw: unknown): ReviewReport | null {
     !isSafeText(raw.summary, 2000) ||
     !isSafeText(raw.markdown, 64 * 1024) ||
     (raw.findings !== undefined && (!Array.isArray(raw.findings) || raw.findings.length > 50)) ||
+    (raw.verifiedChecks !== undefined && (!Array.isArray(raw.verifiedChecks) || raw.verifiedChecks.length > 64)) ||
     typeof raw.reviewedSpecHash !== "string" ||
     !SHA256_RE.test(raw.reviewedSpecHash) ||
     typeof raw.reviewedCodeSnapshotHash !== "string" ||
@@ -88,6 +104,9 @@ function validateReviewReport(raw: unknown): ReviewReport | null {
   }
   if (Array.isArray(raw.findings)) {
     for (const f of raw.findings) validateReviewFinding(f);
+  }
+  if (Array.isArray(raw.verifiedChecks)) {
+    for (const c of raw.verifiedChecks) validateReviewVerifiedCheck(c);
   }
   return raw as unknown as ReviewReport;
 }
@@ -243,6 +262,7 @@ export function validateRequirementState(raw: unknown, expectedId?: string): Req
   if (Array.isArray(raw.agentRuns)) {
     for (const r of raw.agentRuns) validateAgentRunRecord(r);
   }
+  validateProviderSessions(raw.providerSessions, "state.json");
   for (const v of raw.verifications) validateVerificationRecord(v);
   for (const ev of raw.timeline as TimelineEvent[]) {
     if (

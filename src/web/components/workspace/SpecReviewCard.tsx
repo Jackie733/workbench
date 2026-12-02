@@ -11,7 +11,7 @@ import { Badge } from "../ui/badge.tsx";
 import { Button } from "../ui/button.tsx";
 import { Checkbox } from "../ui/checkbox.tsx";
 import { Label } from "../ui/label.tsx";
-import { mapTone } from "./shared.tsx";
+import { mapTone, ReviewVerifiedChecksList } from "./shared.tsx";
 
 export function SpecReviewCard({
   d,
@@ -145,6 +145,14 @@ export function SpecReviewCard({
         </div>
       </div>
       <div className="text-[14px] font-medium mb-2.5" data-testid="review-summary">{review.summary}</div>
+
+      {review.verifiedChecks && review.verifiedChecks.length > 0 && (
+        <ReviewVerifiedChecksList
+          checks={review.verifiedChecks}
+          language={language}
+          testId="review-verified-checks"
+        />
+      )}
 
       {findings.length > 0 && (
         <div className="review-findings-list" data-testid="review-findings-list">

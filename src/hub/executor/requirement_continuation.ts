@@ -1,7 +1,7 @@
 import { setRequirementNeedsHuman } from "../../core/engine.ts";
 import { WorkbenchError } from "../../core/errors.ts";
 import type { observeGitSnapshot } from "../../core/git.ts";
-import type { AgentRunRecord, RequirementDetail } from "../../core/types.ts";
+import type { AgentRunRecord, DesignReviewReport, RequirementDetail } from "../../core/types.ts";
 import type { parseReviewOutput } from "../post_run.ts";
 import { resolveQuotaPool } from "../pricing.ts";
 import { resolveRouteCandidates } from "../routing.ts";
@@ -13,6 +13,21 @@ import { MAX_AUTO_FALLBACK_ATTEMPTS, MAX_AUTO_HEAL_ATTEMPTS, type ActiveJob, typ
 export interface RequirementContinuationResult {
   /** true means a follow-up automatic run was dispatched, or another main run is already in flight. */
   chainContinues: boolean;
+}
+
+function buildDesignReviseMessage(report: DesignReviewReport): string {
+  const lines: string[] = [
+    `请结合独立异构方案评审（${report.reviewerHarness}/${report.reviewerModel} · ${report.verdict}）的阻塞意见修订技术方案：`,
+    `核心结论：${report.summary}`,
+  ];
+  if (report.findings && report.findings.length > 0) {
+    lines.push("", "待修订方案要点：");
+    for (const f of report.findings.slice(0, 12)) {
+      lines.push(`- [${f.severity}] ${f.id} ${f.title}${f.detail ? `：${f.detail}` : ""}`);
+      if (f.suggestion) lines.push(`  建议：${f.suggestion}`);
+    }
+  }
+  return lines.join("\n").slice(0, 1950);
 }
 
 export async function continueRequirementRun({
@@ -110,6 +125,7 @@ export async function continueRequirementRun({
       action: "review",
       isAutoReview: input.isAutoReview,
       ...(input.reviewFixCycle !== undefined ? { reviewFixCycle: input.reviewFixCycle } : {}),
+      ...(input.designReviseCycle !== undefined ? { designReviseCycle: input.designReviseCycle } : {}),
       ...(input.dispatchReasonOverride ? { dispatchReasonOverride: input.dispatchReasonOverride } : {}),
       reviewFormatRescue: {
         sessionId: nativeSessionId,
@@ -221,6 +237,7 @@ export async function continueRequirementRun({
   if (
     status === "succeeded" &&
     input.action === "design" &&
+    !(input.designReviseCycle && input.designReviseCycle >= 1) &&
     postRunDetail &&
     postRunDetail.state.stage === "planning" &&
     postRunDetail.state.tier === "sota" &&
@@ -246,6 +263,7 @@ export async function continueRequirementRun({
             model: reviewTarget.model,
             ...(reviewTarget.reasoningEffort ? { reasoningEffort: reviewTarget.reasoningEffort } : {}),
             isAutoReview: true,
+            designReviseCycle: 0,
             dispatchReasonOverride: "auto_design_review",
           });
           if (dispatched === "paused") return { chainContinues: alreadyRunning() };
@@ -254,6 +272,42 @@ export async function continueRequirementRun({
       }
     } catch {
       // Ignore routing errors on auto design review.
+    }
+  }
+
+  // WB-25 / FLOW §1.3: Capped 1-round `block` auto-convergence for heterogeneous design reviews.
+  // Stays strictly on the requirement's current tier, never loops, and never blocks human direct approval.
+  const designReviseCycle = input.designReviseCycle ?? 0;
+  if (
+    status === "succeeded" &&
+    input.action === "review" &&
+    isDesignReview &&
+    parsedReview?.verdict === "block" &&
+    designReviseCycle < 1 &&
+    postRunDetail &&
+    postRunDetail.state.stage === "planning" &&
+    postRunDetail.state.designHash !== "" &&
+    postRunDetail.state.designReviewReport
+  ) {
+    const budgetCheck = checkAutoLoopBudget(postRunDetail);
+    if (!budgetCheck.exceeded) {
+      try {
+        const latestRouting = host.resolveProjectRouting(base);
+        if (latestRouting.autoHeal !== false && !alreadyRunning()) {
+          const dispatched = await dispatchContinuation({
+            root: base,
+            requirementId: id,
+            action: "design",
+            message: buildDesignReviseMessage(postRunDetail.state.designReviewReport),
+            designReviseCycle: 1,
+            dispatchReasonOverride: "auto_design_revise",
+          });
+          if (dispatched === "paused") return { chainContinues: alreadyRunning() };
+          if (dispatched === "started") return { chainContinues: true };
+        }
+      } catch {
+        // Ignore routing errors on auto design revise.
+      }
     }
   }
 

@@ -19,6 +19,7 @@ export type RunDispatchReason =
   | "auto_review_fix"
   | "auto_re_review"
   | "auto_design_review"
+  | "auto_design_revise"
   | "design_review"
   | "sota_escalate"
   | "conflict_resolve"
@@ -293,4 +294,22 @@ export interface AgentRunRecord {
   contextPath?: string;
   traceTruncated?: boolean;
   healthWarnings?: string[];
+}
+
+export interface ProviderSessionCursor {
+  harness: string;
+  model: string;
+  sessionId: string;
+  /** Project thread: ID of the last ledger message synced into this native session. */
+  lastSyncedMessageId?: string;
+  /** Requirement run: ID of the last AgentRunRecord synced into this native session. */
+  lastSyncedRunId?: string;
+  /** Requirement run: specHash observed when this session last synced. */
+  lastSpecHash?: string;
+  lastSyncedAt: number;
+  /** Dispatch fencing token: runId that last reserved/updated this bucket. */
+  lastDispatchId: string;
+  /** Monotonic dispatch sequence number used to fence out stale late completions. */
+  dispatchSeq?: number;
+  healthy: boolean;
 }

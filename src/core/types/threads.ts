@@ -1,5 +1,5 @@
 import type { RequirementKind, RequirementTier } from "./requirement.ts";
-import type { RunHandoffMode, AgentRunRecord } from "./runs.ts";
+import type { RunHandoffMode, AgentRunRecord, ProviderSessionCursor } from "./runs.ts";
 import type { SCHEMA_VERSION } from "./shared.ts";
 
 export const THREAD_ACTION_KINDS = [
@@ -91,6 +91,8 @@ export interface ProjectThread {
   archived?: boolean;
   messages: ThreadMessage[];
   agentRuns: AgentRunRecord[];
+  /** Per-provider native session cursors for dual-layer context handoff (WB-26). */
+  providerSessions?: Record<string, ProviderSessionCursor>;
 }
 
 export interface ThreadsIndex {

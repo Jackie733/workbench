@@ -179,6 +179,11 @@ export async function updateProjectConfig(
         if (cleanScript) mergedWt.setupScript = cleanScript;
         else delete mergedWt.setupScript;
       }
+      if (patch.worktree.previewCommand !== undefined) {
+        const cleanPreview = patch.worktree.previewCommand.trim();
+        if (cleanPreview) mergedWt.previewCommand = cleanPreview;
+        else delete mergedWt.previewCommand;
+      }
       if (Object.keys(mergedWt).length > 0) {
         next.worktree = mergedWt;
       } else {

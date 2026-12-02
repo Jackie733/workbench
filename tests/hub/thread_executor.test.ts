@@ -6,7 +6,7 @@ import * as path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { approveDesign, createRequirement, getRequirement, initProject, listRequirements, propose } from "../../src/core/engine.ts";
 import { WorkbenchError } from "../../src/core/errors.ts";
-import { appendThreadMessage, createProjectThread, getProjectThread } from "../../src/core/threads.ts";
+import { appendThreadMessage, createProjectThread, getProjectThread, reserveThreadProviderDispatch, updateThreadProviderSession } from "../../src/core/threads.ts";
 import { buildProjectThreadPrompt, HubExecutor, type RunExecutorEvent } from "../../src/hub/executor.ts";
 import { startWorkbenchNodeClient, type NodeClientHandle } from "../../src/hub/node_bridge.ts";
 import { resetAuthPassword } from "../../src/server/auth.ts";
@@ -589,4 +589,308 @@ describe("hub/thread_executor", () => {
     expect(reqRuns[1]!.handoffMode).toBe("fresh_handoff");
     expect(seen[3]!.nativeSessionId).toBeUndefined();
   });
+
+  test("WB-26: dual-layer context handoff preserves per-model native sessions across A -> B -> A switches with delta-only sync, marks expired sessions unhealthy, and fences stale dispatches", async () => {
+    const hubDir = makeTempDir("wb-dl-thr-hub-");
+    process.env.WORKBENCH_HUB_DIR = hubDir;
+    const repo = makeGitRepo();
+    await initProject(repo, {
+      name: "DualLayerThread",
+      privacyMode: "local",
+      routing: {
+        defaultLead: { primary: { harness: "agy", model: "gemini-4-argon" }, fallbacks: [] },
+        sotaLead: { primary: { harness: "agy", model: "gemini-4-argon" }, fallbacks: [] },
+        reviewer: { primary: { harness: "codex", model: "gpt-6-astra" }, fallbacks: [] },
+        autoReview: false,
+        autoHeal: false,
+      },
+    });
+    const thr = await createProjectThread(repo, { title: "双层交接测试" });
+    const seen: Array<{ harness: string; nativeSessionId?: string; prompt: string }> = [];
+    let simulateExpiredOnce = false;
+    let agySessionCounter = 0;
+
+    const executor = new HubExecutor({
+      initialHarnesses: [
+        {
+          id: "agy",
+          label: "AGY",
+          subscription: "Pro",
+          installed: true,
+          executable: "agy",
+          models: [{ id: "gemini-4-argon", tier: "balanced", source: "detected" }],
+          defaultModel: "gemini-4-argon",
+          detectedAt: Date.now(),
+        },
+        {
+          id: "codex",
+          label: "Codex",
+          subscription: "Plus",
+          installed: true,
+          executable: "codex",
+          models: [{ id: "gpt-6-astra", tier: "balanced", source: "detected" }],
+          defaultModel: "gpt-6-astra",
+          detectedAt: Date.now(),
+        },
+      ],
+      commandBuilder: (target, ctx) => {
+        seen.push({ harness: target.harness, nativeSessionId: ctx.nativeSessionId, prompt: ctx.prompt });
+        if (target.harness === "agy" && ctx.nativeSessionId === "S-AGY-1" && simulateExpiredOnce) {
+          simulateExpiredOnce = false;
+          return {
+            command: process.execPath,
+            args: ["-e", 'console.error("session expired"); process.exit(1);'],
+            displayCommand: "mock-agy-expired",
+          };
+        }
+        const sid =
+          target.harness === "agy"
+            ? ctx.nativeSessionId ?? `S-AGY-${++agySessionCounter}`
+            : ctx.nativeSessionId ?? "S-CODEX-1";
+        const reply =
+          target.harness === "agy"
+            ? `AGY_REPLY_${seen.length}`
+            : `CODEX_REPLY_WITH_DETAIL`;
+        if (target.harness === "codex") {
+          return {
+            command: process.execPath,
+            args: [
+              "-e",
+              [
+                `console.log(JSON.stringify({type:"thread.started",thread_id:${JSON.stringify(sid)}}));`,
+                `console.log(JSON.stringify({type:"item.completed",item:{type:"agent_message",text:${JSON.stringify(reply)}}}));`,
+              ].join(""),
+            ],
+            displayCommand: `mock-codex`,
+          };
+        }
+        return {
+          command: process.execPath,
+          args: [
+            "-e",
+            [
+              `console.log(JSON.stringify({event:"step_update",step_update:{conversation_id:${JSON.stringify(sid)},step_index:1,state:"ACTIVE",step_type:"agent_response",text_delta:${JSON.stringify(reply)}}}));`,
+              `console.log(JSON.stringify({event:"step_update",step_update:{conversation_id:${JSON.stringify(sid)},step_index:1,state:"DONE",step_type:"agent_response",duration_seconds:0.1}}));`,
+            ].join(""),
+          ],
+          displayCommand: `mock-${target.harness}`,
+        };
+      },
+    });
+
+    const waitIdle = async () => {
+      for (let i = 0; i < 100; i++) {
+        if (executor.getActiveRuns(repo).length === 0) return;
+        await delay(20);
+      }
+    };
+
+    // Turn 1: AGY (S-AGY-1)
+    await executor.startThreadRun({
+      root: repo,
+      threadId: thr.id,
+      message: "第一轮AGY独有消息",
+      harness: "agy",
+      model: "gemini-4-argon",
+    });
+    await waitIdle();
+
+    // Turn 2: Codex (S-CODEX-1)
+    await executor.startThreadRun({
+      root: repo,
+      threadId: thr.id,
+      message: "第二轮CODEX讨论",
+      harness: "codex",
+      model: "gpt-6-astra",
+    });
+    await waitIdle();
+
+    // Turn 3: Switch back to AGY -> must resume S-AGY-1 with Turn 2 delta ONLY!
+    await executor.startThreadRun({
+      root: repo,
+      threadId: thr.id,
+      message: "第三轮切回AGY",
+      harness: "agy",
+      model: "gemini-4-argon",
+    });
+    await waitIdle();
+
+    expect(seen[2]!.nativeSessionId).toBe("S-AGY-1");
+    expect(seen[2]!.prompt).toContain("自你上次运行以来的跨模型对话增量");
+    expect(seen[2]!.prompt).toContain("第二轮CODEX讨论");
+    expect(seen[2]!.prompt).toContain("CODEX_REPLY_WITH_DETAIL");
+    expect(seen[2]!.prompt).not.toContain("第一轮AGY独有消息");
+    expect(seen[2]!.prompt).not.toContain("需求概览索引");
+
+    // Turn 4: Switch back to Codex -> must resume S-CODEX-1 with Turn 3 delta!
+    await executor.startThreadRun({
+      root: repo,
+      threadId: thr.id,
+      message: "第四轮切回CODEX",
+      harness: "codex",
+      model: "gpt-6-astra",
+    });
+    await waitIdle();
+
+    expect(seen[3]!.nativeSessionId).toBe("S-CODEX-1");
+    expect(seen[3]!.prompt).toContain("第三轮切回AGY");
+    expect(seen[3]!.prompt).toContain("AGY_REPLY_3");
+    expect(seen[3]!.prompt).not.toContain("第二轮CODEX讨论");
+
+    const afterTurn4 = getProjectThread(repo, thr.id);
+    expect(afterTurn4.agentRuns[2]!.handoffMode).toBe("native_resume");
+    expect(afterTurn4.agentRuns[3]!.handoffMode).toBe("native_resume");
+    expect(afterTurn4.providerSessions?.["agy::gemini-4-argon"]?.sessionId).toBe("S-AGY-1");
+    expect(afterTurn4.providerSessions?.["codex::gpt-6-astra"]?.sessionId).toBe("S-CODEX-1");
+
+    // Turn 5: Expired S-AGY-1 -> marks unhealthy & retries fresh -> stores S-AGY-2
+    simulateExpiredOnce = true;
+    await executor.startThreadRun({
+      root: repo,
+      threadId: thr.id,
+      message: "第五轮触发会话过期",
+      harness: "agy",
+      model: "gemini-4-argon",
+    });
+    await waitIdle();
+    const afterExpired = getProjectThread(repo, thr.id);
+    expect(afterExpired.providerSessions?.["agy::gemini-4-argon"]?.sessionId).toBe("S-AGY-2");
+    expect(afterExpired.providerSessions?.["agy::gemini-4-argon"]?.healthy).toBe(true);
+
+    // Dispatch fencing: seq 1 update rejected after seq 2 reserved
+    const res1 = await reserveThreadProviderDispatch(repo, thr.id, "agy::gemini-4-argon", { harness: "agy", model: "gemini-4-argon" }, "RUN-FENCE-1");
+    const res2 = await reserveThreadProviderDispatch(repo, thr.id, "agy::gemini-4-argon", { harness: "agy", model: "gemini-4-argon" }, "RUN-FENCE-2");
+    expect(res2.dispatchSeq).toBe(res1.dispatchSeq + 1);
+    const staleUpdate = await updateThreadProviderSession(repo, thr.id, "agy::gemini-4-argon", {
+      harness: "agy",
+      model: "gemini-4-argon",
+      sessionId: "S-STALE",
+      lastSyncedAt: Date.now(),
+      lastDispatchId: "RUN-FENCE-1",
+      dispatchSeq: res1.dispatchSeq,
+      healthy: true,
+    });
+    expect(staleUpdate.applied).toBe(false);
+    expect(getProjectThread(repo, thr.id).providerSessions?.["agy::gemini-4-argon"]?.lastDispatchId).toBe("RUN-FENCE-2");
+  });
+
+  test("preserves silent resume sessionId on thread runs and falls back to fresh_handoff when delta overflows", async () => {
+    process.env.WORKBENCH_HUB_DIR = makeTempDir("wb-thr-hub-");
+    const repo = makeGitRepo();
+    await initProject(repo, {
+      name: "ThreadEdgeRepo",
+      privacyMode: "local",
+    });
+    const thr = await createProjectThread(repo, { title: "增量溢出与续接持久化测试" });
+
+    const seen: Array<{ nativeSessionId?: string; prompt: string; harness: string }> = [];
+    let emitSession = true;
+    const executor = new HubExecutor({
+      initialHarnesses: [
+        {
+          id: "agy",
+          label: "AGY",
+          subscription: "Pro",
+          installed: true,
+          executable: "agy",
+          models: [{ id: "gemini-4-argon", tier: "balanced", source: "detected" }],
+          defaultModel: "gemini-4-argon",
+          detectedAt: Date.now(),
+        },
+        {
+          id: "codex",
+          label: "Codex",
+          subscription: "Plus",
+          installed: true,
+          executable: "codex",
+          models: [{ id: "gpt-6-astra", tier: "balanced", source: "detected" }],
+          defaultModel: "gpt-6-astra",
+          detectedAt: Date.now(),
+        },
+      ],
+      commandBuilder: (target, ctx) => {
+        seen.push({ nativeSessionId: ctx.nativeSessionId, prompt: ctx.prompt, harness: target.harness });
+        const reply = `ok-${seen.length}`;
+        if (target.harness === "codex") {
+          return {
+            command: process.execPath,
+            args: [
+              "-e",
+              [
+                `console.log(JSON.stringify({type:"thread.started",thread_id:"S-THR-codex"}));`,
+                `console.log(JSON.stringify({type:"item.completed",item:{type:"agent_message",text:${JSON.stringify(reply)}}}));`,
+              ].join(""),
+            ],
+            displayCommand: "mock-codex",
+          };
+        }
+        const convProp = emitSession ? `conversation_id:"S-THR-agy",` : "";
+        return {
+          command: process.execPath,
+          args: [
+            "-e",
+            [
+              `console.log(JSON.stringify({event:"step_update",step_update:{${convProp}step_index:1,state:"ACTIVE",step_type:"agent_response",text_delta:${JSON.stringify(reply)}}}));`,
+              `console.log(JSON.stringify({event:"step_update",step_update:{${convProp}step_index:1,state:"DONE",step_type:"agent_response",duration_seconds:0.1}}));`,
+            ].join(""),
+          ],
+          displayCommand: "mock-agy",
+        };
+      },
+    });
+    const waitIdle = async () => {
+      for (let i = 0; i < 120; i++) {
+        if (executor.getActiveRuns(repo).length === 0) return;
+        await delay(20);
+      }
+      throw new Error("Timed out waiting for thread executor idle");
+    };
+
+    // Turn 1 emits S-THR-agy
+    await executor.startThreadRun({
+      root: repo,
+      threadId: thr.id,
+      message: "首轮 AGY",
+      harness: "agy",
+      model: "gemini-4-argon",
+    });
+    await waitIdle();
+
+    // Turn 2 resumes without re-emitting session id -> must keep S-THR-agy on finished AgentRunRecord
+    emitSession = false;
+    await executor.startThreadRun({
+      root: repo,
+      threadId: thr.id,
+      message: "静默续接 AGY",
+      harness: "agy",
+      model: "gemini-4-argon",
+    });
+    await waitIdle();
+    expect(seen[1]!.nativeSessionId).toBe("S-THR-agy");
+    expect(getProjectThread(repo, thr.id).agentRuns[1]!.nativeSessionId).toBe("S-THR-agy");
+
+    // Inject >12 messages via another model so AGY delta overflows MAX_THREAD_DELTA_MESSAGES -> fresh_handoff
+    for (let i = 0; i < 7; i++) {
+      await executor.startThreadRun({
+        root: repo,
+        threadId: thr.id,
+        message: `Codex 穿插 #${i + 1}`,
+        harness: "codex",
+        model: "gpt-6-astra",
+      });
+      await waitIdle();
+    }
+
+    await executor.startThreadRun({
+      root: repo,
+      threadId: thr.id,
+      message: "切回 AGY 应降级全量",
+      harness: "agy",
+      model: "gemini-4-argon",
+    });
+    await waitIdle();
+    const lastSeen = seen[seen.length - 1]!;
+    expect(lastSeen.nativeSessionId).toBeUndefined();
+    expect(getProjectThread(repo, thr.id).agentRuns.at(-1)?.handoffMode).toBe("fresh_handoff");
+  }, 30_000);
 });

@@ -2,13 +2,28 @@ import { execFileSync } from "node:child_process";
 import { discoverProjectContext } from "../../core/context.ts";
 import { getAgentRunContext, getProjectStatus } from "../../core/engine.ts";
 import { extractMergeConflictContext, hasMergeCommitsBetween, isAncestorCommit, observeGitSnapshot, observeIncrementalDiff } from "../../core/git.ts";
-import type { AgentRunRecord, OutputLanguage, RequirementDetail, RunDispatchReason, RunHandoffMode } from "../../core/types.ts";
+import type { AgentAction, AgentRunRecord, OutputLanguage, RequirementDetail, RunDispatchReason, RunHandoffMode } from "../../core/types.ts";
 import { inspectSandboxDrift } from "../../core/worktree.ts";
 import { synthesizeHandoffPacket, type ConflictHandoffContext, type IncrementalReviewContext } from "../handoff.ts";
-import { buildExecutionPrompt } from "../prompt.ts";
+import { buildExecutionPrompt, formatRequirementDeltaBlock } from "../prompt.ts";
 import type { ModelTarget } from "../types.ts";
 import { isHealthyForNativeResume } from "./helpers.ts";
 import type { ExecutorHost, StartRunInput } from "./types.ts";
+
+export function requirementSessionScope(action: AgentAction): "coding" | "design" | "ask" | null {
+  if (action === "implement" || action === "fix") return "coding";
+  if (action === "design") return "design";
+  if (action === "ask") return "ask";
+  return null;
+}
+
+export function buildRequirementProviderKey(
+  action: AgentAction,
+  target: { harness: string; model: string },
+): string | null {
+  const scope = requirementSessionScope(action);
+  return scope ? `${scope}::${target.harness}::${target.model}` : null;
+}
 
 export async function prepareRequirementHandoff({
   host, input, base, id, codeRoot, currentDetail, runsList, prevRun, target, hubOutputLanguage, sessionAffinityApplied,
@@ -167,14 +182,22 @@ export async function prepareRequirementHandoff({
     if (job.action === "ask") hasConcurrentAsk = true;
   }
 
+  const scope = requirementSessionScope(input.action);
+  const providerSessionKey = buildRequirementProviderKey(input.action, target);
+  const approvedAt = currentDetail.state.approval?.approvedAt ?? 0;
+  const lastPlanRevisedAt = currentDetail.state.timeline.reduce(
+    (max, ev) => (ev.kind === "plan_revised" && ev.at > max ? ev.at : max),
+    0,
+  );
+  const codingCutoff = Math.max(approvedAt, lastPlanRevisedAt);
+  const latestDesignStartedAt = runsList.reduce(
+    (max, r) => (r.action === "design" && r.startedAt > max ? r.startedAt : max),
+    0,
+  );
+
   // Native session resume within the coding phase (implement <-> fix), completed post-approval ask -> implement
   // (only when no concurrent ask is running), same-action retries, and eligible incremental re-reviews (WB-15).
   const findLeadCodingRunForResume = (): AgentRunRecord | null => {
-    const approvedAt = currentDetail.state.approval?.approvedAt ?? 0;
-    const lastPlanRevisedAt = currentDetail.state.timeline.reduce(
-      (max, ev) => (ev.kind === "plan_revised" && ev.at > max ? ev.at : max),
-      0,
-    );
     for (let idx = runsList.length - 1; idx >= 0; idx--) {
       const r = runsList[idx]!;
       if (r.action === "design") break;
@@ -182,7 +205,7 @@ export async function prepareRequirementHandoff({
       if (r.action === "implement" || r.action === "fix") return r;
     }
     if (hasConcurrentAsk) return null;
-    const askCutoff = Math.max(approvedAt, lastPlanRevisedAt);
+    const askCutoff = codingCutoff;
     for (let idx = runsList.length - 1; idx >= 0; idx--) {
       const r = runsList[idx]!;
       if (r.action === "design") break;
@@ -191,17 +214,87 @@ export async function prepareRequirementHandoff({
     }
     return null;
   };
+
+  // WB-26: Check persistent per-(scope, harness, model) cursor first for dual-layer A -> B -> A resume.
+  const storedCursor =
+    providerSessionKey && !input.useFallback && !input.forceFreshSession && !input.reviewFormatRescue
+      ? currentDetail.state.providerSessions?.[providerSessionKey]
+      : undefined;
+  const matchedCursorRun = storedCursor?.lastSyncedRunId
+    ? runsList.find((r) => r.id === storedCursor.lastSyncedRunId)
+    : undefined;
+  let latestSameTargetRun: AgentRunRecord | undefined;
+  for (let idx = runsList.length - 1; idx >= 0; idx--) {
+    const r = runsList[idx]!;
+    if (scope === "coding" && r.action === "design") break;
+    if (
+      r.status !== "running" &&
+      requirementSessionScope(r.action) === scope &&
+      r.harness === target.harness &&
+      r.model === target.model
+    ) {
+      latestSameTargetRun = r;
+      break;
+    }
+  }
+  let cursorEligible = Boolean(
+    storedCursor &&
+      storedCursor.healthy &&
+      storedCursor.sessionId &&
+      !inUseSessionIds.has(storedCursor.sessionId) &&
+      (scope !== "coding" ||
+        (storedCursor.lastSyncedAt >= codingCutoff && latestDesignStartedAt <= storedCursor.lastSyncedAt)) &&
+      (!matchedCursorRun || isHealthyForNativeResume(matchedCursorRun)) &&
+      (!latestSameTargetRun || isHealthyForNativeResume(latestSameTargetRun)),
+  );
+
+  let crossModelDeltaRuns: AgentRunRecord[] | undefined;
+  let crossModelDeltaDiscussions: RequirementDetail["state"]["discussions"] | undefined;
+  if (cursorEligible && storedCursor && scope) {
+    const syncAnchorAt = storedCursor.lastSyncedAt;
+    const targetIdentity = `${target.harness}::${target.model}`;
+    const deltaRuns = runsList.filter((r) => {
+      if (r.status === "running") return false;
+      const afterSync = r.startedAt > syncAnchorAt || (r.endedAt !== null && r.endedAt > syncAnchorAt);
+      if (!afterSync) return false;
+      if (r.id === storedCursor.lastSyncedRunId) return false;
+      if (`${r.harness}::${r.model}` === targetIdentity) return false;
+      if (scope === "coding") return r.action === "implement" || r.action === "fix" || r.action === "review";
+      if (scope === "design") return r.action === "design" || r.action === "review";
+      return r.action === "ask";
+    });
+    const deltaDisc = (currentDetail.state.discussions ?? []).filter((d) => d.at > syncAnchorAt);
+    const pendingIds =
+      input.action === "ask"
+        ? new Set<string>()
+        : new Set((currentDetail.state.discussions ?? []).filter((d) => !d.resolved).slice(-6).map((d) => d.id));
+    const deltaDiscForFit = deltaDisc.filter((d) => !pendingIds.has(d.id));
+    if (!formatRequirementDeltaBlock(deltaRuns, deltaDiscForFit, outputLanguage === "en").fits) {
+      // Delta overflow: fall back to fresh_handoff rather than skipping intervening history.
+      cursorEligible = false;
+    } else {
+      if (deltaRuns.length > 0) crossModelDeltaRuns = deltaRuns;
+      if (deltaDisc.length > 0) crossModelDeltaDiscussions = deltaDisc;
+    }
+  }
+
   const prevLeadRun =
     input.action === "review"
       ? prevReviewRun
-      : input.action === "implement" || input.action === "fix"
-        ? findLeadCodingRunForResume()
-        : ([...runsList].reverse().find((r) => r.action === input.action && r.status !== "running") ?? null);
+      : cursorEligible && matchedCursorRun
+        ? matchedCursorRun
+        : storedCursor
+          ? null
+          : input.action === "implement" || input.action === "fix"
+            ? findLeadCodingRunForResume()
+            : ([...runsList].reverse().find((r) => r.action === input.action && r.status !== "running") ?? null);
 
   const canResumeSameHarness = Boolean(
     input.reviewFormatRescue ||
       canResumeReviewSession ||
-      (!input.useFallback &&
+      cursorEligible ||
+      (!storedCursor &&
+        !input.useFallback &&
         !input.forceFreshSession &&
         prevLeadRun &&
         prevLeadRun.harness === target.harness &&
@@ -213,9 +306,11 @@ export async function prepareRequirementHandoff({
 
   const resumedSessionId = input.reviewFormatRescue
     ? input.reviewFormatRescue.sessionId
-    : canResumeSameHarness
-      ? prevLeadRun!.nativeSessionId
-      : undefined;
+    : cursorEligible
+      ? storedCursor!.sessionId
+      : canResumeSameHarness
+        ? prevLeadRun!.nativeSessionId
+        : undefined;
 
   const handoffMode: RunHandoffMode = canResumeSameHarness
     ? "native_resume"
@@ -252,8 +347,10 @@ export async function prepareRequirementHandoff({
   const preSpecMarkdown = postHandoffDetail.specMarkdown;
   const preDesignMarkdown = postHandoffDetail.designMarkdown;
 
-  let previousSpecHash: string | null = null;
-  if (canResumeSameHarness && prevLeadRun) {
+  let previousSpecHash: string | null = cursorEligible && storedCursor?.lastSpecHash
+    ? storedCursor.lastSpecHash
+    : null;
+  if (!previousSpecHash && canResumeSameHarness && prevLeadRun) {
     previousSpecHash = prevLeadRun.specHashAfter ?? null;
     if (!previousSpecHash) {
       try {
@@ -266,8 +363,8 @@ export async function prepareRequirementHandoff({
 
   const prompt = input.reviewFormatRescue
     ? outputLanguage === "en"
-      ? 'Your previous review response lacked the required structured JSON verdict block. Output ONLY the fenced ```json block now:\n```json\n{"verdict":"pass"|"concern"|"block","summary":"One-sentence core review summary","findings":[{"id":"F-1","severity":"high"|"medium"|"low","title":"Short title","files":["path"],"suggestion":"Concrete fix"}]}\n```'
-      : '你上一轮审查输出缺少必需的结构化 JSON 结论块。请基于刚才的审查结论，仅输出一个 ```json 代码块：\n```json\n{"verdict":"pass"|"concern"|"block","summary":"一句话核心审查结论","findings":[{"id":"F-1","severity":"high"|"medium"|"low","title":"简明问题描述","files":["path"],"suggestion":"具体修复建议"}]}\n```'
+      ? 'Your previous review response lacked the required structured JSON verdict block. Output ONLY the fenced ```json block now:\n```json\n{"verdict":"pass"|"concern"|"block","summary":"One-sentence core review summary","findings":[{"id":"F-1","severity":"high"|"medium"|"low","title":"Short title","files":["path"],"suggestion":"Concrete fix"}],"verifiedChecks":[{"criterionId":"AC-1","status":"passed"|"failed"|"skipped","method":"Check method","evidence":"Observed result"}]}\n```'
+      : '你上一轮审查输出缺少必需的结构化 JSON 结论块。请基于刚才的审查结论，仅输出一个 ```json 代码块：\n```json\n{"verdict":"pass"|"concern"|"block","summary":"一句话核心审查结论","findings":[{"id":"F-1","severity":"high"|"medium"|"low","title":"简明问题描述","files":["path"],"suggestion":"具体修复建议"}],"verifiedChecks":[{"criterionId":"AC-1","status":"passed"|"failed"|"skipped","method":"验证方式","evidence":"观测结果"}]}\n```'
     : buildExecutionPrompt(
         postHandoffDetail,
         handoffMd,
@@ -279,11 +376,13 @@ export async function prepareRequirementHandoff({
           fullCommand: projectContext.fullCommand,
           previousSpecHash,
           incrementalReviewFromCommit: incrementalReview?.fromCommit ?? null,
+          crossModelDeltaRuns,
+          crossModelDeltaDiscussions,
         },
       );
   return {
     isDesignReview, handoffMd, postHandoffDetail, outputLanguage, composition,
     canResumeSameHarness, canResumeReviewSession, resumedSessionId, handoffMode, parentRunId, dispatchReason,
-    projectContext, preSpecMarkdown, preDesignMarkdown, prompt,
+    projectContext, preSpecMarkdown, preDesignMarkdown, prompt, providerSessionKey,
   };
 }

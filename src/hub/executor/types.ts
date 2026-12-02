@@ -82,6 +82,8 @@ export interface StartRunInput {
   autoHealAttempt?: number;
   /** Tracks the bounded 1-round automatic `block -> fix -> verify -> re-review` cycle (0 or 1). */
   reviewFixCycle?: number;
+  /** Tracks the bounded 1-round automatic design review (block) -> design revise cycle (0 or 1). */
+  designReviseCycle?: number;
   forcePlainText?: boolean;
   disableRpcStdio?: boolean;
   forceFreshSession?: boolean;

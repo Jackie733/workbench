@@ -83,6 +83,7 @@ export type ModalState =
       worktreeEnabledDraft?: boolean;
       worktreeSetupScriptDraft?: string;
       worktreeCopyFilesDraft?: string;
+      worktreePreviewCommandDraft?: string;
     }
   | {
       kind: "spawn_children";

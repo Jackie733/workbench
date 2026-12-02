@@ -22,6 +22,9 @@ type DesignDocumentSectionProps = Pick<
   busy: boolean;
   runLocked: boolean;
   activeVer: number;
+  lineCount: number;
+  bodyExpanded: boolean;
+  onToggleBodyExpanded: () => void;
   annotationCounts: Record<string, number>;
   openAnnotate: (anchor: string, initialMessage?: string) => void;
   toggleDesignDiff: () => Promise<void>;
@@ -34,6 +37,9 @@ export function DesignDocumentSection({
   busy,
   runLocked,
   activeVer,
+  lineCount,
+  bodyExpanded,
+  onToggleBodyExpanded,
   annotationCounts,
   openAnnotate,
   toggleDesignDiff,
@@ -60,6 +66,17 @@ export function DesignDocumentSection({
             })}
           </h3>
           <div className="flex gap-1.5 items-center flex-wrap">
+            {!editingDesign && !designComparePrev && d.designMarkdown.trim() && bodyExpanded && (
+              <Button
+                size="xs"
+                variant="ghost"
+                type="button"
+                data-testid="toggle-design-body-btn"
+                onClick={onToggleBodyExpanded}
+              >
+                {t(language, "spec.collapseDesignBody")}
+              </Button>
+            )}
             {!s.archivedAt && d.designMarkdown.trim() && s.stage !== "cancelled" && !editingDesign && (
               <Button
                 size="xs"
@@ -151,13 +168,30 @@ export function DesignDocumentSection({
             }} />
           </ScrollArea>
         ) : d.designMarkdown.trim() ? (
-          <MarkdownView
-            markdown={d.designMarkdown}
-            annotatable={!s.archivedAt}
-            docLabel="design.md"
-            annotationCounts={annotationCounts}
-            onAnnotate={openAnnotate}
-          />
+          bodyExpanded ? (
+            <MarkdownView
+              markdown={d.designMarkdown}
+              annotatable={!s.archivedAt}
+              docLabel="design.md"
+              annotationCounts={annotationCounts}
+              onAnnotate={openAnnotate}
+            />
+          ) : (
+            <div className="design-collapsed-box" data-testid="design-body-collapsed">
+              <span className="text-[13px] text-muted-foreground">
+                {t(language, "spec.designCollapsedHint", { lines: lineCount })}
+              </span>
+              <Button
+                size="xs"
+                variant="outline"
+                type="button"
+                data-testid="toggle-design-body-btn"
+                onClick={onToggleBodyExpanded}
+              >
+                {t(language, "spec.expandDesignBody", { lines: lineCount })}
+              </Button>
+            </div>
+          )
         ) : (
           <p className="muted" style={{ fontSize: 13, margin: 0 }}>
             {t(language, "spec.designEmpty")}

@@ -202,6 +202,15 @@ export function useDeliveryQuery(activeProjectId: string | null, id: string | nu
   });
 }
 
+export function usePreviewQuery(activeProjectId: string | null, id: string | null, enabled: boolean) {
+  return useQuery({
+    queryKey: queryKeys.preview(activeProjectId, id),
+    queryFn: ({ signal, queryKey: [, projectId, requirementId] }) =>
+      api.getRequirementPreview(projectId, requirementId!, signal),
+    enabled: Boolean(id && enabled),
+  });
+}
+
 export async function triggerActiveRun(
   reqId: string,
   action: AgentAction,

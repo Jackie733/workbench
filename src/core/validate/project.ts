@@ -80,6 +80,9 @@ function validateProjectWorktreeConfig(raw: unknown): ProjectWorktreeConfig | un
   if (raw.setupScript !== undefined && !isSafeText(raw.setupScript, 2048, true)) {
     throw new WorkbenchError("corrupt_record", "project.worktree.setupScript 格式不合法");
   }
+  if (raw.previewCommand !== undefined && !isSafeText(raw.previewCommand, 2048, true)) {
+    throw new WorkbenchError("corrupt_record", "project.worktree.previewCommand 格式不合法");
+  }
   return raw as unknown as ProjectWorktreeConfig;
 }
 

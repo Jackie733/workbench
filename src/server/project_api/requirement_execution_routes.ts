@@ -5,6 +5,7 @@ import {
   getAgentRunContext,
   getAgentRunDetail,
   getAgentRunTrace,
+  getProjectStatus,
   getRequirement,
   listRequirementAgentRuns,
 } from "../../core/engine.ts";
@@ -26,7 +27,19 @@ import {
 import { enrichAgentRunRecord } from "../../hub/pricing.ts";
 import { readHubConfig } from "../../hub/registry.ts";
 import { REASONING_EFFORTS, type ReasoningEffort } from "../../hub/types.ts";
-import { ProjectApiContext, jsonResponse, readBody, rebuildWebBundleSilently } from "./shared.ts";
+import { ProjectApiContext, type ProjectApiDeps, jsonResponse, readBody, rebuildWebBundleSilently } from "./shared.ts";
+
+function isLocalPreviewClient(req: Request, deps: ProjectApiDeps): boolean {
+  if (deps.isLocalClient) return deps.isLocalClient(req);
+  const hostHeader = req.headers.get("host");
+  if (!hostHeader) return true;
+  try {
+    const parsedHost = new URL(`http://${hostHeader}`).hostname.toLowerCase().replace(/^\[|\]$/g, "");
+    return parsedHost === "localhost" || parsedHost === "127.0.0.1" || parsedHost === "::1";
+  } catch {
+    return false;
+  }
+}
 
 export async function handleRequirementExecutionRoutes(req: Request, url: URL, method: string, sub: string, id: string, base: string, ctx: ProjectApiContext): Promise<Response | null> {
   const { deps } = ctx;
@@ -90,6 +103,118 @@ export async function handleRequirementExecutionRoutes(req: Request, url: URL, m
     return jsonResponse({ sandbox, detail });
   }
 
+  if (method === "GET" && sub === "preview") {
+    getRequirement(base, id);
+    const localOnly = !isLocalPreviewClient(req, ctx.deps);
+    const previewCommand = getProjectStatus(base).project?.worktree?.previewCommand?.trim() || null;
+    const rawPreview = deps.previewManager
+      ? deps.previewManager.getPreview(base, id, previewCommand ?? "")
+      : {
+          projectRoot: base,
+          requirementId: id,
+          codeRoot: "",
+          command: previewCommand ?? "",
+          state: "idle" as const,
+          port: null,
+          url: null,
+          pid: null,
+          startedAt: null,
+          lastAccessAt: null,
+          idleTimeoutMs: 15 * 60 * 1000,
+        };
+    const preview = localOnly ? { ...rawPreview, url: null } : rawPreview;
+    return jsonResponse({ configured: Boolean(previewCommand), previewCommand, localOnly, preview });
+  }
+
+  if (method === "POST" && sub === "preview/start") {
+    if (!deps.previewManager) {
+      throw new WorkbenchError("capability_unsupported", "当前运行环境不支持沙箱预览管理");
+    }
+    if (!isLocalPreviewClient(req, ctx.deps)) {
+      throw new WorkbenchError(
+        "capability_unsupported",
+        "一键沙箱预览仅支持本机浏览器访问（LAN 浏览器无法直连宿主机 127.0.0.1 端口）",
+        { messageKey: "preview.errLocalOnly" },
+      );
+    }
+    getRequirement(base, id);
+    const previewCommand = getProjectStatus(base).project?.worktree?.previewCommand?.trim() || "";
+    if (!previewCommand) {
+      throw new WorkbenchError("invalid_input", "项目尚未配置沙箱预览命令（worktree.previewCommand）", {
+        messageKey: "preview.errCommandNotConfigured",
+      });
+    }
+    const codeRoot = resolveCodeRoot(base, id);
+    const preview = await deps.previewManager.startPreview({
+      projectRoot: base,
+      requirementId: id,
+      codeRoot,
+      command: previewCommand,
+    });
+    deps.broadcastUi({ type: "workbench.updated", reason: "preview.updated", root: base, id, at: Date.now() });
+    return jsonResponse({ configured: true, previewCommand, localOnly: false, preview });
+  }
+
+  if (method === "POST" && sub === "preview/touch") {
+    getRequirement(base, id);
+    const localOnly = !isLocalPreviewClient(req, ctx.deps);
+    if (localOnly) {
+      throw new WorkbenchError(
+        "capability_unsupported",
+        "一键沙箱预览仅支持本机浏览器访问（LAN 浏览器无法直连宿主机 127.0.0.1 端口）",
+        { messageKey: "preview.errLocalOnly" },
+      );
+    }
+    const previewCommand = getProjectStatus(base).project?.worktree?.previewCommand?.trim() || null;
+    const touchedRes = deps.previewManager
+      ? deps.previewManager.touchPreview(base, id)
+      : {
+          touched: false,
+          preview: {
+            projectRoot: base,
+            requirementId: id,
+            codeRoot: "",
+            command: previewCommand ?? "",
+            state: "idle" as const,
+            port: null,
+            url: null,
+            pid: null,
+            startedAt: null,
+            lastAccessAt: null,
+            idleTimeoutMs: 15 * 60 * 1000,
+          },
+        };
+    deps.broadcastUi({ type: "workbench.updated", reason: "preview.updated", root: base, id, at: Date.now() });
+    return jsonResponse({ configured: Boolean(previewCommand), previewCommand, localOnly: false, ...touchedRes });
+  }
+
+  if (method === "POST" && sub === "preview/stop") {
+    getRequirement(base, id);
+    const localOnly = !isLocalPreviewClient(req, ctx.deps);
+    const previewCommand = getProjectStatus(base).project?.worktree?.previewCommand?.trim() || null;
+    const stoppedRes = deps.previewManager
+      ? deps.previewManager.stopPreview(base, id, "manual")
+      : {
+          stopped: false,
+          preview: {
+            projectRoot: base,
+            requirementId: id,
+            codeRoot: "",
+            command: previewCommand ?? "",
+            state: "idle" as const,
+            port: null,
+            url: null,
+            pid: null,
+            startedAt: null,
+            lastAccessAt: null,
+            idleTimeoutMs: 15 * 60 * 1000,
+          },
+        };
+    const preview = localOnly ? { ...stoppedRes.preview, url: null } : stoppedRes.preview;
+    deps.broadcastUi({ type: "workbench.updated", reason: "preview.updated", root: base, id, at: Date.now() });
+    return jsonResponse({ configured: Boolean(previewCommand), previewCommand, localOnly, stopped: stoppedRes.stopped, preview });
+  }
+
   if (method === "DELETE" && sub === "sandbox") {
     if (deps.executor.getActiveRuns(base).some((r) => r.requirementId === id)) {
       throw new WorkbenchError("revision_conflict", `需求 ${id} 当前有正在运行的 Agent 任务，禁止丢弃沙箱`);
@@ -101,6 +226,7 @@ export async function handleRequirementExecutionRoutes(req: Request, url: URL, m
         `需求 ${id} 处于 coding 阶段，请先取消需求或退回方案后再丢弃沙箱`,
       );
     }
+    deps.previewManager?.stopPreview(base, id, "cleanup");
     const discarded = discardSandboxWorktree(base, id);
     const snapshot = await observeGitSnapshot(base);
     const detail = getRequirement(base, id, { currentCodeSnapshotHash: snapshot?.fingerprint ?? null });
@@ -115,6 +241,7 @@ export async function handleRequirementExecutionRoutes(req: Request, url: URL, m
       commitMessage: typeof body.commitMessage === "string" ? body.commitMessage : undefined,
       note: typeof body.note === "string" ? body.note : undefined,
       expectedRevision: typeof body.expectedRevision === "number" ? body.expectedRevision : undefined,
+      onBeforeCleanup: () => deps.previewManager?.stopPreview(base, id, "cleanup"),
     });
     const webState = await rebuildWebBundleSilently(deps, merged.touchesWeb);
     deps.broadcastUi({ type: "hub.updated", reason: "sandbox.merged_local", root: base, id, at: Date.now() });

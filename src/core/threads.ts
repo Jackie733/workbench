@@ -33,6 +33,7 @@ import {
   type AgentRunRecord,
   type CreateRequirementActionPayload,
   type ProjectThread,
+  type ProviderSessionCursor,
   type RequirementDetail,
   type RunTraceEvent,
   type ThreadActionKind,
@@ -44,6 +45,10 @@ import {
   type ThreadsIndex,
   type UpdateSpecActionPayload,
 } from "./types.ts";
+import {
+  applyProviderSessionCursor,
+  reserveProviderSessionCursor,
+} from "./validate/runs.ts";
 import {
   assertRequirementId,
   assertThreadId,
@@ -397,12 +402,13 @@ export async function appendThreadMessage(
   });
 }
 
-export async function recordThreadAgentRun(
+export async function recordThreadAgentRunWithReservation(
   root: string,
   threadId: string,
   record: AgentRunRecord,
+  providerSession?: { key: string; target: { harness: string; model: string } },
   rawLog?: string,
-): Promise<ProjectThread> {
+): Promise<{ thread: ProjectThread; dispatchSeq: number }> {
   const base = canonicalRoot(root);
   assertInitialized(base);
   assertThreadId(threadId);
@@ -416,6 +422,31 @@ export async function recordThreadAgentRun(
 
   return withProjectWriteLock(base, () => {
     const current = readThreadFromDisk(base, threadId);
+    const existing = current.agentRuns.filter((r) => r.id !== normalizedRecord.id);
+    const nextRuns = [...existing, normalizedRecord]
+      .sort((a, b) => a.startedAt - b.startedAt || a.id.localeCompare(b.id))
+      .slice(-MAX_THREAD_RUNS);
+    let nextProviderSessions = current.providerSessions;
+    let dispatchSeq = 1;
+    if (providerSession) {
+      const reserved = reserveProviderSessionCursor(
+        current.providerSessions,
+        providerSession.key,
+        providerSession.target,
+        normalizedRecord.id,
+      );
+      nextProviderSessions = reserved.nextMap;
+      dispatchSeq = reserved.dispatchSeq;
+    }
+    const next: ProjectThread = {
+      ...current,
+      revision: current.revision + 1,
+      updatedAt: Date.now(),
+      agentRuns: nextRuns,
+      ...(nextProviderSessions ? { providerSessions: nextProviderSessions } : {}),
+    };
+    validateProjectThread(next, threadId);
+
     const runsDirRel = threadRunsRel(threadId);
     fs.mkdirSync(resolveSafePath(base, runsDirRel), { recursive: true });
     if (rawLog !== undefined) {
@@ -423,21 +454,79 @@ export async function recordThreadAgentRun(
       atomicWriteFile(resolveSafePath(base, `${runsDirRel}/run-${normalizedRecord.id}.log`), sanitized);
     }
     atomicWriteJson(resolveSafePath(base, `${runsDirRel}/run-${normalizedRecord.id}.json`), normalizedRecord);
+    atomicWriteJson(resolveSafePath(base, threadJsonRel(threadId)), next);
+    writeThreadsIndexWithUpsert(base, computeThreadSummary(next));
+    return { thread: next, dispatchSeq };
+  });
+}
 
-    const existing = current.agentRuns.filter((r) => r.id !== normalizedRecord.id);
-    const nextRuns = [...existing, normalizedRecord]
-      .sort((a, b) => a.startedAt - b.startedAt || a.id.localeCompare(b.id))
-      .slice(-MAX_THREAD_RUNS);
+export async function recordThreadAgentRun(
+  root: string,
+  threadId: string,
+  record: AgentRunRecord,
+  rawLog?: string,
+): Promise<ProjectThread> {
+  const res = await recordThreadAgentRunWithReservation(root, threadId, record, undefined, rawLog);
+  return res.thread;
+}
+
+export async function reserveThreadProviderDispatch(
+  root: string,
+  threadId: string,
+  key: string,
+  target: { harness: string; model: string },
+  runId: string,
+): Promise<{ thread: ProjectThread; dispatchSeq: number }> {
+  const base = canonicalRoot(root);
+  assertInitialized(base);
+  assertThreadId(threadId);
+  assertValidRunId(runId);
+
+  return withProjectWriteLock(base, () => {
+    const current = readThreadFromDisk(base, threadId);
+    const { nextMap, dispatchSeq } = reserveProviderSessionCursor(
+      current.providerSessions,
+      key,
+      target,
+      runId,
+    );
     const next: ProjectThread = {
       ...current,
       revision: current.revision + 1,
       updatedAt: Date.now(),
-      agentRuns: nextRuns,
+      providerSessions: nextMap,
     };
     validateProjectThread(next, threadId);
     atomicWriteJson(resolveSafePath(base, threadJsonRel(threadId)), next);
-    writeThreadsIndexWithUpsert(base, computeThreadSummary(next));
-    return next;
+    return { thread: next, dispatchSeq };
+  });
+}
+
+export async function updateThreadProviderSession(
+  root: string,
+  threadId: string,
+  key: string,
+  cursor: ProviderSessionCursor,
+): Promise<{ thread: ProjectThread; applied: boolean }> {
+  const base = canonicalRoot(root);
+  assertInitialized(base);
+  assertThreadId(threadId);
+
+  return withProjectWriteLock(base, () => {
+    const current = readThreadFromDisk(base, threadId);
+    const { nextMap, applied } = applyProviderSessionCursor(current.providerSessions, key, cursor);
+    if (!applied) {
+      return { thread: current, applied: false };
+    }
+    const next: ProjectThread = {
+      ...current,
+      revision: current.revision + 1,
+      updatedAt: Date.now(),
+      providerSessions: nextMap,
+    };
+    validateProjectThread(next, threadId);
+    atomicWriteJson(resolveSafePath(base, threadJsonRel(threadId)), next);
+    return { thread: next, applied: true };
   });
 }
 

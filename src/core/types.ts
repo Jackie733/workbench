@@ -57,16 +57,20 @@ export type {
   RunContextSnapshot,
   RunTraceEvent,
   AgentRunRecord,
+  ProviderSessionCursor,
 } from "./types/runs.ts";
 
 export {
   REVIEW_VERDICTS,
   REVIEW_FINDING_SEVERITIES,
+  REVIEW_CHECK_STATUSES,
 } from "./types/review.ts";
 
 export type {
   ReviewVerdict,
   ReviewFindingSeverity,
+  ReviewCheckStatus,
+  ReviewVerifiedCheck,
   ReviewFinding,
   ReviewReport,
   DesignReviewReport,

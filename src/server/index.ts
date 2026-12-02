@@ -17,6 +17,7 @@ import { HubExecutor } from "../hub/executor.ts";
 import { appendRunLedger, type RunLedgerEntry } from "../hub/ledger.ts";
 import { RemoteNodeRegistry } from "../hub/node_bridge.ts";
 import { NodeUpdates } from "../hub/node_updates.ts";
+import { PreviewManager } from "../hub/preview.ts";
 import {
   isAutoRegistrableProjectRoot,
   isLocalNodeId,
@@ -222,8 +223,24 @@ export async function startWorkbenchServer(options: {
 
   syncAllWatchers();
 
+  const previewManager = new PreviewManager({
+    onChange: (info) => {
+      broadcastUi({
+        type: "workbench.updated",
+        reason: "preview.updated",
+        root: info.projectRoot,
+        id: info.requirementId,
+        at: Date.now(),
+      });
+    },
+  });
+
+  const localRequests = new WeakMap<Request, boolean>();
+
   const handleProjectApi = createProjectApiHandler({
     executor,
+    previewManager,
+    isLocalClient: (req) => localRequests.get(req) ?? true,
     broadcastUi,
     ensureWatcherFor,
     reloadWebBundle,
@@ -258,6 +275,7 @@ export async function startWorkbenchServer(options: {
       const url = new URL(req.url);
       const remoteAddress = bunServer.requestIP(req)?.address ?? null;
       const local = isLocalRequest(remoteAddress, req.headers.get("host"), hostname);
+      localRequests.set(req, local);
       const authed = local || isAuthenticated(req);
 
       if (url.pathname === "/api/auth/status" && req.method === "GET") {
@@ -472,6 +490,7 @@ export async function startWorkbenchServer(options: {
       handleApi.stop();
       unsubExecutor();
       executor.stopAllRuns();
+      previewManager.stopAll();
       nodeUpdates.stop();
       nodeRegistry.stopAll();
       for (const timer of watchDebounces.values()) clearTimeout(timer);

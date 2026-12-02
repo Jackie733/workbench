@@ -24,6 +24,7 @@ import { type ScreenshotAttachShotInput } from "../../core/screenshots.ts";
 import { type OutputLanguage, type ProjectThread, type RequirementDetail } from "../../core/types.ts";
 import { isRecord } from "../../core/validate.ts";
 import type { HubExecutor } from "../../hub/executor.ts";
+import type { PreviewManager } from "../../hub/preview.ts";
 import { normalizeRoutingConfig } from "../../hub/routing.ts";
 import { type RoutingConfig } from "../../hub/types.ts";
 
@@ -265,6 +266,8 @@ export async function buildLocalProjectSnapshot(
 
 export interface ProjectApiDeps {
   executor: HubExecutor;
+  previewManager?: PreviewManager;
+  isLocalClient?: (req: Request) => boolean;
   broadcastUi: (event: Record<string, unknown>) => void;
   ensureWatcherFor: (projectRoot: string) => void;
   reloadWebBundle: (opts?: { manual?: boolean; broadcast?: boolean }) => Promise<{ reloaded: boolean }>;

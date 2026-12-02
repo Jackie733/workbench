@@ -89,6 +89,8 @@ export function RoutingSettingsModal({
   const worktreeSetupScriptValue = m.worktreeSetupScriptDraft ?? project?.project?.worktree?.setupScript ?? "";
   const worktreeCopyFilesValue =
     m.worktreeCopyFilesDraft ?? (project?.project?.worktree?.copyFiles ?? []).join(", ");
+  const worktreePreviewCommandValue =
+    m.worktreePreviewCommandDraft ?? project?.project?.worktree?.previewCommand ?? "";
 
   const updateDraft = (updater: (base: RoutingConfig) => RoutingConfig) => {
     setModal((prev) => {
@@ -162,6 +164,7 @@ export function RoutingSettingsModal({
         const latestFullCmd = lm.fullCmdDraft ?? project.project?.verification?.fullCommand ?? "";
         const latestWtEnabled = lm.worktreeEnabledDraft ?? existingWorktreeEnabled !== false;
         const latestWtScript = (lm.worktreeSetupScriptDraft ?? project.project?.worktree?.setupScript ?? "").trim();
+        const latestWtPreview = (lm.worktreePreviewCommandDraft ?? project.project?.worktree?.previewCommand ?? "").trim();
         const latestWtFilesRaw =
           lm.worktreeCopyFilesDraft ?? (project.project?.worktree?.copyFiles ?? []).join(", ");
         const latestWtFiles = latestWtFilesRaw
@@ -183,6 +186,7 @@ export function RoutingSettingsModal({
           worktree: {
             enabled: latestWtEnabled,
             setupScript: latestWtScript,
+            previewCommand: latestWtPreview,
             copyFiles: latestWtFiles,
           },
           ...(latestProjProvider === "gitee"
@@ -759,6 +763,22 @@ export function RoutingSettingsModal({
                         }
                       />
                     </div>
+                  </div>
+                  <div>
+                    <Label className="mb-1 block text-xs text-muted-foreground font-normal">
+                      {t(language, "routing.worktreePreviewCommandLabel")}
+                    </Label>
+                    <Input
+                      size="sm"
+                      data-testid="project-worktree-preview-command"
+                      value={worktreePreviewCommandValue}
+                      placeholder={t(language, "routing.worktreePreviewCommandPlaceholder")}
+                      onChange={(e) =>
+                        setModal((prev) =>
+                          prev?.kind === "routing" ? { ...prev, worktreePreviewCommandDraft: e.target.value } : prev,
+                        )
+                      }
+                    />
                   </div>
                 </div>
               </>

@@ -438,6 +438,8 @@ export const messages: Record<keyof typeof zhCN, string> = {
   "routing.worktreeSetupScriptPlaceholder": "e.g. bun install --frozen-lockfile (blank = none)",
   "routing.worktreeCopyFilesLabel": "Gitignored local files to copy (comma-separated)",
   "routing.worktreeCopyFilesPlaceholder": "e.g. .env, .env.local",
+  "routing.worktreePreviewCommandLabel": "Sandbox preview command (previewCommand, injects PORT / HOST)",
+  "routing.worktreePreviewCommandPlaceholder": "e.g. bun run dev -- --port $PORT (blank = disabled)",
   "ws.parentLink": "Parent: {id}",
   "spec.subReqsTitle": "Spawned sub-requirements ({done}/{total} done)",
   "spec.spawnBtn": "Split into sub-requirements",

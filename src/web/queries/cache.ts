@@ -35,5 +35,6 @@ export const queryKeys = {
   hubPricing: ["hub", "insights", "pricing"] as const,
   diff: (projectId: string | null, id: string | null, live = false) => ["diff", projectId, id, live ? "live" : "default"] as const,
   delivery: (projectId: string | null, id: string | null) => ["delivery", projectId, id] as const,
+  preview: (projectId: string | null, id: string | null) => ["preview", projectId, id] as const,
 };
 

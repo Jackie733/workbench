@@ -47,6 +47,7 @@ import type { GiteeEnvironmentStatus, GiteeIssueFilter, GiteeIssueItem } from ".
 import type { GitHubEnvironmentStatus, ImportedGitHubIssue } from "../core/github.ts";
 import type { SandboxRecord } from "../core/sandbox.ts";
 import type { InsightsQueryFilter, InsightsResponse } from "../hub/ledger.ts";
+import type { SandboxPreviewInfo } from "../hub/preview.ts";
 import type { ModelStageStats } from "../hub/telemetry.ts";
 import type {
   BrowseEntry,
@@ -62,6 +63,14 @@ import type {
 } from "../hub/types.ts";
 
 export type { InsightsDiagnostic, InsightsQueryFilter, InsightsResponse, RunLedgerEntry } from "../hub/ledger.ts";
+export type { SandboxPreviewInfo, SandboxPreviewState } from "../hub/preview.ts";
+
+export interface SandboxPreviewResponse {
+  configured: boolean;
+  previewCommand: string | null;
+  localOnly?: boolean;
+  preview: SandboxPreviewInfo;
+}
 
 export interface RunTraceResponse {
   runId: string;
@@ -411,6 +420,26 @@ export const api = {
     requestJson<{ sandbox: SandboxRecord; detail: RequirementDetail }>(
       withProjectParam(`/api/requirements/${encodeURIComponent(id)}/sandbox/setup`, projectId),
       { method: "POST", body: JSON.stringify({ action }) },
+    ),
+  getRequirementPreview: (projectId: string | null, id: string, signal?: AbortSignal) =>
+    requestJson<SandboxPreviewResponse>(
+      withProjectParam(`/api/requirements/${encodeURIComponent(id)}/preview`, projectId),
+      { signal },
+    ),
+  startRequirementPreview: (id: string, projectId?: string | null) =>
+    requestJson<SandboxPreviewResponse>(
+      withProjectParam(`/api/requirements/${encodeURIComponent(id)}/preview/start`, projectId),
+      { method: "POST", body: JSON.stringify({}) },
+    ),
+  touchRequirementPreview: (id: string, projectId?: string | null) =>
+    requestJson<SandboxPreviewResponse & { touched: boolean }>(
+      withProjectParam(`/api/requirements/${encodeURIComponent(id)}/preview/touch`, projectId),
+      { method: "POST", body: JSON.stringify({}) },
+    ),
+  stopRequirementPreview: (id: string, projectId?: string | null) =>
+    requestJson<SandboxPreviewResponse & { stopped: boolean }>(
+      withProjectParam(`/api/requirements/${encodeURIComponent(id)}/preview/stop`, projectId),
+      { method: "POST", body: JSON.stringify({}) },
     ),
   syncSandboxBase: (id: string, input?: { fetchRemote?: boolean }, projectId?: string | null) =>
     requestJson<{

@@ -1,16 +1,17 @@
-import { AlertTriangle, ShieldCheck } from "lucide-react";
+import { AlertTriangle, ExternalLink, Play, RefreshCw, ShieldCheck, Square } from "lucide-react";
 import type { RequirementDetail } from "../../../core/types.ts";
-import { screenshotUrl } from "../../api.ts";
+import { api, screenshotUrl } from "../../api.ts";
 import { t } from "../../i18n.ts";
-import { handleBannerAction, useDiffQuery } from "../../queries.ts";
+import { handleBannerAction, queryClient, queryKeys, useDiffQuery, usePreviewQuery } from "../../queries.ts";
 import { isManualChecklistCriterion } from "../../state.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
 import { Icon } from "../Icon.tsx";
 import { AsyncButton } from "../ui/async-button.tsx";
 import { Badge } from "../ui/badge.tsx";
-import { Button } from "../ui/button.tsx";
+import { Button, buttonVariants } from "../ui/button.tsx";
 import { ManualChecksChecklistCard } from "./ManualChecksChecklistCard.tsx";
 import { latestScenarioScreenshotBatch, screenshotBatchSource, screenshotPhaseBadge } from "./ScreenshotEvidenceSection.tsx";
+import { ReviewVerifiedChecksList } from "./shared.tsx";
 
 export function AcceptanceSummaryPanel({
   d,
@@ -24,8 +25,11 @@ export function AcceptanceSummaryPanel({
   const language = useUiStore((st) => st.language);
   const activeProjectId = useUiStore((st) => st.activeProjectId);
   const busy = useUiStore((st) => st.busy);
+  const setModal = useUiStore((st) => st.setModal);
   const { data: diffData } = useDiffQuery(activeProjectId, d.state.id, true, false);
+  const { data: previewData } = usePreviewQuery(activeProjectId, d.state.id, true);
   const s = d.state;
+  const preview = previewData?.preview ?? null;
   const cov = d.validity.coverage;
   const rev = s.reviewReport;
   const revState = d.validity.reviewValidity.effectiveState;
@@ -80,6 +84,46 @@ export function AcceptanceSummaryPanel({
   const covDotTone = d.validity.acceptanceGate.ok ? "success" : "warning";
   const diffDotTone = tamperingSignals.length > 0 ? "error" : fileCount > 0 ? "info" : "";
 
+  const handleStartPreview = async () => {
+    try {
+      const res = await api.startRequirementPreview(s.id, activeProjectId);
+      queryClient.setQueryData(queryKeys.preview(activeProjectId, s.id), res);
+      if (res.preview.url) {
+        useUiStore.getState().showToastKey("preview.startedToast", { url: res.preview.url });
+      }
+    } catch (err) {
+      await queryClient.invalidateQueries({ queryKey: queryKeys.preview(activeProjectId, s.id) });
+      useUiStore.getState().showToastError(err);
+    }
+  };
+
+  const handleStopPreview = async () => {
+    try {
+      const res = await api.stopRequirementPreview(s.id, activeProjectId);
+      queryClient.setQueryData(queryKeys.preview(activeProjectId, s.id), res);
+      useUiStore.getState().showToastKey("preview.stoppedToast");
+    } catch (err) {
+      await queryClient.invalidateQueries({ queryKey: queryKeys.preview(activeProjectId, s.id) });
+      useUiStore.getState().showToastError(err);
+    }
+  };
+
+  const handleTouchPreview = async () => {
+    try {
+      const res = await api.touchRequirementPreview(s.id, activeProjectId);
+      queryClient.setQueryData(queryKeys.preview(activeProjectId, s.id), res);
+      if (res.touched) {
+        useUiStore.getState().showToastKey("preview.keepaliveToast");
+      }
+    } catch (err) {
+      await queryClient.invalidateQueries({ queryKey: queryKeys.preview(activeProjectId, s.id) });
+      useUiStore.getState().showToastError(err);
+    }
+  };
+
+  const isPreviewRunning = preview?.state === "running";
+  const isLocalOnlyPreview = Boolean(previewData?.localOnly);
+
   return (
     <section
       className={`acceptance-gate ${gateToneClass}`}
@@ -95,6 +139,76 @@ export function AcceptanceSummaryPanel({
           </Badge>
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
+          {isPreviewRunning ? (
+            <>
+              {!isLocalOnlyPreview && preview?.url ? (
+                <>
+                  <a
+                    href={preview.url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className={buttonVariants({ size: "xs", variant: "outline" })}
+                    data-testid="preview-open-link"
+                  >
+                    <Icon icon={ExternalLink} size={14} />
+                    {t(language, "preview.openLink")}
+                  </a>
+                  <AsyncButton
+                    size="xs"
+                    variant="ghost"
+                    type="button"
+                    data-testid="preview-keepalive-btn"
+                    disabled={busy}
+                    onAction={handleTouchPreview}
+                  >
+                    <Icon icon={RefreshCw} size={14} />
+                    {t(language, "preview.keepaliveBtn")}
+                  </AsyncButton>
+                </>
+              ) : (
+                <Badge variant="secondary" size="sm" data-testid="preview-local-only-badge">
+                  {t(language, "preview.localOnlyBadge")}
+                </Badge>
+              )}
+              <AsyncButton
+                size="xs"
+                variant="ghost"
+                type="button"
+                data-testid="preview-stop-btn"
+                disabled={busy}
+                onAction={handleStopPreview}
+              >
+                <Icon icon={Square} size={14} />
+                {t(language, "preview.stopBtn")}
+              </AsyncButton>
+            </>
+          ) : isLocalOnlyPreview ? (
+            <Badge variant="secondary" size="sm" data-testid="preview-local-only-badge">
+              {t(language, "preview.localOnlyBadge")}
+            </Badge>
+          ) : previewData?.configured ? (
+            <AsyncButton
+              size="xs"
+              variant="outline"
+              type="button"
+              data-testid="preview-start-btn"
+              disabled={busy}
+              onAction={handleStartPreview}
+            >
+              <Icon icon={Play} size={14} />
+              {t(language, "preview.startBtn")}
+            </AsyncButton>
+          ) : (
+            <Button
+              size="xs"
+              variant="ghost"
+              type="button"
+              data-testid="preview-configure-btn"
+              onClick={() => setModal({ kind: "routing", tab: "project", draft: null })}
+            >
+              {t(language, "preview.configureBtn")}
+            </Button>
+          )}
           <Button size="xs" variant="ghost" type="button" onClick={onOpenDiff} data-testid="acceptance-view-diff-btn">
             {t(language, "accept.viewDiffBtn")}
           </Button>
@@ -220,6 +334,58 @@ export function AcceptanceSummaryPanel({
             </div>
           )}
         </div>
+      )}
+
+      {preview && (preview.state === "running" || preview.state === "failed") && (
+        <div
+          className="acceptance-subband space-y-1.5 text-xs"
+          data-testid="acceptance-preview-status"
+        >
+          {preview.state === "running" && preview.url ? (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2 min-w-0">
+                <span className="status-dot success shrink-0" aria-hidden="true" />
+                <a
+                  href={preview.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="font-mono font-semibold text-primary underline underline-offset-2"
+                >
+                  {preview.url}
+                </a>
+                <span className="text-muted-foreground">
+                  {t(language, "preview.runningHint", {
+                    minutes: Math.max(1, Math.round(preview.idleTimeoutMs / 60_000)),
+                  })}
+                </span>
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-1 text-destructive-foreground">
+              <div className="flex items-center gap-1.5 font-medium">
+                <Icon icon={AlertTriangle} size={14} className="shrink-0" />
+                <span>{preview.error ?? t(language, "preview.failedTitle")}</span>
+              </div>
+              {preview.logTail && (
+                <details className="text-xs text-muted-foreground">
+                  <summary className="cursor-pointer select-none">{t(language, "preview.showLogs")}</summary>
+                  <pre className="mt-1 max-h-40 overflow-auto rounded bg-muted/50 p-2 font-mono text-xs whitespace-pre-wrap">
+                    {preview.logTail}
+                  </pre>
+                </details>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {rev?.verifiedChecks && rev.verifiedChecks.length > 0 && (
+        <ReviewVerifiedChecksList
+          checks={rev.verifiedChecks}
+          language={language}
+          testId="acceptance-verified-checks"
+          compact
+        />
       )}
 
       {manualItems.length > 0 && (

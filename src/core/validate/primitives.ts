@@ -50,9 +50,10 @@ export function assertSafeExtensionKeys(
   obj: Record<string, unknown>,
   label: string,
   errorCode: "corrupt_record" | "invalid_input" = "corrupt_record",
+  maxKeyBytes = 128,
 ): void {
   for (const key of Object.keys(obj)) {
-    if (FORBIDDEN_EXTENSION_KEYS.has(key) || !isSafeText(key, 128)) {
+    if (FORBIDDEN_EXTENSION_KEYS.has(key) || !isSafeText(key, maxKeyBytes)) {
       throw new WorkbenchError(errorCode, `${label} 包含非法字段名`);
     }
   }

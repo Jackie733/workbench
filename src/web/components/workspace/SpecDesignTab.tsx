@@ -28,7 +28,12 @@ import { Label } from "../ui/label.tsx";
 import { Textarea } from "../ui/textarea.tsx";
 import { InlineDecisionCard } from "./InlineDecisionCard.tsx";
 import { SpecReviewCard } from "./SpecReviewCard.tsx";
-import { mapTone, type ConfirmApproval } from "./shared.tsx";
+import {
+  extractDesignSummary,
+  mapTone,
+  shouldCollapseDesignByDefault,
+  type ConfirmApproval,
+} from "./shared.tsx";
 import { CriteriaCoverageSection } from "./CriteriaCoverageSection.tsx";
 import { DesignDocumentSection } from "./DesignDocumentSection.tsx";
 import { RequirementAttachmentsSection } from "./RequirementAttachmentsSection.tsx";
@@ -93,6 +98,20 @@ export function SpecDesignTab({
   const activeVer = designViewVersion ?? s.designVersion;
   const isArchived = Boolean(s.archivedAt);
   const review = s.reviewReport;
+  const designSummary = useMemo(() => extractDesignSummary(d.designMarkdown), [d.designMarkdown]);
+  const collapseDesignByDefault = shouldCollapseDesignByDefault(designSummary);
+  const [designBodyOverride, setDesignBodyOverride] = useState<boolean | null>(null);
+  const designBodyExpanded = designBodyOverride ?? !collapseDesignByDefault;
+
+  useEffect(() => {
+    setDesignBodyOverride(null);
+  }, [s.id]);
+
+  useEffect(() => {
+    if (editingDesign || designComparePrev) {
+      setDesignBodyOverride(true);
+    }
+  }, [editingDesign, designComparePrev]);
 
   const openAnnotate = (anchor: string, initialMessage = "") => {
     setModal({ kind: "annotate_anchor", anchor, message: initialMessage, mode: "refine" });
@@ -118,6 +137,10 @@ export function SpecDesignTab({
   useEffect(() => {
     if (!highlightedAnchor) return;
     if (highlightedAnchor.nonce <= handledHighlightNonceRef.current) return;
+    if (highlightedAnchor.anchor.startsWith("design.md") && !designBodyExpanded) {
+      setDesignBodyOverride(true);
+      return;
+    }
     const container = specContainerRef.current;
     if (!container) return;
     const targets = Array.from(container.querySelectorAll<HTMLElement>("[data-anchor-target]"));
@@ -144,7 +167,7 @@ export function SpecDesignTab({
       highlightTimerRef.current = null;
       clearAnchorHighlight();
     }, 1800);
-  }, [highlightedAnchor, clearAnchorHighlight]);
+  }, [highlightedAnchor, clearAnchorHighlight, designBodyExpanded]);
 
   useEffect(() => {
     const dismissSelectionBar = () => setSelectionBar(null);
@@ -363,6 +386,42 @@ export function SpecDesignTab({
         />
       )}
 
+      {s.originalGoal && (
+        <section className="goal-quote" data-testid="original-goal-card">
+          <div className="flex items-center gap-2 mb-1">
+            <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+              {t(language, "spec.originalGoalTitle")}
+            </span>
+            <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
+              <Icon icon={Lock} size={14} /> {t(language, "spec.frozen")}
+            </span>
+          </div>
+          <div className="text-[13.5px] leading-relaxed text-foreground/90 whitespace-pre-wrap break-words" data-testid="original-goal-text">
+            {s.originalGoal}
+          </div>
+        </section>
+      )}
+
+      {!isArchived && <InlineDecisionCard d={d} runLocked={runLocked} confirmApproval={confirmApproval} />}
+
+      {s.humanDecisions && s.humanDecisions.length > 0 && (
+        <section className="adopted-decisions-bar" data-testid="adopted-decisions-card">
+          <div className="text-xs font-semibold text-muted-foreground mb-1.5">
+            {t(language, "decisions.adoptedTitle", { count: s.humanDecisions.length })}
+          </div>
+          <div className="flex flex-col gap-1.5 text-[12.5px]">
+            {s.humanDecisions.map((dec) => (
+              <div key={dec.id} className="flex flex-wrap items-baseline gap-1.5">
+                <Badge variant="info" size="sm">{dec.id}</Badge>
+                <span className="text-muted-foreground">{dec.question}</span>
+                <span className="text-muted-foreground">→</span>
+                <strong className="text-foreground">{dec.answer}</strong>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
       {s.stage === "planning" && Boolean(s.designHash) && (
         <section
           className={`review-panel ${
@@ -376,7 +435,7 @@ export function SpecDesignTab({
           }`}
           data-testid="design-review-card"
         >
-          <div className="doc-section-head" style={{ marginBottom: s.designReviewReport ? 8 : 0 }}>
+          <div className="doc-section-head" style={{ marginBottom: s.designReviewReport ? 8 : 4 }}>
             <div className="flex items-center gap-2 flex-wrap">
               <h3>{t(language, "designReview.cardTitle")}</h3>
               {s.designReviewReport && (
@@ -431,6 +490,9 @@ export function SpecDesignTab({
               </AsyncButton>
             </div>
           </div>
+          {!s.designReviewReport && (
+            <div className="muted xs">{t(language, "designReview.autoReviseNote")}</div>
+          )}
           {s.designReviewReport && (
             <>
               <div className="text-[14px] font-medium mb-2">{s.designReviewReport.summary}</div>
@@ -465,39 +527,14 @@ export function SpecDesignTab({
         </section>
       )}
 
-      {s.originalGoal && (
-        <section className="goal-quote" data-testid="original-goal-card">
-          <div className="flex items-center gap-2 mb-1">
+      {designSummary.summaryMarkdown && (
+        <section className="design-summary-card" data-testid="design-human-summary">
+          <div className="flex items-center justify-between gap-2 mb-1.5">
             <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-              {t(language, "spec.originalGoalTitle")}
-            </span>
-            <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
-              <Icon icon={Lock} size={14} /> {t(language, "spec.frozen")}
+              {t(language, "spec.designSummaryTitle")}
             </span>
           </div>
-          <div className="text-[13.5px] leading-relaxed text-foreground/90 whitespace-pre-wrap break-words" data-testid="original-goal-text">
-            {s.originalGoal}
-          </div>
-        </section>
-      )}
-
-      {!isArchived && <InlineDecisionCard d={d} runLocked={runLocked} confirmApproval={confirmApproval} />}
-
-      {s.humanDecisions && s.humanDecisions.length > 0 && (
-        <section className="adopted-decisions-bar" data-testid="adopted-decisions-card">
-          <div className="text-xs font-semibold text-muted-foreground mb-1.5">
-            {t(language, "decisions.adoptedTitle", { count: s.humanDecisions.length })}
-          </div>
-          <div className="flex flex-col gap-1.5 text-[12.5px]">
-            {s.humanDecisions.map((dec) => (
-              <div key={dec.id} className="flex flex-wrap items-baseline gap-1.5">
-                <Badge variant="info" size="sm">{dec.id}</Badge>
-                <span className="text-muted-foreground">{dec.question}</span>
-                <span className="text-muted-foreground">→</span>
-                <strong className="text-foreground">{dec.answer}</strong>
-              </div>
-            ))}
-          </div>
+          <MarkdownView markdown={designSummary.summaryMarkdown} className="md-body" />
         </section>
       )}
 
@@ -713,6 +750,9 @@ export function SpecDesignTab({
         busy={busy}
         runLocked={runLocked}
         activeVer={activeVer}
+        lineCount={designSummary.lineCount}
+        bodyExpanded={designBodyExpanded}
+        onToggleBodyExpanded={() => setDesignBodyOverride(!designBodyExpanded)}
         annotationCounts={annotationCounts}
         openAnnotate={openAnnotate}
         toggleDesignDiff={toggleDesignDiff}

@@ -3,27 +3,36 @@ import { WorkbenchError } from "../errors.ts";
 import { mutateRequirement } from "../store.ts";
 import {
   MAX_AGENT_RUNS,
+  REVIEW_CHECK_STATUSES,
   REVIEW_VERDICTS,
   type AgentRunRecord,
   type DesignReviewReport,
+  type ProviderSessionCursor,
   type RequirementDetail,
+  type ReviewCheckStatus,
   type ReviewFinding,
   type ReviewReport,
   type ReviewVerdict,
+  type ReviewVerifiedCheck,
   type RunBillingMode,
   type RunCostSummary,
   type RunTokenUsage,
 } from "../types.ts";
 import { sanitizeOutput, validateAgentRunRecord } from "../validate.ts";
+import { applyProviderSessionCursor, reserveProviderSessionCursor } from "../validate/runs.ts";
 import { appendTimeline, makeEvent, toDetail } from "./shared.ts";
 
-export async function startAgentRun(
+export async function startAgentRunWithReservation(
   root: string,
   id: string,
   recordInput: AgentRunRecord,
-  currentCodeSnapshotHash?: string | null,
-): Promise<RequirementDetail> {
+  opts?: {
+    currentCodeSnapshotHash?: string | null;
+    providerSession?: { key: string; target: { harness: string; model: string } };
+  },
+): Promise<{ detail: RequirementDetail; dispatchSeq: number }> {
   const record = validateAgentRunRecord(recordInput);
+  let assignedSeq = 1;
   const bundle = await mutateRequirement(root, id, undefined, (current, now) => {
     const { state } = current;
     const prev = state.agentRuns ?? [];
@@ -43,16 +52,41 @@ export async function startAgentRun(
       record.dispatchReason ? `调度原因：${record.dispatchReason}` : undefined,
       record.id,
     );
+    let nextProviderSessions = state.providerSessions;
+    if (opts?.providerSession) {
+      const reserved = reserveProviderSessionCursor(
+        state.providerSessions,
+        opts.providerSession.key,
+        opts.providerSession.target,
+        record.id,
+      );
+      nextProviderSessions = reserved.nextMap;
+      assignedSeq = reserved.dispatchSeq;
+    }
     return {
       runWrite: { record, rawLog: "" },
       state: {
         ...state,
         agentRuns: next,
+        ...(nextProviderSessions ? { providerSessions: nextProviderSessions } : {}),
         timeline: appendTimeline(state.timeline, event),
       },
     };
   });
-  return toDetail(bundle, currentCodeSnapshotHash ?? null);
+  return {
+    detail: toDetail(bundle, opts?.currentCodeSnapshotHash ?? null),
+    dispatchSeq: assignedSeq,
+  };
+}
+
+export async function startAgentRun(
+  root: string,
+  id: string,
+  recordInput: AgentRunRecord,
+  currentCodeSnapshotHash?: string | null,
+): Promise<RequirementDetail> {
+  const res = await startAgentRunWithReservation(root, id, recordInput, { currentCodeSnapshotHash });
+  return res.detail;
 }
 
 export async function finishAgentRun(
@@ -174,6 +208,7 @@ export async function recordReviewReport(
     summary: string;
     markdown: string;
     findings?: ReviewFinding[];
+    verifiedChecks?: ReviewVerifiedCheck[];
     reviewedSpecHash: string;
     reviewedCodeSnapshotHash: string;
     reviewedCommit?: string;
@@ -213,6 +248,29 @@ export async function recordReviewReport(
             : {}),
         }))
       : undefined;
+  const cleanVerifiedChecks =
+    Array.isArray(input.verifiedChecks) && input.verifiedChecks.length > 0
+      ? input.verifiedChecks
+          .slice(0, 64)
+          .filter(
+            (c) =>
+              c &&
+              typeof c.criterionId === "string" &&
+              /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(c.criterionId.trim()) &&
+              REVIEW_CHECK_STATUSES.includes(c.status as ReviewCheckStatus),
+          )
+          .map((c) => {
+            const method = typeof c.method === "string" && c.method.trim() ? sanitizeOutput(c.method.trim(), 480).text.trim() : "";
+            const evidence =
+              typeof c.evidence === "string" && c.evidence.trim() ? sanitizeOutput(c.evidence.trim(), 1400).text.trim() : "";
+            return {
+              criterionId: c.criterionId.trim(),
+              status: c.status,
+              ...(method ? { method } : {}),
+              ...(evidence ? { evidence } : {}),
+            };
+          })
+      : undefined;
   const safeSummary = sanitizeOutput(input.summary.trim(), 1800).text.trim() || "已完成独立代码审查";
   const safeMarkdown = sanitizeOutput(input.markdown.trim(), 60 * 1024).text.trim() || safeSummary;
   const bundle = await mutateRequirement(root, id, undefined, (current, now) => {
@@ -225,6 +283,7 @@ export async function recordReviewReport(
       summary: safeSummary,
       markdown: safeMarkdown,
       ...(cleanFindings && cleanFindings.length > 0 ? { findings: cleanFindings } : {}),
+      ...(cleanVerifiedChecks && cleanVerifiedChecks.length > 0 ? { verifiedChecks: cleanVerifiedChecks } : {}),
       reviewedSpecHash: input.reviewedSpecHash,
       reviewedCodeSnapshotHash: input.reviewedCodeSnapshotHash,
       ...(input.reviewedCommit && /^[0-9a-f]{7,64}$/i.test(input.reviewedCommit.trim())
@@ -344,4 +403,57 @@ export async function recordDesignReviewReport(
     };
   });
   return toDetail(bundle, input.currentCodeSnapshotHash ?? null);
+}
+
+export async function reserveRequirementProviderDispatch(
+  root: string,
+  id: string,
+  key: string,
+  target: { harness: string; model: string },
+  runId: string,
+  currentCodeSnapshotHash?: string | null,
+): Promise<{ detail: RequirementDetail; dispatchSeq: number }> {
+  let assignedSeq = 1;
+  const bundle = await mutateRequirement(root, id, undefined, (current) => {
+    const { state } = current;
+    const { nextMap, dispatchSeq } = reserveProviderSessionCursor(
+      state.providerSessions,
+      key,
+      target,
+      runId,
+    );
+    assignedSeq = dispatchSeq;
+    return {
+      state: {
+        ...state,
+        providerSessions: nextMap,
+      },
+    };
+  });
+  return { detail: toDetail(bundle, currentCodeSnapshotHash ?? null), dispatchSeq: assignedSeq };
+}
+
+export async function updateRequirementProviderSession(
+  root: string,
+  id: string,
+  key: string,
+  cursor: ProviderSessionCursor,
+  currentCodeSnapshotHash?: string | null,
+): Promise<{ detail: RequirementDetail; applied: boolean }> {
+  let wasApplied = false;
+  const bundle = await mutateRequirement(root, id, undefined, (current) => {
+    const { state } = current;
+    const { nextMap, applied } = applyProviderSessionCursor(state.providerSessions, key, cursor);
+    wasApplied = applied;
+    if (!applied) {
+      return { state };
+    }
+    return {
+      state: {
+        ...state,
+        providerSessions: nextMap,
+      },
+    };
+  });
+  return { detail: toDetail(bundle, currentCodeSnapshotHash ?? null), applied: wasApplied };
 }
