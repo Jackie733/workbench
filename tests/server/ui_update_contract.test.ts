@@ -53,9 +53,14 @@ describe("界面更新响应契约", () => {
       expect(response?.status).toBe(200);
       const result: unknown = await response!.json();
       if (!isRecord(result) || !isRecord(result.summary) || !isRecord(result.receipt)) throw new Error("缺少归档响应摘要或凭据");
-      const listed = listRequirements(fixture.root, { scope: archived ? "archived" : "cancelled" }).find((item) => item.id === cancelled.state.id);
-      if (!listed) throw new Error("对应列表缺少目标需求");
-      expect(result.summary).toEqual({ ...listed });
+      for (const scope of (archived ? ["all", "done", "archived", "cancelled"] as const : ["all", "cancelled"] as const)) {
+        const listed = listRequirements(fixture.root, { scope }).find((item) => item.id === cancelled.state.id);
+        if (!listed) throw new Error("对应列表缺少目标需求");
+        expect(result.summary).toEqual({ ...listed });
+      }
+      for (const scope of (archived ? ["active"] as const : ["active", "done", "archived"] as const)) {
+        expect(listRequirements(fixture.root, { scope }).some((item) => item.id === cancelled.state.id)).toBe(false);
+      }
       expect(result.summary.archivedAt).toBe(archived ? result.receipt.appliedAt : undefined);
       if (typeof result.summary.revision !== "number") throw new Error("缺少修订号");
       revision = result.summary.revision;

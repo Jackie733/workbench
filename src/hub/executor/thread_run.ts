@@ -166,7 +166,9 @@ export async function executeThreadRun(
     hubLanguage: hubOutputLanguage,
     contextText: message,
   });
-  const requirements = handoffMode === "native_resume" ? [] : listRequirements(base, { scope: "all" });
+  const requirements = handoffMode === "native_resume"
+    ? []
+    : listRequirements(base, { scope: "all" }).filter((item) => item.archivedAt === undefined);
 
   const prompt = buildProjectThreadPrompt({
     root: base,

@@ -26,15 +26,13 @@ import {
 } from "../ui/alert-dialog.tsx";
 import { Button } from "../ui/button.tsx";
 
-export function RequirementArchiveDialog({
+export function RequirementRestoreDialog({
   projectId,
   id,
-  archived,
   onClose,
 }: {
   projectId: string;
   id: string;
-  archived: boolean;
   onClose: () => void;
 }) {
   const language = useUiStore((s) => s.language);
@@ -60,9 +58,7 @@ export function RequirementArchiveDialog({
   const operation = candidates.find((row) => row?.status === "succeeded") ?? candidates[0];
   const pending = write.isPending || reconcile.isPending;
   const snapshot = preview.data;
-  const eligible = snapshot && (archived
-    ? snapshot.archivedAt === null && (snapshot.stage === "cancelled" || (snapshot.stage === "done" && snapshot.acceptedAt !== null))
-    : snapshot.archivedAt !== null);
+  const eligible = snapshot && snapshot.archivedAt !== null;
   const fresh = preview.isFetchedAfterMount && !preview.isFetching && !preview.isError && snapshot?.projectId === projectId;
   const uncertain = Boolean(operationId && !pending && operation?.status !== "succeeded" && operation?.status !== "rejected");
 
@@ -84,22 +80,22 @@ export function RequirementArchiveDialog({
       }
       onClose();
     })();
-  }, [operation, projectId, id, archived, hub, onClose]);
+  }, [operation, projectId, id, hub, onClose]);
 
   const confirm = () => {
     if (submittedRef.current || !snapshot || !fresh || !eligible || disabledReason) return;
     submittedRef.current = true;
     const nextId = createManagementOperationId();
     setOperationId(nextId);
-    write.mutate({ projectId, id, input: { archived, expectedRevision: snapshot.revision, operationId: nextId } });
+    write.mutate({ projectId, id, input: { archived: false, expectedRevision: snapshot.revision, operationId: nextId } });
   };
 
   return (
     <AlertDialog open onOpenChange={(open) => { if (!open && !pending) onClose(); }}>
-      <AlertDialogPopup data-testid="requirement-archive-dialog" initialFocus={cancelRef} finalFocus={returnFocusRef} className="max-w-xl">
+      <AlertDialogPopup data-testid="requirement-restore-dialog" initialFocus={cancelRef} finalFocus={returnFocusRef} className="max-w-xl">
         <AlertDialogHeader>
-          <AlertDialogTitle>{t(language, archived ? "archive.archive" : "archive.restore")}</AlertDialogTitle>
-          <AlertDialogDescription>{t(language, archived ? "archive.description" : "archive.restoreDescription")}</AlertDialogDescription>
+          <AlertDialogTitle>{t(language, "archive.restore")}</AlertDialogTitle>
+          <AlertDialogDescription>{t(language, "archive.restoreDescription")}</AlertDialogDescription>
         </AlertDialogHeader>
         <div className="space-y-3 px-6 pb-5 text-sm">
           {disabledReason && <p role="status">{t(language, disabledReason)}</p>}
@@ -129,7 +125,7 @@ export function RequirementArchiveDialog({
           {operationId && (
             <Button type="button" data-testid="archive-reconcile-btn" disabled={pending || operation?.status === "rejected"} onClick={() => reconcile.mutate(operationId)}>{t(language, "archive.reconcile")}</Button>
           )}
-          <Button type="button" data-testid="archive-confirm-btn" disabled={pending || Boolean(operationId) || Boolean(disabledReason) || !fresh || !eligible} onClick={confirm}>{t(language, archived ? "archive.archive" : "archive.restore")}</Button>
+          <Button type="button" data-testid="archive-confirm-btn" disabled={pending || Boolean(operationId) || Boolean(disabledReason) || !fresh || !eligible} onClick={confirm}>{t(language, "archive.restore")}</Button>
         </AlertDialogFooter>
       </AlertDialogPopup>
     </AlertDialog>

@@ -3,7 +3,7 @@ import type { AttachmentMeta, GitRemoteProvider, OutputLanguage, PrivacyMode, Re
 import type { RoutingConfig } from "../../hub/types.ts";
 import type { BrowseResponse, GiteeIssueListItem } from "../api.ts";
 
-export type Scope = RequirementScope | "decisions";
+export type Scope = Exclude<RequirementScope, "archived"> | "decisions";
 export type MainView = "workspace" | "insights";
 export type WorkspaceTab = "spec" | "diff" | "changes" | "timeline" | "audit";
 export type DrawerTab = "discuss" | "console" | "diff";
@@ -22,7 +22,7 @@ export interface CriterionDraft {
 
 export type ModalState =
   | null
-  | { kind: "requirement_archive"; projectId: string; id: string; archived: boolean }
+  | { kind: "requirement_restore"; projectId: string; id: string }
   | {
       kind: "new_req";
       goal: string;

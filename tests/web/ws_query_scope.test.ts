@@ -130,23 +130,23 @@ describe("归档权威结果与查询隔离", () => {
       expect(queryClient.getQueryData<RequirementResult>(key)?.detail.state.revision).toBe(3);
     } finally { queryRefreshQueue.clear(); queryClient.clear(); }
   });
-  test("归档视图项目切换取消旧查询，旧修订不能覆盖同项目新结果", async () => {
+  test("历史列表项目切换取消旧查询，旧修订不能覆盖同项目新结果", async () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    let release!: () => void;
-    const oldQuery = client.fetchQuery({ queryKey: queryKeys.requirements("甲", "archived"), queryFn: async () => { await new Promise<void>((resolve) => { release = resolve; }); return { items: ["甲的旧结果"] }; } }).catch(() => undefined);
+    const { promise, resolve: release } = Promise.withResolvers<void>();
+    const oldQuery = client.fetchQuery({ queryKey: queryKeys.requirements("甲", "all"), queryFn: async () => { await promise; return { items: ["甲的旧结果"] }; } }).catch(() => undefined);
     try {
-      await client.cancelQueries({ queryKey: queryKeys.requirements("甲", "archived"), exact: true });
-      client.setQueryData(queryKeys.requirements("乙", "archived"), { items: ["乙的归档结果"] });
-      client.setQueryData(queryKeys.requirements("乙", "all"), { items: ["乙的未归档结果"] });
+      await client.cancelQueries({ queryKey: ["requirements", "甲"] });
+      client.setQueryData(queryKeys.requirements("乙", "done"), { items: ["乙的历史结果"] });
+      client.setQueryData(queryKeys.requirements("乙", "all"), { items: ["乙的全部结果"] });
       release(); await oldQuery;
-      expect(client.getQueryData(queryKeys.requirements("甲", "archived"))).toBeUndefined();
-      expect(client.getQueryData(queryKeys.requirements("乙", "archived"))).toEqual({ items: ["乙的归档结果"] });
-      expect(client.getQueryData(queryKeys.requirements("乙", "all"))).toEqual({ items: ["乙的未归档结果"] });
+      expect(client.getQueryData(queryKeys.requirements("甲", "all"))).toBeUndefined();
+      expect(client.getQueryData(queryKeys.requirements("乙", "done"))).toEqual({ items: ["乙的历史结果"] });
+      expect(client.getQueryData(queryKeys.requirements("乙", "all"))).toEqual({ items: ["乙的全部结果"] });
       const newer = { detail: { state: { id: "REQ-001", revision: 7, archivedAt: 10 } } } as RequirementResult;
       client.setQueryData(queryKeys.requirement("乙", "REQ-001"), newer);
       await applyRequirementResult("乙", { detail: { state: { id: "REQ-001", revision: 6 } } } as RequirementResult, client);
       expect(client.getQueryData<RequirementResult>(queryKeys.requirement("乙", "REQ-001"))?.detail.state.revision).toBe(7);
-      expect(client.getQueryData(queryKeys.requirements("乙", "archived"))).toEqual({ items: ["乙的归档结果"] });
+      expect(client.getQueryData(queryKeys.requirements("乙", "done"))).toEqual({ items: ["乙的历史结果"] });
     } finally { client.clear(); }
   });
 });

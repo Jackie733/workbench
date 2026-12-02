@@ -240,18 +240,23 @@ describe("IDE 默认需求选中、项目排序与分类", () => {
 });
 
 describe("accepted requirement completion in the queue", () => {
-  test("only verified completion enters done; accepted delivery, wrap-up and legacy unknown remain active", () => {
+  test("verified completion and archived history enter done; unfinished unarchived delivery remains active", () => {
     const items = [
       summary("pending", { stage: "done", needsDecision: false, completion: { status: "pending_delivery", reason: null } }),
       summary("wrapup", { stage: "done", needsDecision: false, completion: { status: "pending_wrapup", reason: "cleanup pending" } }),
       summary("legacy", { stage: "done", needsDecision: false }),
       summary("complete", { stage: "done", needsDecision: false, completion: { status: "complete", reason: null } }),
       summary("cancelled", { stage: "cancelled", needsDecision: false }),
+      summary("archived-pending", { stage: "done", archivedAt: 123, needsDecision: false, completion: { status: "pending_delivery", reason: null } }),
+      summary("archived-cancelled", { stage: "cancelled", archivedAt: 124, needsDecision: false }),
     ];
     expect(filterRequirementsByScope(items, "active").map((item) => item.id)).toEqual(["pending", "wrapup", "legacy"]);
-    expect(filterRequirementsByScope(items, "done").map((item) => item.id)).toEqual(["complete"]);
-    expect(filterRequirementsByScope(items, "cancelled").map((item) => item.id)).toEqual(["cancelled"]);
+    expect(filterRequirementsByScope(items, "done").map((item) => item.id)).toEqual(["complete", "archived-pending", "archived-cancelled"]);
+    expect(filterRequirementsByScope(items, "cancelled").map((item) => item.id)).toEqual(["cancelled", "archived-cancelled"]);
     expect(filterRequirementsByScope(items, "all")).toEqual(items);
+    expect(orderUnifiedRequirements({ allItems: items, scope: "done", runs: [], projectId: "proj-a" }).items.map((item) => item.id))
+      .toEqual(["complete", "archived-pending", "archived-cancelled"]);
+    expect(orderUnifiedRequirements({ allItems: items, scope: "all", runs: [], projectId: "proj-a" }).items).toEqual(items);
     expect(pickDefaultRequirementId([items[3]!, items[1]!], [], "proj-a")).toBe("wrapup");
     expect(progressDetail(items[0]!, "en")).toContain("pending delivery");
     expect(progressDetail(items[1]!, "en")).toContain("pending wrap-up");

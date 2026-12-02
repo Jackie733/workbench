@@ -197,7 +197,7 @@ export const messages: Record<keyof typeof zhCN, string> = {
   "home.scope.active": "Active",
   "home.scope.decisions": "Decisions",
   "home.scope.done": "Done",
-  "home.scope.all": "All unarchived",
+  "home.scope.all": "All",
   "home.newRequirement": "New requirement",
   "home.decisionBox": "Awaiting your decision ({count})",
   "home.decisionFallback": "Needs confirmation",

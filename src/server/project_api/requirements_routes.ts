@@ -142,7 +142,6 @@ export async function handleRequirementsCollectionRoutes(req: Request, url: URL,
       const snapshot = await observeGitSnapshot(base);
       const existingList = listRequirements(base, {
         scope: "all",
-        includeArchived: true,
         currentCodeSnapshotHash: snapshot?.fingerprint ?? null,
       });
       const existingMatch = existingList.find(
@@ -221,7 +220,6 @@ export async function handleRequirementsCollectionRoutes(req: Request, url: URL,
     // Avoid importing the exact same GitHub Issue twice if an active/existing requirement already tracks it.
     const existingList = listRequirements(base, {
       scope: "all",
-      includeArchived: true,
       currentCodeSnapshotHash: snapshot?.fingerprint ?? null,
     });
     const existingMatch = existingList.find(

@@ -28,7 +28,7 @@ export const WORKBENCH_TOOL_DEFINITIONS: McpToolDefinition[] = [
   {
     name: "wb_list",
     description:
-      "List requirements with stage, core-derived end-to-end completion, task progress, and verification coverage. Stage done means accepted; scope done includes only fully completed delivery and wrap-up.",
+      "List requirements with stage, core-derived end-to-end completion, task progress, and verification coverage. Stage done means accepted. Scope done includes fully completed unarchived requirements and all archived history, including cancelled requirements; inspect completion for delivery and wrap-up evidence. Scope all includes archived history; active excludes it; cancelled includes archived cancellations.",
     inputSchema: {
       type: "object",
       additionalProperties: false,

@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { approveDesign, createRequirement, getRequirement, initProject, propose } from "../../src/core/engine.ts";
+import { approveDesign, createRequirement, getRequirement, initProject, propose, setRequirementArchived } from "../../src/core/engine.ts";
 import { pendingDeliverySettlement } from "../../src/core/completion.ts";
 import { mutateRequirement } from "../../src/core/store.ts";
 import { registerHubProject } from "../../src/hub/registry.ts";
@@ -18,7 +18,7 @@ import {
 const NODE_ID = "browser-management-node";
 const NODE_DIALOG = '[data-testid="node-management-dialog"]';
 const ADMISSION_DIALOG = '[data-testid="node-admission-confirm-dialog"]';
-const ARCHIVE_DIALOG = '[data-testid="requirement-archive-dialog"]';
+const RESTORE_DIALOG = '[data-testid="requirement-restore-dialog"]';
 const RETIRE_DIALOG = '[data-testid="management-retire-dialog"]';
 const tempDirs: string[] = [];
 const servers: WorkbenchServerHandle[] = [];
@@ -34,12 +34,12 @@ function temporary(prefix: string): string {
 }
 
 /** Fixed IPC controls only; the child owns a distinct Hub directory and real outbound socket. */
-async function startNode(url: string, password: string, nodeDir: string, legacy = false) {
+async function startNode(url: string, password: string, nodeDir: string, legacy = false, oldListScopes = false) {
   const messages: Array<{ type: string }> = [];
   const waiters = new Set<() => void>();
   const child = Bun.spawn([process.execPath, path.resolve(import.meta.dir, "../hub/fixtures/management_node.ts"), url, NODE_ID], {
     env: { ...process.env, WORKBENCH_HUB_DIR: nodeDir, WORKBENCH_TEST_NODE_TOKEN: password,
-      WORKBENCH_TEST_LEGACY_NODE: legacy ? "1" : "0" },
+      WORKBENCH_TEST_LEGACY_NODE: legacy ? "1" : "0", WORKBENCH_TEST_OLD_LIST_SCOPES: oldListScopes ? "1" : "0" },
     stdin: "ignore", stdout: "ignore", stderr: "inherit",
     ipc(message: unknown) {
       if (message && typeof message === "object" && "type" in message && typeof message.type === "string") {
@@ -142,7 +142,7 @@ async function controlReads(page: BrowserPage, pathname: string, mode: Controlle
   }, pathname, mode);
 }
 
-async function setup(legacy = false) {
+async function setup(legacy = false, oldListScopes = false) {
   const hubDir = temporary("wb-management-browser-hub-");
   const nodeDir = temporary("wb-management-browser-node-");
   process.env.WORKBENCH_HUB_DIR = hubDir;
@@ -158,7 +158,7 @@ async function setup(legacy = false) {
   servers.push(server);
   // Non-loopback hostname deliberately requires the real browser login/session cookie.
   const url = `http://${os.hostname()}:${server.port}`;
-  const node = await startNode(url, password, nodeDir, legacy);
+  const node = await startNode(url, password, nodeDir, legacy, oldListScopes);
   return { hubDir, nodeDir, rootA, rootB, projectA, projectB, server, url, password, node };
 }
 
@@ -196,18 +196,23 @@ async function admission(page: BrowserPage, paused: boolean) {
   );
 }
 
-async function seedAccepted(root: string, pendingDelivery: boolean) {
+async function seedAccepted(root: string, pendingDelivery: boolean, complete = false) {
   const created = await createRequirement(root, { goal: pendingDelivery ? "Alpha accepted but pending delivery" : "Beta merged but pending wrapup" });
   const now = Date.now();
-  return mutateRequirement(root, created.state.id, created.state.revision, ({ state }) => ({ state: {
+  const accepted = await mutateRequirement(root, created.state.id, created.state.revision, ({ state }) => ({ state: {
     ...state, stage: "done", acceptance: { acceptedAt: now, specHash: state.specHash,
       codeSnapshotHash: "a".repeat(64), verificationIds: [], note: "Retain acceptance" },
-    deliverySettlement: pendingDelivery ? pendingDeliverySettlement(now) : null,
+    deliverySettlement: complete
+      ? { ...pendingDeliverySettlement(now), mode: "local", targetBranch: "main", landedCommit: "b".repeat(40), landedAt: now }
+      : pendingDelivery ? pendingDeliverySettlement(now) : null,
     github: { repo: "example/management-browser", issue: { number: 1, url: "https://github.com/example/management-browser/issues/1",
       title: "Historical issue", state: "closed", lastSyncedAt: now },
       pr: { number: 2, url: "https://github.com/example/management-browser/pull/2", title: "Historical merged PR",
         headBranch: "feature/archive", baseBranch: "main", state: "merged", mergedAt: now, lastSyncedAt: now } },
   } }));
+  return setRequirementArchived(root, accepted.state.id, {
+    archived: true, expectedRevision: accepted.state.revision, operationId: crypto.randomUUID(),
+  });
 }
 
 beforeAll(async () => {
@@ -247,22 +252,46 @@ describe("real outbound bridge management browser acceptance", () => {
     }, 25_000);
   }
 
-  test("archive preview recovers after initial read failure via manual refresh", async () => {
+  test("older remote list scopes retain archived discovery and restoration in done and all", async () => {
+    const fixture = await setup(false, true);
+    await seedAccepted(fixture.rootA, true);
+    const page = await login(fixture.url, fixture.password);
+    const endpoint = `/api/requirements?project=${encodeURIComponent(fixture.projectA.id)}`;
+    expect((await readApi<{ items: unknown[] }>(page, `${endpoint}&scope=all`)).items).toEqual([]);
+    expect((await readApi<{ items: unknown[] }>(page, `${endpoint}&scope=archived`)).items).toHaveLength(1);
+    await clickReady(page, '[data-action="set-scope"][data-value="done"]');
+    await clickReady(page, '[data-testid="req-row-REQ-001"]');
+    await page.waitForSelector('[data-testid="archived-requirement-banner"]', { timeout: 8_000 });
+    await clickReady(page, '[data-action="set-scope"][data-value="all"]');
+    await page.waitForSelector('[data-testid="req-row-REQ-001"]', { timeout: 8_000 });
+    expect(await page.evaluate(() => document.querySelectorAll('[data-testid="req-row-REQ-001"]').length)).toBe(1);
+    await clickReady(page, '[data-testid="restore-requirement-btn"]');
+    await page.waitForSelector('[data-testid="archive-confirm-btn"]:not([disabled])', { timeout: 8_000 });
+    await clickReady(page, '[data-testid="archive-confirm-btn"]');
+    await gone(page, RESTORE_DIALOG);
+    expect(getRequirement(fixture.rootA, "REQ-001").state.archivedAt).toBeUndefined();
+    expect(getRequirement(fixture.rootA, "REQ-001").completion?.status).toBe("pending_delivery");
+    await clickReady(page, '[data-action="set-scope"][data-value="active"]');
+    await page.waitForSelector('[data-testid="req-row-REQ-001"]', { timeout: 8_000 });
+  }, 25_000);
+
+  test("restore preview recovers after initial read failure via manual refresh", async () => {
     const fixture = await setup();
     await seedAccepted(fixture.rootA, true);
     const page = await login(fixture.url, fixture.password);
+    await clickReady(page, '[data-action="set-scope"][data-value="done"]');
     await controlReads(page, "/api/requirements/REQ-001/archive-preview", "fail");
     await clickReady(page, '[data-testid="req-row-REQ-001"]');
     await clickReady(page, '[data-testid="more-menu-btn"]');
-    await clickReady(page, '[data-testid="menu-archive-btn"]');
-    await page.waitForFunction(() => document.querySelector('[data-testid="requirement-archive-dialog"]')?.textContent?.includes("Controlled initial read failure") === true, { timeout: 8_000 });
+    await clickReady(page, '[data-testid="menu-restore-btn"]');
+    await page.waitForFunction(() => document.querySelector('[data-testid="requirement-restore-dialog"]')?.textContent?.includes("Controlled initial read failure") === true, { timeout: 8_000 });
     expect(await disabled(page, '[data-testid="archive-confirm-btn"]')).toBe(true);
     await page.evaluate(() => { (window as unknown as ControlledReadWindow).__managementRead.mode = "pass"; });
     await clickReady(page, '[data-testid="archive-refresh-btn"]');
     await clickReady(page, '[data-testid="archive-confirm-btn"]');
-    await gone(page, ARCHIVE_DIALOG);
-    expect(getRequirement(fixture.rootA, "REQ-001").state.archivedAt).toBeGreaterThan(0);
-    expect((await operations(page)).operations).toEqual([expect.objectContaining({ action: "archive", status: "succeeded" })]);
+    await gone(page, RESTORE_DIALOG);
+    expect(getRequirement(fixture.rootA, "REQ-001").state.archivedAt).toBeUndefined();
+    expect((await operations(page)).operations).toEqual([expect.objectContaining({ action: "restore", status: "succeeded" })]);
   }, 25_000);
 
   for (const read of ["diagnostics", "archive preview"] as const) {
@@ -270,12 +299,13 @@ describe("real outbound bridge management browser acceptance", () => {
       const fixture = await setup();
       await seedAccepted(fixture.rootA, true);
       const page = await login(fixture.url, fixture.password);
+      await clickReady(page, '[data-action="set-scope"][data-value="done"]');
       await controlReads(page, read === "diagnostics" ? `/api/hub/nodes/${NODE_ID}/diagnostics` : "/api/requirements/REQ-001/archive-preview", "hold");
       if (read === "diagnostics") await openManagement(page);
       else {
         await clickReady(page, '[data-testid="req-row-REQ-001"]');
         await clickReady(page, '[data-testid="more-menu-btn"]');
-        await clickReady(page, '[data-testid="menu-archive-btn"]');
+        await clickReady(page, '[data-testid="menu-restore-btn"]');
       }
       await page.waitForFunction(() => (window as unknown as ControlledReadWindow).__managementRead.releases.length >= 1, { timeout: 8_000 });
       await fixture.node.command("disconnect", "connected");
@@ -301,7 +331,7 @@ describe("real outbound bridge management browser acceptance", () => {
         await clickReady(page, '[data-testid="archive-cancel-btn"]');
       }
       expect((await operations(page)).operations).toHaveLength(0);
-      expect(getRequirement(fixture.rootA, "REQ-001").state.archivedAt).toBeUndefined();
+      expect(getRequirement(fixture.rootA, "REQ-001").state.archivedAt).toBeGreaterThan(0);
     }, 25_000);
   }
 
@@ -377,7 +407,7 @@ describe("real outbound bridge management browser acceptance", () => {
     expect(getRequirement(fixture.rootA, "REQ-001").state.agentRuns?.filter((run) => run.status === "running")).toHaveLength(0);
   }, 45_000);
 
-  test("archive targets one remote project, preserves its sandbox and evidence, survives refresh, and restores only that view", async () => {
+  test("legacy archive is visible in done and all, preserves evidence, and restores only its original stage and project", async () => {
     const fixture = await setup();
     await seedAccepted(fixture.rootA, true);
     await seedAccepted(fixture.rootB, false);
@@ -396,16 +426,17 @@ describe("real outbound bridge management browser acceptance", () => {
     } }));
     const registryBefore = fs.readFileSync(sandboxRegistry);
     const page = await login(fixture.url, fixture.password);
+    await clickReady(page, '[data-action="set-scope"][data-value="done"]');
     await clickReady(page, '[data-testid="req-row-REQ-001"]');
     await clickReady(page, '[data-testid="more-menu-btn"]');
-    await clickReady(page, '[data-testid="menu-archive-btn"]');
+    await clickReady(page, '[data-testid="menu-restore-btn"]');
     await page.waitForSelector('[data-testid="archive-preview"]', { timeout: 8_000 });
     const previewText = await page.evaluate(() => document.querySelector('[data-testid="archive-preview"]')?.textContent ?? "");
     expect(previewText).toContain("Alpha accepted but pending delivery");
     expect(await page.evaluate(() => document.querySelector('[data-testid="archive-retained-warning"]')?.textContent ?? "")).toMatch(/沙箱|sandbox/i);
-    await clickReady(page, '[data-testid="archive-confirm-btn"]');
-    await gone(page, ARCHIVE_DIALOG);
-    await gone(page, '[data-testid="req-row-REQ-001"]');
+    await clickReady(page, '[data-testid="archive-cancel-btn"]');
+    await gone(page, RESTORE_DIALOG);
+    await page.waitForSelector('[data-testid="req-row-REQ-001"]', { timeout: 8_000 });
     expect(getRequirement(fixture.rootA, "REQ-001").state.archivedAt).toBeGreaterThan(0);
     expect(getRequirement(fixture.rootA, "REQ-001").state.acceptance).toEqual(beforeA.state.acceptance);
     expect(getRequirement(fixture.rootA, "REQ-001").completion).toEqual(beforeA.completion);
@@ -418,18 +449,22 @@ describe("real outbound bridge management browser acceptance", () => {
     await page.waitForSelector('[data-testid="req-row-REQ-001"]', { timeout: 8_000 });
     expect(fs.readFileSync(path.join(fixture.rootB, ".workbench/items/REQ-001/state.json"))).toEqual(beforeB);
     await clickReady(page, `[data-testid="hub-project-${fixture.projectA.id}"]`);
-    await clickReady(page, '[data-testid="scope-archived"]');
+    await clickReady(page, '[data-action="set-scope"][data-value="all"]');
     await page.waitForSelector('[data-testid="req-row-REQ-001"]', { timeout: 8_000 });
     await page.goto(fixture.url, { waitUntil: "networkidle0" });
-    await clickReady(page, '[data-testid="scope-archived"]');
+    await clickReady(page, '[data-action="set-scope"][data-value="done"]');
     await clickReady(page, '[data-testid="req-row-REQ-001"]');
     await clickReady(page, '[data-testid="restore-requirement-btn"]');
     await page.waitForSelector('[data-testid="archive-preview"]', { timeout: 8_000 });
     await clickReady(page, '[data-testid="archive-confirm-btn"]');
-    await gone(page, ARCHIVE_DIALOG);
+    await gone(page, RESTORE_DIALOG);
     await gone(page, '[data-testid="req-row-REQ-001"]');
     await gone(page, '[data-testid="workspace-detail"]');
     expect(getRequirement(fixture.rootA, "REQ-001").state.archivedAt).toBeUndefined();
+    expect(getRequirement(fixture.rootA, "REQ-001").state.stage).toBe("done");
+    expect(getRequirement(fixture.rootA, "REQ-001").completion?.status).toBe("pending_delivery");
+    await clickReady(page, '[data-action="set-scope"][data-value="active"]');
+    await page.waitForSelector('[data-testid="req-row-REQ-001"]', { timeout: 8_000 });
     await clickReady(page, '[data-action="set-scope"][data-value="all"]');
     await page.waitForSelector('[data-testid="req-row-REQ-001"]', { timeout: 8_000 });
     expect(fs.readFileSync(sandboxRegistry)).toEqual(registryBefore);
@@ -473,40 +508,42 @@ describe("real outbound bridge management browser acceptance", () => {
     expect((await operations(page)).operations).toHaveLength(1);
   }, 35_000);
 
-  test("archive with a lost response stays open and verifies its original receipt without reposting", async () => {
+  test("restore with a lost response stays open and verifies its original receipt without reposting", async () => {
     const fixture = await setup();
     await seedAccepted(fixture.rootA, true);
     const page = await login(fixture.url, fixture.password);
+    await clickReady(page, '[data-action="set-scope"][data-value="done"]');
     await clickReady(page, '[data-testid="req-row-REQ-001"]');
     await clickReady(page, '[data-testid="more-menu-btn"]');
-    await clickReady(page, '[data-testid="menu-archive-btn"]');
+    await clickReady(page, '[data-testid="menu-restore-btn"]');
     await page.waitForSelector('[data-testid="archive-preview"]', { timeout: 8_000 });
     await fixture.node.command("drop_next_management_response", "drop_armed");
     await clickReady(page, '[data-testid="archive-confirm-btn"]');
     await page.waitForSelector('[data-testid="archive-unknown"]', { timeout: 8_000 });
     const unknown = (await operations(page)).operations;
     expect(unknown).toHaveLength(1);
-    expect(unknown[0]).toMatchObject({ action: "archive", status: "unknown" });
+    expect(unknown[0]).toMatchObject({ action: "restore", status: "unknown" });
     expect(await disabled(page, '[data-testid="archive-confirm-btn"]')).toBe(true);
-    expect(await page.evaluate((selector: string) => document.querySelector(selector)?.textContent ?? "", ARCHIVE_DIALOG))
+    expect(await page.evaluate((selector: string) => document.querySelector(selector)?.textContent ?? "", RESTORE_DIALOG))
       .toContain(unknown[0]!.operationId);
-    expect(getRequirement(fixture.rootA, "REQ-001").state.archivedAt).toBeGreaterThan(0);
+    expect(getRequirement(fixture.rootA, "REQ-001").state.archivedAt).toBeUndefined();
     await page.waitForFunction(
       `fetch("/api/hub/state").then(r => r.json()).then(s => s.nodes.some(n => n.nodeId === "${NODE_ID}" && n.connected))`,
       { timeout: 8_000 },
     );
     await clickReady(page, '[data-testid="archive-reconcile-btn"]');
-    await gone(page, ARCHIVE_DIALOG);
+    await gone(page, RESTORE_DIALOG);
     const verified = (await operations(page)).operations;
     expect(verified).toHaveLength(1);
-    expect(verified[0]).toMatchObject({ operationId: unknown[0]!.operationId, action: "archive", status: "succeeded" });
+    expect(verified[0]).toMatchObject({ operationId: unknown[0]!.operationId, action: "restore", status: "succeeded" });
     await gone(page, '[data-testid="req-row-REQ-001"]');
   }, 30_000);
 
-  test("legacy hello cannot authorize management or archive, while original project reading remains available", async () => {
+  test("legacy hello cannot authorize management or restore, while archived project reading remains available", async () => {
     const fixture = await setup(true);
     await seedAccepted(fixture.rootA, true);
     const page = await login(fixture.url, fixture.password);
+    await clickReady(page, '[data-action="set-scope"][data-value="done"]');
     await openManagement(page);
     expect(await disabled(page, '[data-testid="node-management-pause"]')).toBe(true);
     expect(await page.evaluate((selector: string) => document.querySelector(selector)?.textContent ?? "", NODE_DIALOG)).toMatch(/不支持|unsupported|does not support/i);
@@ -514,16 +551,17 @@ describe("real outbound bridge management browser acceptance", () => {
     await clickReady(page, '[data-testid="node-management-close"]');
     await clickReady(page, '[data-testid="req-row-REQ-001"]');
     await clickReady(page, '[data-testid="more-menu-btn"]');
-    expect(await disabled(page, '[data-testid="menu-archive-btn"]')).toBe(true);
+    expect(await disabled(page, '[data-testid="menu-restore-btn"]')).toBe(true);
     await page.keyboard.press("Escape");
-    expect(await disabled(page, '[data-testid="scope-archived"]')).toBe(true);
-    expect(getRequirement(fixture.rootA, "REQ-001").state.archivedAt).toBeUndefined();
+    expect(await disabled(page, '[data-testid="restore-requirement-btn"]')).toBe(true);
+    expect(getRequirement(fixture.rootA, "REQ-001").state.archivedAt).toBeGreaterThan(0);
   }, 30_000);
 
   test("English and Chinese long confirmations fit, keyboard cancellation restores focus and never submits", async () => {
     const fixture = await setup();
     await seedAccepted(fixture.rootA, true);
     const page = await login(fixture.url, fixture.password);
+    await clickReady(page, '[data-action="set-scope"][data-value="done"]');
     for (const language of ["en", "zh-CN"] as const) {
       await selectUiOption(page, '[data-testid="ui-language-select"]', language);
       await page.setViewport({ width: 1120, height: 800 });
@@ -543,7 +581,7 @@ describe("real outbound bridge management browser acceptance", () => {
       await focused(page, `[data-testid="node-manage-${NODE_ID}"]`);
       await clickReady(page, '[data-testid="req-row-REQ-001"]');
       await clickReady(page, '[data-testid="more-menu-btn"]');
-      await clickReady(page, '[data-testid="menu-archive-btn"]');
+      await clickReady(page, '[data-testid="menu-restore-btn"]');
       await page.waitForSelector('[data-testid="archive-preview"]', { timeout: 8_000 });
       await focused(page, '[data-testid="archive-cancel-btn"]');
       const warning = await page.evaluate(() => document.querySelector('[data-testid="archive-retained-warning"]')?.textContent ?? "");
@@ -555,42 +593,88 @@ describe("real outbound bridge management browser acceptance", () => {
         const controls = [...dialog.querySelectorAll<HTMLButtonElement>('button')].filter((button) => button.offsetWidth > 0);
         return { fits: bounds.left >= 0 && bounds.right <= innerWidth && bounds.top >= 0 && bounds.bottom <= innerHeight,
           labelsFit: controls.every((button) => button.scrollWidth <= button.clientWidth + 1) };
-      }, ARCHIVE_DIALOG);
+      }, RESTORE_DIALOG);
       expect(geometry).toEqual({ fits: true, labelsFit: true });
       await page.keyboard.press("Escape");
-      await gone(page, ARCHIVE_DIALOG);
+      await gone(page, RESTORE_DIALOG);
       // The menu item is unmounted; focus must return to its persistent more-menu trigger.
       await focused(page, '[data-testid="more-menu-btn"]');
       expect((await operations(page)).operations).toHaveLength(0);
       expect((await diagnostics(page)).admission).toMatchObject({ paused: false, revision: 0 });
-      expect(getRequirement(fixture.rootA, "REQ-001").state.archivedAt).toBeUndefined();
+      expect(getRequirement(fixture.rootA, "REQ-001").state.archivedAt).toBeGreaterThan(0);
     }
   }, 40_000);
 
-  test("single-project archive uses explicit default and keeps local operation history reachable", async () => {
+  test("single-project restore uses explicit default and keeps completed records in done and local history reachable", async () => {
     process.env.WORKBENCH_HUB_DIR = temporary("wb-local-management-browser-");
     const root = initGitRepoIn(tempDirs);
     await initProject(root, { name: "Local archive fixture", privacyMode: "local" });
-    await seedAccepted(root, true);
+    await seedAccepted(root, false, true);
     const server = await startWorkbenchServer({ root, port: 0, writeDiscovery: false });
     servers.push(server);
     const page = await browser!.newPage();
     pages.push(page);
     await page.setViewport({ width: 1280, height: 900 });
     await page.goto(server.url, { waitUntil: "networkidle0" });
+    await clickReady(page, '[data-action="set-scope"][data-value="done"]');
     await clickReady(page, '[data-testid="req-row-REQ-001"]');
     await clickReady(page, '[data-testid="more-menu-btn"]');
-    await clickReady(page, '[data-testid="menu-archive-btn"]');
+    await clickReady(page, '[data-testid="menu-restore-btn"]');
     await page.waitForSelector('[data-testid="archive-preview"]', { timeout: 8_000 });
     expect(await page.evaluate(() => document.querySelector('[data-testid="archive-preview"]')?.textContent)).toContain("default");
     await clickReady(page, '[data-testid="archive-confirm-btn"]');
-    await gone(page, ARCHIVE_DIALOG);
-    expect(getRequirement(root, "REQ-001").state.archivedAt).toBeGreaterThan(0);
+    await gone(page, RESTORE_DIALOG);
+    expect(getRequirement(root, "REQ-001").state.archivedAt).toBeUndefined();
+    expect(getRequirement(root, "REQ-001").completion?.status).toBe("complete");
+    await page.waitForSelector('[data-testid="req-row-REQ-001"]', { timeout: 8_000 });
+    await page.waitForSelector('[data-testid="workspace-detail"]', { timeout: 8_000 });
+    await clickReady(page, '[data-testid="more-menu-btn"]');
+    expect(await page.evaluate(() => document.querySelector('[data-testid="menu-archive-btn"]'))).toBeNull();
+    expect(await page.evaluate(() => document.querySelector('[data-testid="menu-restore-btn"]'))).toBeNull();
+    await page.keyboard.press("Escape");
     await clickReady(page, '[data-testid="node-manage-local"]');
     await page.waitForSelector('[data-testid="node-management-history"]', { timeout: 8_000 });
     const history = await readApi<{ operations: Operation[] }>(page, "/api/hub/management-operations?node=local");
-    expect(history.operations).toEqual([expect.objectContaining({ action: "archive", status: "succeeded" })]);
+    expect(history.operations).toEqual([expect.objectContaining({ action: "restore", status: "succeeded" })]);
     await page.waitForFunction((id: unknown) => document.querySelector('[data-testid="node-management-history"]')?.textContent?.includes(String(id)) === true, { timeout: 8_000 }, history.operations[0]!.operationId);
     expect(await page.evaluate(() => document.querySelector('[data-testid="node-management-pause"]'))).toBeNull();
+  }, 25_000);
+
+  test("restore rejects a stale preview without changing the legacy archive", async () => {
+    const fixture = await setup();
+    await seedAccepted(fixture.rootA, true);
+    const page = await login(fixture.url, fixture.password);
+    await clickReady(page, '[data-action="set-scope"][data-value="done"]');
+    await clickReady(page, '[data-testid="req-row-REQ-001"]');
+    await clickReady(page, '[data-testid="more-menu-btn"]');
+    await clickReady(page, '[data-testid="menu-restore-btn"]');
+    await page.waitForSelector('[data-testid="archive-confirm-btn"]:not([disabled])', { timeout: 8_000 });
+    const before = getRequirement(fixture.rootA, "REQ-001");
+    await mutateRequirement(fixture.rootA, "REQ-001", before.state.revision, ({ state }) => ({ state: { ...state, title: "Changed after preview" } }));
+    await clickReady(page, '[data-testid="archive-confirm-btn"]');
+    await page.waitForFunction(() => [...document.querySelectorAll('[data-testid="requirement-restore-dialog"] [role="alert"]')].some((alert) => /修订|revision|rejected|拒绝/i.test(alert.textContent ?? "")), { timeout: 8_000 });
+    expect(getRequirement(fixture.rootA, "REQ-001").state.archivedAt).toBe(before.state.archivedAt);
+    expect((await operations(page)).operations).toEqual([expect.objectContaining({ action: "restore", status: "rejected" })]);
+    expect(await disabled(page, '[data-testid="archive-confirm-btn"]')).toBe(true);
+  }, 25_000);
+
+  test("offline blocks legacy restore and reconnect makes the same history reachable again", async () => {
+    const fixture = await setup();
+    await seedAccepted(fixture.rootA, true);
+    const page = await login(fixture.url, fixture.password);
+    await clickReady(page, '[data-action="set-scope"][data-value="done"]');
+    await clickReady(page, '[data-testid="req-row-REQ-001"]');
+    await page.waitForSelector('[data-testid="restore-requirement-btn"]:not([disabled])', { timeout: 8_000 });
+    await fixture.node.stop();
+    await page.waitForSelector('[data-testid="remote-node-offline-card"]', { timeout: 8_000 });
+    expect(await page.evaluate(() => document.querySelector('[data-testid="restore-requirement-btn"]'))).toBeNull();
+    expect(await page.evaluate(() => document.querySelector('[data-testid="menu-restore-btn"]'))).toBeNull();
+    expect((await operations(page)).operations).toHaveLength(0);
+    expect(getRequirement(fixture.rootA, "REQ-001").state.archivedAt).toBeGreaterThan(0);
+    await startNode(fixture.url, fixture.password, fixture.nodeDir);
+    await page.waitForSelector('[data-testid="req-row-REQ-001"]', { timeout: 8_000 });
+    await clickReady(page, '[data-testid="req-row-REQ-001"]');
+    await page.waitForSelector('[data-testid="restore-requirement-btn"]:not([disabled])', { timeout: 8_000 });
+    expect(getRequirement(fixture.rootA, "REQ-001").state.archivedAt).toBeGreaterThan(0);
   }, 25_000);
 });

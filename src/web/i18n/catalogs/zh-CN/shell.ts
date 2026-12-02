@@ -195,7 +195,7 @@ export const messages = {
   "home.scope.active": "活跃",
   "home.scope.decisions": "待拍板",
   "home.scope.done": "已完成",
-  "home.scope.all": "全部未归档",
+  "home.scope.all": "全部",
   "home.newRequirement": "新建需求",
   "home.decisionBox": "待你拍板 ({count})",
   "home.decisionFallback": "待确认",

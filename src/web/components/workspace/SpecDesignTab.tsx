@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Lock } from "lucide-react";
-import { matchesRequirementScope } from "../../../core/completion.ts";
 import type { RequirementDetail } from "../../../core/types.ts";
 import { api } from "../../api.ts";
 import { t } from "../../i18n.ts";
@@ -734,7 +733,7 @@ export function SpecDesignTab({
           <div className="doc-section-head">
             <h3>
               {t(language, "spec.subReqsTitle", {
-                done: d.subRequirements.filter((child) => matchesRequirementScope(child, "done")).length,
+                done: d.subRequirements.filter((child) => child.stage === "done" && child.completion?.status === "complete").length,
                 total: d.subRequirements.length,
               })}
             </h3>

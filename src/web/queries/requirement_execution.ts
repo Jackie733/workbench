@@ -151,7 +151,24 @@ export function useRequirementsQuery(activeProjectId: string | null, scope: Scop
   const fetchScope = scope === "decisions" ? "all" : scope;
   return useQuery({
     queryKey: queryKeys.requirements(activeProjectId, fetchScope),
-    queryFn: ({ signal, queryKey: [, projectId] }) => api.listRequirements(projectId, fetchScope, signal),
+    queryFn: async ({ signal, queryKey: [, projectId] }) => {
+      const hub = queryClient.getQueryData<HubStateResponse>(queryKeys.hubState);
+      const project = hub?.projects.find((item) => item.id === projectId);
+      // Older remote nodes exclude archives from all; archive.v1 supports their separate history query.
+      const includeHistory = fetchScope === "all" && project?.nodeId && project.nodeId !== "local" &&
+        getRequirementArchiveDisabledReason(hub, projectId) === null;
+      if (!includeHistory) return api.listRequirements(projectId, fetchScope, signal);
+      const [list, history] = await Promise.all([
+        api.listRequirements(projectId, fetchScope, signal),
+        api.listRequirements(projectId, "archived", signal),
+      ]);
+      const items = new Map(list.items.map((item) => [item.id, item]));
+      for (const item of history.items) {
+        const current = items.get(item.id);
+        if (!current || item.revision > current.revision) items.set(item.id, item);
+      }
+      return { ...list, items: [...items.values()].sort((a, b) => b.updatedAt - a.updatedAt || b.id.localeCompare(a.id)) };
+    },
     enabled,
   });
 }

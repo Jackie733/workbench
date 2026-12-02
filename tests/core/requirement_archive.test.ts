@@ -92,10 +92,12 @@ describe("recoverable requirement archive", () => {
     expect(getRequirement(root, id).subRequirements?.[0]?.id).toBe(child.state.id);
     expect(getRequirement(root, child.state.id).state.parentId).toBe(id);
     expect(listRequirementIds(root)).toContain(id);
-    for (const scope of ["all", "active", "done", "cancelled"] as const) expect(listRequirements(root, { scope }).some((item) => item.id === id)).toBe(false);
-    expect(listRequirements(root, { scope: "archived" })[0]).toMatchObject({ id, archivedAt, revision });
-    expect(listRequirements(root, { scope: "all", includeArchived: true }).some((item) => item.id === id)).toBe(true);
-    expect(listRequirements(root, { scope: "active", includeArchived: true }).some((item) => item.id === id)).toBe(false);
+    for (const scope of ["all", "done", "archived"] as const) {
+      expect(listRequirements(root, { scope }).find((item) => item.id === id)).toMatchObject({ id, archivedAt, revision });
+    }
+    for (const scope of ["active", "cancelled"] as const) {
+      expect(listRequirements(root, { scope }).some((item) => item.id === id)).toBe(false);
+    }
     const restored = await setRequirementArchived(root, id, input(revision, false));
     expect(restored.detail.state.archivedAt).toBeUndefined();
     expect(restored.detail.state.acceptance).toEqual(state.acceptance);
@@ -402,8 +404,14 @@ describe("recoverable requirement archive", () => {
       !isRecord(payload.detail) || !isRecord(payload.detail.state)) throw new Error("Missing archive response fields");
     expect(payload.summary.archivedAt).toBe(payload.receipt.appliedAt);
     expect(payload.detail.state.archivedAt).toBe(payload.summary.archivedAt);
-    const result = await executeWorkbenchTool(root, "wb_list", { scope: "archived" });
-    expect(result).toMatchObject({ items: [{ id }] });
+    for (const scope of ["all", "done", "cancelled", "archived"] as const) {
+      const result = await executeWorkbenchTool(root, "wb_list", { scope });
+      expect(result).toMatchObject({ items: [{ id }] });
+      const listed = await request(root, `/api/requirements?scope=${scope}`, undefined, api);
+      expect(listed?.status).toBe(200);
+      expect(await listed!.json()).toMatchObject({ items: [{ id }] });
+    }
+    expect(await executeWorkbenchTool(root, "wb_list", { scope: "active" })).toMatchObject({ items: [] });
     await expect(executeWorkbenchTool(root, "wb_list", { scope: "garbage" })).rejects.toMatchObject({ code: "invalid_input" });
     expect(() => listRequirements(root, { scope: "garbage" as RequirementScope })).toThrow();
     await expect(request(root, "/api/requirements?scope=garbage", undefined, api))

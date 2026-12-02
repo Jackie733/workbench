@@ -21,7 +21,7 @@ import { AddProjectModal } from "./modals/AddProjectModal.tsx";
 import { DeliverModal } from "./modals/DeliverModal.tsx";
 import { NewRequirementModal } from "./modals/NewRequirementModal.tsx";
 import { ObservabilityPricingModal } from "./modals/ObservabilityPricingModal.tsx";
-import { RequirementArchiveDialog } from "./modals/RequirementArchiveDialog.tsx";
+import { RequirementRestoreDialog } from "./modals/RequirementRestoreDialog.tsx";
 import {
   AcceptModal,
   LifecycleModal,
@@ -130,12 +130,11 @@ export function Modals() {
     isGiteeProject,
   };
 
-  if (m.kind === "requirement_archive") return (
-    <RequirementArchiveDialog
-      key={`${modalInstanceId}:${m.projectId}:${m.id}:${m.archived}`}
+  if (m.kind === "requirement_restore") return (
+    <RequirementRestoreDialog
+      key={`${modalInstanceId}:${m.projectId}:${m.id}`}
       projectId={m.projectId}
       id={m.id}
-      archived={m.archived}
       onClose={() => closeModal(modalInstanceId)}
     />
   );

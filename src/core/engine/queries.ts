@@ -37,7 +37,6 @@ export function listRequirements(
   root: string,
   options: {
     scope?: RequirementScope;
-    includeArchived?: boolean;
     stage?: Stage;
     currentCodeSnapshotHash?: string | null;
     codeSnapshotsById?: ReadonlyMap<string, string | null>;
@@ -64,8 +63,7 @@ export function listRequirements(
     }
     const stage = bundle.state.stage;
     const completion = deriveRequirementCompletion(bundle.state);
-    if (!(scope === "all" && options.includeArchived) &&
-      !matchesRequirementScope({ stage, completion, archivedAt: bundle.state.archivedAt }, scope)) continue;
+    if (!matchesRequirementScope({ stage, completion, archivedAt: bundle.state.archivedAt }, scope)) continue;
     if (options.stage && stage !== options.stage) continue;
     const effectiveSnapshot = options.codeSnapshotsById?.has(id)
       ? (options.codeSnapshotsById.get(id) ?? null)

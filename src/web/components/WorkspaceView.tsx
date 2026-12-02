@@ -133,10 +133,10 @@ export function WorkspaceView() {
   const isArchived = Boolean(s.archivedAt);
   const archiveDisabledReason = getRequirementArchiveDisabledReason(hub, activeProjectId);
   const archiveProjectId = hub?.hubMode ? activeProjectId ?? hub.activeProjectId : "default";
-  const openArchiveDialog = (archived: boolean) => {
+  const openRestoreDialog = () => {
     if (!archiveProjectId || archiveDisabledReason) return;
     setMoreMenuOpen(false);
-    setModal({ kind: "requirement_archive", projectId: archiveProjectId, id: s.id, archived });
+    setModal({ kind: "requirement_restore", projectId: archiveProjectId, id: s.id });
   };
   const stageMeta = STAGE_META[s.stage];
   const { banner } = validity;
@@ -580,17 +580,17 @@ export function WorkspaceView() {
                   {t(language, "ws.menu.reopen")}
                 </MenuItem>
               )}
-              {(isArchived || s.stage === "cancelled" || (s.stage === "done" && s.acceptance)) && (
+              {isArchived && (
                 <MenuItem
                   nativeButton
                   disabled={busy || runningThis || Boolean(archiveDisabledReason)}
-                  onClick={() => openArchiveDialog(!isArchived)}
-                  render={<button type="button" data-testid="menu-archive-btn" title={archiveDisabledReason ? t(language, archiveDisabledReason) : undefined} />}
+                  onClick={openRestoreDialog}
+                  render={<button type="button" data-testid="menu-restore-btn" title={archiveDisabledReason ? t(language, archiveDisabledReason) : undefined} />}
                 >
-                  {t(language, isArchived ? "archive.restore" : "archive.archive")}
+                  {t(language, "archive.restore")}
                 </MenuItem>
               )}
-              {archiveDisabledReason && <div className="muted xs max-w-64 px-2 py-1">{t(language, archiveDisabledReason)}</div>}
+              {isArchived && archiveDisabledReason && <div className="muted xs max-w-64 px-2 py-1">{t(language, archiveDisabledReason)}</div>}
               <MenuSeparator />
               <MenuItem
                 nativeButton
@@ -682,7 +682,7 @@ export function WorkspaceView() {
           <div className="space-y-2">
             <p>{t(language, "archive.readOnly")}</p>
             {archiveDisabledReason && <p className="muted xs">{t(language, archiveDisabledReason)}</p>}
-            <Button type="button" size="sm" data-testid="restore-requirement-btn" disabled={busy || Boolean(archiveDisabledReason)} onClick={() => openArchiveDialog(false)}>
+            <Button type="button" size="sm" data-testid="restore-requirement-btn" disabled={busy || Boolean(archiveDisabledReason)} onClick={openRestoreDialog}>
               {t(language, "archive.restore")}
             </Button>
           </div>

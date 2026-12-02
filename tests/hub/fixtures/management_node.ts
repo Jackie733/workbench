@@ -7,10 +7,21 @@ import type { HarnessInfo } from "../../../src/hub/types.ts";
 const BaseWebSocket = globalThis.WebSocket;
 let currentSocket: WebSocket | undefined;
 let dropReceipt = false;
+const historicalListRequests = new Set<string>();
 class FixtureWebSocket extends BaseWebSocket {
   constructor(url: string | URL, protocols?: string | string[]) {
     super(url, protocols);
     currentSocket = this;
+    if (process.env.WORKBENCH_TEST_OLD_LIST_SCOPES === "1") {
+      this.addEventListener("message", (event) => {
+        const parsed: unknown = JSON.parse(String(event.data));
+        if (isRecord(parsed) && parsed.type === "node.rpc.request" && parsed.kind === "project_http" &&
+          parsed.pathname === "/api/requirements" && typeof parsed.reqId === "string" &&
+          ["all", "done"].includes(new URLSearchParams(String(parsed.search ?? "")).get("scope") ?? "")) {
+          historicalListRequests.add(parsed.reqId);
+        }
+      });
+    }
   }
   override send(data: Parameters<WebSocket["send"]>[0]): void {
     if (typeof data === "string") {
@@ -18,6 +29,11 @@ class FixtureWebSocket extends BaseWebSocket {
       if (isRecord(parsed)) {
         if (parsed.type === "node.hello" && process.env.WORKBENCH_TEST_LEGACY_NODE === "1") {
           delete parsed.capabilities;
+          data = JSON.stringify(parsed);
+        }
+        if (parsed.type === "node.rpc.response" && typeof parsed.reqId === "string" &&
+          historicalListRequests.delete(parsed.reqId) && isRecord(parsed.bodyJson) && Array.isArray(parsed.bodyJson.items)) {
+          parsed.bodyJson.items = parsed.bodyJson.items.filter((item) => !isRecord(item) || item.archivedAt === undefined);
           data = JSON.stringify(parsed);
         }
         if (dropReceipt && parsed.type === "node.rpc.response" && isRecord(parsed.bodyJson) && parsed.bodyJson.receipt) {

@@ -52,7 +52,10 @@ export function matchesRequirementScope(
   item: { stage: Stage; completion?: RequirementCompletion; archivedAt?: number },
   scope: RequirementScope,
 ): boolean {
-  if (item.archivedAt !== undefined) return scope === "archived";
+  if (item.archivedAt !== undefined) {
+    return scope === "all" || scope === "done" || scope === "archived" ||
+      (scope === "cancelled" && item.stage === "cancelled");
+  }
   switch (scope) {
     case "all": return true;
     case "active": return item.stage !== "cancelled" && !(item.stage === "done" && item.completion?.status === "complete");

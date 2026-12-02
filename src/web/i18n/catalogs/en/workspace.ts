@@ -1,16 +1,11 @@
 import type { messages as zhCN } from "../zh-CN/workspace.ts";
 
 export const messages: Record<keyof typeof zhCN, string> = {
-  "archive.scope": "Archived",
-  "archive.allUnarchived": "All unarchived",
-  "archive.empty": "No archived requirements in this project.",
-  "archive.archive": "Archive requirement",
   "archive.restore": "Restore requirement",
   "archive.timelineArchived": "Human archived the requirement",
   "archive.timelineRestored": "Human restored the requirement",
-  "archive.description": "Archive only hides this requirement from normal lists. It is reversible, not delivery completion, freezing, deletion, or sandbox cleanup.",
   "archive.restoreDescription": "Restore visibility in the original stage and completion list. This does not reopen development or start any tasks.",
-  "archive.retained": "The sandbox and branch are retained. This operation does not complete delivery or release sandbox resources. Existing trace-retention policies still apply; archiving is not a backup.",
+  "archive.retained": "The sandbox and branch are retained. Restoring does not complete delivery or release sandbox resources. Existing trace-retention policies still apply.",
   "archive.readOnly": "Archived: development actions are hidden. Restore to make changes; history, evidence, and sandbox management remain available.",
   "archive.loading": "Loading authoritative target information…",
   "archive.offline": "The node is offline. Cached information is historical; no archive or restore can be submitted.",
@@ -27,7 +22,7 @@ export const messages: Record<keyof typeof zhCN, string> = {
   "archive.sandbox.missing": "A sandbox is registered but its directory is missing. Registration and branch are retained.",
   "archive.sandbox.unknown": "Sandbox registration or directory cannot be verified. No cleanup will be performed.",
   "archive.branch": "Branch: {branch}",
-  "archive.ineligible": "Only accepted requirements in Done or Cancelled requirements can be archived. Restore requires an existing archive marker.",
+  "archive.ineligible": "Restore requires an existing archive marker.",
   "archive.unknown": "The outcome is unverified. Do not submit a new operation. Verify the original ID here or later in node management history.",
   "archive.operationId": "Operation ID: {id}",
   "archive.reconcile": "Verify original operation",

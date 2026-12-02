@@ -134,7 +134,7 @@ export function helpText(): string {
     "                                             查看或修改全局/项目输出语言、GitHub 与分层验证配置",
     "  github status | import <issueRef> | link-issue <REQ-ID> [issueRef]",
     "                                             GitHub 仓库探测、Issue 导入或关联",
-    "  list [--scope active|done|cancelled|all|archived]   列出需求摘要（all 不含已归档）",
+    "  list [--scope active|done|cancelled|all|archived]   列出需求摘要（all/done 含历史归档；done 不代表均已交付）",
     "  get <REQ-ID> [--diff]                      查看需求详情与覆盖状态",
     "  create <goal|@file> [--title <title>] [--parent <REQ-ID>] [--sota] [--attach <文件路径> ...]",
     "                                             创建一条新需求（--attach 可重复，--sota 启用旗舰主程）",

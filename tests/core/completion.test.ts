@@ -57,7 +57,10 @@ describe("completion evidence", () => {
         const item = { stage, completion: { status, reason: null } };
         expect(matchesRequirementScope(item, "archived")).toBe(false);
         for (const scope of ["all", "active", "done", "cancelled", "archived"] as const) {
-          expect(matchesRequirementScope({ ...item, archivedAt: 123 }, scope)).toBe(scope === "archived");
+          expect(matchesRequirementScope({ ...item, archivedAt: 123 }, scope)).toBe(
+            scope === "all" || scope === "done" || scope === "archived" ||
+              (scope === "cancelled" && stage === "cancelled"),
+          );
         }
       }
     }
