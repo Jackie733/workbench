@@ -1,7 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import {
-  ArrowLeft,
   BarChart3,
   LayoutDashboard,
   LogOut,
@@ -86,11 +85,7 @@ export function Topbar() {
   const isHub = Boolean(hub?.hubMode);
   const hasSidebar = Boolean(isHub || project?.initialized);
   const noHubProject = Boolean(hub?.hubMode && hub.projects.length === 0);
-  const activeSummary = hub?.projects.find((p) => p.id === (activeProjectId ?? hub.activeProjectId)) ?? hub?.projects[0];
   const projectReady = Boolean(project?.initialized && !noHubProject);
-  const projName = noHubProject
-    ? ""
-    : (activeSummary?.name ?? project?.project?.name ?? project?.root.split("/").pop() ?? "");
   const sidebarLabel = isMobile
     ? t(language, "topbar.toggleSidebarMobile")
     : desktopSidebarOpen
@@ -103,6 +98,8 @@ export function Topbar() {
         <button
           className="app-brand-btn"
           type="button"
+          data-action="back-home"
+          data-testid="back-home-btn"
           title={t(language, "topbar.homeTitle")}
           onClick={() => {
             if (selectedId) backHome();
@@ -127,53 +124,7 @@ export function Topbar() {
             <Icon icon={(isMobile ? sidebarOpen : desktopSidebarOpen) ? PanelLeftClose : PanelLeftOpen} />
           </Button>
         )}
-
-        {projName && (
-          <div className="app-breadcrumb">
-            <span className="text-border select-none">/</span>
-            {selectedId ? (
-              <>
-                <Button
-                  size="xs"
-                  type="button"
-                  variant="ghost"
-                  className="h-6 px-1.5 font-medium text-muted-foreground hover:text-foreground"
-                  data-action="back-home"
-                  data-testid="back-home-btn"
-                  onClick={() => backHome()}
-                >
-                  <Icon icon={ArrowLeft} size={14} />
-                  <span className="truncate max-w-[200px]">{projName}</span>
-                </Button>
-                <span className="text-border select-none">/</span>
-                <span className="app-req-id text-muted-foreground font-medium">{selectedId}</span>
-              </>
-            ) : (
-              <span className="brand truncate max-w-[220px]">{projName}</span>
-            )}
-          </div>
-        )}
-
-        {!projName && selectedId && (
-          <div className="app-breadcrumb">
-            <span className="text-border select-none">/</span>
-            <Button
-              size="xs"
-              type="button"
-              variant="ghost"
-              className="h-6 px-1.5 font-medium text-muted-foreground hover:text-foreground"
-              data-action="back-home"
-              data-testid="back-home-btn"
-              onClick={() => backHome()}
-            >
-              <Icon icon={ArrowLeft} size={14} /> {t(language, "topbar.workspace")}
-            </Button>
-            <span className="text-border select-none">/</span>
-            <span className="app-req-id text-muted-foreground font-medium">{selectedId}</span>
-          </div>
-        )}
       </div>
-
       <div className="topbar-right">
         <div className="topbar-view-switch" role="group" aria-label={t(language, "topbar.viewSwitchAria")}>
           <button

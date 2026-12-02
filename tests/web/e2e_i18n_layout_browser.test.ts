@@ -1075,7 +1075,6 @@ suite("Web E2E layout, routing picker, and bilingual UI flows", () => {
         () => (document.querySelector('[data-testid="design-body-input"]') as HTMLTextAreaElement | null)?.value ?? "",
       );
       expect(draftValue).toContain("未提交的设计草稿保留");
-      expect(await page.evaluate(() => document.querySelector(".app-req-id")?.textContent)).toBe("REQ-001");
 
       // 6. 切回英文后刷新：偏好持久化，界面与标题恢复英文。
       await selectLang("en");

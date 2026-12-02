@@ -182,23 +182,17 @@ suite("REQ-037 创建需求/Bug 后不默认进入详情", () => {
       const afterCreate = await page.evaluate(() => ({
         firstSelected: document.querySelector('[data-testid="req-row-REQ-001"]')?.getAttribute("aria-current"),
         secondSelected: document.querySelector('[data-testid="req-row-REQ-002"]')?.getAttribute("aria-current"),
-        topbarReqId: document.querySelector(".app-req-id")?.textContent ?? "",
         hasStageBadge: Boolean(document.querySelector('[data-testid="ws-stage-badge"]')),
         hasListHomeCard: Boolean(document.querySelector('[data-testid="list-home-card"]')),
       }));
       expect(afterCreate.firstSelected).toBe("true");
       expect(afterCreate.secondSelected).toBeNull();
-      expect(afterCreate.topbarReqId).toContain("REQ-001");
       expect(afterCreate.hasStageBadge).toBe(true);
       expect(afterCreate.hasListHomeCard).toBe(false);
 
       await page.click('[data-testid="req-row-REQ-002"]');
       await page.waitForFunction(
         () => document.querySelector('[data-testid="req-row-REQ-002"]')?.getAttribute("aria-current") === "true",
-        { timeout: 5_000 },
-      );
-      await page.waitForFunction(
-        () => (document.querySelector(".app-req-id")?.textContent ?? "").includes("REQ-002"),
         { timeout: 5_000 },
       );
       expect(pageErrors).toEqual([]);
@@ -230,12 +224,10 @@ suite("REQ-037 创建需求/Bug 后不默认进入详情", () => {
         firstSelected: document.querySelector('[data-testid="req-row-REQ-001"]')?.getAttribute("aria-current"),
         secondSelected: document.querySelector('[data-testid="req-row-REQ-002"]')?.getAttribute("aria-current"),
         bugDetailBadge: Boolean(document.querySelector('[data-testid="bug-kind-badge"]')),
-        topbarReqId: document.querySelector(".app-req-id")?.textContent ?? "",
       }));
       expect(afterCreate.firstSelected).toBe("true");
       expect(afterCreate.secondSelected).toBeNull();
       expect(afterCreate.bugDetailBadge).toBe(false);
-      expect(afterCreate.topbarReqId).toContain("REQ-001");
 
       await page.click('[data-testid="req-row-REQ-002"]');
       await page.waitForSelector('[data-testid="bug-kind-badge"]', { timeout: 10_000 });
