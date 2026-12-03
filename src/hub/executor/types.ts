@@ -13,6 +13,8 @@ import {
   type RunTraceEvent,
 } from "../../core/types.ts";
 import { type CustomCommandBuilder, type TimeoutReason } from "../harness_cmd.ts";
+import type { DriverCapabilities, DriverResolveContext, RunDriverId } from "../drivers/types.ts";
+import type { RunDriverPlan } from "../drivers/registry.ts";
 import { type RunLedgerEntry } from "../ledger.ts";
 import { recordModelRunOutcome } from "../telemetry.ts";
 import { RunTraceCollector } from "../trace_collector.ts";
@@ -48,6 +50,8 @@ export interface RunExecutorEvent {
   contextWindow?: number;
   tracePath?: string;
   contextPath?: string;
+  /** 仅 `agent.run.started` 填充：本轮运行驱动的基础能力说明。 */
+  capabilities?: DriverCapabilities;
   effectiveModel?: string;
   modelFallback?: boolean;
   chunk?: string;
@@ -133,6 +137,8 @@ export interface ActiveJob {
   threadId?: string;
   action: AgentAction;
   target: ModelTarget;
+  driverId: RunDriverId;
+  capabilities: DriverCapabilities;
   effectiveModel?: string;
   modelFallback?: boolean;
   quotaPool: string;
@@ -178,22 +184,7 @@ export interface ExecutorHost {
     observability?: HubObservabilityConfig;
   };
   emit(ev: RunExecutorEvent): void;
-  resolveSpawnCommand(opts: {
-    target: ModelTarget;
-    action: AgentAction;
-    structuredJsonEnabled: boolean;
-    disableRpcStdio?: boolean;
-    resumedSessionId?: string;
-    targetHarnessInfo?: HarnessInfo;
-    built: { command: string; args: string[]; displayCommand: string };
-  }): {
-    useOpencodeAcp: boolean;
-    useCodexAppServer: boolean;
-    useRpcStdio: boolean;
-    spawnCommand: string;
-    spawnArgs: string[];
-    displayCommand: string;
-  };
+  resolveRunDriver(ctx: DriverResolveContext): RunDriverPlan;
   createRunTimeoutController(
     job: ActiveJob,
     idleTimeoutMs: number,
@@ -203,7 +194,14 @@ export interface ExecutorHost {
   dispatchRunSidecars(outcome: TelemetryOutcomeInput, ledgerEntry: RunLedgerEntry): void;
   getHarnesses(forceRefresh?: boolean, quickOnly?: boolean): Promise<HarnessInfo[]>;
   resolveProjectRouting(projectRoot: string): RoutingConfig;
-  getActiveRuns(root?: string): Array<AgentRunRecord & { requirementId: string; threadId?: string; root?: string }>;
+  getActiveRuns(root?: string): Array<
+    AgentRunRecord & {
+      requirementId: string;
+      threadId?: string;
+      root?: string;
+      capabilities: DriverCapabilities;
+    }
+  >;
   killProcessGroup(job: ActiveJob): void;
   startRun(input: StartRunInput): Promise<{ run: AgentRunRecord; detail: RequirementDetail; target: ModelTarget }>;
   startThreadRun(input: StartThreadRunInput): Promise<{ run: AgentRunRecord; thread: ProjectThread; target: ModelTarget }>;

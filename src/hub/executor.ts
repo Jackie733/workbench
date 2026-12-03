@@ -3,7 +3,6 @@ import * as path from "node:path";
 import { getProjectStatus } from "../core/engine.ts";
 import { WorkbenchError } from "../core/errors.ts";
 import type {
-  AgentAction,
   AgentRunRecord,
   OutputLanguage,
   ProjectThread,
@@ -11,6 +10,8 @@ import type {
   RunTraceEvent,
 } from "../core/types.ts";
 import { discoverHarnesses, discoverHarnessesQuick, getLocalCatalogFingerprint } from "./discovery.ts";
+import type { DriverCapabilities, DriverResolveContext } from "./drivers/types.ts";
+import { DEFAULT_RUN_DRIVERS, RunDriverRegistry, type RunDriverPlan } from "./drivers/registry.ts";
 import type { CustomCommandBuilder, TimeoutReason } from "./harness_cmd.ts";
 import { appendRunLedger, type RunLedgerEntry } from "./ledger.ts";
 import { normalizeRoutingConfig } from "./routing.ts";
@@ -54,6 +55,7 @@ export class HubExecutor {
   private readonly traceCollectors = new Map<string, RunTraceCollector>();
   private readonly plainTextFallbackHarnesses = new Set<HarnessId>();
   private readonly rpcFallbackHarnesses = new Set<HarnessId>();
+  private readonly runDriverRegistry = new RunDriverRegistry(DEFAULT_RUN_DRIVERS);
   private readonly listeners = new Set<(ev: RunExecutorEvent) => void>();
   private readonly cliEntryPath: string;
   private readonly commandBuilder?: CustomCommandBuilder;
@@ -114,55 +116,8 @@ export class HubExecutor {
     }
   }
 
-  private resolveSpawnCommand(opts: {
-    target: ModelTarget;
-    action: AgentAction;
-    structuredJsonEnabled: boolean;
-    disableRpcStdio?: boolean;
-    resumedSessionId?: string;
-    targetHarnessInfo?: HarnessInfo;
-    built: { command: string; args: string[]; displayCommand: string };
-  }): {
-    useOpencodeAcp: boolean;
-    useCodexAppServer: boolean;
-    useRpcStdio: boolean;
-    spawnCommand: string;
-    spawnArgs: string[];
-    displayCommand: string;
-  } {
-    const rpcStdioAllowed =
-      opts.structuredJsonEnabled &&
-      !opts.disableRpcStdio &&
-      !this.rpcFallbackHarnesses.has(opts.target.harness) &&
-      !this.commandBuilder;
-    const useOpencodeAcp = opts.target.harness === "opencode" && opts.action === "ask" && rpcStdioAllowed;
-    const useCodexAppServer = opts.target.harness === "codex" && opts.action === "ask" && rpcStdioAllowed;
-    const useRpcStdio = useOpencodeAcp || useCodexAppServer;
-    const opencodeBin = opts.targetHarnessInfo?.executable || "opencode";
-    const codexBin = opts.targetHarnessInfo?.executable || "codex";
-    const spawnCommand = useOpencodeAcp
-      ? opencodeBin
-      : useCodexAppServer
-        ? codexBin
-        : opts.built.command;
-    const spawnArgs = useOpencodeAcp
-      ? ["acp"]
-      : useCodexAppServer
-        ? ["app-server", "--stdio"]
-        : opts.built.args;
-    const displayCommand = useOpencodeAcp
-      ? `${opencodeBin} acp --model ${opts.target.model}${opts.resumedSessionId ? ` --resume ${opts.resumedSessionId}` : ""}`
-      : useCodexAppServer
-        ? `${codexBin} app-server --stdio --model ${opts.target.model}${opts.resumedSessionId ? ` --resume ${opts.resumedSessionId}` : ""}`
-        : opts.built.displayCommand;
-    return {
-      useOpencodeAcp,
-      useCodexAppServer,
-      useRpcStdio,
-      spawnCommand,
-      spawnArgs,
-      displayCommand,
-    };
+  private resolveRunDriver(ctx: DriverResolveContext): RunDriverPlan {
+    return this.runDriverRegistry.resolve(ctx);
   }
 
   private createRunTimeoutController(
@@ -313,8 +268,24 @@ export class HubExecutor {
     return normalizeRoutingConfig(status.project.routing);
   }
 
-  getActiveRuns(root?: string): Array<AgentRunRecord & { requirementId: string; threadId?: string; root?: string }> {
-    const out: Array<AgentRunRecord & { requirementId: string; threadId?: string; root?: string }> = [];
+  getActiveRuns(
+    root?: string,
+  ): Array<
+    AgentRunRecord & {
+      requirementId: string;
+      threadId?: string;
+      root?: string;
+      capabilities: DriverCapabilities;
+    }
+  > {
+    const out: Array<
+      AgentRunRecord & {
+        requirementId: string;
+        threadId?: string;
+        root?: string;
+        capabilities: DriverCapabilities;
+      }
+    > = [];
     for (const job of this.activeJobs.values()) {
       if (root && job.root !== root) continue;
       const liveMetrics = this.traceCollectors.get(job.runId)?.snapshotMetrics();
@@ -323,6 +294,7 @@ export class HubExecutor {
         requirementId: job.requirementId,
         ...(job.threadId ? { threadId: job.threadId } : {}),
         root: job.root,
+        capabilities: job.capabilities,
         action: job.action,
         harness: job.target.harness,
         model: job.target.model,
@@ -375,7 +347,7 @@ export class HubExecutor {
       commandBuilder: this.commandBuilder,
       getHubPreferences: this.getHubPreferences,
       emit: (ev) => this.emit(ev),
-      resolveSpawnCommand: (opts) => this.resolveSpawnCommand(opts),
+      resolveRunDriver: (ctx) => this.resolveRunDriver(ctx),
       createRunTimeoutController: (job, idleTimeoutMs, maxDurationMs, isFinalized) =>
         this.createRunTimeoutController(job, idleTimeoutMs, maxDurationMs, isFinalized),
       dispatchRunSidecars: (outcome, ledgerEntry) => this.dispatchRunSidecars(outcome, ledgerEntry),

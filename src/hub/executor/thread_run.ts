@@ -15,14 +15,13 @@ import {
   type RequirementDetail,
   type RunDispatchReason,
   type RunHandoffMode,
-  type RunTokenUsage,
   type ThreadMessage,
 } from "../../core/types.ts";
 import { assertRequirementId, assertThreadId, clipHeadTailUtf8, sanitizeOutput } from "../../core/validate.ts";
 import {
   buildHarnessCommand,
   buildHarnessIsolationEnv,
-  buildOpencodeNonInteractiveConfig,
+  buildHarnessSessionEnv,
   ensureWbShim,
   resolveRunTimeouts,
 } from "../harness_cmd.ts";
@@ -30,9 +29,9 @@ import { resolveModelSpec, resolveQuotaPool } from "../pricing.ts";
 import { buildProjectThreadPrompt, doesThreadDeltaFit } from "../prompt.ts";
 import { readHubConfig } from "../registry.ts";
 import { resolveRouteCandidates } from "../routing.ts";
-import { driveCodexAppServerProcess } from "../codex_app_server.ts";
-import { driveOpencodeAcpProcess } from "../opencode_acp.ts";
-import { createHarnessStreamAdapter, stripCliNoise } from "../stream_adapters.ts";
+import { attachRunDriverSession } from "../drivers/session.ts";
+import type { RunDriverPlan } from "../drivers/registry.ts";
+import type { DriverAttachOptions } from "../drivers/types.ts";
 import { RunTraceCollector } from "../trace_collector.ts";
 import type { HarnessId, ModelTarget } from "../types.ts";
 import { isHealthyForNativeResume } from "./helpers.ts";
@@ -325,11 +324,9 @@ export async function executeThreadRun(
   let emittedStarted = false;
   let collector!: RunTraceCollector;
   let emitWarningChunk: ((line: string) => void) | null = null;
-  let useRpcStdio = false;
-  let useOpencodeAcp = false;
-  let useCodexAppServer = false;
   let child!: ChildProcess;
   let job!: ActiveJob;
+  let plan!: RunDriverPlan;
   let dispatchSeq = 1;
 
   try {
@@ -340,6 +337,20 @@ export async function executeThreadRun(
     currentThread = recorded.thread;
     dispatchSeq = recorded.dispatchSeq;
     persistedRunningRecord = record;
+
+    // 在记录预留这一最后异步准备完成后解析驱动，使等待期间新增的握手失败降级标记
+    // 能在启动前生效；后续开始通知、活动记录与进程启动共用同一计划。
+    plan = host.resolveRunDriver({
+      target,
+      action: "ask",
+      structuredJsonEnabled,
+      disableRpcStdio: input.disableRpcStdio,
+      rpcFallbackHarnesses: host.rpcFallbackHarnesses,
+      commandBuilderAvailable: Boolean(host.commandBuilder),
+      targetHarnessInfo,
+      built,
+      resumedSessionId,
+    });
 
     const traceDiskPath = resolveSafePath(base, `${WORKBENCH_DIR}/${traceRelPath}`);
     fs.mkdirSync(path.dirname(traceDiskPath), { recursive: true });
@@ -393,6 +404,7 @@ export async function executeThreadRun(
       ...(parentRunId ? { parentRunId } : {}),
       contextWindow: modelSpec.contextWindow,
       tracePath: traceRelPath,
+      capabilities: plan.capabilities,
       metrics: collector.snapshotMetrics(),
       status: "running",
       at: startedAt,
@@ -424,9 +436,7 @@ export async function executeThreadRun(
       WORKBENCH_RUN_ACTION: "ask",
       WORKBENCH_HUB_PID: String(process.pid),
       WORKBENCH_OUTPUT_LANGUAGE: outputLanguage,
-      ...(target.harness === "opencode"
-        ? { OPENCODE_CONFIG_CONTENT: buildOpencodeNonInteractiveConfig(process.env.OPENCODE_CONFIG_CONTENT, { readOnly: true }) }
-        : {}),
+      ...buildHarnessSessionEnv(target.harness, { readOnly: true }),
     };
 
     const liveLogPath = resolveSafePath(base, `${WORKBENCH_DIR}/${logRelPath}`);
@@ -441,26 +451,13 @@ export async function executeThreadRun(
       }
     };
 
-    const resolvedCmd = host.resolveSpawnCommand({
-      target,
-      action: "ask",
-      structuredJsonEnabled,
-      disableRpcStdio: input.disableRpcStdio,
-      resumedSessionId,
-      targetHarnessInfo,
-      built,
-    });
-    useOpencodeAcp = resolvedCmd.useOpencodeAcp;
-    useCodexAppServer = resolvedCmd.useCodexAppServer;
-    useRpcStdio = resolvedCmd.useRpcStdio;
-
-    const initialCmdLine = `$ ${resolvedCmd.displayCommand}\n`;
+    const initialCmdLine = `$ ${plan.spawn.displayCommand}\n`;
     host.runLogs.set(runId, initialCmdLine);
     appendDiskLog(initialCmdLine);
-    child = spawn(resolvedCmd.spawnCommand, resolvedCmd.spawnArgs, {
+    child = spawn(plan.spawn.command, plan.spawn.args, {
       cwd: base,
       detached: process.platform !== "win32",
-      stdio: [useRpcStdio ? "pipe" : "ignore", "pipe", "pipe"],
+      stdio: [plan.spawn.stdioPipe ? "pipe" : "ignore", "pipe", "pipe"],
       env: childEnv,
     });
 
@@ -471,6 +468,8 @@ export async function executeThreadRun(
       threadId,
       action: "ask",
       target,
+      driverId: plan.driver.id,
+      capabilities: plan.capabilities,
       quotaPool: poolInfo.quotaPool,
       billingMode: poolInfo.billingMode,
       dispatchReason,
@@ -559,15 +558,7 @@ export async function executeThreadRun(
   );
 
   const cleanReplyParts: string[] = [];
-  let stdoutReplyTail = "";
-  let stdoutLineBuf = "";
   let capturedSessionId: string | undefined;
-
-  const appendStdoutReply = (text: string) => {
-    if (!text) return;
-    const next = stdoutReplyTail + text;
-    stdoutReplyTail = next.length > 64 * 1024 ? next.slice(next.length - 64 * 1024) : next;
-  };
 
   const emitCleanChunk = (rawChunk: string) => {
     const text = sanitizeOutput(rawChunk, 64 * 1024).text;
@@ -591,75 +582,15 @@ export async function executeThreadRun(
   };
   emitWarningChunk = emitCleanChunk;
 
-  const streamAdapter = createHarnessStreamAdapter(target.harness, target.model, structuredJsonEnabled);
-
-  const handleAdapterResult = (
-    parsed: ReturnType<typeof streamAdapter.feedLine>,
-    hadTrailingNewline = true,
-  ) => {
-    if (parsed.sessionId) capturedSessionId = parsed.sessionId;
-    if (parsed.effectiveModel) job.effectiveModel = parsed.effectiveModel;
-    if (parsed.modelFallback) job.modelFallback = true;
-    if (
-      parsed.authoritativeUsage ||
-      parsed.authoritativeCostUsd !== undefined ||
-      parsed.authoritativeTurnsCount !== undefined
-    ) {
-      collector.setAuthoritativeTotals({
-        usage: parsed.authoritativeUsage,
-        costUsd: parsed.authoritativeCostUsd,
-        turnsCount: parsed.authoritativeTurnsCount,
-      });
-    }
-    for (const ev of parsed.events) {
-      collector.append(ev);
-    }
-    if (parsed.thinkingDelta) {
-      host.emit({
-        type: "agent.run.delta",
-        root: base,
-        requirementId: "",
-        threadId,
-        runId,
-        action: "ask",
-        channel: "thinking",
-        delta: parsed.thinkingDelta,
-        at: Date.now(),
-      });
-    }
-    if (parsed.textDelta) {
-      host.emit({
-        type: "agent.run.delta",
-        root: base,
-        requirementId: "",
-        threadId,
-        runId,
-        action: "ask",
-        channel: "text",
-        delta: parsed.textDelta,
-        at: Date.now(),
-      });
-    }
-    if (parsed.replyText) {
-      cleanReplyParts.push(parsed.replyText);
-    }
-    if (parsed.displayText) {
-      const allRawLine = parsed.events.length > 0 && parsed.events.every((e) => e.type === "raw.line");
-      const displayOut = !hadTrailingNewline && allRawLine ? parsed.displayText.replace(/\n$/, "") : parsed.displayText;
-      emitCleanChunk(displayOut);
-      if (allRawLine) {
-        appendStdoutReply(displayOut);
-      }
-    }
-  };
-
-  const rpcCallbacks = {
+  const attachOptions: DriverAttachOptions = {
+    harness: target.harness,
     cwd: base,
     prompt,
     model: target.model,
     reasoningEffort: target.reasoningEffort,
     resumedSessionId,
     readOnly: true,
+    structuredJsonEnabled,
     onActivity: resetIdleTimer,
     onSessionId: (sid: string) => {
       capturedSessionId = sid;
@@ -678,48 +609,34 @@ export async function executeThreadRun(
       });
     },
     onTraceEvent: (ev: Parameters<typeof collector.append>[0]) => collector.append(ev),
-    onUsage: (usage: RunTokenUsage, turnsCount?: number) => {
-      collector.setAuthoritativeTotals({ usage, turnsCount });
+    onAuthoritativeTotals: ({ usage, costUsd, turnsCount }) => {
+      collector.setAuthoritativeTotals({ usage, costUsd, turnsCount });
     },
     onReplyText: (text: string) => {
       cleanReplyParts.push(text);
     },
     onDisplayText: (text: string) => emitCleanChunk(text),
     onWarning: (line: string) => emitCleanChunk(line),
+    onEffectiveModel: (update) => {
+      if (update.model) job.effectiveModel = update.model;
+      if (update.fallback) job.modelFallback = true;
+    },
   };
 
-  const acpHandle = useOpencodeAcp
-    ? driveOpencodeAcpProcess(child, rpcCallbacks)
-    : useCodexAppServer
-      ? driveCodexAppServerProcess(child, rpcCallbacks)
-      : null;
-
-  if (acpHandle) {
-    job.onCancel = acpHandle.cancel;
-  } else {
-    child.stdout?.on("data", (buf: Buffer) => {
-      if (buf.length > 0) resetIdleTimer();
-      stdoutLineBuf += buf.toString("utf8");
-      const lines = stdoutLineBuf.split(/\r?\n/);
-      stdoutLineBuf = lines.pop() ?? "";
-      for (const line of lines) {
-        handleAdapterResult(streamAdapter.feedLine(line), true);
-      }
-    });
-  }
-
-  child.stderr?.on("data", (buf: Buffer) => {
-    if (buf.length > 0) resetIdleTimer();
-    const cleaned = stripCliNoise(buf.toString("utf8"));
-    if (cleaned.trim()) {
+  const session = attachRunDriverSession(plan, child, attachOptions, {
+    onStderrText: (cleaned) => {
       collector.append({
         type: "raw.line",
         stream: "stderr",
         text: sanitizeOutput(cleaned, 8192).text,
       });
       emitCleanChunk(cleaned);
-    }
+    },
   });
+
+  if (plan.spawn.stdioPipe) {
+    job.onCancel = session.cancel;
+  }
 
   const finalize = async (
     exitCode: number | null,
@@ -733,16 +650,9 @@ export async function executeThreadRun(
 
     return finalizeThreadRun({
       host, input, base, threadId, runId, target, job, poolInfo, startedAt,
-      canResumeSameHarness, useRpcStdio, structuredJsonEnabled, cleanReplyParts,
-      readReplyTail: () => stdoutReplyTail, readSessionId: () => capturedSessionId,
-      flushOutput: () => {
-        if (stdoutLineBuf.trim()) {
-          handleAdapterResult(streamAdapter.feedLine(stdoutLineBuf), false);
-          stdoutLineBuf = "";
-        }
-        const flushed = streamAdapter.flush();
-        if (flushed) handleAdapterResult(flushed);
-      },
+      canResumeSameHarness, useRpcStdio: plan.spawn.stdioPipe, structuredJsonEnabled, cleanReplyParts,
+      readReplyTail: () => session.readReplyTail(), readSessionId: () => capturedSessionId,
+      flushOutput: () => session.flush(),
       maxDurationMs, idleTimeoutMs, collector, handoffMode, record, focusedReq, dispatchReason, tier,
       targetKey, dispatchSeq, resumedSessionId, currentMessageId: currentMessage?.id,
       updateThread: (thread) => {
@@ -751,23 +661,23 @@ export async function executeThreadRun(
     }, exitCode, spawnErr, rpcOpts);
   };
 
-  if (acpHandle) {
-    void acpHandle.done.then((res) => {
+  void session.done
+    .then((res) => {
       if (res.sessionId) capturedSessionId = res.sessionId;
-      void finalize(res.exitCode, undefined, {
+      return finalize(res.exitCode, undefined, {
         errorMessage: res.errorMessage,
         handshakeFailed: res.handshakeFailed,
-      }).finally(() => {
-        host.killProcessGroup(job);
       });
+    })
+    .finally(() => {
+      if (plan.spawn.stdioPipe) host.killProcessGroup(job);
     });
-  }
 
   child.on("error", (err) => {
     void finalize(1, err.message);
   });
   child.on("close", (code) => {
-    if (acpHandle && !finalized) {
+    if (plan.spawn.stdioPipe && !finalized) {
       setTimeout(() => {
         if (!finalized) void finalize(code);
       }, 50);

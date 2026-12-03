@@ -325,7 +325,20 @@ describe("recoverable requirement archive", () => {
     const { root, id, state } = await fixture();
     class ActiveExecutor extends HubExecutor {
       override getActiveRuns(target?: string) {
-        return !target || target === root ? [{ ...run("in-memory"), requirementId: id }] : [];
+        return !target || target === root
+          ? [
+              {
+                ...run("in-memory"),
+                requirementId: id,
+                capabilities: {
+                  steerMode: "none" as const,
+                  interactiveApproval: false,
+                  tokenStreaming: false,
+                  nativeResume: false,
+                },
+              },
+            ]
+          : [];
       }
     }
     await expect(request(root, `/api/requirements/${id}/archive?project=default`,

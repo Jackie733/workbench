@@ -2,6 +2,7 @@ import { appendThreadMessage, extractThreadActions, recordThreadAgentRun, update
 import { MAX_RUN_LOG_BYTES, type AgentRunRecord, type ProjectThread, type RequirementDetail, type RunDispatchReason, type RunHandoffMode } from "../../core/types.ts";
 import { clipHeadTailUtf8 } from "../../core/validate.ts";
 import { isSessionExpiredError } from "../harness_cmd.ts";
+import { shouldFallbackToHeadless } from "../drivers/headless_driver.ts";
 import type { RunLedgerEntry } from "../ledger.ts";
 import { resolveQuotaPool } from "../pricing.ts";
 import { detectModelUnavailableError, detectRateLimitOrQuotaError, resolveRouteCandidates } from "../routing.ts";
@@ -81,15 +82,16 @@ export async function finalizeThreadRun({
       !job.timedOut &&
       !spawnErr &&
       isSessionExpiredError(rawLog, exitCode);
-    shouldFallbackFromRpc =
-      useRpcStdio &&
-      !input.disableRpcStdio &&
-      !job.cancelled &&
-      !job.timedOut &&
-      !spawnErr &&
-      exitCode !== 0 &&
-      durationMs < 5000 &&
-      Boolean(rpcOpts?.handshakeFailed);
+    shouldFallbackFromRpc = shouldFallbackToHeadless({
+      rpcStdio: useRpcStdio,
+      disableRpcStdio: input.disableRpcStdio,
+      cancelled: job.cancelled,
+      timedOut: job.timedOut,
+      spawnErr,
+      exitCode,
+      durationMs,
+      handshakeFailed: rpcOpts?.handshakeFailed,
+    });
     if (shouldFallbackFromRpc) {
       host.rpcFallbackHarnesses.add(target.harness);
     }

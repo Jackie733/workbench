@@ -6,6 +6,7 @@ import { MAX_RUN_LOG_BYTES, type AgentRunRecord, type RequirementDetail, type Ru
 import { clipHeadTailUtf8, sanitizeOutput } from "../../core/validate.ts";
 import { commitSandboxWipCheckpoint, reconcileSandboxBaseline, syncRequirementMirrorToSandbox } from "../../core/worktree.ts";
 import { synthesizeHandoffPacket, type HandoffComposition } from "../handoff.ts";
+import { shouldFallbackToHeadless } from "../drivers/headless_driver.ts";
 import { isSessionExpiredError, NON_FATAL_FORM_CANCEL_RE } from "../harness_cmd.ts";
 import type { RunLedgerEntry } from "../ledger.ts";
 import { normalizeReviewVerdictForManualCriteria, parseReviewOutput, runCodingPostGate, syncDesignRunResult } from "../post_run.ts";
@@ -111,15 +112,16 @@ export async function finalizeRequirementRun({
       !job.timedOut &&
       !spawnErr &&
       isSessionExpiredError(rawLog, exitCode);
-    shouldFallbackFromRpc =
-      useRpcStdio &&
-      !input.disableRpcStdio &&
-      !job.cancelled &&
-      !job.timedOut &&
-      !spawnErr &&
-      exitCode !== 0 &&
-      durationMs < 5000 &&
-      Boolean(rpcOpts?.handshakeFailed);
+    shouldFallbackFromRpc = shouldFallbackToHeadless({
+      rpcStdio: useRpcStdio,
+      disableRpcStdio: input.disableRpcStdio,
+      cancelled: job.cancelled,
+      timedOut: job.timedOut,
+      spawnErr,
+      exitCode,
+      durationMs,
+      handshakeFailed: rpcOpts?.handshakeFailed,
+    });
     if (shouldFallbackFromRpc) {
       host.rpcFallbackHarnesses.add(target.harness);
     }

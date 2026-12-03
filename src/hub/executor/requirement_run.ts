@@ -9,17 +9,16 @@ import { canonicalRoot, resolveSafePath } from "../../core/fs.ts";
 import { observeGitSnapshot } from "../../core/git.ts";
 import { resolveCodeRoot } from "../../core/sandbox.ts";
 import { screenshotStagingDir } from "../../core/screenshots.ts";
-import { MAX_RUN_LOG_BYTES, WORKBENCH_DIR, type AgentRunRecord, type RequirementDetail, type RunContextSnapshot, type RunTokenUsage } from "../../core/types.ts";
+import { MAX_RUN_LOG_BYTES, WORKBENCH_DIR, type AgentRunRecord, type RequirementDetail, type RunContextSnapshot } from "../../core/types.ts";
 import { clipHeadTailUtf8, sanitizeOutput } from "../../core/validate.ts";
 import { evaluateApproval } from "../../core/validity.ts";
 import { prepareSandboxConflictResolution, syncCleanSandboxBeforeFirstImplement, syncRequirementMirrorToSandbox } from "../../core/worktree.ts";
-import { buildHarnessCommand, buildHarnessIsolationEnv, buildOpencodeNonInteractiveConfig, ensureWbShim, resolveRunTimeouts } from "../harness_cmd.ts";
+import { buildHarnessCommand, buildHarnessIsolationEnv, buildHarnessSessionEnv, ensureWbShim, resolveRunTimeouts } from "../harness_cmd.ts";
 import { estimateTokens, resolveModelSpec, resolveQuotaPool } from "../pricing.ts";
 import { readHubConfig } from "../registry.ts";
 import { resolveRouteCandidates } from "../routing.ts";
-import { driveCodexAppServerProcess } from "../codex_app_server.ts";
-import { driveOpencodeAcpProcess } from "../opencode_acp.ts";
-import { createHarnessStreamAdapter, stripCliNoise } from "../stream_adapters.ts";
+import { attachRunDriverSession } from "../drivers/session.ts";
+import type { DriverAttachOptions } from "../drivers/types.ts";
 import { isModelCoolingDown } from "../telemetry.ts";
 import { RunTraceCollector } from "../trace_collector.ts";
 import type { HarnessId, ModelTarget } from "../types.ts";
@@ -329,6 +328,20 @@ export async function executeRequirementRun(
     syncRequirementMirrorToSandbox(base, id, codeRoot);
   }
 
+  // 驱动必须在全部异步准备（含运行记录预留）结束后解析，确保并发轮次在等待期间新增的
+  // 握手失败降级标记能在启动前生效；随后同一计划直接用于开始通知、活动记录与进程启动。
+  const plan = host.resolveRunDriver({
+    target,
+    action: input.action,
+    structuredJsonEnabled,
+    disableRpcStdio: input.disableRpcStdio,
+    rpcFallbackHarnesses: host.rpcFallbackHarnesses,
+    commandBuilderAvailable: Boolean(host.commandBuilder),
+    targetHarnessInfo,
+    built,
+    resumedSessionId,
+  });
+
   const traceDiskPath = resolveSafePath(base, `${WORKBENCH_DIR}/items/${id}/${traceRelPath}`);
   let emitWarningChunk: ((line: string) => void) | null = null;
   const collector = new RunTraceCollector({
@@ -379,6 +392,7 @@ export async function executeRequirementRun(
     contextWindow: modelSpec.contextWindow,
     tracePath: traceRelPath,
     contextPath: contextRelPath,
+    capabilities: plan.capabilities,
     metrics: collector.snapshotMetrics(),
     status: "running",
     at: startedAt,
@@ -430,9 +444,7 @@ export async function executeRequirementRun(
     WORKBENCH_HUB_PID: String(process.pid),
     WORKBENCH_OUTPUT_LANGUAGE: outputLanguage,
     ...(screenshotOutDir ? { WORKBENCH_SCREENSHOT_OUT_DIR: screenshotOutDir } : {}),
-    ...(target.harness === "opencode"
-      ? { OPENCODE_CONFIG_CONTENT: buildOpencodeNonInteractiveConfig(process.env.OPENCODE_CONFIG_CONTENT, { readOnly: isReadOnly }) }
-      : {}),
+    ...buildHarnessSessionEnv(target.harness, { readOnly: isReadOnly }),
   };
 
   const liveLogPath = path.join(base, WORKBENCH_DIR, "items", id, "runs", `run-${runId}.log`);
@@ -447,30 +459,13 @@ export async function executeRequirementRun(
     }
   };
 
-  const {
-    useOpencodeAcp,
-    useCodexAppServer,
-    useRpcStdio,
-    spawnCommand,
-    spawnArgs,
-    displayCommand,
-  } = host.resolveSpawnCommand({
-    target,
-    action: input.action,
-    structuredJsonEnabled,
-    disableRpcStdio: input.disableRpcStdio,
-    resumedSessionId,
-    targetHarnessInfo,
-    built,
-  });
-
-  const initialCmdLine = `$ ${displayCommand}\n`;
+  const initialCmdLine = `$ ${plan.spawn.displayCommand}\n`;
   host.runLogs.set(runId, initialCmdLine);
   appendDiskLog(initialCmdLine);
-  const child = spawn(spawnCommand, spawnArgs, {
+  const child = spawn(plan.spawn.command, plan.spawn.args, {
     cwd: codeRoot,
     detached: process.platform !== "win32",
-    stdio: [useRpcStdio ? "pipe" : "ignore", "pipe", "pipe"],
+    stdio: [plan.spawn.stdioPipe ? "pipe" : "ignore", "pipe", "pipe"],
     env: childEnv,
   });
 
@@ -480,6 +475,8 @@ export async function executeRequirementRun(
     requirementId: id,
     action: input.action,
     target,
+    driverId: plan.driver.id,
+    capabilities: plan.capabilities,
     quotaPool: poolInfo.quotaPool,
     billingMode: poolInfo.billingMode,
     dispatchReason,
@@ -538,15 +535,7 @@ export async function executeRequirementRun(
   }
 
   const cleanReplyParts: string[] = [];
-  let stdoutReplyTail = "";
-  let stdoutLineBuf = "";
   let capturedSessionId: string | undefined;
-
-  const appendStdoutReply = (text: string) => {
-    if (!text) return;
-    const next = stdoutReplyTail + text;
-    stdoutReplyTail = next.length > 64 * 1024 ? next.slice(next.length - 64 * 1024) : next;
-  };
 
   const emitCleanChunk = (rawChunk: string) => {
     const text = sanitizeOutput(rawChunk, 64 * 1024).text;
@@ -569,73 +558,15 @@ export async function executeRequirementRun(
   };
   emitWarningChunk = emitCleanChunk;
 
-  const streamAdapter = createHarnessStreamAdapter(target.harness, target.model, structuredJsonEnabled);
-
-  const handleAdapterResult = (
-    parsed: ReturnType<typeof streamAdapter.feedLine>,
-    hadTrailingNewline = true,
-  ) => {
-    if (parsed.sessionId) capturedSessionId = parsed.sessionId;
-    if (parsed.effectiveModel) job.effectiveModel = parsed.effectiveModel;
-    if (parsed.modelFallback) job.modelFallback = true;
-    if (
-      parsed.authoritativeUsage ||
-      parsed.authoritativeCostUsd !== undefined ||
-      parsed.authoritativeTurnsCount !== undefined
-    ) {
-      collector.setAuthoritativeTotals({
-        usage: parsed.authoritativeUsage,
-        costUsd: parsed.authoritativeCostUsd,
-        turnsCount: parsed.authoritativeTurnsCount,
-      });
-    }
-    for (const ev of parsed.events) {
-      collector.append(ev);
-    }
-    if (parsed.thinkingDelta) {
-      host.emit({
-        type: "agent.run.delta",
-        root: base,
-        requirementId: id,
-        runId,
-        action: input.action,
-        channel: "thinking",
-        delta: parsed.thinkingDelta,
-        at: Date.now(),
-      });
-    }
-    if (parsed.textDelta) {
-      host.emit({
-        type: "agent.run.delta",
-        root: base,
-        requirementId: id,
-        runId,
-        action: input.action,
-        channel: "text",
-        delta: parsed.textDelta,
-        at: Date.now(),
-      });
-    }
-    if (parsed.replyText) {
-      cleanReplyParts.push(parsed.replyText);
-    }
-    if (parsed.displayText) {
-      const allRawLine = parsed.events.length > 0 && parsed.events.every((e) => e.type === "raw.line");
-      const displayOut = !hadTrailingNewline && allRawLine ? parsed.displayText.replace(/\n$/, "") : parsed.displayText;
-      emitCleanChunk(displayOut);
-      if (allRawLine) {
-        appendStdoutReply(displayOut);
-      }
-    }
-  };
-
-  const rpcCallbacks = {
+  const attachOptions: DriverAttachOptions = {
+    harness: target.harness,
     cwd: codeRoot,
     prompt,
     model: target.model,
     reasoningEffort: target.reasoningEffort,
     resumedSessionId,
     readOnly: isReadOnly,
+    structuredJsonEnabled,
     onActivity: resetIdleTimer,
     onSessionId: (sid: string) => {
       capturedSessionId = sid;
@@ -653,48 +584,34 @@ export async function executeRequirementRun(
       });
     },
     onTraceEvent: (ev: Parameters<typeof collector.append>[0]) => collector.append(ev),
-    onUsage: (usage: RunTokenUsage, turnsCount?: number) => {
-      collector.setAuthoritativeTotals({ usage, turnsCount });
+    onAuthoritativeTotals: ({ usage, costUsd, turnsCount }) => {
+      collector.setAuthoritativeTotals({ usage, costUsd, turnsCount });
     },
     onReplyText: (text: string) => {
       cleanReplyParts.push(text);
     },
     onDisplayText: (text: string) => emitCleanChunk(text),
     onWarning: (line: string) => emitCleanChunk(line),
+    onEffectiveModel: (update) => {
+      if (update.model) job.effectiveModel = update.model;
+      if (update.fallback) job.modelFallback = true;
+    },
   };
 
-  const acpHandle = useOpencodeAcp
-    ? driveOpencodeAcpProcess(child, rpcCallbacks)
-    : useCodexAppServer
-      ? driveCodexAppServerProcess(child, rpcCallbacks)
-      : null;
-
-  if (acpHandle) {
-    job.onCancel = acpHandle.cancel;
-  } else {
-    child.stdout?.on("data", (buf: Buffer) => {
-      if (buf.length > 0) resetIdleTimer();
-      stdoutLineBuf += buf.toString("utf8");
-      const lines = stdoutLineBuf.split(/\r?\n/);
-      stdoutLineBuf = lines.pop() ?? "";
-      for (const line of lines) {
-        handleAdapterResult(streamAdapter.feedLine(line), true);
-      }
-    });
-  }
-
-  child.stderr?.on("data", (buf: Buffer) => {
-    if (buf.length > 0) resetIdleTimer();
-    const cleaned = stripCliNoise(buf.toString("utf8"));
-    if (cleaned.trim()) {
+  const session = attachRunDriverSession(plan, child, attachOptions, {
+    onStderrText: (cleaned) => {
       collector.append({
         type: "raw.line",
         stream: "stderr",
         text: sanitizeOutput(cleaned, 8192).text,
       });
       emitCleanChunk(cleaned);
-    }
+    },
   });
+
+  if (plan.spawn.stdioPipe) {
+    job.onCancel = session.cancel;
+  }
 
   const finalize = async (
     exitCode: number | null,
@@ -728,16 +645,9 @@ export async function executeRequirementRun(
 
     return finalizeRequirementRun({
       host, input, base, id, codeRoot, target, job, poolInfo, startedAt, runId,
-      canResumeSameHarness, useRpcStdio, structuredJsonEnabled, snapshotBefore, isDesignReview,
-      cleanReplyParts, readReplyTail: () => stdoutReplyTail, readSessionId: () => capturedSessionId,
-      flushOutput: () => {
-        if (stdoutLineBuf.trim()) {
-          handleAdapterResult(streamAdapter.feedLine(stdoutLineBuf), false);
-          stdoutLineBuf = "";
-        }
-        const flushed = streamAdapter.flush();
-        if (flushed) handleAdapterResult(flushed);
-      },
+      canResumeSameHarness, useRpcStdio: plan.spawn.stdioPipe, structuredJsonEnabled, snapshotBefore, isDesignReview,
+      cleanReplyParts, readReplyTail: () => session.readReplyTail(), readSessionId: () => capturedSessionId,
+      flushOutput: () => session.flush(),
       maxDurationMs, idleTimeoutMs, emitCleanChunk, preSpecMarkdown, preDesignMarkdown,
       projectContext, specHashBefore, collector, handoffMode, traceRelPath, contextRelPath,
       currentDetail, dispatchReason, composition, tier, isAskTrack,
@@ -745,24 +655,24 @@ export async function executeRequirementRun(
     }, exitCode, spawnErr, rpcOpts);
   };
 
-  if (acpHandle) {
-    void acpHandle.done.then((res) => {
+  void session.done
+    .then((res) => {
       if (res.sessionId) capturedSessionId = res.sessionId;
-      void finalize(res.exitCode, undefined, {
+      return finalize(res.exitCode, undefined, {
         errorMessage: res.errorMessage,
         handshakeFailed: res.handshakeFailed,
-      }).finally(() => {
-        host.killProcessGroup(job);
       });
+    })
+    .finally(() => {
+      if (plan.spawn.stdioPipe) host.killProcessGroup(job);
     });
-  }
 
   child.on("error", (err) => {
     void finalize(1, err.message);
   });
   child.on("close", (code) => {
-    if (acpHandle && !finalized) {
-      // Wait for acpHandle.done if stdout/protocol is finishing; fallback if it crashed early.
+    if (plan.spawn.stdioPipe && !finalized) {
+      // Wait for session.done if stdout/protocol is finishing; fallback if it crashed early.
       setTimeout(() => {
         if (!finalized) void finalize(code);
       }, 50);

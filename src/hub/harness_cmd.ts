@@ -148,8 +148,7 @@ export function isSessionExpiredError(rawLog: string, exitCode: number | null): 
 export function buildOpencodeNonInteractiveConfig(
   existingRaw?: string,
   options: { readOnly?: boolean } = {},
-): string {
-  let baseObj: Record<string, unknown> = {};
+): string {  let baseObj: Record<string, unknown> = {};
   if (existingRaw?.trim()) {
     try {
       const parsed = JSON.parse(existingRaw);
@@ -172,6 +171,24 @@ export function buildOpencodeNonInteractiveConfig(
     ...baseObj,
     ...(Object.keys(tools).length > 0 ? { tools } : {}),
   });
+}
+
+/**
+ * harness 级会话环境：headless 与协议驱动共用。
+ * 目前仅 OpenCode 需要注入非交互配置（只读时关闭写入类工具），其余 harness 无额外要求。
+ */
+export function buildHarnessSessionEnv(
+  harness: HarnessId,
+  options: { readOnly?: boolean } = {},
+): Record<string, string> {
+  if (harness === "opencode") {
+    return {
+      OPENCODE_CONFIG_CONTENT: buildOpencodeNonInteractiveConfig(process.env.OPENCODE_CONFIG_CONTENT, {
+        readOnly: options.readOnly,
+      }),
+    };
+  }
+  return {};
 }
 
 export function buildHarnessCommand(
