@@ -19,10 +19,12 @@ export interface AttachmentGalleryProps {
   urlFor: (attachmentId: string) => string;
   onDelete?: (attachmentId: string) => void;
   emptyText?: string;
+  /** 聊天气泡内使用紧凑缩略图布局，避免窄抽屉横向溢出。 */
+  compact?: boolean;
 }
 
-/** 需求详情与收集箱详情共用的附件展示：图片缩略图 + 文件下载列表。 */
-export function AttachmentGallery({ attachments, urlFor, onDelete, emptyText }: AttachmentGalleryProps) {
+/** 需求详情、收集箱详情与会话消息共用的附件展示：图片缩略图 + 文件下载列表。 */
+export function AttachmentGallery({ attachments, urlFor, onDelete, emptyText, compact }: AttachmentGalleryProps) {
   const language = useUiStore((s) => s.language);
   const [previewId, setPreviewId] = useState<string | null>(null);
   const images = attachments.filter((meta) => meta.mimeType.startsWith("image/"));
@@ -66,7 +68,11 @@ export function AttachmentGallery({ attachments, urlFor, onDelete, emptyText }: 
   };
 
   return (
-    <div className="attachment-gallery" data-testid="attachment-gallery">
+    <div
+      className={`attachment-gallery${compact ? " compact thread-attachment-gallery" : ""}`}
+      data-compact={compact ? "" : undefined}
+      data-testid="attachment-gallery"
+    >
       {images.length > 0 && (
         <div className="attachment-grid">
           {images.map((meta) => (

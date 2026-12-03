@@ -2,6 +2,7 @@ import { type ThreadActionStatus, type ThreadActionKind, type ThreadActionPayloa
 import { isRecord, assertSafeExtensionKeys, isSafeText, REQUIREMENT_ID_RE, TOKEN_ID_RE, isSafeInt, THREAD_ID_RE } from "./primitives.ts";
 import { normalizeTitle } from "./input.ts";
 import { WorkbenchError } from "../errors.ts";
+import { normalizeAttachments } from "../attachments.ts";
 import { MAX_SPEC_BYTES, SCHEMA_VERSION, MAX_THREAD_MESSAGES, MAX_THREAD_RUNS } from "../types/shared.ts";
 import { REQUIREMENT_KINDS, type RequirementKind, REQUIREMENT_TIERS, type RequirementTier } from "../types/requirement.ts";
 import { isFiniteNonNeg, RUN_HANDOFF_MODES, validateAgentRunRecord, validateProviderSessions } from "./runs.ts";
@@ -139,6 +140,7 @@ export function validateThreadMessage(raw: unknown): ThreadMessage {
   if (Array.isArray(raw.actions)) {
     for (const action of raw.actions) validateThreadActionProposal(action);
   }
+  normalizeAttachments(raw.attachments);
   return raw as unknown as ThreadMessage;
 }
 

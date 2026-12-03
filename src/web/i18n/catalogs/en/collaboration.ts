@@ -535,7 +535,7 @@ export const messages: Record<keyof typeof zhCN, string> = {
   "toast.annotationResolved": "Annotation marked as resolved",
   "toast.annotationDeleted": "Annotation removed",
   "toast.askRunning": "A discussion reply is already in progress for this requirement. Wait or stop it first.",
-  "toast.needQuestion": "Enter a question first",
+  "toast.needQuestion": "Enter a question or attach a file first",
   "toast.needRefine": "Enter revision instructions or add section annotations first",
   "toast.readDirFailed": "Failed to read the directory",
   "toast.readLogFailed": "Failed to read the log",

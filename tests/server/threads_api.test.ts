@@ -254,6 +254,200 @@ describe("server/project_api threads endpoints", () => {
     }
   });
 
+  test("thread message attachments: upload -> only-attachment send -> safe serve, malicious rejection, semantic isolation, and delete cleanup", async () => {
+    const repo = initGitRepo();
+    await initProject(repo, {
+      name: "ThreadAttachmentAPI",
+      privacyMode: "local",
+      routing: {
+        defaultLead: { primary: { harness: "agy", model: "gemini-4-argon" }, fallbacks: [] },
+        sotaLead: { primary: { harness: "agy", model: "gemini-4-argon" }, fallbacks: [] },
+        reviewer: { primary: { harness: "agy", model: "gemini-4-argon" }, fallbacks: [] },
+        autoReview: false,
+        autoHeal: false,
+      },
+    });
+    registerHubProject(repo, { name: "ThreadAttachmentAPI", activate: true });
+
+    const reply = [
+      "已阅读附件。",
+      "",
+      "```workbench-actions",
+      '[{"kind":"create_requirement","payload":{"title":"附件隔离需求","spec":"不得复制会话附件"}}]',
+      "```",
+    ].join("\n");
+    const executor = new HubExecutor({
+      initialHarnesses: [
+        {
+          id: "agy",
+          label: "AGY",
+          subscription: "Pro",
+          installed: true,
+          executable: "agy",
+          models: [{ id: "gemini-4-argon", tier: "sota", source: "detected" }],
+          defaultModel: "gemini-4-argon",
+          detectedAt: Date.now(),
+        },
+      ],
+      commandBuilder: (_target, ctx) => {
+        if (ctx.action !== "ask") {
+          return { command: process.execPath, args: ["-e", "console.log('ok');"], displayCommand: "mock-noop" };
+        }
+        return {
+          command: process.execPath,
+          args: [
+            "-e",
+            [
+              `console.log(JSON.stringify({event:"step_update",step_update:{conversation_id:"c-att",step_index:1,state:"ACTIVE",step_type:"agent_response",text_delta:${JSON.stringify(reply)}}}));`,
+              `console.log(JSON.stringify({event:"step_update",step_update:{conversation_id:"c-att",step_index:1,state:"DONE",step_type:"agent_response",duration_seconds:0.1}}));`,
+            ].join(""),
+          ],
+          displayCommand: "mock-attachment-api",
+        };
+      },
+    });
+    const server = await startWorkbenchServer({ root: repo, port: 0, writeDiscovery: false, hubMode: true, executor });
+    runningServers.push(server);
+
+    const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const logBytes = Buffer.from("ERROR keepalive\n");
+    const form = new FormData();
+    form.append("files", new File([Uint8Array.from(pngBytes)], "paste-shot.png", { type: "image/png" }));
+    form.append("files", new File([Uint8Array.from(logBytes)], "run.log", { type: "text/plain" }));
+    const uploadRes = await fetch(`${server.url}/api/uploads`, { method: "POST", body: form });
+    expect(uploadRes.status).toBe(201);
+    const uploaded = (await uploadRes.json()) as { attachments: Array<{ id: string; mimeType: string }> };
+    expect(uploaded.attachments).toHaveLength(2);
+    const [png, log] = uploaded.attachments;
+
+    const created = await apiJson(`${server.url}/api/project/threads`, { method: "POST", body: JSON.stringify({}) });
+    const threadId = (created.body.thread as { id: string }).id;
+
+    const invalidIds = await apiJson(`${server.url}/api/project/threads/${threadId}/messages`, {
+      method: "POST",
+      body: JSON.stringify({ message: "bad", attachmentIds: "not-array" }),
+    });
+    expect(invalidIds.status).toBe(400);
+
+    const emptySend = await apiJson(`${server.url}/api/project/threads/${threadId}/messages`, {
+      method: "POST",
+      body: JSON.stringify({ message: "" }),
+    });
+    expect(emptySend.status).toBe(400);
+
+    const missingAtt = await apiJson(`${server.url}/api/project/threads/${threadId}/messages`, {
+      method: "POST",
+      body: JSON.stringify({ message: "", attachmentIds: ["ATT-not-exist"] }),
+    });
+    expect(missingAtt.status).toBe(404);
+
+    const send = await apiJson(`${server.url}/api/project/threads/${threadId}/messages`, {
+      method: "POST",
+      body: JSON.stringify({ message: "", attachmentIds: [png!.id, log!.id] }),
+    });
+    expect(send.status).toBe(201);
+
+    type LoadedMessage = {
+      id: string;
+      actor: string;
+      message: string;
+      attachments?: Array<{ id: string; name: string }>;
+      actions?: Array<{ id: string; kind: string }>;
+    };
+    let human: LoadedMessage | undefined;
+    let loaded: { title: string; messages: LoadedMessage[] } | undefined;
+    for (let i = 0; i < 120; i += 1) {
+      const res = await apiJson(`${server.url}/api/project/threads/${threadId}`);
+      const candidate = res.body.thread as { title: string; messages: LoadedMessage[] };
+      human = candidate.messages.find((m) => m.actor === "human");
+      if (human && candidate.messages.some((m) => m.actor === "agent")) {
+        loaded = candidate;
+        break;
+      }
+      await delay(25);
+    }
+    expect(human?.message).toBe("");
+    expect(human?.attachments).toHaveLength(2);
+    expect(loaded?.title).toBe("paste-shot.png 等 2 个附件");
+
+    const imgRes = await fetch(
+      `${server.url}/api/project/threads/${threadId}/messages/${human!.id}/attachments/${png!.id}`,
+    );
+    expect(imgRes.status).toBe(200);
+    expect(imgRes.headers.get("content-type")).toBe("image/png");
+    expect(imgRes.headers.get("content-disposition")).toContain("inline");
+    expect(imgRes.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(imgRes.headers.get("content-security-policy")).toBe("sandbox");
+    expect(Buffer.from(await imgRes.arrayBuffer()).equals(pngBytes)).toBe(true);
+
+    const logRes = await fetch(
+      `${server.url}/api/project/threads/${threadId}/messages/${human!.id}/attachments/${log!.id}`,
+    );
+    expect(logRes.status).toBe(200);
+    expect(logRes.headers.get("content-disposition")).toContain("attachment");
+    expect(Buffer.from(await logRes.arrayBuffer()).equals(logBytes)).toBe(true);
+
+    // 符号链接附件被拒绝读取，且不会跟随到项目外文件。
+    const pngDiskPath = path.join(
+      repo,
+      ".workbench",
+      "threads",
+      threadId,
+      "attachments",
+      human!.id,
+      `${png!.id}.png`,
+    );
+    const outsidePath = path.join(repo, "outside-secret.png");
+    fs.renameSync(pngDiskPath, outsidePath);
+    fs.symlinkSync(outsidePath, pngDiskPath);
+    const symlinkRes = await fetch(
+      `${server.url}/api/project/threads/${threadId}/messages/${human!.id}/attachments/${png!.id}`,
+    );
+    expect([400, 404]).toContain(symlinkRes.status);
+    fs.rmSync(pngDiskPath, { force: true });
+    fs.renameSync(outsidePath, pngDiskPath);
+
+    const missingRes = await fetch(
+      `${server.url}/api/project/threads/${threadId}/messages/${human!.id}/attachments/ATT-nope`,
+    );
+    expect(missingRes.status).toBe(404);
+    const traversalMsg = await fetch(
+      `${server.url}/api/project/threads/${threadId}/messages/..%2F..%2Fetc/attachments/${png!.id}`,
+    );
+    expect([400, 404]).toContain(traversalMsg.status);
+    const traversalAtt = await fetch(
+      `${server.url}/api/project/threads/${threadId}/messages/${human!.id}/attachments/..%2F..%2Fetc%2Fpasswd`,
+    );
+    expect([400, 404]).toContain(traversalAtt.status);
+
+    // 操作卡片转需求不复制会话附件。
+    const actionId = loaded?.messages.find((m) => m.actor === "agent")?.actions?.[0]?.id;
+    expect(actionId).toBeTruthy();
+    const applied = await apiJson(`${server.url}/api/project/threads/${threadId}/actions/${actionId}/apply`, {
+      method: "POST",
+      body: JSON.stringify({ messageId: loaded!.messages.find((m) => m.actor === "agent")!.id }),
+    });
+    expect(applied.status).toBe(200);
+    const reqList = listRequirements(repo);
+    expect(reqList.map((r) => r.id)).toContain("REQ-001");
+    const reqRes = await apiJson(`${server.url}/api/requirements/REQ-001`);
+    const reqDetail = reqRes.body.detail as { state: { attachments?: unknown[] } };
+    expect(reqDetail.state.attachments).toBeUndefined();
+    const threadRes = await apiJson(`${server.url}/api/project/threads/${threadId}`);
+    const threadAfterApply = threadRes.body.thread as { messages: LoadedMessage[] };
+    expect(threadAfterApply.messages.find((m) => m.id === human!.id)?.attachments).toHaveLength(2);
+
+    const attRoot = path.join(repo, ".workbench", "threads", threadId, "attachments");
+    expect(fs.existsSync(attRoot)).toBe(true);
+    const del = await apiJson(`${server.url}/api/project/threads/${threadId}`, { method: "DELETE" });
+    expect(del.status).toBe(200);
+    expect(fs.existsSync(attRoot)).toBe(false);
+    const afterDelete = await fetch(
+      `${server.url}/api/project/threads/${threadId}/messages/${human!.id}/attachments/${png!.id}`,
+    );
+    expect(afterDelete.status).toBe(404);
+  });
+
   test("returns 400 for non-object payload, aligns batch startDesign after filtering invalid items, and enforces cancel thread ownership", async () => {
     const repo = initGitRepo();
     await initProject(repo, {

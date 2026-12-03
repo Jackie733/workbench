@@ -208,6 +208,12 @@ export function requirementAttachmentUrl(requirementId: string, attachmentId: st
   );
 }
 
+export function threadAttachmentUrl(threadId: string, messageId: string, attachmentId: string): string {
+  return withProjectParam(
+    `/api/project/threads/${encodeURIComponent(threadId)}/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(attachmentId)}`,
+  );
+}
+
 async function requestForm<T>(url: string, form: FormData): Promise<T> {
   return requestJson<T>(url, { method: "POST", body: form });
 }
@@ -933,6 +939,7 @@ export const api = {
       model?: string;
       reasoningEffort?: ModelTarget["reasoningEffort"];
       forceFreshSession?: boolean;
+      attachmentIds?: string[];
     }, projectId?: string | null
   ) =>
     requestJson<{ run: AgentRunRecord; thread: ProjectThread; target: ModelTarget }>(

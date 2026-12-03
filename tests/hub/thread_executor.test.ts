@@ -7,6 +7,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { approveDesign, createRequirement, getRequirement, initProject, listRequirements, propose } from "../../src/core/engine.ts";
 import { WorkbenchError } from "../../src/core/errors.ts";
 import { appendThreadMessage, createProjectThread, getProjectThread, reserveThreadProviderDispatch, updateThreadProviderSession } from "../../src/core/threads.ts";
+import { stageUpload } from "../../src/core/attachments.ts";
 import { buildProjectThreadPrompt, HubExecutor, type RunExecutorEvent } from "../../src/hub/executor.ts";
 
 const tempDirs: string[] = [];
@@ -800,5 +801,140 @@ describe("hub/thread_executor", () => {
     const lastSeen = seen[seen.length - 1]!;
     expect(lastSeen.nativeSessionId).toBeUndefined();
     expect(getProjectThread(repo, thr.id).agentRuns.at(-1)?.handoffMode).toBe("fresh_handoff");
+  }, 30_000);
+
+  test("会话附件注入：仅附件触发回复、原生续接/跨模型接力历史可见、内部重试保活且不重复认领", async () => {
+    const hubDir = makeTempDir("wb-thr-att-exec-hub-");
+    process.env.WORKBENCH_HUB_DIR = hubDir;
+    const repo = makeGitRepo();
+    await initProject(repo, {
+      name: "ThreadAttachmentDemo",
+      privacyMode: "local",
+      routing: {
+        defaultLead: { primary: { harness: "agy", model: "gemini-4-argon" }, fallbacks: [] },
+        sotaLead: { primary: { harness: "agy", model: "gemini-4-neon" }, fallbacks: [] },
+        reviewer: { primary: { harness: "agy", model: "gemini-4-argon" }, fallbacks: [] },
+        autoReview: false,
+        autoHeal: false,
+      },
+    });
+    const thr = await createProjectThread(repo);
+    const [png, log] = stageUpload([
+      { name: "composer-shot.png", bytes: Buffer.from([0x89, 0x50, 0x4e, 0x47]) },
+      { name: "error.log", bytes: Buffer.from("ERROR thread attachment\n") },
+    ]);
+
+    const promptsSeen: Array<{ prompt: string; nativeSessionId?: string }> = [];
+    const executor = new HubExecutor({
+      initialHarnesses: [
+        {
+          id: "agy",
+          label: "AGY",
+          subscription: "Pro",
+          installed: true,
+          executable: "agy",
+          models: [
+            { id: "gemini-4-argon", tier: "balanced", source: "detected" },
+            { id: "gemini-4-neon", tier: "sota", source: "detected" },
+          ],
+          defaultModel: "gemini-4-argon",
+          detectedAt: Date.now(),
+        },
+      ],
+      commandBuilder: (_target, ctx) => {
+        promptsSeen.push({ prompt: ctx.prompt, nativeSessionId: ctx.nativeSessionId });
+        return {
+          command: process.execPath,
+          args: [
+            "-e",
+            [
+              `console.log(JSON.stringify({event:"step_update",step_update:{conversation_id:"ses-att-1",step_index:1,state:"ACTIVE",step_type:"agent_response",text_delta:"已阅读附件并回复"}}));`,
+              `console.log(JSON.stringify({event:"step_update",step_update:{conversation_id:"ses-att-1",step_index:1,state:"DONE",step_type:"agent_response",duration_seconds:0.1}}));`,
+            ].join(""),
+          ],
+          displayCommand: "mock-attachment-reply",
+        };
+      },
+    });
+
+    const waitIdle = async () => {
+      for (let i = 0; i < 150; i += 1) {
+        if (executor.getActiveRuns(repo).length === 0) return;
+        await delay(20);
+      }
+    };
+
+    await executor.startThreadRun({
+      root: repo,
+      threadId: thr.id,
+      message: "",
+      attachmentIds: [png!.id, log!.id],
+    });
+    await waitIdle();
+
+    const afterFirst = getProjectThread(repo, thr.id);
+    const humanMessage = afterFirst.messages.find((m) => m.actor === "human");
+    expect(humanMessage?.message).toBe("");
+    expect(humanMessage?.attachments).toHaveLength(2);
+    expect(afterFirst.messages.some((m) => m.actor === "agent" && m.message.includes("已阅读附件并回复"))).toBe(true);
+    expect(afterFirst.title).toBe("composer-shot.png 等 2 个附件");
+
+    const firstPrompt = promptsSeen[0]!.prompt;
+    expect(firstPrompt).toContain("本轮消息附件（按需只读查看，严禁修改任何文件）");
+    expect(firstPrompt).toContain("composer-shot.png");
+    expect(firstPrompt).toContain("image/png");
+    expect(firstPrompt).toContain("error.log");
+    expect(firstPrompt).toContain("用户仅发送了附件");
+    expect(firstPrompt).toContain(
+      path.join(repo, ".workbench", "threads", thr.id, "attachments", humanMessage!.id, `${png!.id}.png`),
+    );
+
+    // 内部重试透传 retryMessageId：不重复认领暂存区，仍能拿到本轮附件清单并原生续接。
+    await executor.startThreadRun({
+      root: repo,
+      threadId: thr.id,
+      message: "",
+      isInternalRetry: true,
+      retryMessageId: humanMessage!.id,
+    });
+    await waitIdle();
+    const retryPrompt = promptsSeen[1]!.prompt;
+    expect(retryPrompt).toContain("同会话原生续接");
+    expect(retryPrompt).toContain("本轮消息附件");
+    expect(retryPrompt).toContain("error.log");
+    const afterRetry = getProjectThread(repo, thr.id);
+    expect(afterRetry.messages.filter((m) => m.actor === "human")).toHaveLength(1);
+
+    // 切换到其它模型 fresh_handoff：历史摘要须包含附件名，并附带只读绝对路径。
+    await executor.startThreadRun({
+      root: repo,
+      threadId: thr.id,
+      message: "切模型后继续看刚才的日志",
+      harness: "agy",
+      model: "gemini-4-neon",
+    });
+    await waitIdle();
+    const handoffPrompt = promptsSeen[2]!.prompt;
+    expect(handoffPrompt).toContain("历史对话上下文摘要");
+    expect(handoffPrompt).toContain("[附件: composer-shot.png、error.log]");
+    expect(handoffPrompt).toContain("历史消息附件路径");
+    expect(handoffPrompt).toContain("error.log");
+
+    // 原生续接的跨模型增量同样能看到历史附件名与路径。
+    const deltaPrompt = buildProjectThreadPrompt({
+      root: repo,
+      projectName: "ThreadAttachmentDemo",
+      thread: afterRetry,
+      priorMessages: [],
+      deltaMessages: [humanMessage!],
+      message: "继续",
+      handoffMode: "native_resume",
+      outputLanguage: "zh-CN",
+      currentMessageId: "M-current",
+      currentAttachments: [],
+    });
+    expect(deltaPrompt).toContain("跨模型对话增量");
+    expect(deltaPrompt).toContain("[附件: composer-shot.png、error.log]");
+    expect(deltaPrompt).toContain("历史消息附件路径");
   }, 30_000);
 });

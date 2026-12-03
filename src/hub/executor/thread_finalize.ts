@@ -16,7 +16,7 @@ export async function finalizeThreadRun({
   canResumeSameHarness, useRpcStdio, structuredJsonEnabled, cleanReplyParts,
   readReplyTail, readSessionId, flushOutput, maxDurationMs, idleTimeoutMs,
   collector, handoffMode, record, focusedReq, dispatchReason, tier,
-  targetKey, dispatchSeq, resumedSessionId, updateThread,
+  targetKey, dispatchSeq, resumedSessionId, currentMessageId, updateThread,
 }: Readonly<{
   host: ExecutorHost;
   input: StartThreadRunInput;
@@ -45,6 +45,7 @@ export async function finalizeThreadRun({
   targetKey: string;
   dispatchSeq: number;
   resumedSessionId?: string;
+  currentMessageId?: string;
   updateThread: (thread: ProjectThread) => void;
 }>, exitCode: number | null, spawnErr?: string, rpcOpts?: { errorMessage?: string; handshakeFailed?: boolean }) {
   let status: AgentRunRecord["status"] = "failed";
@@ -359,6 +360,8 @@ export async function finalizeThreadRun({
       reasoningEffort: target.reasoningEffort,
       disableRpcStdio: true,
       isInternalRetry: true,
+      attachmentIds: undefined,
+      retryMessageId: currentMessageId,
     }).catch(() => {});
     return;
   }
@@ -371,6 +374,8 @@ export async function finalizeThreadRun({
       reasoningEffort: target.reasoningEffort,
       forcePlainText: true,
       isInternalRetry: true,
+      attachmentIds: undefined,
+      retryMessageId: currentMessageId,
     }).catch(() => {});
     return;
   }
@@ -380,6 +385,8 @@ export async function finalizeThreadRun({
       ...input,
       forceFreshSession: true,
       isInternalRetry: true,
+      attachmentIds: undefined,
+      retryMessageId: currentMessageId,
     }).catch(() => {});
     return;
   }
@@ -424,6 +431,8 @@ export async function finalizeThreadRun({
           failedTargets: nextFailedTargets,
           failedQuotaPools: nextFailedPools,
           isInternalRetry: true,
+          attachmentIds: undefined,
+          retryMessageId: currentMessageId,
         }).catch(() => {});
       }
     } catch {

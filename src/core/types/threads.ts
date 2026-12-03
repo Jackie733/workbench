@@ -1,6 +1,6 @@
 import type { RequirementKind, RequirementTier } from "./requirement.ts";
 import type { RunHandoffMode, AgentRunRecord, ProviderSessionCursor } from "./runs.ts";
-import type { SCHEMA_VERSION } from "./shared.ts";
+import type { AttachmentMeta, SCHEMA_VERSION } from "./shared.ts";
 
 export const THREAD_ACTION_KINDS = [
   "create_requirement",
@@ -78,6 +78,8 @@ export interface ThreadMessage {
   toolCallsCount?: number;
   handoffMode?: RunHandoffMode;
   actions?: ThreadActionProposal[];
+  /** 会话消息附件，与需求附件相互独立，随消息生命周期落盘与清理。 */
+  attachments?: AttachmentMeta[];
 }
 
 export interface ProjectThread {

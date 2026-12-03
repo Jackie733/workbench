@@ -10,6 +10,7 @@ import {
   getThreadRunDetail,
   getThreadRunTrace,
   listProjectThreads,
+  readThreadMessageAttachment,
   updateProjectThread,
   type BatchApplyThreadActionItem,
 } from "../../core/threads.ts";
@@ -19,6 +20,14 @@ import { enrichAgentRunRecord } from "../../hub/pricing.ts";
 import { readHubConfig } from "../../hub/registry.ts";
 import { REASONING_EFFORTS, type ReasoningEffort } from "../../hub/types.ts";
 import { ProjectApiContext, jsonResponse, readBody } from "./shared.ts";
+
+function safeDecodeURIComponent(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    throw new WorkbenchError("invalid_input", "非法的 URL 编码参数");
+  }
+}
 
 export async function handleThreadRoutes(req: Request, url: URL, method: string, pathname: string, base: string, ctx: ProjectApiContext): Promise<Response | null> {
   const { deps } = ctx;
@@ -86,6 +95,14 @@ export async function handleThreadRoutes(req: Request, url: URL, method: string,
       });
     }
 
+    const msgAttMatch = /^messages\/([^/]+)\/attachments\/([^/]+)$/.exec(sub);
+    if (method === "GET" && msgAttMatch) {
+      const messageId = safeDecodeURIComponent(msgAttMatch[1]!);
+      const attId = safeDecodeURIComponent(msgAttMatch[2]!);
+      const served = readThreadMessageAttachment(base, threadId, messageId, attId);
+      return new Response(Uint8Array.from(served.bytes), { headers: served.headers });
+    }
+
     if (method === "PATCH" && sub === "") {
       const body = await readBody(req);
       const updated = await updateProjectThread(base, threadId, {
@@ -117,6 +134,16 @@ export async function handleThreadRoutes(req: Request, url: URL, method: string,
       if (rawEffort && !(REASONING_EFFORTS as readonly string[]).includes(rawEffort)) {
         throw new WorkbenchError("invalid_input", `无效的推理深度: ${rawEffort}`);
       }
+      let attachmentIds: string[] | undefined;
+      if (body.attachmentIds !== undefined) {
+        if (
+          !Array.isArray(body.attachmentIds) ||
+          body.attachmentIds.some((id) => typeof id !== "string" || !id.trim())
+        ) {
+          throw new WorkbenchError("invalid_input", "attachmentIds 必须是字符串数组");
+        }
+        attachmentIds = body.attachmentIds.map((id) => id.trim());
+      }
       const result = await deps.executor.startThreadRun({
         root: base,
         threadId,
@@ -125,6 +152,7 @@ export async function handleThreadRoutes(req: Request, url: URL, method: string,
         anchor,
         harness,
         model,
+        ...(attachmentIds !== undefined ? { attachmentIds } : {}),
         ...(rawEffort ? { reasoningEffort: rawEffort as ReasoningEffort } : {}),
         forceFreshSession: body.forceFreshSession === true,
       });

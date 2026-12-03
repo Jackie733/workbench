@@ -533,7 +533,7 @@ export const messages = {
   "toast.annotationResolved": "批注已标记为已解决",
   "toast.annotationDeleted": "批注已移除",
   "toast.askRunning": "当前需求正在回复探讨，请等待完成或先停止生成",
-  "toast.needQuestion": "请先输入要探讨的问题",
+  "toast.needQuestion": "请先输入问题或添加附件",
   "toast.needRefine": "请输入修订要求或先添加章节批注",
   "toast.readDirFailed": "读取目录失败",
   "toast.readLogFailed": "读取日志失败",

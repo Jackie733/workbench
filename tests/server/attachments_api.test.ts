@@ -192,4 +192,37 @@ describe("附件服务端 API", () => {
     });
     expect(denied.status).toBe(409);
   }, 15_000);
+
+  test("HTTP 上传拒绝 svg/html/可执行文件，且非法附件编号不泄露文件", async () => {
+    const root = initGitRepo();
+    const server = await startWorkbenchServer({ root, port: 0, writeDiscovery: false });
+    runningServers.push(server);
+    await apiJson(`${server.url}/api/project/init`, {
+      method: "POST",
+      body: JSON.stringify({ name: "附件拒绝", privacyMode: "local" }),
+    });
+
+    for (const [name, type] of [
+      ["evil.svg", "image/svg+xml"],
+      ["evil.html", "text/html"],
+      ["run.exe", "application/octet-stream"],
+    ] as const) {
+      const res = await upload(server.url, [{ name, bytes: Buffer.from("payload"), type }]);
+      expect(res.status).toBe(400);
+      const itemsDir = path.join(root, ".workbench", "items");
+      expect(fs.existsSync(itemsDir) ? fs.readdirSync(itemsDir).length : 0).toBe(0);
+    }
+
+    const ok = await upload(server.url, [{ name: "ok.txt", bytes: Buffer.from("ok"), type: "text/plain" }]);
+    const meta = (ok.body.attachments as Array<{ id: string }>)[0]!;
+    const created = await apiJson(`${server.url}/api/requirements`, {
+      method: "POST",
+      body: JSON.stringify({ goal: "非法编号读取", attachmentIds: [meta.id] }),
+    });
+    expect(created.status).toBe(201);
+    const traversal = await fetch(
+      `${server.url}/api/requirements/REQ-001/attachments/${encodeURIComponent("../../state.json")}`,
+    );
+    expect(traversal.status).toBe(404);
+  }, 15_000);
 });

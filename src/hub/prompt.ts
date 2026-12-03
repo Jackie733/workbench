@@ -3,7 +3,7 @@ import { attachmentFileName, formatAttachmentSize } from "../core/attachments.ts
 import { getVerificationEvidence } from "../core/engine.ts";
 import { buildOutputLanguageDirective, buildResumeLanguageReminder, type ResolvedOutputLanguage } from "../core/language.ts";
 import { resolveCodeRoot } from "../core/sandbox.ts";
-import { WORKBENCH_DIR, type AgentAction, type AgentRunRecord, type ProjectThread, type RequirementDetail, type RequirementSummary, type RunHandoffMode } from "../core/types.ts";
+import { WORKBENCH_DIR, type AgentAction, type AgentRunRecord, type AttachmentMeta, type ProjectThread, type RequirementDetail, type RequirementSummary, type RunHandoffMode } from "../core/types.ts";
 import { sanitizeOutput } from "../core/validate.ts";
 import type { ConflictHandoffContext } from "./handoff.ts";
 
@@ -644,6 +644,9 @@ export interface ProjectThreadPromptInput {
   requirements?: RequirementSummary[];
   handoffMode: RunHandoffMode;
   outputLanguage: ResolvedOutputLanguage;
+  /** 本轮已落盘的用户消息 ID 与附件清单，用于提示词按需只读注入。 */
+  currentMessageId?: string;
+  currentAttachments?: AttachmentMeta[];
 }
 
 function buildCompactProjectOverview(
@@ -671,9 +674,92 @@ function formatThreadHistoryLine(m: ProjectThread["messages"][number], isEn: boo
   const role = m.actor === "human" ? (isEn ? "User" : "用户") : `${m.harness ?? "Agent"}${m.model ? `/${m.model}` : ""}`;
   const focus = m.focusedReqId ? ` [${m.focusedReqId}]` : "";
   const body = m.message.replace(/\s+/g, " ").trim().slice(0, 600);
+  const attachmentNames = (m.attachments ?? []).map((a) => a.name);
+  const attachmentPart =
+    attachmentNames.length > 0
+      ? isEn
+        ? `[attachments: ${attachmentNames.join(", ")}]`
+        : `[附件: ${attachmentNames.join("、")}]`
+      : "";
+  const subject = body ? `${body}${attachmentPart ? ` ${attachmentPart}` : ""}` : attachmentPart;
   const actNotes = (m.actions ?? []).map((a) => `${a.kind}:${a.status}${a.result?.requirementId ? `(${a.result.requirementId})` : ""}`);
   const actSuffix = actNotes.length > 0 ? ` {actions: ${actNotes.join(", ")}}` : "";
-  return `- ${role}${focus}: ${body}${actSuffix}`;
+  return `- ${role}${focus}: ${subject}${actSuffix}`;
+}
+
+function threadAttachmentAbsolutePath(
+  root: string,
+  threadId: string,
+  messageId: string,
+  meta: AttachmentMeta,
+): string {
+  return path.join(
+    root,
+    WORKBENCH_DIR,
+    "threads",
+    threadId,
+    "attachments",
+    messageId,
+    attachmentFileName(meta),
+  );
+}
+
+function buildHistoricalAttachmentPathBlock(
+  messages: ProjectThread["messages"],
+  root: string,
+  threadId: string,
+  isEn: boolean,
+  excludedIds: Set<string>,
+  currentMessageId?: string,
+): string {
+  const seen = new Set<string>();
+  const lines: string[] = [];
+  for (let i = messages.length - 1; i >= 0 && lines.length < 8; i -= 1) {
+    const message = messages[i]!;
+    if (message.id === currentMessageId) continue;
+    for (const meta of message.attachments ?? []) {
+      if (excludedIds.has(meta.id) || seen.has(meta.id)) continue;
+      seen.add(meta.id);
+      const absPath = threadAttachmentAbsolutePath(root, threadId, message.id, meta);
+      lines.push(
+        isEn
+          ? `- \`${meta.name}\` (${meta.mimeType}, ${formatAttachmentSize(meta.size)}): \`${absPath}\``
+          : `- \`${meta.name}\`（${meta.mimeType}，${formatAttachmentSize(meta.size)}）：\`${absPath}\``,
+      );
+      if (lines.length >= 8) break;
+    }
+  }
+  if (lines.length === 0) return "";
+  return [
+    isEn
+      ? "**Historical Message Attachments (read-only on demand; never modify)**:"
+      : "**历史消息附件路径（按需只读查看，严禁修改任何文件）**：",
+    ...lines,
+  ].join("\n");
+}
+
+function buildCurrentAttachmentsBlock(
+  root: string,
+  threadId: string,
+  messageId: string,
+  attachments: AttachmentMeta[],
+  isEn: boolean,
+): string {
+  const lines = attachments.map((meta) => {
+    const absPath = threadAttachmentAbsolutePath(root, threadId, messageId, meta);
+    return isEn
+      ? `  - \`${meta.name}\` (${meta.mimeType}, ${formatAttachmentSize(meta.size)}): \`${absPath}\``
+      : `  - \`${meta.name}\`（${meta.mimeType}，${formatAttachmentSize(meta.size)}）：\`${absPath}\``;
+  });
+  return [
+    isEn
+      ? "- **Attachments in This Message (read-only on demand; NEVER modify any file)**:"
+      : "- **本轮消息附件（按需只读查看，严禁修改任何文件）**：",
+    isEn
+      ? "  - Inspect these attachments read-only only when needed to answer (view images directly; search logs/text read-only; parse pdf/zip read-only if necessary). Never write back to the repository or `.workbench/`."
+      : "  - 仅在回答需要时按需只读查看以下附件（图片可直接读取查看；日志/文本可只读检索；pdf/zip 可在只读前提下解析，切勿写回仓库或 `.workbench/`）：",
+    ...lines,
+  ].join("\n");
 }
 
 export function doesThreadDeltaFit(messages: ProjectThread["messages"], isEn: boolean): boolean {
@@ -690,7 +776,13 @@ export function doesThreadDeltaFit(messages: ProjectThread["messages"], isEn: bo
 function buildThreadHistorySummary(
   messages: ProjectThread["messages"],
   isEn: boolean,
-  options: { isDelta?: boolean } = {},
+  options: {
+    isDelta?: boolean;
+    root?: string;
+    threadId?: string;
+    currentMessageId?: string;
+    currentAttachments?: AttachmentMeta[];
+  } = {},
 ): string {
   if (messages.length === 0) return "";
   const isDelta = Boolean(options.isDelta);
@@ -704,13 +796,27 @@ function buildThreadHistorySummary(
         ? "**Prior Conversation Summary (model handoff)**:"
         : "**历史对话上下文摘要（切换模型接力）**：",
   ];
+  const included: ProjectThread["messages"] = [];
   let usedBytes = 0;
   for (const m of recent) {
     const line = formatThreadHistoryLine(m, isEn);
     const lineBytes = Buffer.byteLength(line, "utf8");
     if (usedBytes + lineBytes > MAX_THREAD_DELTA_BYTES) break;
     lines.push(line);
+    included.push(m);
     usedBytes += lineBytes;
+  }
+  if (options.root && options.threadId) {
+    const excluded = new Set((options.currentAttachments ?? []).map((a) => a.id));
+    const pathBlock = buildHistoricalAttachmentPathBlock(
+      included,
+      options.root,
+      options.threadId,
+      isEn,
+      excluded,
+      options.currentMessageId,
+    );
+    if (pathBlock) lines.push("", pathBlock);
   }
   return lines.join("\n");
 }
@@ -767,13 +873,24 @@ export function buildProjectThreadPrompt(input: ProjectThreadPromptInput): strin
         : `- 当前为同会话原生续接。${buildResumeLanguageReminder(input.outputLanguage)}`,
     );
     if (input.deltaMessages && input.deltaMessages.length > 0) {
-      const deltaBlock = buildThreadHistorySummary(input.deltaMessages, isEn, { isDelta: true });
+      const deltaBlock = buildThreadHistorySummary(input.deltaMessages, isEn, {
+        isDelta: true,
+        root: input.root,
+        threadId: input.thread.id,
+        currentMessageId: input.currentMessageId,
+        currentAttachments: input.currentAttachments,
+      });
       if (deltaBlock) dynamicParts.push(deltaBlock);
     }
   } else {
     dynamicParts.push(buildCompactProjectOverview(input.requirements ?? [], isEn));
     if (input.handoffMode === "fresh_handoff" && input.priorMessages.length > 0) {
-      const historyBlock = buildThreadHistorySummary(input.priorMessages, isEn);
+      const historyBlock = buildThreadHistorySummary(input.priorMessages, isEn, {
+        root: input.root,
+        threadId: input.thread.id,
+        currentMessageId: input.currentMessageId,
+        currentAttachments: input.currentAttachments,
+      });
       if (historyBlock) dynamicParts.push(historyBlock);
     }
   }
@@ -798,7 +915,30 @@ export function buildProjectThreadPrompt(input: ProjectThreadPromptInput): strin
   if (input.anchor?.trim()) {
     dynamicParts.push(isEn ? `Anchor: ${input.anchor.trim()}` : `提问锚点：${input.anchor.trim()}`);
   }
-  dynamicParts.push(isEn ? `User message: ${input.message.trim()}` : `用户消息：${input.message.trim()}`);
+
+  const currentAttachments = input.currentAttachments ?? [];
+  if (input.currentMessageId && currentAttachments.length > 0) {
+    dynamicParts.push(
+      buildCurrentAttachmentsBlock(
+        input.root,
+        input.thread.id,
+        input.currentMessageId,
+        currentAttachments,
+        isEn,
+      ),
+    );
+  }
+
+  const trimmedMessage = input.message.trim();
+  if (!trimmedMessage && currentAttachments.length > 0) {
+    dynamicParts.push(
+      isEn
+        ? "User message: (The user sent attachments without additional text; inspect the attached files read-only on demand and respond.)"
+        : "用户消息：（用户仅发送了附件，未附带文字；请结合上方附件按需只读查看并回复）",
+    );
+  } else {
+    dynamicParts.push(isEn ? `User message: ${trimmedMessage}` : `用户消息：${trimmedMessage}`);
+  }
 
   return [...staticHeader, "", ...dynamicParts].filter((line, idx, arr) => !(line === "" && arr[idx - 1] === "")).join("\n");
 }

@@ -24,10 +24,18 @@ import {
   getThreadRunDetail,
   getThreadRunTrace,
   listProjectThreads,
+  readThreadMessageAttachment,
   recordThreadAgentRun,
   updateProjectThread,
 } from "../../src/core/threads.ts";
-import { MAX_ACTIONS_PER_MESSAGE, MAX_TITLE_CHARS, WORKBENCH_DIR } from "../../src/core/types.ts";
+import { stageUpload, threadMessageAttachmentsDir } from "../../src/core/attachments.ts";
+import {
+  MAX_ACTIONS_PER_MESSAGE,
+  MAX_THREAD_MESSAGES,
+  MAX_TITLE_CHARS,
+  WORKBENCH_DIR,
+  type ProjectThread,
+} from "../../src/core/types.ts";
 import { validateThreadActionPayload } from "../../src/core/validate.ts";
 
 const tempDirs: string[] = [];
@@ -481,5 +489,134 @@ describe("core/threads storage, parser & action execution", () => {
     expect(fs.existsSync(path.join(runsDir, `run-${oldRunId}.events.jsonl`))).toBe(false);
     expect(fs.existsSync(path.join(runsDir, `run-${activeOldRunId}.log`))).toBe(true);
     expect(fs.existsSync(path.join(runsDir, `run-${recentRunId}.log`))).toBe(true);
+  });
+
+  test("会话附件落盘、仅附件消息、安全读取、截断/删除清理与线程隔离", async () => {
+    const origHubDir = process.env.WORKBENCH_HUB_DIR;
+    process.env.WORKBENCH_HUB_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "wb-thr-att-hub-"));
+    try {
+      const repo = await makeInitializedProject();
+      const thread = await createProjectThread(repo);
+      const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+      const [png, log] = stageUpload([
+        { name: "现场截图.png", bytes: pngBytes },
+        { name: "error.log", bytes: Buffer.from("ERROR boom\n") },
+      ]);
+      const appended = await appendThreadMessage(repo, thread.id, {
+        actor: "human",
+        message: "",
+        attachmentIds: [png!.id, log!.id],
+      });
+      expect(appended.message.message).toBe("");
+      expect(appended.message.attachments).toHaveLength(2);
+      expect(appended.thread.title).toBe("现场截图.png 等 2 个附件");
+
+      const msgDir = threadMessageAttachmentsDir(repo, thread.id, appended.message.id);
+      expect(fs.existsSync(path.join(msgDir, `${png!.id}.png`))).toBe(true);
+      expect(fs.existsSync(path.join(msgDir, `${log!.id}.log`))).toBe(true);
+      expect(fs.existsSync(path.join(process.env.WORKBENCH_HUB_DIR!, "uploads", png!.id))).toBe(false);
+
+      const image = readThreadMessageAttachment(repo, thread.id, appended.message.id, png!.id);
+      expect(image.bytes.equals(pngBytes)).toBe(true);
+      expect(image.headers["Content-Disposition"]).toContain("inline");
+      expect(image.headers["X-Content-Type-Options"]).toBe("nosniff");
+      expect(image.headers["Content-Security-Policy"]).toBe("sandbox");
+      const text = readThreadMessageAttachment(repo, thread.id, appended.message.id, log!.id);
+      expect(text.headers["Content-Disposition"]).toContain("attachment");
+
+      // 非法/越界/符号链接读取一律拒绝。
+      expect(() => readThreadMessageAttachment(repo, thread.id, "../x", png!.id)).toThrow(WorkbenchError);
+      expect(() => readThreadMessageAttachment(repo, thread.id, appended.message.id, "../../etc/passwd")).toThrow(WorkbenchError);
+      const linkPath = path.join(msgDir, `${png!.id}.png`);
+      const outside = path.join(repo, "outside.png");
+      fs.renameSync(linkPath, outside);
+      fs.symlinkSync(outside, linkPath);
+      expect(() => readThreadMessageAttachment(repo, thread.id, appended.message.id, png!.id)).toThrow(WorkbenchError);
+      fs.rmSync(linkPath, { force: true });
+      fs.renameSync(outside, linkPath);
+
+      // 旧消息截断后附件目录被自动清理。
+      const baseThread = getProjectThread(repo, thread.id);
+      const evictedId = "M-old-evicted";
+      const evictedMeta = {
+        id: "ATT-oldrecord",
+        name: "old.png",
+        mimeType: "image/png",
+        size: 4,
+        sha256: "a".repeat(64),
+        addedAt: Date.now(),
+      };
+      const oldMessages = Array.from({ length: MAX_THREAD_MESSAGES }, (_, i) => ({
+        id: `M-old-${i}`,
+        at: Date.now() - 1000,
+        actor: "human" as const,
+        message: `old ${i}`,
+      }));
+      oldMessages[0] = { ...oldMessages[0]!, id: evictedId, message: "" };
+      (oldMessages[0] as unknown as { attachments: unknown }).attachments = [evictedMeta];
+      const diskThread: ProjectThread = {
+        ...baseThread,
+        revision: baseThread.revision + 1,
+        messages: oldMessages,
+      };
+      fs.writeFileSync(
+        path.join(repo, WORKBENCH_DIR, "threads", thread.id, "thread.json"),
+        `${JSON.stringify(diskThread, null, 2)}\n`,
+      );
+      const evictedDir = threadMessageAttachmentsDir(repo, thread.id, evictedId);
+      fs.mkdirSync(evictedDir, { recursive: true });
+      fs.writeFileSync(path.join(evictedDir, "ATT-oldrecord.png"), "old");
+
+      const extra = stageUpload([{ name: "next.txt", bytes: Buffer.from("next") }]);
+      const afterTruncate = await appendThreadMessage(repo, thread.id, {
+        actor: "human",
+        message: "触发截断",
+        attachmentIds: [extra[0]!.id],
+      });
+      expect(afterTruncate.thread.messages).toHaveLength(MAX_THREAD_MESSAGES);
+      expect(afterTruncate.thread.messages.some((m) => m.id === evictedId)).toBe(false);
+      expect(fs.existsSync(evictedDir)).toBe(false);
+
+      // 删除会话后附件目录整体清理，无磁盘残留。
+      const attRoot = path.join(repo, WORKBENCH_DIR, "threads", thread.id, "attachments");
+      expect(fs.existsSync(attRoot)).toBe(true);
+      await deleteProjectThread(repo, thread.id);
+      expect(fs.existsSync(path.join(repo, WORKBENCH_DIR, "threads", thread.id))).toBe(false);
+    } finally {
+      if (origHubDir === undefined) delete process.env.WORKBENCH_HUB_DIR;
+      else process.env.WORKBENCH_HUB_DIR = origHubDir;
+    }
+  });
+
+  test("会话附件白名单/限额沿用暂存校验且与需求附件目录互不影响", async () => {
+    const origHubDir = process.env.WORKBENCH_HUB_DIR;
+    process.env.WORKBENCH_HUB_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "wb-thr-att-limit-"));
+    try {
+      const repo = await makeInitializedProject();
+      const thread = await createProjectThread(repo);
+      expect(() => stageUpload([{ name: "evil.svg", bytes: Buffer.from("<svg/>") }])).toThrow(WorkbenchError);
+      expect(() => stageUpload([{ name: "evil.html", bytes: Buffer.from("<html/>") }])).toThrow(WorkbenchError);
+      expect(() => stageUpload([{ name: "run.sh", bytes: Buffer.from("#!/bin/sh") }])).toThrow(WorkbenchError);
+
+      const staged = stageUpload([{ name: "ok.txt", bytes: Buffer.from("ok") }]);
+      await expect(
+        appendThreadMessage(repo, thread.id, {
+          actor: "human",
+          message: "",
+          attachmentIds: ["../../etc/passwd"],
+        }),
+      ).rejects.toThrow(WorkbenchError);
+      expect(fs.readdirSync(path.join(repo, WORKBENCH_DIR, "items"))).toHaveLength(0);
+      const ok = await appendThreadMessage(repo, thread.id, {
+        actor: "human",
+        message: "带附件",
+        attachmentIds: [staged[0]!.id],
+      });
+      expect(ok.message.attachments).toHaveLength(1);
+      expect(fs.readdirSync(path.join(repo, WORKBENCH_DIR, "items"))).toHaveLength(0);
+    } finally {
+      if (origHubDir === undefined) delete process.env.WORKBENCH_HUB_DIR;
+      else process.env.WORKBENCH_HUB_DIR = origHubDir;
+    }
   });
 });

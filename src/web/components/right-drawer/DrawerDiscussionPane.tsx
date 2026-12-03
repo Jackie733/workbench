@@ -1,8 +1,15 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { AlertTriangle, ArrowUp, Check, ChevronDown, ChevronRight, MessageSquare, MoreHorizontal, Sparkles, Square, Trash2, X } from "lucide-react";
-import type { DiscussionEntry, RequirementDetail, ThreadMessage } from "../../../core/types.ts";
-import { t, type UiLanguage } from "../../i18n.ts";
+import { AlertTriangle, ArrowUp, Check, ChevronDown, ChevronRight, FileText, Loader2, MessageSquare, MoreHorizontal, Paperclip, Sparkles, Square, Trash2, X } from "lucide-react";
+import { MAX_ATTACHMENTS_PER_ITEM, MAX_ATTACHMENT_TOTAL_BYTES, type AttachmentMeta, type DiscussionEntry, type RequirementDetail, type ThreadMessage } from "../../../core/types.ts";
+import { describeClientErrorRef, t, type LocalizedError, type UiLanguage } from "../../i18n.ts";
 import { copyTextToClipboard } from "../../lib/clipboard.ts";
+import {
+  ATTACHMENT_ACCEPT_ATTR,
+  extractClipboardFiles,
+  fallbackAttachmentThumb,
+  formatAttachmentSize,
+  validateIncomingAttachmentFiles,
+} from "../../lib/attachments.ts";
 import {
   adoptDiscussion,
   cancelRun,
@@ -21,10 +28,12 @@ import {
   useThreadQuery,
   useThreadRunError,
 } from "../../queries.ts";
+import { api, threadAttachmentUrl } from "../../api.ts";
 import { formatDateTime, formatDurationHuman } from "../../state.ts";
 import { useDraftStore } from "../../stores/draftStore.ts";
 import { useStreamStore } from "../../stores/streamStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
+import { AttachmentGallery } from "../AttachmentGallery.tsx";
 import { ChatConversation, ChatEmptyState, ChatMessage, useChatScroll } from "../chat/index.ts";
 import { ConsoleMarkdown } from "../ConsoleMarkdown.tsx";
 import { DiscussStreamCard } from "../DiscussStreamCard.tsx";
@@ -42,6 +51,8 @@ import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu.tsx";
 import { SimpleSelect } from "../ui/select.tsx";
 import { ScrollArea } from "../ui/scroll-area.tsx";
 import { useDrawerStream, type DrawerRunIds } from "./streamHooks.ts";
+
+const EMPTY_THREAD_ATTACHMENTS: AttachmentMeta[] = [];
 
 export function DrawerDiscussionPane({
   d,
@@ -72,8 +83,12 @@ export function DrawerDiscussionPane({
 
   const threadDraft = useDraftStore((s) => s.threadDraftByProject[projKey] ?? "");
   const rawThreadAnchor = useDraftStore((s) => s.threadAnchorByProject[projKey] ?? null);
+  const threadAttachments = useDraftStore(
+    (s) => s.threadAttachmentsByProject[projKey] ?? EMPTY_THREAD_ATTACHMENTS,
+  );
   const setThreadDraft = useDraftStore((s) => s.setThreadDraft);
   const setThreadAnchor = useDraftStore((s) => s.setThreadAnchor);
+  const setThreadAttachments = useDraftStore((s) => s.setThreadAttachments);
   const setDiscussDraft = useDraftStore((s) => s.setDiscussDraft);
   const setDiscussAnchor = useDraftStore((s) => s.setDiscussAnchor);
 
@@ -114,12 +129,41 @@ export function DrawerDiscussionPane({
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
+  const [attachmentUploading, setAttachmentUploading] = useState(false);
+  const [attachmentError, setAttachmentError] = useState<LocalizedError | null>(null);
+  const [attachmentPreviews, setAttachmentPreviews] = useState<Record<string, string>>({});
+  const attachmentPreviewsRef = useRef<Record<string, string>>({});
+  const attachmentInputRef = useRef<HTMLInputElement | null>(null);
+  const dragDepthRef = useRef(0);
+  const [dragOver, setDragOver] = useState(false);
+
   useEffect(() => () => clearTimeout(copyTimerRef.current), []);
 
   useEffect(() => {
     setRenaming(false);
     setConfirmingDelete(false);
   }, [activeThreadId, activeProjectId]);
+
+  // 仅保留仍待发送附件的本地预览 URL，发送/删除/切换项目后立即释放。
+  useEffect(() => {
+    const liveIds = new Set(threadAttachments.map((meta) => meta.id));
+    let changed = false;
+    for (const [id, url] of Object.entries(attachmentPreviewsRef.current)) {
+      if (liveIds.has(id)) continue;
+      URL.revokeObjectURL(url);
+      delete attachmentPreviewsRef.current[id];
+      changed = true;
+    }
+    if (changed) setAttachmentPreviews({ ...attachmentPreviewsRef.current });
+  }, [threadAttachments]);
+
+  useEffect(
+    () => () => {
+      for (const url of Object.values(attachmentPreviewsRef.current)) URL.revokeObjectURL(url);
+      attachmentPreviewsRef.current = {};
+    },
+    [],
+  );
 
   const handleJumpAnchor = async (anchor: string, targetReqId?: string) => {
     if (targetReqId && targetReqId !== reqId) {
@@ -142,11 +186,89 @@ export function DrawerDiscussionPane({
     copyTimerRef.current = setTimeout(() => setCopiedId(null), 1800);
   };
 
+  const removeThreadAttachment = (attachmentId: string) => {
+    const url = attachmentPreviewsRef.current[attachmentId];
+    if (url) {
+      URL.revokeObjectURL(url);
+      delete attachmentPreviewsRef.current[attachmentId];
+      setAttachmentPreviews({ ...attachmentPreviewsRef.current });
+    }
+    setThreadAttachments(activeProjectId, (prev) => prev.filter((meta) => meta.id !== attachmentId));
+    setAttachmentError(null);
+  };
+
+  const addThreadAttachments = async (incoming: File[]) => {
+    if (incoming.length === 0 || attachmentUploading || busy) return;
+    const requestProjectId = useUiStore.getState().activeProjectId;
+    setAttachmentError(null);
+    const existing = useDraftStore.getState().threadAttachmentsByProject[projKey] ?? [];
+    const validation = validateIncomingAttachmentFiles(incoming, existing);
+    if (validation.error) setAttachmentError(validation.error);
+    if (validation.accepted.length === 0) {
+      if (attachmentInputRef.current) attachmentInputRef.current.value = "";
+      return;
+    }
+    setAttachmentUploading(true);
+    try {
+      const res = await api.uploadAttachments(validation.accepted, "project", requestProjectId);
+      if (useUiStore.getState().activeProjectId !== requestProjectId) return;
+
+      const newPreviewUrls: Record<string, string> = {};
+      for (let i = 0; i < res.attachments.length; i += 1) {
+        const meta = res.attachments[i]!;
+        const file = validation.accepted[i];
+        if (file && meta.mimeType.startsWith("image/")) {
+          newPreviewUrls[meta.id] = URL.createObjectURL(file);
+        }
+      }
+
+      let stored = false;
+      setThreadAttachments(requestProjectId, (prev) => {
+        const existingIds = new Set(prev.map((meta) => meta.id));
+        const additions = res.attachments.filter((meta) => !existingIds.has(meta.id));
+        const next = [...prev, ...additions];
+        const total = next.reduce((sum, meta) => sum + meta.size, 0);
+        if (next.length > MAX_ATTACHMENTS_PER_ITEM || total > MAX_ATTACHMENT_TOTAL_BYTES) {
+          return prev;
+        }
+        stored = true;
+        return next;
+      });
+      if (!stored) {
+        for (const url of Object.values(newPreviewUrls)) URL.revokeObjectURL(url);
+        setAttachmentError({ key: "attachment.totalExceeded", text: "" });
+        return;
+      }
+      Object.assign(attachmentPreviewsRef.current, newPreviewUrls);
+      setAttachmentPreviews({ ...attachmentPreviewsRef.current });
+    } catch (err) {
+      setAttachmentError(describeClientErrorRef(err));
+    } finally {
+      setAttachmentUploading(false);
+      if (attachmentInputRef.current) attachmentInputRef.current.value = "";
+    }
+  };
+
+  const handleComposerPaste = (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const files = extractClipboardFiles(event.clipboardData, language);
+    if (files.length === 0) return;
+    event.preventDefault();
+    void addThreadAttachments(files);
+  };
+
+  const canSendComposer =
+    !busy &&
+    !attachmentUploading &&
+    !activeStreamRunId &&
+    (Boolean(threadDraft.trim()) || threadAttachments.length > 0);
+
   const stage = d?.state.stage;
   const isImplOrAccept = stage === "coding";
   const isReadonlyStage = stage === "done" || stage === "cancelled";
 
-  const showComposerHeader = Boolean(d || activeAnchor || activeTaskRunId);
+  const showComposerHeader = Boolean(
+    d || activeAnchor || activeTaskRunId || threadAttachments.length > 0 || attachmentError,
+  );
 
   const threadSelectOptions = useMemo(() => {
     const opts = threads.map((thr) => {
@@ -409,18 +531,98 @@ export function DrawerDiscussionPane({
             <Composer
               allowEmpty
               value={threadDraft}
+              className={dragOver ? "composer-drag-over" : undefined}
+              data-drag-over={dragOver ? "" : undefined}
               onValueChange={(val) => {
                 setThreadDraft(activeProjectId, val);
                 if (reqId) setDiscussDraft(reqId, val);
               }}
+              onDragEnter={(event) => {
+                if (!Array.from(event.dataTransfer.types).includes("Files")) return;
+                event.preventDefault();
+                dragDepthRef.current += 1;
+                setDragOver(true);
+              }}
+              onDragOver={(event) => {
+                if (!Array.from(event.dataTransfer.types).includes("Files")) return;
+                event.preventDefault();
+                event.dataTransfer.dropEffect = "copy";
+                setDragOver(true);
+              }}
+              onDragLeave={(event) => {
+                if (!Array.from(event.dataTransfer.types).includes("Files")) return;
+                dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+                if (dragDepthRef.current === 0) setDragOver(false);
+              }}
+              onDrop={(event) => {
+                event.preventDefault();
+                dragDepthRef.current = 0;
+                setDragOver(false);
+                void addThreadAttachments(Array.from(event.dataTransfer.files ?? []));
+              }}
               onSubmit={() => {
-                if (!busy && !activeStreamRunId && threadDraft.trim()) {
+                if (canSendComposer) {
                   void sendProjectThreadMessage({ focusedReqId: reqId || null });
                 }
               }}
             >
               {showComposerHeader && (
                 <ComposerHeader>
+                  {threadAttachments.length > 0 && (
+                    <div className="composer-attachment-chips" data-testid="composer-attachment-list">
+                      {threadAttachments.map((meta) => (
+                        <span
+                          className="composer-attachment-chip"
+                          data-testid="composer-attachment-chip"
+                          key={meta.id}
+                          title={meta.name}
+                        >
+                          {meta.mimeType.startsWith("image/") ? (
+                            <img
+                              className="composer-attachment-thumb"
+                              src={attachmentPreviews[meta.id] ?? fallbackAttachmentThumb(meta)}
+                              alt={meta.name}
+                            />
+                          ) : (
+                            <span className="composer-attachment-icon">
+                              <Icon icon={FileText} size={14} />
+                            </span>
+                          )}
+                          <span className="composer-attachment-name">{meta.name}</span>
+                          <span className="composer-attachment-size">
+                            {formatAttachmentSize(meta.size)}
+                          </span>
+                          <Button
+                            size="icon-xs"
+                            type="button"
+                            variant="ghost"
+                            className="composer-attachment-remove"
+                            data-testid="composer-attachment-remove"
+                            aria-label={t(language, "attachment.removeAria", { name: meta.name })}
+                            onClick={() => removeThreadAttachment(meta.id)}
+                          >
+                            <Icon icon={X} size={14} />
+                          </Button>
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  {attachmentError && (
+                    <Alert variant="error" className="text-xs" data-testid="composer-attachment-error">
+                      <AlertDescription className="flex w-full items-start justify-between gap-2 text-foreground">
+                        <span>{attachmentError.key ? t(language, attachmentError.key, attachmentError.params) : attachmentError.text}</span>
+                        <Button
+                          size="icon-xs"
+                          type="button"
+                          variant="ghost"
+                          aria-label={t(language, "drawer.dismissError")}
+                          onClick={() => setAttachmentError(null)}
+                        >
+                          <Icon icon={X} size={14} />
+                        </Button>
+                      </AlertDescription>
+                    </Alert>
+                  )}
                   {d && (
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="composer-focus-chip" data-testid="composer-focus-chip">
@@ -468,6 +670,7 @@ export function DrawerDiscussionPane({
               <ComposerInput
                 id="discuss-input"
                 data-testid="discuss-input"
+                onPaste={handleComposerPaste}
                 placeholder={t(
                   language,
                   !d
@@ -488,6 +691,27 @@ export function DrawerDiscussionPane({
                     popoverSide="top"
                     popoverAlign="start"
                   />
+                  <input
+                    ref={attachmentInputRef}
+                    type="file"
+                    multiple
+                    hidden
+                    accept={ATTACHMENT_ACCEPT_ATTR}
+                    data-testid="composer-attachment-input"
+                    onChange={(event) => void addThreadAttachments(Array.from(event.target.files ?? []))}
+                  />
+                  <Button
+                    size="icon-sm"
+                    type="button"
+                    variant="ghost"
+                    data-testid="composer-attach-btn"
+                    aria-label={t(language, "attachment.addAria")}
+                    title={t(language, "attachment.addAria")}
+                    disabled={busy || attachmentUploading}
+                    onClick={() => attachmentInputRef.current?.click()}
+                  >
+                    <Icon icon={attachmentUploading ? Loader2 : Paperclip} size={14} className={attachmentUploading ? "spin" : undefined} />
+                  </Button>
                 </ComposerActionGroup>
 
                 <ComposerActionGroup align="end">
@@ -527,7 +751,7 @@ export function DrawerDiscussionPane({
                       data-testid="run-ask-btn"
                       aria-label={t(language, "drawer.sendAskAria")}
                       title={t(language, "drawer.sendAskAria")}
-                      disabled={busy || Boolean(activeStreamRunId)}
+                      disabled={busy || attachmentUploading || Boolean(activeStreamRunId) || !canSendComposer}
                       onAction={() => sendProjectThreadMessage({ focusedReqId: reqId || null })}
                     >
                       <Icon icon={ArrowUp} size={14} />
@@ -616,9 +840,18 @@ export function DrawerDiscussionPane({
                           )}
                         </div>
                       )}
-                      <div className="discuss-human-text">
-                        <ConsoleMarkdown text={item.message} language={language} />
-                      </div>
+                      {item.message.trim() && (
+                        <div className="discuss-human-text">
+                          <ConsoleMarkdown text={item.message} language={language} />
+                        </div>
+                      )}
+                      {thread && item.attachments && item.attachments.length > 0 && (
+                        <AttachmentGallery
+                          attachments={item.attachments}
+                          urlFor={(attId) => threadAttachmentUrl(thread.id, item.id, attId)}
+                          compact
+                        />
+                      )}
                     </div>
                   </ChatMessage>
                 );

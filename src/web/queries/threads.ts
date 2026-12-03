@@ -128,6 +128,7 @@ export async function sendProjectThreadMessage(opts?: {
   anchor?: string;
   forceFreshSession?: boolean;
   threadId?: string | null;
+  attachmentIds?: string[];
 }): Promise<boolean> {
   const requestProjectId = useUiStore.getState().activeProjectId;
   const draft = useDraftStore.getState();
@@ -135,6 +136,7 @@ export async function sendProjectThreadMessage(opts?: {
   const scope = resolveRunScope();
   const projectKey = scope.projectId || "__local__";
   const focusedReqId = (opts?.focusedReqId !== undefined ? opts.focusedReqId : ui.selectedId) || undefined;
+  const isDraftSend = opts?.message === undefined && opts?.attachmentIds === undefined;
 
   const rawDraft =
     opts?.message ??
@@ -144,7 +146,10 @@ export async function sendProjectThreadMessage(opts?: {
         ? draft.discussDraftByReq[focusedReqId] ?? ""
         : "");
   const msg = (rawDraft ?? "").trim();
-  if (!msg) {
+  const attachmentIds = isDraftSend
+    ? (draft.threadAttachmentsByProject[projectKey] ?? []).map((meta) => meta.id)
+    : (opts?.attachmentIds ?? []);
+  if (!msg && attachmentIds.length === 0) {
     ui.showToastKey("toast.needQuestion", undefined, true);
     return false;
   }
@@ -209,6 +214,7 @@ export async function sendProjectThreadMessage(opts?: {
       message: msg,
       focusedReqId,
       anchor,
+      ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
       harness: selectedRunnerKey ? choice.harness : undefined,
       model: selectedRunnerKey ? choice.model : undefined,
       reasoningEffort: effectiveEffort,
@@ -246,6 +252,10 @@ export async function sendProjectThreadMessage(opts?: {
       draft.setDiscussDraft(focusedReqId, "");
       draft.setDiscussAnchor(focusedReqId, null);
     }
+  }
+  if (isDraftSend && useUiStore.getState().activeProjectId === scope.projectId && attachmentIds.length > 0) {
+    const sentIds = new Set(attachmentIds);
+    draft.setThreadAttachments(scope.projectId, (prev) => prev.filter((meta) => !sentIds.has(meta.id)));
   }
   if (useUiStore.getState().activeProjectId === scope.projectId) {
     ui.setDrawerOpen(true);

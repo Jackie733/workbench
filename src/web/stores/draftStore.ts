@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { AGENT_ACTIONS, type AgentAction } from "../../core/types.ts";
+import { AGENT_ACTIONS, type AgentAction, type AttachmentMeta } from "../../core/types.ts";
 import { REASONING_EFFORTS, type ReasoningEffort } from "../../hub/types.ts";
 import { readStorageItem, writeStorageItem } from "../i18n.ts";
 import type { CriterionDraft } from "../state.ts";
@@ -74,6 +74,7 @@ export interface DraftStoreState {
   discussFreshSessionByReq: Record<string, boolean>;
   threadDraftByProject: Record<string, string>;
   threadAnchorByProject: Record<string, { reqId?: string; anchor: string } | null>;
+  threadAttachmentsByProject: Record<string, AttachmentMeta[]>;
 
   setProjectScope: (projectId: string | null) => void;
   setSelectedRunnerKey: (key: string, action?: AgentAction) => void;
@@ -94,6 +95,10 @@ export interface DraftStoreState {
   setDiscussFreshSession: (reqId: string, fresh: boolean) => void;
   setThreadDraft: (projectId: string | null, draft: string) => void;
   setThreadAnchor: (projectId: string | null, anchor: { reqId?: string; anchor: string } | null) => void;
+  setThreadAttachments: (
+    projectId: string | null,
+    next: AttachmentMeta[] | ((prev: AttachmentMeta[]) => AttachmentMeta[]),
+  ) => void;
 }
 
 export const useDraftStore = create<DraftStoreState>((set) => ({
@@ -115,6 +120,7 @@ export const useDraftStore = create<DraftStoreState>((set) => ({
   discussFreshSessionByReq: {},
   threadDraftByProject: {},
   threadAnchorByProject: {},
+  threadAttachmentsByProject: {},
 
   setProjectScope: (projectScopeId) =>
     set((s) => {
@@ -208,4 +214,13 @@ export const useDraftStore = create<DraftStoreState>((set) => ({
     set((s) => ({
       threadAnchorByProject: { ...s.threadAnchorByProject, [projectId || "__local__"]: anchor },
     })),
+  setThreadAttachments: (projectId, next) =>
+    set((s) => {
+      const key = projectId || "__local__";
+      const prev = s.threadAttachmentsByProject[key] ?? [];
+      const value = typeof next === "function" ? next(prev) : next;
+      return {
+        threadAttachmentsByProject: { ...s.threadAttachmentsByProject, [key]: value },
+      };
+    }),
 }));

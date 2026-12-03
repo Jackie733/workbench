@@ -8,37 +8,17 @@ import {
 } from "../../core/types.ts";
 import { api } from "../api.ts";
 import { describeClientErrorRef, t, type LocalizedError } from "../i18n.ts";
+import {
+  ATTACHMENT_ACCEPT_ATTR,
+  extractClipboardFiles,
+  fallbackAttachmentThumb,
+  formatAttachmentSize,
+  validateIncomingAttachmentFiles,
+} from "../lib/attachments.ts";
 import { useUiStore } from "../stores/uiStore.ts";
 import { Icon } from "./Icon.tsx";
 import { Alert, AlertDescription } from "./ui/alert.tsx";
 import { Button } from "./ui/button.tsx";
-
-const CLIENT_ALLOWED_EXTS = new Set([
-  "png",
-  "jpeg",
-  "jpg",
-  "gif",
-  "webp",
-  "pdf",
-  "txt",
-  "md",
-  "json",
-  "csv",
-  "log",
-  "zip",
-]);
-
-function extensionOf(name: string): string {
-  const base = name.split(/[\\/]/).pop() ?? name;
-  const dot = base.lastIndexOf(".");
-  return dot <= 0 ? "" : base.slice(dot + 1).toLowerCase();
-}
-
-function formatSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
-}
 
 export interface AttachmentPickerProps {
   value: AttachmentMeta[];
@@ -82,33 +62,10 @@ export function AttachmentPicker({ value, onChange, disabled, scope = "project" 
     const requestProjectId = submittedUi.activeProjectId;
     if (disabled || incoming.length === 0) return;
     setError(null);
-    const remaining = MAX_ATTACHMENTS_PER_ITEM - value.length;
-    if (remaining <= 0) {
-      setError({ key: "attachment.maxOther", params: { count: MAX_ATTACHMENTS_PER_ITEM }, text: "" });
-      return;
-    }
-    const accepted: File[] = [];
-    for (const file of incoming) {
-      const ext = extensionOf(file.name);
-      if (!CLIENT_ALLOWED_EXTS.has(ext)) {
-        setError({ key: "attachment.unsupported", params: { name: file.name }, text: "" });
-        continue;
-      }
-      if (file.size > MAX_ATTACHMENT_BYTES) {
-        setError({ key: "attachment.tooLarge", params: { name: file.name }, text: "" });
-        continue;
-      }
-      accepted.push(file);
-    }
-    if (accepted.length === 0) return;
-    const picked = accepted.slice(0, remaining);
-    if (accepted.length > remaining) {
-      setError({
-        key: "attachment.truncated",
-        params: { max: MAX_ATTACHMENTS_PER_ITEM, count: remaining },
-        text: "",
-      });
-    }
+    const validation = validateIncomingAttachmentFiles(incoming, value);
+    if (validation.error) setError(validation.error);
+    const picked = validation.accepted;
+    if (picked.length === 0) return;
     setUploading(true);
     try {
       const res = await api.uploadAttachments(picked, scope, requestProjectId);
@@ -138,21 +95,7 @@ export function AttachmentPicker({ value, onChange, disabled, scope = "project" 
 
   const handlePaste = (event: React.ClipboardEvent<HTMLDivElement>) => {
     if (disabled) return;
-    const files: File[] = [];
-    const items = event.clipboardData?.items ?? [];
-    for (let i = 0; i < items.length; i += 1) {
-      const item = items[i];
-      if (item?.kind !== "file" || !item.type.startsWith("image/")) continue;
-      const file = item.getAsFile();
-      if (!file) continue;
-      const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-      const ext = item.type === "image/jpeg" ? "jpg" : item.type.split("/")[1] || "png";
-      files.push(
-        new File([file], `${t(useUiStore.getState().language, "attachment.screenshotNamePrefix")}-${stamp}.${ext}`, {
-          type: item.type,
-        }),
-      );
-    }
+    const files = extractClipboardFiles(event.clipboardData, useUiStore.getState().language);
     if (files.length > 0) {
       event.preventDefault();
       void addFiles(files);
@@ -195,7 +138,7 @@ export function AttachmentPicker({ value, onChange, disabled, scope = "project" 
           multiple
           hidden
           data-testid="attachment-input"
-          accept=".png,.jpg,.jpeg,.gif,.webp,.pdf,.txt,.md,.json,.csv,.log,.zip"
+          accept={ATTACHMENT_ACCEPT_ATTR}
           onChange={(event) => void addFiles(Array.from(event.target.files ?? []))}
         />
         {uploading ? (
@@ -207,9 +150,9 @@ export function AttachmentPicker({ value, onChange, disabled, scope = "project" 
             <span>{t(language, "attachment.hint")}</span>
             <span className="xs muted">
               {t(language, "attachment.limits", {
-                size: formatSize(MAX_ATTACHMENT_BYTES),
+                size: formatAttachmentSize(MAX_ATTACHMENT_BYTES),
                 count: MAX_ATTACHMENTS_PER_ITEM,
-                total: formatSize(MAX_ATTACHMENT_TOTAL_BYTES),
+                total: formatAttachmentSize(MAX_ATTACHMENT_TOTAL_BYTES),
               })}
             </span>
           </span>
@@ -235,7 +178,7 @@ export function AttachmentPicker({ value, onChange, disabled, scope = "project" 
               {meta.mimeType.startsWith("image/") ? (
                 <img
                   className="attachment-thumb"
-                  src={previews[meta.id] ?? apiAttachmentPreview(meta)}
+                  src={previews[meta.id] ?? fallbackAttachmentThumb(meta)}
                   alt={meta.name}
                   data-testid="attachment-thumb"
                 />
@@ -247,7 +190,7 @@ export function AttachmentPicker({ value, onChange, disabled, scope = "project" 
               <span className="attachment-name" title={meta.name}>
                 {meta.name}
               </span>
-              <span className="xs muted">{formatSize(meta.size)}</span>
+              <span className="xs muted">{formatAttachmentSize(meta.size)}</span>
               <Button
                 size="icon-xs"
                 type="button"
@@ -261,20 +204,10 @@ export function AttachmentPicker({ value, onChange, disabled, scope = "project" 
             </div>
           ))}
           <div className="xs muted">
-            {t(language, "attachment.selected", { count: value.length, size: formatSize(totalSize) })}
+            {t(language, "attachment.selected", { count: value.length, size: formatAttachmentSize(totalSize) })}
           </div>
         </div>
       )}
     </div>
   );
-}
-
-/**
- * 暂存附件在认领前无法通过归属路由读取；图片预览使用本地 blob URL。
- * 这里对暂存元数据不持有文件对象，因此退化为统一占位图标。
- */
-function apiAttachmentPreview(meta: AttachmentMeta): string {
-  return `data:image/svg+xml;utf8,${encodeURIComponent(
-    `<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48"><rect width="48" height="48" fill="#e5e7eb"/><text x="24" y="28" font-size="10" text-anchor="middle" fill="#6b7280">${meta.mimeType.startsWith("image/") ? "IMG" : "FILE"}</text></svg>`,
-  )}`;
 }

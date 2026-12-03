@@ -16,6 +16,7 @@ import {
   type RunDispatchReason,
   type RunHandoffMode,
   type RunTokenUsage,
+  type ThreadMessage,
 } from "../../core/types.ts";
 import { assertRequirementId, assertThreadId, clipHeadTailUtf8, sanitizeOutput } from "../../core/validate.ts";
 import {
@@ -44,9 +45,10 @@ export async function executeThreadRun(
 ): Promise<{ run: AgentRunRecord; thread: ProjectThread; target: ModelTarget }> {
   const base = canonicalRoot(input.root);
   const threadId = assertThreadId(input.threadId);
-  const message = input.message.trim();
-  if (!message) {
-    throw new WorkbenchError("invalid_input", "对话消息内容不能为空");
+  const message = (input.message ?? "").trim();
+  const attachmentIds = input.attachmentIds ?? [];
+  if (!message && attachmentIds.length === 0 && !input.retryMessageId) {
+    throw new WorkbenchError("invalid_input", "对话消息内容和附件不能同时为空");
   }
 
   const threadKey = `${base}::${threadId}`;
@@ -160,14 +162,17 @@ export async function executeThreadRun(
   const priorMessages = currentThread.messages;
   const shouldAppendHuman =
     !input.isInternalRetry && !(input.autoFallbackAttempt && input.autoFallbackAttempt > 0);
+  let currentMessage: ThreadMessage | undefined;
   if (shouldAppendHuman) {
     const appended = await appendThreadMessage(base, threadId, {
       actor: "human",
       message,
       focusedReqId: focusedReq?.state.id,
       anchor: input.anchor,
+      ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
     });
     currentThread = appended.thread;
+    currentMessage = appended.message;
     host.emit({
       type: "workbench.updated",
       reason: "thread.updated",
@@ -177,22 +182,35 @@ export async function executeThreadRun(
       runId: "",
       at: Date.now(),
     });
+  } else {
+    currentMessage = input.retryMessageId
+      ? currentThread.messages.find((m) => m.id === input.retryMessageId)
+      : undefined;
+    currentMessage ??= [...currentThread.messages]
+      .reverse()
+      .find((m) => m.actor === "human" && m.message.trim() === message);
   }
 
-  const historyForHandoff =
-    !shouldAppendHuman &&
-    priorMessages.length > 0 &&
-    priorMessages[priorMessages.length - 1]!.actor === "human" &&
-    priorMessages[priorMessages.length - 1]!.message.trim() === message
-      ? priorMessages.slice(0, -1)
-      : priorMessages;
+  const historyForHandoff = !shouldAppendHuman && currentMessage
+    ? priorMessages.filter(
+        (m) =>
+          m.id !== currentMessage!.id &&
+          !(
+            m.actor === "human" &&
+            m.message.trim() === message &&
+            priorMessages[priorMessages.length - 1]?.id === m.id
+          ),
+      )
+    : priorMessages;
 
   const projectStatus = getProjectStatus(base);
   const projectName = projectStatus.project?.name || path.basename(base);
   const outputLanguage = resolveEffectiveOutputLanguage({
     projectLanguage: projectStatus.project?.outputLanguage,
     hubLanguage: hubOutputLanguage,
-    contextText: message,
+    contextText:
+      message ||
+      (currentMessage?.attachments?.map((a) => a.name).join(" ") ?? ""),
   });
 
   let deltaMessages: ProjectThread["messages"] | undefined;
@@ -239,6 +257,8 @@ export async function executeThreadRun(
     requirements,
     handoffMode,
     outputLanguage,
+    currentMessageId: currentMessage?.id,
+    currentAttachments: currentMessage?.attachments,
   });
 
   const structuredJsonEnabled =
@@ -724,7 +744,7 @@ export async function executeThreadRun(
         if (flushed) handleAdapterResult(flushed);
       },
       maxDurationMs, idleTimeoutMs, collector, handoffMode, record, focusedReq, dispatchReason, tier,
-      targetKey, dispatchSeq, resumedSessionId,
+      targetKey, dispatchSeq, resumedSessionId, currentMessageId: currentMessage?.id,
       updateThread: (thread) => {
         currentThread = thread;
       },

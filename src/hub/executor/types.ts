@@ -107,6 +107,10 @@ export interface StartThreadRunInput {
   message: string;
   focusedReqId?: string;
   anchor?: string;
+  /** 本轮待认领的暂存附件 ID；首轮发送时由 appendThreadMessage 认领落盘。 */
+  attachmentIds?: string[];
+  /** 内部重试时透传已落盘的本轮用户消息 ID，避免重复认领暂存区或丢失附件上下文。 */
+  retryMessageId?: string;
   harness?: string;
   model?: string;
   reasoningEffort?: ModelTarget["reasoningEffort"];

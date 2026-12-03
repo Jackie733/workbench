@@ -7,6 +7,15 @@ import {
   getRequirement,
   updateSpec,
 } from "./engine.ts";
+import {
+  claimAttachments,
+  isAttachmentId,
+  normalizeAttachments,
+  readAttachmentForServe,
+  threadAttachmentsRootDir,
+  threadMessageAttachmentsDir,
+  type ServedAttachment,
+} from "./attachments.ts";
 import { WorkbenchError } from "./errors.ts";
 import {
   atomicWriteFile,
@@ -217,6 +226,35 @@ function deriveThreadTitleFromMessage(message: string): string {
   return chars.length <= 48 ? firstLine : `${chars.slice(0, 45).join("").trimEnd()}...`;
 }
 
+function deriveThreadTitleFromAttachments(attachments: NonNullable<ThreadMessage["attachments"]>): string {
+  if (attachments.length === 0) return "";
+  const first = attachments[0]!.name.trim() || attachments[0]!.id;
+  const base = attachments.length > 1 ? `${first} 等 ${attachments.length} 个附件` : first;
+  const chars = Array.from(base);
+  return chars.length <= 48 ? base : `${chars.slice(0, 45).join("").trimEnd()}...`;
+}
+
+/** 安全清理一条消息的附件目录；目录不存在或路径异常时静默跳过。 */
+function removeMessageAttachmentsDir(base: string, threadId: string, messageId: string): void {
+  try {
+    const dir = threadMessageAttachmentsDir(base, threadId, messageId);
+    if (fs.existsSync(dir)) fs.rmSync(dir, { recursive: true, force: true });
+  } catch {
+    // 清理为尽力而为，不阻断消息落盘。
+  }
+}
+
+function cleanupEmptyThreadAttachmentsRoot(base: string, threadId: string): void {
+  try {
+    const rootDir = threadAttachmentsRootDir(base, threadId);
+    if (fs.existsSync(rootDir) && fs.readdirSync(rootDir).length === 0) {
+      fs.rmdirSync(rootDir);
+    }
+  } catch {
+    // 目录可能已不存在或含有并发写入，忽略。
+  }
+}
+
 export function listProjectThreads(
   root: string,
   opts: { includeArchived?: boolean } = {},
@@ -268,6 +306,33 @@ export function getProjectThread(root: string, threadId: string): ProjectThread 
   const base = canonicalRoot(root);
   assertInitialized(base);
   return readThreadFromDisk(base, threadId);
+}
+
+/**
+ * 读取会话消息附件并生成安全响应头。
+ * 非法 messageId/attachmentId、记录不存在、目录穿越与符号链接一律拒绝。
+ */
+export function readThreadMessageAttachment(
+  root: string,
+  threadId: string,
+  messageId: string,
+  attachmentId: string,
+): ServedAttachment {
+  const base = canonicalRoot(root);
+  assertInitialized(base);
+  assertThreadId(threadId);
+  if (!RUN_TOKEN_RE.test(messageId) || !isAttachmentId(attachmentId)) {
+    throw new WorkbenchError("not_found", "附件不存在");
+  }
+  const thread = readThreadFromDisk(base, threadId);
+  const message = thread.messages.find((m) => m.id === messageId);
+  const metas = normalizeAttachments(message?.attachments) ?? [];
+  const meta = metas.find((m) => m.id === attachmentId);
+  if (!message || !meta) {
+    throw new WorkbenchError("not_found", "附件不存在");
+  }
+  const baseDir = threadMessageAttachmentsDir(base, threadId, message.id);
+  return readAttachmentForServe(baseDir, attachmentId, metas);
 }
 
 export async function updateProjectThread(
@@ -337,7 +402,11 @@ export async function deleteProjectThread(root: string, threadId: string): Promi
 export async function appendThreadMessage(
   root: string,
   threadId: string,
-  entry: Omit<ThreadMessage, "id" | "at"> & { id?: string; at?: number },
+  entry: Omit<ThreadMessage, "id" | "at" | "attachments"> & {
+    id?: string;
+    at?: number;
+    attachmentIds?: string[];
+  },
 ): Promise<{ thread: ProjectThread; message: ThreadMessage }> {
   const base = canonicalRoot(root);
   assertInitialized(base);
@@ -348,8 +417,15 @@ export async function appendThreadMessage(
   const rawMessage = entry.message ?? "";
   const trimmedMsg = rawMessage.trim();
   const hasActions = Array.isArray(entry.actions) && entry.actions.length > 0;
-  if (!trimmedMsg && !(entry.actor === "agent" && hasActions)) {
-    throw new WorkbenchError("invalid_input", "对话消息内容不能为空");
+  if (entry.attachmentIds !== undefined) {
+    if (!Array.isArray(entry.attachmentIds) || entry.attachmentIds.some((id) => typeof id !== "string")) {
+      throw new WorkbenchError("invalid_input", "attachmentIds 必须是字符串数组");
+    }
+  }
+  const attachmentIds = entry.attachmentIds ?? [];
+  const hasAttachmentIds = attachmentIds.length > 0;
+  if (!trimmedMsg && !hasAttachmentIds && !(entry.actor === "agent" && hasActions)) {
+    throw new WorkbenchError("invalid_input", "对话消息内容和附件不能同时为空");
   }
   const safeMessage = sanitizeOutput(rawMessage, 60 * 1024).text;
   const validatedActions = entry.actions?.map((act) => validateThreadActionProposal(act));
@@ -357,8 +433,28 @@ export async function appendThreadMessage(
   return withProjectWriteLock(base, () => {
     const current = readThreadFromDisk(base, threadId);
     const now = entry.at ?? Date.now();
+    const explicitId = entry.id?.trim();
+    if (explicitId && !RUN_TOKEN_RE.test(explicitId)) {
+      throw new WorkbenchError("invalid_input", `非法消息编号: ${explicitId}`);
+    }
+    let messageId = explicitId || `M-${now}-${randomUUID().slice(0, 6)}`;
+    while (current.messages.some((m) => m.id === messageId)) {
+      messageId = `M-${now}-${randomUUID().slice(0, 6)}`;
+    }
+
+    let claimedAttachments: ThreadMessage["attachments"] = undefined;
+    if (hasAttachmentIds) {
+      try {
+        const targetDir = threadMessageAttachmentsDir(base, threadId, messageId);
+        claimedAttachments = claimAttachments(attachmentIds, targetDir, []);
+      } catch (error) {
+        removeMessageAttachmentsDir(base, threadId, messageId);
+        throw error;
+      }
+    }
+
     const message: ThreadMessage = {
-      id: entry.id?.trim() || `M-${now}-${randomUUID().slice(0, 6)}`,
+      id: messageId,
       at: now,
       actor: entry.actor,
       message: safeMessage,
@@ -375,11 +471,14 @@ export async function appendThreadMessage(
         : {}),
       ...(entry.handoffMode ? { handoffMode: entry.handoffMode } : {}),
       ...(validatedActions && validatedActions.length > 0 ? { actions: validatedActions } : {}),
+      ...(claimedAttachments && claimedAttachments.length > 0 ? { attachments: claimedAttachments } : {}),
     };
 
     const nextTitle =
       current.title.trim() === "" && entry.actor === "human"
-        ? deriveThreadTitleFromMessage(safeMessage) || current.title
+        ? deriveThreadTitleFromMessage(safeMessage) ||
+          (claimedAttachments ? deriveThreadTitleFromAttachments(claimedAttachments) : "") ||
+          current.title
         : current.title;
 
     const nextRelated = mergeReqIds(current.relatedReqIds, [
@@ -387,17 +486,31 @@ export async function appendThreadMessage(
       ...collectActionReqIds(validatedActions),
     ]);
 
+    const combined = [...current.messages, message];
+    const overflow = Math.max(0, combined.length - MAX_THREAD_MESSAGES);
+    const evicted = overflow > 0 ? combined.slice(0, overflow) : [];
+    const kept = overflow > 0 ? combined.slice(overflow) : combined;
+
     const next: ProjectThread = {
       ...current,
       title: nextTitle,
       revision: current.revision + 1,
       updatedAt: now,
       relatedReqIds: nextRelated,
-      messages: [...current.messages, message].slice(-MAX_THREAD_MESSAGES),
+      messages: kept,
     };
-    validateProjectThread(next, threadId);
-    atomicWriteJson(resolveSafePath(base, threadJsonRel(threadId)), next);
+    try {
+      validateProjectThread(next, threadId);
+      atomicWriteJson(resolveSafePath(base, threadJsonRel(threadId)), next);
+    } catch (error) {
+      if (hasAttachmentIds && claimedAttachments && claimedAttachments.length > 0) {
+        removeMessageAttachmentsDir(base, threadId, messageId);
+      }
+      throw error;
+    }
     writeThreadsIndexWithUpsert(base, computeThreadSummary(next));
+    for (const old of evicted) removeMessageAttachmentsDir(base, threadId, old.id);
+    if (evicted.length > 0) cleanupEmptyThreadAttachmentsRoot(base, threadId);
     return { thread: next, message };
   });
 }
