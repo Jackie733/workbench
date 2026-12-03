@@ -128,8 +128,9 @@ export const headlessCliDriver: HarnessRunDriver = {
 };
 
 /**
- * 握手失败自动降级判定：仅当协议驱动在握手阶段快速失败、且本轮未被取消/超时/禁用 RPC 时为真。
- * 首轮失败语义保持不变，下一轮由续跑链路以 `disableRpcStdio: true` 改走命令行。
+ * 握手失败自动降级判定：只要协议驱动在首个 prompt/turn 下发前失败、且本轮未被取消/超时/禁用 RPC 即降级，
+ * 是否快速退出与协商耗时无关；真正的执行期失败由驱动的协议阶段标记排除。
+ * 下一轮由续跑链路以 `disableRpcStdio: true` 改走命令行，且只重试一次。
  */
 export function shouldFallbackToHeadless(input: {
   rpcStdio: boolean;
@@ -138,7 +139,6 @@ export function shouldFallbackToHeadless(input: {
   timedOut: boolean;
   spawnErr?: string;
   exitCode: number | null;
-  durationMs: number;
   handshakeFailed?: boolean;
 }): boolean {
   return (
@@ -148,7 +148,6 @@ export function shouldFallbackToHeadless(input: {
     !input.timedOut &&
     !input.spawnErr &&
     input.exitCode !== 0 &&
-    input.durationMs < 5000 &&
     Boolean(input.handshakeFailed)
   );
 }

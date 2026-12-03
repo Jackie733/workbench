@@ -160,6 +160,17 @@ export class RunTraceCollector {
     this.maybeEmitMetrics(true);
   }
 
+  /**
+   * 运行中的上下文用量通知：只更新实时上下文峰值并立即刷新运行指标，
+   * 不参与回合 token 累加；权威总量仍由 turn.end / setAuthoritativeTotals 结算。
+   */
+  observeContextUsage(update: { contextTokens?: number; usage?: RunTokenUsage }): void {
+    if (typeof update.contextTokens === "number" && update.contextTokens > 0) {
+      this.peakContextTokens = Math.max(this.peakContextTokens, update.contextTokens);
+    }
+    this.maybeEmitMetrics(true);
+  }
+
   append(input: CollectorAppendInput): void {
     const now = Date.now();
 

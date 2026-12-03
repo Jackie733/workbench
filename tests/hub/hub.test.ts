@@ -1586,6 +1586,7 @@ printf 'done\\n'
       harness: "codex",
       model: SELECTED_MODEL,
       reasoningEffort: "medium",
+      disableRpcStdio: true,
     });
     await waitFinished(run1.run.id);
     const argv1 = readCapturedArgv(fixtureDir, 1);
@@ -1622,6 +1623,7 @@ printf 'done\\n'
       model: SELECTED_MODEL,
       reasoningEffort: "medium",
       message: `请补充注释 ${OPTION_LIKE_SENTINEL}`,
+      disableRpcStdio: true,
     });
     await waitFinished(run2.run.id);
     const argv2 = readCapturedArgv(fixtureDir, 2);
@@ -1648,20 +1650,23 @@ printf 'done\\n'
     expect(log2).toContain("mode: exec resume");
     expect(log2).toContain(`model: ${SELECTED_MODEL}`);
 
-    // 3. Same-harness model change resumes the session and dispatches the new model.
+    // 3. Same-harness model change starts a fresh handoff and dispatches the new model.
     const run3 = await executor.startRun({
       root: repo,
       requirementId: "REQ-001",
       action: "implement",
       harness: "codex",
       model: "gpt-6-luna",
+      disableRpcStdio: true,
     });
     await waitFinished(run3.run.id);
     const argv3 = readCapturedArgv(fixtureDir, 3);
-    expect(argv3.slice(0, -2)).toEqual([
-      "exec", "resume", "--json", "--skip-git-repo-check", "-m", "gpt-6-luna", "--dangerously-bypass-approvals-and-sandbox",
+    expect(argv3.slice(0, -1)).toEqual([
+      "exec", "--json", "-C", codeRoot, "--skip-git-repo-check", "-m", "gpt-6-luna",
+      "--dangerously-bypass-approvals-and-sandbox",
     ]);
-    expect(argv3[7]).toBe(FAKE_SESSION_ID);
+    expect(argv3).not.toContain("resume");
+    expect(argv3).not.toContain(FAKE_SESSION_ID);
     expect(argv3).toHaveLength(9);
     expect(argv3.filter((a) => a.startsWith("model_reasoning_effort="))).toEqual([]);
     expect(run3.target).toEqual({ harness: "codex", model: "gpt-6-luna" });
@@ -1674,6 +1679,7 @@ printf 'done\\n'
       action: "review",
       harness: "codex",
       model: "codex-auto-review",
+      disableRpcStdio: true,
     });
     await waitFinished(run4.run.id);
     const argv4 = readCapturedArgv(fixtureDir, 4);
@@ -1703,6 +1709,7 @@ printf 'done\\n'
       action: "design",
       harness: "codex",
       model: CLI_DEFAULT_MODEL,
+      disableRpcStdio: true,
     });
     await waitFinished(first.run.id);
     expect(readCapturedArgv(fixtureDir, 1)).toContain(CLI_DEFAULT_MODEL);
@@ -1714,6 +1721,7 @@ printf 'done\\n'
       harness: "codex",
       model: CLI_DEFAULT_MODEL,
       useFallback: true,
+      disableRpcStdio: true,
     });
     await waitFinished(fallback.run.id);
     const argv = readCapturedArgv(fixtureDir, 2);

@@ -2,9 +2,11 @@ import type { ChildProcess } from "node:child_process";
 import type { AgentAction, HarnessId, RunTokenUsage } from "../../core/types.ts";
 import type { BuiltCommand } from "../harness_cmd.ts";
 import type { PartialTraceEvent } from "../stream_adapters.ts";
-import type { HarnessInfo, ModelTarget } from "../types.ts";
+import type { DiscoveredModel, HarnessInfo, ModelTarget } from "../types.ts";
 
 export type SteerMode = "native_mid_turn" | "cancel_and_continue" | "none";
+
+export type RunPermissionPolicy = "read_only" | "active_review" | "write";
 
 export interface DriverCapabilities {
   steerMode: SteerMode;
@@ -26,6 +28,8 @@ export interface DriverResolveContext {
   /** 现有 buildHarnessCommand / 自定义 commandBuilder 的产物，供 headless 兜底使用。 */
   built: BuiltCommand;
   resumedSessionId?: string;
+  /** 与 buildHarnessCommand 同义：是否注入 harness 级全局技能 / 钩子隔离参数（默认 true）。 */
+  isolateGlobalConfig?: boolean;
 }
 
 export interface DriverSpawn {
@@ -50,11 +54,17 @@ export interface DriverAttachOptions {
   reasoningEffort?: ModelTarget["reasoningEffort"];
   resumedSessionId?: string;
   readOnly: boolean;
+  /** 运行权限档位；缺省按 readOnly 推导为 read_only / write。 */
+  permissionPolicy?: RunPermissionPolicy;
+  /** 已解析的目标模型能力信息，用于启动期与会话内模型 / 思考深度下发。 */
+  targetModelInfo?: DiscoveredModel;
   structuredJsonEnabled: boolean;
   onActivity(): void;
   onSessionId(sessionId: string): void;
   onDelta(channel: "text" | "thinking", delta: string): void;
   onTraceEvent(event: PartialTraceEvent): void;
+  /** 运行中的上下文用量通知（ACP usage_update / Codex tokenUsage），用于实时指标与峰值。 */
+  onContextUsage?(update: { contextTokens?: number; usage?: RunTokenUsage }): void;
   onAuthoritativeTotals(totals: DriverAuthoritativeTotals): void;
   onReplyText(text: string): void;
   onDisplayText(text: string): void;

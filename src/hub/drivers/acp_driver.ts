@@ -1,6 +1,7 @@
 import type { ChildProcess } from "node:child_process";
-import type { RunTokenUsage } from "../../core/types.ts";
+import type { ReasoningEffort, RunTokenUsage } from "../../core/types.ts";
 import { sanitizeOutput } from "../../core/validate.ts";
+import { buildHarnessIsolationArgs } from "../harness_cmd.ts";
 import {
   classifyToolName,
   extractTouchedFiles,
@@ -12,6 +13,7 @@ import {
   toSafeCount,
   type PartialTraceEvent,
 } from "../stream_adapters.ts";
+import type { DiscoveredModel } from "../types.ts";
 import { rpcEligible } from "./eligibility.ts";
 import type { AcpHarnessProfile } from "./acp_profiles.ts";
 import type {
@@ -19,19 +21,23 @@ import type {
   DriverCapabilities,
   HarnessRunDriver,
   RunDriverSession,
+  RunPermissionPolicy,
 } from "./types.ts";
 
 export interface AcpSessionOptions {
   cwd: string;
   prompt: string;
   model?: string;
-  reasoningEffort?: string;
+  reasoningEffort?: ReasoningEffort;
   resumedSessionId?: string;
   readOnly?: boolean;
+  permissionPolicy?: RunPermissionPolicy;
+  modelInfo?: DiscoveredModel;
   onActivity?: () => void;
   onSessionId?: (sessionId: string) => void;
   onDelta?: (channel: "text" | "thinking", delta: string) => void;
   onTraceEvent?: (event: PartialTraceEvent) => void;
+  onContextUsage?: (update: { contextTokens?: number; usage?: RunTokenUsage }) => void;
   onUsage?: (usage: RunTokenUsage, turnsCount?: number) => void;
   onReplyText?: (text: string) => void;
   onDisplayText?: (text: string) => void;
@@ -60,13 +66,30 @@ interface ActiveToolState {
   ended: boolean;
 }
 
-function isBlockedInReadOnly(kind: string, title: string): boolean {
-  const k = kind.trim().toLowerCase();
-  if (k === "edit" || k === "delete" || k === "write" || k === "execute" || k === "move") return true;
+type ToolPermissionClass = "write" | "execute" | "other";
+
+const WRITE_TITLE_RE = /^(?:write|edit|patch|apply_patch|multiedit|delete|rm|mv|move|notebookedit)\b/;
+const EXECUTE_TITLE_RE = /^(?:bash|shell|exec|execute|run|terminal|command)\b/;
+
+function classifyPermission(toolKind: string, title: string): ToolPermissionClass {
+  const k = toolKind.trim().toLowerCase();
+  if (k === "edit" || k === "delete" || k === "write" || k === "move") return "write";
+  if (k === "execute") return "execute";
   const t = title.trim().toLowerCase();
-  return /^(?:write|edit|patch|apply_patch|multiedit|delete|rm|mv|move|notebookedit|bash|shell|exec|execute|run|terminal|command)\b/.test(
-    t,
-  );
+  if (WRITE_TITLE_RE.test(t)) return "write";
+  if (EXECUTE_TITLE_RE.test(t)) return "execute";
+  return "other";
+}
+
+function resolvePermissionPolicy(options: AcpSessionOptions): RunPermissionPolicy {
+  if (options.permissionPolicy) return options.permissionPolicy;
+  return options.readOnly ? "read_only" : "write";
+}
+
+function isDeniedByPolicy(policy: RunPermissionPolicy, kind: ToolPermissionClass): boolean {
+  if (policy === "write") return false;
+  if (policy === "read_only") return kind === "write" || kind === "execute";
+  return kind === "write";
 }
 
 function extractAcpContentText(content: unknown): string {
@@ -98,18 +121,25 @@ function extractLocations(locations: unknown): string[] {
 }
 
 function normalizeAcpUsage(raw: Record<string, unknown>): RunTokenUsage | undefined {
-  const uncached = toSafeCount(raw.inputTokens ?? raw.input_tokens);
-  const cacheRead = toSafeCount(raw.cachedReadTokens ?? raw.cached_read_tokens);
-  const cacheWrite = toSafeCount(raw.cachedWriteTokens ?? raw.cached_write_tokens);
+  // ACP 契约：inputTokens 是输入总量，cachedRead/Write 为其子集，不能重复相加。
+  const inputTokens = toSafeCount(raw.inputTokens ?? raw.input_tokens);
+  const cacheRead = toSafeCount(
+    raw.cachedReadTokens ?? raw.cached_read_tokens ?? raw.cacheReadTokens ?? raw.cache_read_input_tokens,
+  );
+  const cacheWrite = toSafeCount(
+    raw.cachedWriteTokens ?? raw.cached_write_tokens ?? raw.cacheWriteTokens ?? raw.cache_write_input_tokens,
+  );
   const output = toSafeCount(raw.outputTokens ?? raw.output_tokens);
-  const reasoning = toSafeCount(raw.thoughtTokens ?? raw.thought_tokens ?? raw.reasoningTokens);
+  const reasoning = toSafeCount(
+    raw.thoughtTokens ?? raw.thought_tokens ?? raw.reasoningTokens ?? raw.reasoning_tokens,
+  );
   const reportedTotal = toSafeCount(raw.totalTokens ?? raw.total_tokens);
-  const inputTokens = uncached + cacheRead + cacheWrite;
+  const uncachedInputTokens = Math.max(0, inputTokens - cacheRead - cacheWrite);
   const totalTokens = Math.max(reportedTotal, inputTokens + output + reasoning);
   if (totalTokens === 0 && inputTokens === 0 && output === 0) return undefined;
   return {
     inputTokens,
-    uncachedInputTokens: uncached,
+    uncachedInputTokens,
     cacheReadTokens: cacheRead,
     cacheWriteTokens: cacheWrite,
     outputTokens: output,
@@ -131,13 +161,15 @@ export function driveAcpProcess(
   let sessionId: string | undefined;
   let closed = false;
   let cancelled = false;
-  let initialized = false;
+  let promptDispatched = false;
   let turnIndex = 0;
   let turnOpen = false;
   let lineBuf = "";
   let thinkingBuf = "";
   let textBuf = "";
   let latestContextTokens: number | undefined;
+  let latestUsage: RunTokenUsage | undefined;
+  const policy = resolvePermissionPolicy(options);
   const replySegments: string[] = [];
   const pending = new Map<number, PendingRpc>();
   const activeTools = new Map<string, ActiveToolState>();
@@ -191,6 +223,11 @@ export function driveAcpProcess(
   const sendRequest = <T = unknown>(method: string, params: Record<string, unknown>): Promise<T> => {
     const id = nextId++;
     return new Promise<T>((resolve, reject) => {
+      // 已关闭的传输必须立即失败，避免在进程退出后继续等待永不返回的响应。
+      if (closed || !child.stdin || child.stdin.destroyed || !child.stdin.writable) {
+        reject(new Error(`${profile.logName} 传输已关闭`));
+        return;
+      }
       pending.set(id, {
         method,
         resolve: (res) => resolve(res as T),
@@ -209,7 +246,7 @@ export function driveAcpProcess(
     const title = typeof toolCall.title === "string" ? toolCall.title : "";
     const opts = Array.isArray(params.options) ? (params.options as Array<Record<string, unknown>>) : [];
 
-    if (options.readOnly && isBlockedInReadOnly(kind, title)) {
+    if (isDeniedByPolicy(policy, classifyPermission(kind, title))) {
       writeJsonLine({ jsonrpc: "2.0", id, result: { outcome: { outcome: "cancelled" } } });
       return;
     }
@@ -388,6 +425,16 @@ export function driveAcpProcess(
       if (used > 0) {
         latestContextTokens = used;
       }
+      const rawUsage =
+        update.usage && typeof update.usage === "object" ? (update.usage as Record<string, unknown>) : update;
+      const normalized = normalizeAcpUsage(rawUsage);
+      if (normalized) latestUsage = normalized;
+      if (used > 0 || normalized) {
+        options.onContextUsage?.({
+          ...(used > 0 ? { contextTokens: used } : {}),
+          ...(normalized ? { usage: normalized } : {}),
+        });
+      }
     }
   };
 
@@ -498,7 +545,6 @@ export function driveAcpProcess(
         clientCapabilities: {},
         clientInfo: { name: "workbench", version: "5.0.0" },
       });
-      initialized = true;
 
       let sessionResult: Record<string, unknown> | null = null;
       if (options.resumedSessionId) {
@@ -511,8 +557,9 @@ export function driveAcpProcess(
           if (resumed && typeof resumed.sessionId === "string" && resumed.sessionId) {
             sessionResult = resumed;
           }
-        } catch {
-          // Expired or unknown session: fall back transparently to a fresh session.
+        } catch (err) {
+          // 仅“会话不存在/过期”可透明新建；传输中断必须向上抛出并标记握手失败。
+          if (closed) throw err;
         }
       }
 
@@ -536,23 +583,46 @@ export function driveAcpProcess(
         : [];
       const modelConfig = configOptions.find((c) => c?.id === "model" || c?.category === "model");
 
-      if (options.model && options.model !== "default") {
+      const selection = profile.resolveConfigSelection
+        ? profile.resolveConfigSelection(
+            {
+              harness: profile.harness,
+              model: options.model ?? "default",
+              ...(options.reasoningEffort ? { reasoningEffort: options.reasoningEffort } : {}),
+            },
+            options.modelInfo,
+          )
+        : { model: options.model, reasoningEffort: options.reasoningEffort };
+      const targetModel = selection.model;
+      const targetEffort = selection.reasoningEffort;
+
+      if (targetModel && targetModel !== "default") {
         const currentModel = typeof modelConfig?.currentValue === "string" ? modelConfig.currentValue : undefined;
-        if (currentModel !== options.model) {
+        const allowedModels = Array.isArray(modelConfig?.options)
+          ? (modelConfig.options as Array<Record<string, unknown>>)
+              .map((o) => (typeof o?.value === "string" ? o.value : typeof o?.id === "string" ? o.id : ""))
+              .filter(Boolean)
+          : [];
+        const modelSupported = allowedModels.length === 0 || allowedModels.includes(targetModel);
+        if (modelSupported && currentModel !== targetModel) {
           try {
             await sendRequest("session/set_config_option", {
               sessionId,
               configId: typeof modelConfig?.id === "string" ? modelConfig.id : "model",
-              value: options.model,
+              value: targetModel,
             });
           } catch (err) {
-            const note = `[workbench] ⚠️ ${profile.logName} 切换模型 ${options.model} 失败，将继续使用当前会话模型 (${err instanceof Error ? err.message : String(err)})\n`;
+            const note = `[workbench] ⚠️ ${profile.logName} 切换模型 ${targetModel} 失败，将继续使用当前会话模型 (${err instanceof Error ? err.message : String(err)})\n`;
             options.onWarning?.(note);
           }
+        } else if (!modelSupported) {
+          options.onWarning?.(
+            `[workbench] ⚠️ ${profile.logName} 当前会话不支持模型 ${targetModel}，将继续使用当前会话模型\n`,
+          );
         }
       }
 
-      if (options.reasoningEffort) {
+      if (targetEffort) {
         const effortConfig = configOptions.find((c) => {
           const id = typeof c?.id === "string" ? c.id.toLowerCase() : "";
           const cat = typeof c?.category === "string" ? c.category.toLowerCase() : "";
@@ -574,16 +644,16 @@ export function driveAcpProcess(
                 .map((o) => (typeof o?.value === "string" ? o.value : typeof o?.id === "string" ? o.id : ""))
                 .filter(Boolean)
             : [];
-          const effortSupported = allowedValues.length === 0 || allowedValues.includes(options.reasoningEffort);
-          if (effortSupported && currentEffort !== options.reasoningEffort) {
+          const effortSupported = allowedValues.length === 0 || allowedValues.includes(targetEffort);
+          if (effortSupported && currentEffort !== targetEffort) {
             try {
               await sendRequest("session/set_config_option", {
                 sessionId,
                 configId: effortConfig.id,
-                value: options.reasoningEffort,
+                value: targetEffort,
               });
             } catch (err) {
-              const note = `[workbench] ⚠️ ${profile.logName} 设置思考深度 ${options.reasoningEffort} 失败 (${err instanceof Error ? err.message : String(err)})\n`;
+              const note = `[workbench] ⚠️ ${profile.logName} 设置思考深度 ${targetEffort} 失败 (${err instanceof Error ? err.message : String(err)})\n`;
               options.onWarning?.(note);
             }
           }
@@ -594,6 +664,7 @@ export function driveAcpProcess(
         `⚡ ${profile.displayName} 引擎已就绪 (model: ${options.model || "default"}, session: ${sessionId})\n`,
       );
 
+      promptDispatched = true;
       const promptRes = (await sendRequest("session/prompt", {
         sessionId,
         prompt: [{ type: "text", text: options.prompt }],
@@ -610,10 +681,11 @@ export function driveAcpProcess(
         options.onReplyText?.(fullReply);
       }
 
-      const usage =
+      const promptUsage =
         promptRes?.usage && typeof promptRes.usage === "object"
           ? normalizeAcpUsage(promptRes.usage as Record<string, unknown>)
           : undefined;
+      const usage = promptUsage ?? latestUsage;
       if (usage) {
         options.onUsage?.(usage, Math.max(1, turnIndex));
       }
@@ -642,7 +714,7 @@ export function driveAcpProcess(
         exitCode: 1,
         sessionId,
         errorMessage: errMsg,
-        handshakeFailed: !initialized && !cancelled,
+        handshakeFailed: !promptDispatched && !cancelled,
       };
     }
   };
@@ -670,6 +742,17 @@ const ACP_CAPABILITIES: DriverCapabilities = {
   nativeResume: true,
 };
 
+function dedupeArgs(args: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const arg of args) {
+    if (seen.has(arg)) continue;
+    seen.add(arg);
+    out.push(arg);
+  }
+  return out;
+}
+
 export function createAcpDriver(profile: AcpHarnessProfile): HarnessRunDriver {
   return {
     id: "acp",
@@ -679,12 +762,21 @@ export function createAcpDriver(profile: AcpHarnessProfile): HarnessRunDriver {
       rpcEligible(ctx),
     resolveSpawn: (ctx) => {
       const bin = ctx.targetHarnessInfo?.executable || profile.defaultExecutable;
+      const modelInfo =
+        ctx.targetHarnessInfo?.models.find((m) => m.id === ctx.target.model) ??
+        ctx.targetHarnessInfo?.models.find(
+          (m) => m.effortVariants && Object.values(m.effortVariants).includes(ctx.target.model),
+        );
+      const args = dedupeArgs([
+        ...profile.spawnArgs,
+        ...buildHarnessIsolationArgs(profile.harness, ctx.isolateGlobalConfig !== false),
+        ...(profile.launchModelArgs?.(ctx.target, modelInfo) ?? []),
+      ]);
       return {
         command: bin,
-        args: [...profile.spawnArgs],
+        args,
         displayCommand:
-          `${bin} ${profile.spawnArgs.join(" ")} --model ${ctx.target.model}` +
-          (ctx.resumedSessionId ? ` --resume ${ctx.resumedSessionId}` : ""),
+          [bin, ...args].join(" ") + (ctx.resumedSessionId ? ` --resume ${ctx.resumedSessionId}` : ""),
         stdioPipe: true,
       };
     },
@@ -712,10 +804,13 @@ function mapAcpAttachOptions(options: DriverAttachOptions): AcpSessionOptions {
     reasoningEffort: options.reasoningEffort,
     resumedSessionId: options.resumedSessionId,
     readOnly: options.readOnly,
+    ...(options.permissionPolicy ? { permissionPolicy: options.permissionPolicy } : {}),
+    ...(options.targetModelInfo ? { modelInfo: options.targetModelInfo } : {}),
     onActivity: options.onActivity,
     onSessionId: options.onSessionId,
     onDelta: options.onDelta,
     onTraceEvent: options.onTraceEvent,
+    ...(options.onContextUsage ? { onContextUsage: options.onContextUsage } : {}),
     onUsage: (usage, turnsCount) => options.onAuthoritativeTotals({ usage, turnsCount }),
     onReplyText: options.onReplyText,
     onDisplayText: options.onDisplayText,

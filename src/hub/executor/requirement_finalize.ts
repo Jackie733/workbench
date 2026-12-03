@@ -119,7 +119,6 @@ export async function finalizeRequirementRun({
       timedOut: job.timedOut,
       spawnErr,
       exitCode,
-      durationMs,
       handshakeFailed: rpcOpts?.handshakeFailed,
     });
     if (shouldFallbackFromRpc) {

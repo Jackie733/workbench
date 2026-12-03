@@ -31,7 +31,7 @@ import { readHubConfig } from "../registry.ts";
 import { resolveRouteCandidates } from "../routing.ts";
 import { attachRunDriverSession } from "../drivers/session.ts";
 import type { RunDriverPlan } from "../drivers/registry.ts";
-import type { DriverAttachOptions } from "../drivers/types.ts";
+import type { DriverAttachOptions, RunPermissionPolicy } from "../drivers/types.ts";
 import { RunTraceCollector } from "../trace_collector.ts";
 import type { HarnessId, ModelTarget } from "../types.ts";
 import { isHealthyForNativeResume } from "./helpers.ts";
@@ -582,6 +582,7 @@ export async function executeThreadRun(
   };
   emitWarningChunk = emitCleanChunk;
 
+  const permissionPolicy: RunPermissionPolicy = "read_only";
   const attachOptions: DriverAttachOptions = {
     harness: target.harness,
     cwd: base,
@@ -590,6 +591,8 @@ export async function executeThreadRun(
     reasoningEffort: target.reasoningEffort,
     resumedSessionId,
     readOnly: true,
+    permissionPolicy,
+    ...(targetModelInfo ? { targetModelInfo } : {}),
     structuredJsonEnabled,
     onActivity: resetIdleTimer,
     onSessionId: (sid: string) => {
@@ -609,6 +612,7 @@ export async function executeThreadRun(
       });
     },
     onTraceEvent: (ev: Parameters<typeof collector.append>[0]) => collector.append(ev),
+    onContextUsage: (update) => collector.observeContextUsage(update),
     onAuthoritativeTotals: ({ usage, costUsd, turnsCount }) => {
       collector.setAuthoritativeTotals({ usage, costUsd, turnsCount });
     },
@@ -679,7 +683,9 @@ export async function executeThreadRun(
   child.on("close", (code) => {
     if (plan.spawn.stdioPipe && !finalized) {
       setTimeout(() => {
-        if (!finalized) void finalize(code);
+        if (!finalized) {
+          void finalize(code, undefined, !capturedSessionId ? { handshakeFailed: true } : undefined);
+        }
       }, 50);
       return;
     }

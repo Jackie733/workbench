@@ -89,7 +89,6 @@ export async function finalizeThreadRun({
       timedOut: job.timedOut,
       spawnErr,
       exitCode,
-      durationMs,
       handshakeFailed: rpcOpts?.handshakeFailed,
     });
     if (shouldFallbackFromRpc) {

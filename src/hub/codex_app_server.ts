@@ -1,6 +1,7 @@
 import type { ChildProcess } from "node:child_process";
 import type { RunTokenUsage } from "../core/types.ts";
 import { sanitizeOutput } from "../core/validate.ts";
+import type { RunPermissionPolicy } from "./drivers/types.ts";
 import {
   classifyToolName,
   extractTouchedFiles,
@@ -20,10 +21,12 @@ export interface CodexAppServerOptions {
   reasoningEffort?: string;
   resumedSessionId?: string;
   readOnly?: boolean;
+  permissionPolicy?: RunPermissionPolicy;
   onActivity?: () => void;
   onSessionId?: (sessionId: string) => void;
   onDelta?: (channel: "text" | "thinking", delta: string) => void;
   onTraceEvent?: (event: PartialTraceEvent) => void;
+  onContextUsage?: (update: { contextTokens?: number; usage?: RunTokenUsage }) => void;
   onUsage?: (usage: RunTokenUsage, turnsCount?: number) => void;
   onReplyText?: (text: string) => void;
   onDisplayText?: (text: string) => void;
@@ -39,6 +42,26 @@ interface PendingRpc {
   method: string;
   resolve: (result: unknown) => void;
   reject: (error: Error) => void;
+}
+
+const COMMAND_APPROVAL_METHODS = new Set([
+  "item/commandExecution/requestApproval",
+  "execCommandApproval",
+]);
+const FILE_CHANGE_APPROVAL_METHODS = new Set(["item/fileChange/requestApproval", "applyPatchApproval"]);
+
+function resolvePermissionPolicy(options: CodexAppServerOptions): RunPermissionPolicy {
+  if (options.permissionPolicy) return options.permissionPolicy;
+  return options.readOnly ? "read_only" : "write";
+}
+
+function approvalDecision(
+  policy: RunPermissionPolicy,
+  isCommand: boolean,
+): "accept" | "decline" {
+  if (policy === "write") return "accept";
+  if (policy === "active_review") return isCommand ? "accept" : "decline";
+  return "decline";
 }
 
 function normalizeCodexTokenUsage(raw: Record<string, unknown>): RunTokenUsage | undefined {
@@ -93,7 +116,8 @@ export function driveCodexAppServerProcess(
   let turnId: string | undefined;
   let closed = false;
   let cancelled = false;
-  let initialized = false;
+  let turnDispatched = false;
+  const policy = resolvePermissionPolicy(options);
   let turnIndex = 0;
   let lineBuf = "";
   let latestUsage: RunTokenUsage | undefined;
@@ -127,6 +151,11 @@ export function driveCodexAppServerProcess(
   const sendRequest = <T = unknown>(method: string, params: Record<string, unknown>): Promise<T> => {
     const id = nextId++;
     return new Promise<T>((resolve, reject) => {
+      // 已关闭的传输必须立即失败，避免在进程退出后继续等待永不返回的响应。
+      if (closed || !child.stdin || child.stdin.destroyed || !child.stdin.writable) {
+        reject(new Error("codex app-server 传输已关闭"));
+        return;
+      }
       pending.set(id, {
         method,
         resolve: (res) => resolve(res as T),
@@ -137,16 +166,12 @@ export function driveCodexAppServerProcess(
   };
 
   const handleServerRequest = (id: unknown, method: string) => {
-    if (
-      method === "item/commandExecution/requestApproval" ||
-      method === "item/fileChange/requestApproval" ||
-      method === "execCommandApproval" ||
-      method === "applyPatchApproval"
-    ) {
+    if (COMMAND_APPROVAL_METHODS.has(method) || FILE_CHANGE_APPROVAL_METHODS.has(method)) {
+      const isCommand = COMMAND_APPROVAL_METHODS.has(method);
       writeJsonLine({
         jsonrpc: "2.0",
         id,
-        result: { decision: options.readOnly ? "decline" : "accept" },
+        result: { decision: approvalDecision(policy, isCommand) },
       });
       return;
     }
@@ -450,9 +475,13 @@ export function driveCodexAppServerProcess(
         latestUsage = normalized;
         options.onUsage?.(normalized, Math.max(1, turnIndex));
       }
-      if (last) {
-        const lastInput = toSafeCount(last.inputTokens ?? last.input_tokens);
-        if (lastInput > 0) latestContextTokens = lastInput;
+      const lastInput = last ? toSafeCount(last.inputTokens ?? last.input_tokens) : 0;
+      if (lastInput > 0) latestContextTokens = lastInput;
+      if (lastInput > 0 || normalized) {
+        options.onContextUsage?.({
+          ...(lastInput > 0 ? { contextTokens: lastInput } : {}),
+          ...(normalized ? { usage: normalized } : {}),
+        });
       }
       return;
     }
@@ -572,11 +601,10 @@ export function driveCodexAppServerProcess(
         clientInfo: { name: "workbench", title: "Workbench", version: "5.0.0" },
         capabilities: { experimentalApi: true },
       });
-      initialized = true;
       writeJsonLine({ jsonrpc: "2.0", method: "initialized" });
 
       const resolvedModel = options.model && options.model !== "default" ? options.model : undefined;
-      const sandboxMode = options.readOnly ? "read-only" : "danger-full-access";
+      const sandboxMode = policy === "read_only" ? "read-only" : "danger-full-access";
 
       let threadResult: Record<string, unknown> | null = null;
       if (options.resumedSessionId) {
@@ -591,8 +619,9 @@ export function driveCodexAppServerProcess(
           if (resumed?.thread && typeof (resumed.thread as Record<string, unknown>).id === "string") {
             threadResult = resumed;
           }
-        } catch {
-          // Expired or unknown thread: fall back cleanly to a fresh thread.
+        } catch (err) {
+          // 仅“会话不存在/过期”可透明新建；传输中断必须向上抛出并标记握手失败。
+          if (closed) throw err;
         }
       }
 
@@ -619,6 +648,7 @@ export function driveCodexAppServerProcess(
         `⚡ Codex App-Server 引擎已就绪 (model: ${resolvedModel ?? "default"}, thread: ${threadId})\n`,
       );
 
+      turnDispatched = true;
       const turnRes = await sendRequest<Record<string, unknown>>("turn/start", {
         threadId,
         cwd: options.cwd,
@@ -714,7 +744,7 @@ export function driveCodexAppServerProcess(
         exitCode: 1,
         sessionId: threadId,
         errorMessage: errMsg,
-        handshakeFailed: !initialized && !cancelled,
+        handshakeFailed: !turnDispatched && !cancelled,
       };
     }
   };

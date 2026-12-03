@@ -8,7 +8,7 @@ import { PassThrough } from "node:stream";
 import * as coreEngine from "../../src/core/engine.ts";
 import * as coreThreads from "../../src/core/threads.ts";
 import type { AgentRunRecord, RunTokenUsage } from "../../src/core/types.ts";
-import { OPENCODE_ACP_PROFILE } from "../../src/hub/drivers/acp_profiles.ts";
+import { OPENCODE_ACP_PROFILE, QODERCN_ACP_PROFILE } from "../../src/hub/drivers/acp_profiles.ts";
 import { headlessCliDriver, shouldFallbackToHeadless } from "../../src/hub/drivers/headless_driver.ts";
 import { DEFAULT_RUN_DRIVERS, RunDriverRegistry, rpcEligible } from "../../src/hub/drivers/registry.ts";
 import type {
@@ -80,7 +80,7 @@ function makeContext(overrides: Partial<DriverResolveContext> = {}): DriverResol
   };
 }
 
-function makeHarnessInfo(harness: "codex" | "opencode" | "agy", executable: string): HarnessInfo {
+function makeHarnessInfo(harness: HarnessInfo["id"], executable: string): HarnessInfo {
   return {
     id: harness,
     label: harness,
@@ -148,23 +148,29 @@ const HEADLESS_CAPABILITIES: DriverCapabilities = {
 };
 
 describe("hub/run_drivers", () => {
-  test("registry resolves protocol drivers only for ask, then falls back to headless under every existing guard", () => {
-    expect(registry.resolve(makeContext()).driver.id).toBe("acp");
+  test("registry resolves protocol drivers for all five actions and keeps agy/omp on headless", () => {
+    const actions = ["ask", "design", "implement", "fix", "review"] as const;
+    for (const action of actions) {
+      expect(registry.resolve(makeContext({ action })).driver.id).toBe("acp");
+      expect(
+        registry.resolve(makeContext({ target: { harness: "qodercn", model: "test-model" }, action })).driver.id,
+      ).toBe("acp");
+      expect(
+        registry.resolve(makeContext({ target: { harness: "codex", model: "gpt-5.4" }, action })).driver.id,
+      ).toBe("codex_app_server");
+      expect(
+        registry.resolve(makeContext({ target: { harness: "agy", model: "gemini" }, action })).driver.id,
+      ).toBe("headless_cli");
+      expect(
+        registry.resolve(makeContext({ target: { harness: "omp", model: "omp-x" }, action })).driver.id,
+      ).toBe("headless_cli");
+    }
 
     const codexPlan = registry.resolve(
       makeContext({ target: { harness: "codex", model: "gpt-5.4" } }),
     );
-    expect(codexPlan.driver.id).toBe("codex_app_server");
     expect(codexPlan.spawn.command).toBe("codex");
     expect(codexPlan.spawn.args).toEqual(["app-server", "--stdio"]);
-
-    expect(
-      registry.resolve(makeContext({ target: { harness: "opencode", model: "claude-sonnet" }, action: "design" }))
-        .driver.id,
-    ).toBe("headless_cli");
-    expect(
-      registry.resolve(makeContext({ target: { harness: "agy", model: "gemini" } })).driver.id,
-    ).toBe("headless_cli");
 
     expect(registry.resolve(makeContext({ disableRpcStdio: true })).driver.id).toBe("headless_cli");
     expect(registry.resolve(makeContext({ structuredJsonEnabled: false })).driver.id).toBe("headless_cli");
@@ -172,9 +178,14 @@ describe("hub/run_drivers", () => {
     expect(
       registry.resolve(makeContext({ rpcFallbackHarnesses: new Set(["opencode"]) })).driver.id,
     ).toBe("headless_cli");
+    expect(
+      registry.resolve(
+        makeContext({ target: { harness: "qodercn", model: "test-model" }, rpcFallbackHarnesses: new Set(["qodercn"]) }),
+      ).driver.id,
+    ).toBe("headless_cli");
   });
 
-  test("registry honours executable overrides and keeps display commands byte-identical", () => {
+  test("registry honours executable overrides and keeps display commands equal to real argv", () => {
     const acpPlan = registry.resolve(
       makeContext({
         targetHarnessInfo: makeHarnessInfo("opencode", "/opt/opencode"),
@@ -183,9 +194,7 @@ describe("hub/run_drivers", () => {
     );
     expect(acpPlan.spawn.command).toBe("/opt/opencode");
     expect(acpPlan.spawn.args).toEqual(["acp"]);
-    expect(acpPlan.spawn.displayCommand).toBe(
-      "/opt/opencode acp --model claude-sonnet --resume sess-1",
-    );
+    expect(acpPlan.spawn.displayCommand).toBe("/opt/opencode acp --resume sess-1");
     expect(acpPlan.spawn.stdioPipe).toBe(true);
 
     const codexPlan = registry.resolve(
@@ -198,13 +207,82 @@ describe("hub/run_drivers", () => {
     expect(codexPlan.spawn.displayCommand).toBe("/opt/codex app-server --stdio --model gpt-5.4");
 
     const built = { command: "custom", args: ["--flag"], displayCommand: "custom --flag" };
-    const headlessPlan = registry.resolve(makeContext({ built, action: "implement" }));
+    const headlessPlan = registry.resolve(
+      makeContext({ target: { harness: "agy", model: "gemini" }, built, action: "implement" }),
+    );
     expect(headlessPlan.spawn).toEqual({
       command: "custom",
       args: ["--flag"],
       displayCommand: "custom --flag",
       stdioPipe: false,
     });
+  });
+
+  test("qodercn ACP carries isolation flags plus mapped model/effort and exempts special options", () => {
+    const harness: HarnessInfo = {
+      ...makeHarnessInfo("qodercn", "/opt/qodercn"),
+      models: [
+        { id: "DeepSeek-Flash", label: "DeepSeek Flash", tier: "balanced", source: "detected", supportedEfforts: ["low", "high"] },
+        { id: "Auto", label: "Auto", tier: "balanced", source: "detected", supportedEfforts: [] },
+        { id: "Fast", label: "Fast", tier: "fast", source: "detected", supportedEfforts: [] },
+        { id: "Locked", label: "Locked", tier: "sota", source: "detected", supportedEfforts: ["high"], effortLocked: true },
+      ],
+    };
+    const resolveQoder = (model: string, reasoningEffort?: "low" | "medium" | "high") =>
+      registry.resolve(
+        makeContext({
+          target: { harness: "qodercn", model, ...(reasoningEffort ? { reasoningEffort } : {}) },
+          targetHarnessInfo: harness,
+          action: "design",
+        }),
+      );
+
+    const mapped = resolveQoder("DeepSeek-Flash", "high");
+    expect(mapped.driver.id).toBe("acp");
+    expect(mapped.spawn.args).toEqual([
+      "--acp",
+      "--setting-sources",
+      "project,local",
+      "-m",
+      "DeepSeek-Flash",
+      "--reasoning-effort",
+      "high",
+    ]);
+    expect(mapped.spawn.displayCommand).toBe(
+      "/opt/qodercn --acp --setting-sources project,local -m DeepSeek-Flash --reasoning-effort high",
+    );
+
+    // Auto 不作为具体模型下发，思考深度也一并不下发。
+    expect(resolveQoder("Auto", "high").spawn.args).toEqual([
+      "--acp",
+      "--setting-sources",
+      "project,local",
+    ]);
+    // Fast 同样属于特殊档位，不作为具体模型 ID 下发，并豁免思考深度。
+    expect(resolveQoder("Fast", "high").spawn.args).toEqual([
+      "--acp",
+      "--setting-sources",
+      "project,local",
+    ]);
+    // effortLocked 且不支持的思考深度不下发。
+    expect(resolveQoder("Locked", "medium").spawn.args).toEqual([
+      "--acp",
+      "--setting-sources",
+      "project,local",
+      "-m",
+      "Locked",
+    ]);
+
+    const noIsolation = registry.resolve(
+      makeContext({
+        target: { harness: "qodercn", model: "DeepSeek-Flash" },
+        targetHarnessInfo: harness,
+        action: "implement",
+        isolateGlobalConfig: false,
+      }),
+    );
+    expect(noIsolation.spawn.args).toEqual(["--acp", "-m", "DeepSeek-Flash"]);
+    expect(QODERCN_ACP_PROFILE.supportedActions).toEqual(["ask", "design", "implement", "fix", "review"]);
   });
 
   test("rpcEligible mirrors the four legacy denial conditions", () => {
@@ -233,12 +311,15 @@ describe("hub/run_drivers", () => {
       nativeResume: true,
     });
 
-    expect(registry.resolve(makeContext({ action: "review" })).capabilities).toEqual(HEADLESS_CAPABILITIES);
     expect(
-      registry.resolve(makeContext({ action: "review", resumedSessionId: "sess-2" })).capabilities
-        .nativeResume,
+      registry.resolve(makeContext({ target: { harness: "agy", model: "gemini" }, action: "review" })).capabilities,
+    ).toEqual(HEADLESS_CAPABILITIES);
+    expect(
+      registry.resolve(
+        makeContext({ target: { harness: "agy", model: "gemini" }, action: "review", resumedSessionId: "sess-2" }),
+      ).capabilities.nativeResume,
     ).toBe(true);
-    expect(OPENCODE_ACP_PROFILE.supportedActions).toEqual(["ask"]);
+    expect(OPENCODE_ACP_PROFILE.supportedActions).toEqual(["ask", "design", "implement", "fix", "review"]);
   });
 
   test("headless driver parses stdout lines, maps adapter results, buffers reply tail, and flushes tails", async () => {
@@ -336,7 +417,6 @@ describe("hub/run_drivers", () => {
       cancelled: false,
       timedOut: false,
       exitCode: 1,
-      durationMs: 900,
       handshakeFailed: true,
     };
     expect(shouldFallbackToHeadless(base)).toBe(true);
@@ -346,7 +426,6 @@ describe("hub/run_drivers", () => {
     expect(shouldFallbackToHeadless({ ...base, disableRpcStdio: true })).toBe(false);
     expect(shouldFallbackToHeadless({ ...base, spawnErr: "ENOENT" })).toBe(false);
     expect(shouldFallbackToHeadless({ ...base, exitCode: 0 })).toBe(false);
-    expect(shouldFallbackToHeadless({ ...base, durationMs: 5000 })).toBe(false);
     expect(shouldFallbackToHeadless({ ...base, rpcStdio: false })).toBe(false);
   });
 

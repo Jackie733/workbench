@@ -3,7 +3,7 @@ import * as path from "node:path";
 import { atomicWriteFile } from "../core/fs.ts";
 import type { AgentAction, HarnessId } from "../core/types.ts";
 import { resolveHubDir } from "./registry.ts";
-import type { HarnessInfo, ModelTarget } from "./types.ts";
+import type { DiscoveredModel, HarnessInfo, ModelTarget, ReasoningEffort } from "./types.ts";
 
 export interface BuiltCommand {
   command: string;
@@ -70,6 +70,45 @@ export function buildHarnessIsolationEnv(
   if (options.isolateGlobalConfig === false) return {};
   const cap = HARNESS_ISOLATION_MATRIX[harness];
   return cap?.supported ? { ...cap.envOverrides } : {};
+}
+
+/** 命令行隔离参数的单一事实源：headless 与协议驱动共用同一矩阵，避免行为漂移。 */
+export function buildHarnessIsolationArgs(
+  harness: HarnessId,
+  isolateGlobalConfig = true,
+): string[] {
+  if (!isolateGlobalConfig) return [];
+  return [...HARNESS_ISOLATION_MATRIX[harness].cliFlags];
+}
+
+export interface QoderModelSelection {
+  launchModel?: string;
+  launchEffort?: ReasoningEffort;
+}
+
+/**
+ * qoder 系（qodercn）模型与思考深度选择规则，headless 与 ACP 共用。
+ * `default` / `Auto` / `Fast` 等特殊选项不作为具体模型 ID 下发；`Auto` / `Fast`、
+ * 锁定或不受支持的思考深度也不下发。
+ */
+export function resolveQoderModelSelection(
+  model: string,
+  effort: ReasoningEffort | undefined,
+  modelInfo?: DiscoveredModel,
+): QoderModelSelection {
+  const isSpecialModel = model === "default" || model === "Auto" || model === "Fast";
+  const launchModel = model && !isSpecialModel ? model : undefined;
+  const effortAllowed =
+    Boolean(effort) &&
+    model !== "Auto" &&
+    model !== "Fast" &&
+    !modelInfo?.effortLocked &&
+    (!modelInfo?.supportedEfforts || modelInfo.supportedEfforts.length > 0) &&
+    (!modelInfo?.supportedEfforts || modelInfo.supportedEfforts.includes(effort!));
+  return {
+    ...(launchModel ? { launchModel } : {}),
+    ...(effortAllowed ? { launchEffort: effort } : {}),
+  };
 }
 
 export type TimeoutReason = "idle" | "max_duration";
@@ -211,7 +250,7 @@ export function buildHarnessCommand(
   const effort = target.reasoningEffort;
   const structuredJson = ctx.structuredJson !== false;
   const isolateGlobal = ctx.isolateGlobalConfig !== false;
-  const isolationFlags = isolateGlobal ? [...HARNESS_ISOLATION_MATRIX[target.harness].cliFlags] : [];
+  const isolationFlags = buildHarnessIsolationArgs(target.harness, isolateGlobal);
   const isReadOnly = ctx.action === "ask" || ctx.action === "review";
   const effectiveSessionId =
     ctx.nativeSessionId && (ctx.action !== "review" || ctx.allowResumeOnReview === true)
@@ -268,11 +307,7 @@ export function buildHarnessCommand(
     case "qodercn": {
       const bin = exe || "qodercn";
       const modelInfo = info?.models.find((m) => m.id === model);
-      const effortAllowed =
-        model !== "Auto" &&
-        model !== "Fast" &&
-        (!modelInfo?.supportedEfforts || modelInfo.supportedEfforts.length > 0) &&
-        !modelInfo?.effortLocked;
+      const selection = resolveQoderModelSelection(model, effort, modelInfo);
       const permissionFlags = isReadOnly ? ["--permission-mode", "auto"] : ["--dangerously-skip-permissions"];
       const partialFlags = structuredJson && ctx.action === "ask" ? ["--include-partial-messages"] : [];
       const args = [
@@ -284,8 +319,8 @@ export function buildHarnessCommand(
         ...isolationFlags,
         "--append-system-prompt",
         QODER_PRINT_MODE_GUARD,
-        ...(model && model !== "default" && model !== "Auto" ? ["-m", model] : []),
-        ...(effort && effortAllowed ? ["--reasoning-effort", effort] : []),
+        ...(selection.launchModel ? ["-m", selection.launchModel] : []),
+        ...(selection.launchEffort ? ["--reasoning-effort", selection.launchEffort] : []),
         ...(effectiveSessionId ? ["-r", effectiveSessionId] : []),
         "-p",
         ctx.prompt,

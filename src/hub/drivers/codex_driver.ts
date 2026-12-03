@@ -16,7 +16,7 @@ const CODEX_CAPABILITIES: DriverCapabilities = {
 
 export const codexAppServerDriver: HarnessRunDriver = {
   id: "codex_app_server",
-  canHandle: (ctx) => ctx.target.harness === "codex" && ctx.action === "ask" && rpcEligible(ctx),
+  canHandle: (ctx) => ctx.target.harness === "codex" && rpcEligible(ctx),
   resolveSpawn: (ctx) => {
     const bin = ctx.targetHarnessInfo?.executable || "codex";
     return {
@@ -51,10 +51,12 @@ function mapCodexAttachOptions(options: DriverAttachOptions): CodexAppServerOpti
     reasoningEffort: options.reasoningEffort,
     resumedSessionId: options.resumedSessionId,
     readOnly: options.readOnly,
+    ...(options.permissionPolicy ? { permissionPolicy: options.permissionPolicy } : {}),
     onActivity: options.onActivity,
     onSessionId: options.onSessionId,
     onDelta: options.onDelta,
     onTraceEvent: options.onTraceEvent,
+    ...(options.onContextUsage ? { onContextUsage: options.onContextUsage } : {}),
     onUsage: (usage, turnsCount) => options.onAuthoritativeTotals({ usage, turnsCount }),
     onReplyText: options.onReplyText,
     onDisplayText: options.onDisplayText,

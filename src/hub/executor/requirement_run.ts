@@ -18,7 +18,7 @@ import { estimateTokens, resolveModelSpec, resolveQuotaPool } from "../pricing.t
 import { readHubConfig } from "../registry.ts";
 import { resolveRouteCandidates } from "../routing.ts";
 import { attachRunDriverSession } from "../drivers/session.ts";
-import type { DriverAttachOptions } from "../drivers/types.ts";
+import type { DriverAttachOptions, RunPermissionPolicy } from "../drivers/types.ts";
 import { isModelCoolingDown } from "../telemetry.ts";
 import { RunTraceCollector } from "../trace_collector.ts";
 import type { HarnessId, ModelTarget } from "../types.ts";
@@ -426,6 +426,12 @@ export async function executeRequirementRun(
 
   const shimBin = ensureWbShim(host.cliEntryPath);
   const isReadOnly = input.action === "ask" || input.action === "review";
+  const permissionPolicy: RunPermissionPolicy =
+    input.action === "ask" || (input.action === "review" && isDesignReview)
+      ? "read_only"
+      : input.action === "review"
+        ? "active_review"
+        : "write";
   const screenshotOutDir =
     input.action === "implement" || input.action === "fix" || (input.action === "review" && !isDesignReview)
       ? screenshotStagingDir(base, id)
@@ -566,6 +572,8 @@ export async function executeRequirementRun(
     reasoningEffort: target.reasoningEffort,
     resumedSessionId,
     readOnly: isReadOnly,
+    permissionPolicy,
+    ...(targetModelInfo ? { targetModelInfo } : {}),
     structuredJsonEnabled,
     onActivity: resetIdleTimer,
     onSessionId: (sid: string) => {
@@ -584,6 +592,7 @@ export async function executeRequirementRun(
       });
     },
     onTraceEvent: (ev: Parameters<typeof collector.append>[0]) => collector.append(ev),
+    onContextUsage: (update) => collector.observeContextUsage(update),
     onAuthoritativeTotals: ({ usage, costUsd, turnsCount }) => {
       collector.setAuthoritativeTotals({ usage, costUsd, turnsCount });
     },
@@ -674,7 +683,10 @@ export async function executeRequirementRun(
     if (plan.spawn.stdioPipe && !finalized) {
       // Wait for session.done if stdout/protocol is finishing; fallback if it crashed early.
       setTimeout(() => {
-        if (!finalized) void finalize(code);
+        if (!finalized) {
+          // 启动期（尚未拿到会话）关闭视为握手失败，交由续跑链路降级一次命令行。
+          void finalize(code, undefined, !capturedSessionId ? { handshakeFailed: true } : undefined);
+        }
       }, 50);
       return;
     }
