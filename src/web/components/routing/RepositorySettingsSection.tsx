@@ -34,7 +34,6 @@ export function RepositorySettingsSection({
   giteeBaseValue,
   githubStatus,
   giteeStatus,
-  giteeTokenConfigured,
   updateModal,
 }: {
   language: UiLanguage;
@@ -51,7 +50,6 @@ export function RepositorySettingsSection({
   giteeBaseValue: string;
   githubStatus?: GitHubEnvironmentStatus;
   giteeStatus?: GiteeEnvironmentStatus;
-  giteeTokenConfigured: boolean;
   updateModal: RoutingModalUpdater;
 }) {
   return (
@@ -188,18 +186,10 @@ export function RepositorySettingsSection({
                 />
               </div>
             </div>
-            {!giteeTokenConfigured && (
-              <div>
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="outline"
-                  data-testid="goto-global-gitee-token-btn"
-                  onClick={() => updateModal((prev) => ({ ...prev, tab: "global" }))}
-                >
-                  {t(language, "routing.gotoGlobalToken")}
-                </Button>
-              </div>
+            {giteeStatus && !giteeStatus.ready && (
+              <p className="text-xs leading-relaxed text-muted-foreground" data-testid="gitee-readiness-hint">
+                {formatGiteeStatusReason(language, giteeStatus)}
+              </p>
             )}
           </div>
         ) : (

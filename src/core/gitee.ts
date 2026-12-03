@@ -11,8 +11,10 @@ import {
   validateGiteeRepoSlug,
 } from "./validate.ts";
 
-const GITEE_API_BASE = "https://gitee.com/api/v5";
+const GITEE_ENTERPRISE_API_BASE = "https://api.gitee.com/enterprises";
 const DEFAULT_TIMEOUT_MS = 15_000;
+const METADATA_PAGE_SIZE = 100;
+const MAX_PR_SCAN_PAGES = 20;
 
 export type GiteeFetchFn = (url: string, init?: RequestInit) => Promise<Response>;
 
@@ -20,7 +22,8 @@ export interface GiteeApiDeps {
   fetch?: GiteeFetchFn;
   getRemoteUrl?: (root: string) => Promise<string | null>;
   resolveDefaultBaseBranch?: (root: string) => Promise<string | null>;
-  token?: string | null;
+  /** Explicit override for tests; `null` disables enterprise access even when the env token exists. */
+  enterpriseToken?: string | null;
 }
 
 export type GiteeStatusReasonCode =
@@ -52,6 +55,7 @@ export interface GiteeIssueItem {
   title: string;
   body: string;
   state: "open" | "progressing" | "closed" | "rejected";
+  stateId?: number;
   stateName?: string;
   issueType?: string;
   labels: string[];
@@ -59,10 +63,35 @@ export interface GiteeIssueItem {
   creator?: string | null;
   repository?: string | null;
   enterprise?: string | null;
+  programId?: number;
   programName?: string | null;
+  /** False when the item came from a list endpoint that omits the description. */
+  bodyLoaded?: boolean;
   updatedAt: string;
   createdAt?: string;
 }
+
+export interface GiteeImportState {
+  id: number;
+  name: string;
+  color?: string;
+  icon?: string;
+  serial?: number;
+}
+
+export interface GiteeImportProgram {
+  id: number;
+  name: string;
+  color?: string;
+}
+
+export interface GiteeImportOptions {
+  enterpriseEnabled: boolean;
+  states: GiteeImportState[];
+  programs: GiteeImportProgram[];
+}
+
+export type GiteeIssueFilter = "assigned" | "created" | "collaborator" | "all";
 
 /** Extracts canonical "owner/repo" from SSH or HTTPS Gitee remote URLs, or null if non-Gitee. */
 export function parseGiteeRepoFromRemoteUrl(remoteUrl: string | null | undefined): string | null {
@@ -124,24 +153,6 @@ function extractIssueIdentFromUrlHash(rawHash: string): string | null {
   const issuesIdx = segments.indexOf("issues");
   if (issuesIdx >= 0 && segments[issuesIdx + 1] && segments[issuesIdx + 1] !== "list") {
     return segments[issuesIdx + 1]!;
-  }
-  return null;
-}
-
-function extractEnterpriseFromGiteeHtmlUrl(rawUrl: string | undefined): string | null {
-  if (!rawUrl) return null;
-  try {
-    const parsed = new URL(rawUrl);
-    const host = parsed.hostname.toLowerCase();
-    const segments = parsed.pathname.replace(/^\/+|\/+$/g, "").split("/").filter(Boolean);
-    if (host === "e.gitee.com" && segments[0]) {
-      return validateGiteeEnterpriseSlug(segments[0]);
-    }
-    if (host === "gitee.com" && segments[0] === "enterprises" && segments[1]) {
-      return validateGiteeEnterpriseSlug(segments[1]);
-    }
-  } catch {
-    return null;
   }
   return null;
 }
@@ -243,105 +254,104 @@ export function parseGiteeIssueRef(
   );
 }
 
-function getFetch(deps?: GiteeApiDeps): GiteeFetchFn {
-  return deps?.fetch ?? fetch;
+interface Enterprise {
+  id: number;
+  path: string;
 }
 
-async function giteeRequest<T>(
-  apiPath: string,
-  token: string,
-  options: { method?: string; body?: unknown; timeoutMs?: number } = {},
-  deps?: GiteeApiDeps,
-): Promise<{ status: number; data: T }> {
-  const fetchFn = getFetch(deps);
-  const url = `${GITEE_API_BASE}${apiPath}`;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? DEFAULT_TIMEOUT_MS);
-  try {
-    const headers: Record<string, string> = {
-      Accept: "application/json",
-      Authorization: `token ${token}`,
-    };
-    const init: RequestInit = {
-      method: options.method ?? "GET",
-      headers,
-      signal: controller.signal,
-    };
-    if (options.body !== undefined) {
-      headers["Content-Type"] = "application/json";
-      init.body = JSON.stringify(options.body);
-    }
-    const resp = await fetchFn(url, init);
-    const rawText = await resp.text();
-    let parsed: unknown = null;
-    try {
-      parsed = rawText ? JSON.parse(rawText) : null;
-    } catch {
-      parsed = null;
-    }
-    if (!resp.ok) {
-      const apiMsg =
-        parsed && typeof parsed === "object" && "message" in parsed && typeof (parsed as { message?: unknown }).message === "string"
-          ? (parsed as { message: string }).message
-          : rawText;
-      const cleanMsg = sanitizeOutput(apiMsg || `HTTP ${resp.status}`, 400).text;
-      const err = new WorkbenchError("execution_failed", `Gitee API 请求失败 (${resp.status}): ${cleanMsg}`, {
-        httpStatus: resp.status,
-        upstreamErrorCode: "gitee_api_http_error",
-        upstreamStatus: resp.status,
-        upstreamDetail: cleanMsg,
-      });
-      throw err;
-    }
-    return { status: resp.status, data: parsed as T };
-  } catch (err) {
-    if (err instanceof WorkbenchError) throw err;
-    const cleanMsg = sanitizeOutput(err instanceof Error ? err.message : String(err), 300).text;
-    throw new WorkbenchError("execution_failed", `连接 Gitee API 失败: ${cleanMsg}`, {
-      upstreamErrorCode: "gitee_network_error",
-      upstreamDetail: cleanMsg,
-    });
-  } finally {
-    clearTimeout(timer);
-  }
+interface Page<T> {
+  total_count: number;
+  data: T[];
 }
 
-interface RawGiteeUser {
+interface RawState {
+  id: number;
+  title: string;
+  color?: string;
+  icon?: string;
+  serial?: number;
+}
+
+interface RawProgram {
+  id: number;
+  name: string;
+  color?: string;
+}
+
+interface RawUser {
+  id?: number;
   login?: string;
   name?: string;
 }
 
-interface RawGiteeIssue {
-  number?: string;
-  html_url?: string;
-  url?: string;
+interface RawIssue {
+  ident?: string;
   title?: string;
   body?: string;
+  description?: string;
+  issue_url?: string;
   state?: string;
-  issue_state_detail?: { title?: string } | null;
-  issue_type_detail?: { title?: string } | null;
+  issue_state_id?: number;
+  issue_state?: { id?: number; title?: string } | null;
+  issue_type?: { title?: string } | null;
+  program_id?: number | null;
+  program?: { id?: number; name?: string } | null;
+  project?: { path_with_namespace?: string; name?: string } | null;
+  repository?: { full_name?: string; path_with_namespace?: string } | null;
   labels?: Array<{ name?: string }>;
   assignee?: { login?: string; name?: string } | null;
-  user?: { login?: string; name?: string } | null;
-  repository?: { full_name?: string; path_with_namespace?: string } | null;
-  program?: { name?: string } | null;
+  author?: { login?: string; name?: string } | null;
   updated_at?: string;
   created_at?: string;
 }
 
-interface RawGiteePr {
-  number?: number;
-  html_url?: string;
-  url?: string;
-  title?: string;
-  state?: string;
-  merged_at?: string | null;
-  merge_commit_sha?: string | null;
-  head?: { ref?: string } | string;
-  base?: { ref?: string } | string;
+interface RawProject {
+  id?: number;
+  path_with_namespace?: string;
+  path?: string;
+  name?: string;
 }
 
-function normalizeGiteeIssueState(raw: string | undefined): GiteeIssueItem["state"] {
+interface RawPr {
+  id?: number;
+  iid?: number;
+  title?: string;
+  body?: string;
+  state?: string;
+  merged_at?: string | null;
+  source_branch?: { branch?: string } | string;
+  target_branch?: { branch?: string } | string;
+}
+
+function isId(value: unknown, allowZero = false): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= (allowZero ? 0 : 1);
+}
+
+function resolveEnterpriseToken(deps?: GiteeApiDeps): string | null {
+  const token = deps?.enterpriseToken !== undefined
+    ? deps.enterpriseToken
+    : process.env.GITEE_ENT_MCP_ACCESS_TOKEN;
+  return token?.trim() || null;
+}
+
+function requireEnterpriseToken(deps?: GiteeApiDeps): string {
+  const token = resolveEnterpriseToken(deps);
+  if (!token) {
+    throw new WorkbenchError("invalid_input", "请配置服务端 GITEE_ENT_MCP_ACCESS_TOKEN 企业访问令牌", {
+      messageKey: "gitee.errEnterpriseTokenMissing",
+      upstreamErrorCode: "gitee_enterprise_token_missing",
+    });
+  }
+  return token;
+}
+
+function invalidResponse(): WorkbenchError {
+  return new WorkbenchError("execution_failed", "Gitee 企业 API 返回了无效数据", {
+    upstreamErrorCode: "gitee_enterprise_invalid_response",
+  });
+}
+
+function normalizeIssueState(raw: string | undefined): GiteeIssueItem["state"] {
   const lower = String(raw ?? "").toLowerCase();
   if (lower === "progressing") return "progressing";
   if (lower === "closed") return "closed";
@@ -349,44 +359,368 @@ function normalizeGiteeIssueState(raw: string | undefined): GiteeIssueItem["stat
   return "open";
 }
 
-function mapRawGiteeIssue(raw: RawGiteeIssue, enterprise?: string | null): GiteeIssueItem | null {
-  const ident = typeof raw.number === "string" ? raw.number.trim().toUpperCase() : "";
-  if (!ident) return null;
-  const resolvedEnterprise = enterprise ?? extractEnterpriseFromGiteeHtmlUrl(raw.html_url);
-  const repoName = raw.repository?.full_name ?? raw.repository?.path_with_namespace ?? null;
-  const fallbackUrl = resolvedEnterprise
-    ? `https://e.gitee.com/${resolvedEnterprise}/issues/list?issue=${encodeURIComponent(ident)}`
-    : repoName
-      ? `https://gitee.com/${repoName}/issues/${encodeURIComponent(ident)}`
-      : `https://gitee.com`;
-  const url = typeof raw.html_url === "string" && raw.html_url.startsWith("https://") ? raw.html_url : fallbackUrl;
+interface GiteeTransport {
+  clean(value: string, maxBytes: number): string;
+  request<T>(
+    path: string,
+    params?: URLSearchParams,
+    options?: { method?: "GET" | "POST" | "PUT"; body?: unknown },
+  ): Promise<T>;
+  page<T>(path: string, params: URLSearchParams): Promise<Page<T>>;
+  allPages<T>(path: string): Promise<T[]>;
+  resolveEnterprise(slug: string): Promise<Enterprise>;
+  programs(enterprise: Enterprise): Promise<GiteeImportProgram[]>;
+  projectId(enterprise: Enterprise, repo: string): Promise<number>;
+}
 
+/** Request-local transport; the enterprise token never enters URLs or client responses. */
+function createTransport(token: string, deps?: GiteeApiDeps): GiteeTransport {
+  function clean(value: string, maxBytes: number): string {
+    return sanitizeOutput(value.split(token).join("[REDACTED]"), maxBytes).text;
+  }
+
+  async function request<T>(
+    path: string,
+    params?: URLSearchParams,
+    options: { method?: "GET" | "POST" | "PUT"; body?: unknown } = {},
+  ): Promise<T> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), DEFAULT_TIMEOUT_MS);
+    let response: Response;
+    let text: string;
+    try {
+      const headers: Record<string, string> = {
+        Accept: "application/json",
+        Authorization: `Bearer ${token}`,
+        "User-Agent": "mcp-gitee-ent workbench",
+      };
+      if (options.body !== undefined) headers["Content-Type"] = "application/json";
+      response = await (deps?.fetch ?? fetch)(`${GITEE_ENTERPRISE_API_BASE}${path}${params ? `?${params}` : ""}`, {
+        method: options.method ?? "GET",
+        headers,
+        body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+        signal: controller.signal,
+        redirect: "error",
+      });
+      text = await response.text();
+    } catch (error) {
+      const detail = clean(error instanceof Error ? error.message : String(error), 300);
+      throw new WorkbenchError("execution_failed", `连接 Gitee 企业 API 失败: ${detail}`, {
+        upstreamErrorCode: "gitee_enterprise_network_error",
+        upstreamDetail: detail,
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+    let data: unknown;
+    try {
+      data = JSON.parse(text);
+    } catch {
+      if (response.ok) throw invalidResponse();
+    }
+    if (!response.ok) {
+      const message = data && typeof data === "object" && "message" in data && typeof data.message === "string"
+        ? data.message
+        : data && typeof data === "object" && "messages" in data && Array.isArray(data.messages)
+          ? data.messages.join("; ")
+          : text;
+      const detail = clean(message || `HTTP ${response.status}`, 400);
+      throw new WorkbenchError("execution_failed", `Gitee 企业 API 请求失败 (${response.status}): ${detail}`, {
+        httpStatus: response.status,
+        upstreamErrorCode: "gitee_enterprise_http_error",
+        upstreamStatus: response.status,
+        upstreamDetail: detail,
+      });
+    }
+    return data as T;
+  }
+
+  async function page<T>(path: string, params: URLSearchParams): Promise<Page<T>> {
+    const result = await request<Page<T>>(path, params);
+    if (!result || !Array.isArray(result.data) || !isId(result.total_count, true)) throw invalidResponse();
+    return result;
+  }
+
+  async function allPages<T>(path: string): Promise<T[]> {
+    const items: T[] = [];
+    let currentPage = 1;
+    let total: number;
+    do {
+      const result = await page<T>(path, new URLSearchParams({
+        page: String(currentPage),
+        per_page: String(METADATA_PAGE_SIZE),
+      }));
+      items.push(...result.data);
+      total = result.total_count;
+      currentPage++;
+    } while ((currentPage - 1) * METADATA_PAGE_SIZE < total);
+    return items;
+  }
+
+  async function resolveEnterprise(slug: string): Promise<Enterprise> {
+    let currentPage = 1;
+    let total: number;
+    do {
+      const result = await page<Enterprise>("/list", new URLSearchParams({
+        page: String(currentPage),
+        per_page: String(METADATA_PAGE_SIZE),
+      }));
+      const match = result.data.find((item) => typeof item.path === "string" && item.path.toLowerCase() === slug.toLowerCase());
+      if (match) {
+        if (!isId(match.id)) throw invalidResponse();
+        return { id: match.id, path: validateGiteeEnterpriseSlug(match.path) };
+      }
+      total = result.total_count;
+      currentPage++;
+    } while ((currentPage - 1) * METADATA_PAGE_SIZE < total);
+    throw new WorkbenchError("not_found", "企业访问令牌无法访问配置的 Gitee 企业空间，请检查企业标识和令牌权限", {
+      upstreamErrorCode: "gitee_enterprise_not_accessible",
+    });
+  }
+
+  async function programs(enterprise: Enterprise): Promise<GiteeImportProgram[]> {
+    return (await allPages<RawProgram>(`/${enterprise.id}/programs`)).map((raw) => {
+      if (!isId(raw.id) || typeof raw.name !== "string") throw invalidResponse();
+      return {
+        id: raw.id,
+        name: clean(raw.name, 160),
+        ...(typeof raw.color === "string" ? { color: clean(raw.color, 60) } : {}),
+      };
+    });
+  }
+
+  async function projectId(enterprise: Enterprise, repo: string): Promise<number> {
+    const repoName = repo.split("/")[1] ?? repo;
+    const result = await page<RawProject>(`/${enterprise.id}/projects`, new URLSearchParams({
+      search: repoName,
+      per_page: String(METADATA_PAGE_SIZE),
+    }));
+    const match = result.data.find((project) =>
+      typeof project.path_with_namespace === "string" &&
+      project.path_with_namespace.toLowerCase() === repo.toLowerCase(),
+    );
+    if (!match || !isId(match.id)) {
+      throw new WorkbenchError("not_found", `企业访问令牌无法访问仓库 ${repo}`, {
+        upstreamErrorCode: "gitee_enterprise_project_not_accessible",
+      });
+    }
+    return match.id;
+  }
+
+  return { clean, request, page, allPages, resolveEnterprise, programs, projectId };
+}
+
+function enterpriseSlug(enterprise: string | null | undefined, repo?: string | null): string {
+  const slug = enterprise ? validateGiteeEnterpriseSlug(enterprise) : extractGiteeOwner(repo ? validateGiteeRepoSlug(repo) : null);
+  if (!slug) {
+    throw new WorkbenchError(
+      "invalid_input",
+      "无法确定 Gitee 企业空间，请在项目设置中配置企业空间标识",
+      { messageKey: "gitee.errMissingScope" },
+    );
+  }
+  return slug;
+}
+
+export async function listGiteeImportOptions(
+  input: { enterprise: string },
+  deps?: GiteeApiDeps,
+): Promise<GiteeImportOptions> {
+  const token = resolveEnterpriseToken(deps);
+  if (!token) return { enterpriseEnabled: false, states: [], programs: [] };
+  const transport = createTransport(token, deps);
+  const enterprise = await transport.resolveEnterprise(validateGiteeEnterpriseSlug(input.enterprise));
+  const [rawStates, programs] = await Promise.all([
+    transport.allPages<RawState>(`/${enterprise.id}/issue_states`),
+    transport.programs(enterprise),
+  ]);
+  const states = rawStates.map((raw): GiteeImportState => {
+    if (!isId(raw.id) || typeof raw.title !== "string") throw invalidResponse();
+    return {
+      id: raw.id,
+      name: transport.clean(raw.title, 60),
+      ...(typeof raw.color === "string" ? { color: transport.clean(raw.color, 60) } : {}),
+      ...(typeof raw.icon === "string" ? { icon: transport.clean(raw.icon, 160) } : {}),
+      ...(typeof raw.serial === "number" && Number.isFinite(raw.serial) ? { serial: raw.serial } : {}),
+    };
+  });
+  states.sort((a, b) => (a.serial ?? Number.MAX_SAFE_INTEGER) - (b.serial ?? Number.MAX_SAFE_INTEGER) || a.id - b.id);
+  return { enterpriseEnabled: true, states, programs };
+}
+
+function validateIds(ids: readonly number[] | undefined, field: string, allowZero: boolean): number[] | undefined {
+  if (ids === undefined) return undefined;
+  if (!Array.isArray(ids) || ids.some((id) => !isId(id, allowZero))) {
+    throw new WorkbenchError("invalid_input", `${field} 必须是有效的整数 ID 列表`, { field });
+  }
+  return [...new Set(ids)];
+}
+
+function pagination(value: number | undefined, fallback: number, field: string, max: number): number {
+  const resolved = value ?? fallback;
+  if (!isId(resolved) || resolved > max) {
+    throw new WorkbenchError("invalid_input", `${field} 必须是 1 到 ${max} 之间的整数`, { field });
+  }
+  return resolved;
+}
+
+export async function listGiteeIssues(
+  input: {
+    enterprise: string;
+    filter?: GiteeIssueFilter;
+    state?: "active" | "open" | "progressing" | "closed" | "all";
+    search?: string;
+    stateIds?: readonly number[];
+    programIds?: readonly number[];
+    page?: number;
+    perPage?: number;
+  },
+  deps?: GiteeApiDeps,
+): Promise<{
+  account: string;
+  enterprise: string;
+  items: GiteeIssueItem[];
+  page: number;
+  perPage: number;
+  totalCount: number;
+  hasMore: boolean;
+}> {
+  const token = requireEnterpriseToken(deps);
+  const slug = validateGiteeEnterpriseSlug(input.enterprise);
+  const stateIds = validateIds(input.stateIds, "stateIds", false);
+  const programIds = validateIds(input.programIds, "programIds", true);
+  const page = pagination(input.page, 1, "page", Number.MAX_SAFE_INTEGER);
+  const perPage = pagination(input.perPage, 50, "perPage", 100);
+  const transport = createTransport(token, deps);
+  const [enterprise, user] = await Promise.all([
+    transport.resolveEnterprise(slug),
+    transport.request<RawUser>("/users"),
+  ]);
+  if (!user || !isId(user.id) || typeof user.login !== "string" || !user.login.trim()) throw invalidResponse();
+  const account = transport.clean(user.login.trim(), 160);
+  // An explicitly empty selection must not accidentally become an unfiltered query.
+  if (stateIds?.length === 0 || programIds?.length === 0) {
+    return { account, enterprise: enterprise.path, items: [], page, perPage, totalCount: 0, hasMore: false };
+  }
+  const params = new URLSearchParams({
+    page: String(page),
+    per_page: String(perPage),
+    sort: "updated_at",
+    direction: "desc",
+  });
+  const filter = input.filter ?? "all";
+  if (filter === "assigned") params.set("assignee_id", String(user.id));
+  else if (filter === "created") params.set("author_id", String(user.id));
+  else if (filter === "collaborator") params.set("collaborator_ids", String(user.id));
+  else if (filter === "all") params.set("only_related_me", "1");
+  else throw new WorkbenchError("invalid_input", "无效的 Gitee 工作项角色筛选");
+  const state = input.state ?? "active";
+  if (state !== "all") params.set("state", state === "active" ? "open,progressing" : state);
+  if (stateIds) params.set("issue_state_ids", stateIds.join(","));
+  if (programIds) params.set("program_id", programIds.join(","));
+  if (input.search?.trim()) params.set("search", input.search.trim());
+  const result = await transport.page<RawIssue>(`/${enterprise.id}/issues`, params);
+  const needsPrograms = result.data.some((raw) => isId(raw.program_id ?? raw.program?.id) && !raw.program?.name);
+  const programs = needsPrograms ? await transport.programs(enterprise) : [];
+  const programNames = new Map(programs.map((program) => [program.id, program.name]));
+  const items = result.data.map((raw): GiteeIssueItem => {
+    if (typeof raw.ident !== "string" || !/^[A-Za-z0-9]{4,16}$/.test(raw.ident)) throw invalidResponse();
+    const ident = raw.ident.toUpperCase();
+    const stateId = raw.issue_state_id ?? raw.issue_state?.id;
+    const programId = raw.program_id ?? raw.program?.id ?? 0;
+    const body = typeof raw.body === "string" ? raw.body : raw.description;
+    return {
+      ident,
+      url: `https://e.gitee.com/${enterprise.path}/issues/list?issue=${encodeURIComponent(ident)}`,
+      title: transport.clean(raw.title ?? `工作项 #${ident}`, 360).trim(),
+      body: transport.clean(body ?? "", 64 * 1024).trim(),
+      bodyLoaded: typeof body === "string",
+      state: normalizeIssueState(raw.state),
+      ...(raw.issue_state?.title ? { stateName: transport.clean(raw.issue_state.title, 60) } : {}),
+      ...(isId(stateId) ? { stateId } : {}),
+      ...(raw.issue_type?.title ? { issueType: transport.clean(raw.issue_type.title, 60) } : {}),
+      ...(isId(programId, true) ? { programId } : {}),
+      programName: raw.program?.name ? transport.clean(raw.program.name, 160) : programNames.get(programId) ?? null,
+      labels: Array.isArray(raw.labels)
+        ? raw.labels.flatMap((label) => typeof label.name === "string" && label.name.trim() ? [transport.clean(label.name, 160)] : [])
+        : [],
+      assignee: transport.clean(raw.assignee?.login ?? raw.assignee?.name ?? "", 160) || null,
+      creator: transport.clean(raw.author?.login ?? raw.author?.name ?? "", 160) || null,
+      repository: transport.clean(raw.repository?.full_name ?? raw.repository?.path_with_namespace ?? raw.project?.path_with_namespace ?? "", 220) || null,
+      enterprise: enterprise.path,
+      updatedAt: typeof raw.updated_at === "string" ? transport.clean(raw.updated_at, 100) : "",
+      ...(typeof raw.created_at === "string" ? { createdAt: transport.clean(raw.created_at, 100) } : {}),
+    };
+  });
   return {
-    ident,
-    url,
-    title: sanitizeOutput(String(raw.title ?? `工作项 #${ident}`), 360).text.trim(),
-    body: sanitizeOutput(String(raw.body ?? ""), 64 * 1024).text.trim(),
-    state: normalizeGiteeIssueState(raw.state),
-    ...(raw.issue_state_detail?.title ? { stateName: sanitizeOutput(raw.issue_state_detail.title, 60).text } : {}),
-    ...(raw.issue_type_detail?.title ? { issueType: sanitizeOutput(raw.issue_type_detail.title, 60).text } : {}),
-    labels: Array.isArray(raw.labels)
-      ? raw.labels.map((l) => l.name).filter((n): n is string => typeof n === "string" && n.trim().length > 0)
-      : [],
-    assignee: raw.assignee?.login ?? raw.assignee?.name ?? null,
-    creator: raw.user?.login ?? raw.user?.name ?? null,
-    repository: repoName,
-    enterprise: resolvedEnterprise ?? null,
-    programName: raw.program?.name ? sanitizeOutput(raw.program.name, 160).text : null,
-    updatedAt: typeof raw.updated_at === "string" ? raw.updated_at : new Date().toISOString(),
-    ...(typeof raw.created_at === "string" ? { createdAt: raw.created_at } : {}),
+    account,
+    enterprise: enterprise.path,
+    items,
+    page,
+    perPage,
+    totalCount: result.total_count,
+    hasMore: page * perPage < result.total_count,
   };
 }
 
-/** Inspects local git remote and Gitee token authentication status. */
+function mapIssueDetail(raw: RawIssue, enterprisePath: string, transport: GiteeTransport): GiteeIssueItem {
+  if (typeof raw.ident !== "string" || !/^[A-Za-z0-9]{4,16}$/.test(raw.ident)) throw invalidResponse();
+  const ident = raw.ident.toUpperCase();
+  const stateId = raw.issue_state_id ?? raw.issue_state?.id;
+  const programId = raw.program_id ?? raw.program?.id ?? 0;
+  const body = typeof raw.description === "string" ? raw.description : raw.body;
+  const rawUrl = typeof raw.issue_url === "string" && /^https:\/\//.test(raw.issue_url) ? raw.issue_url : null;
+  return {
+    ident,
+    url: rawUrl ?? `https://e.gitee.com/${enterprisePath}/issues/list?issue=${encodeURIComponent(ident)}`,
+    title: transport.clean(raw.title ?? `工作项 #${ident}`, 360).trim(),
+    body: transport.clean(body ?? "", 64 * 1024).trim(),
+    bodyLoaded: true,
+    state: normalizeIssueState(raw.state),
+    ...(raw.issue_state?.title ? { stateName: transport.clean(raw.issue_state.title, 60) } : {}),
+    ...(isId(stateId) ? { stateId } : {}),
+    ...(raw.issue_type?.title ? { issueType: transport.clean(raw.issue_type.title, 60) } : {}),
+    ...(isId(programId, true) ? { programId } : {}),
+    programName: raw.program?.name ? transport.clean(raw.program.name, 160) : null,
+    labels: Array.isArray(raw.labels)
+      ? raw.labels.flatMap((label) => typeof label.name === "string" && label.name.trim() ? [transport.clean(label.name, 160)] : [])
+      : [],
+    assignee: transport.clean(raw.assignee?.login ?? raw.assignee?.name ?? "", 160) || null,
+    creator: transport.clean(raw.author?.login ?? raw.author?.name ?? "", 160) || null,
+    repository: transport.clean(raw.project?.path_with_namespace ?? raw.repository?.full_name ?? raw.repository?.path_with_namespace ?? "", 220) || null,
+    enterprise: enterprisePath,
+    updatedAt: typeof raw.updated_at === "string" ? transport.clean(raw.updated_at, 100) : "",
+    ...(typeof raw.created_at === "string" ? { createdAt: transport.clean(raw.created_at, 100) } : {}),
+  };
+}
+
+/** Fetches one enterprise work item by ident or URL; the description is always loaded. */
+export async function viewGiteeIssue(
+  input: {
+    issueRef: string;
+    enterprise?: string | null;
+    repo?: string | null;
+  },
+  deps?: GiteeApiDeps,
+): Promise<GiteeIssueItem> {
+  const token = requireEnterpriseToken(deps);
+  const parsed = parseGiteeIssueRef(input.issueRef, {
+    enterprise: input.enterprise,
+    repo: input.repo,
+  });
+  const slug = enterpriseSlug(parsed.enterprise, parsed.repo);
+  const transport = createTransport(token, deps);
+  const enterprise = await transport.resolveEnterprise(slug);
+  const detail = await transport.request<RawIssue>(
+    `/${enterprise.id}/issues/${encodeURIComponent(parsed.ident)}?qt=ident`,
+  );
+  return mapIssueDetail(detail, enterprise.path, transport);
+}
+
+/** Inspects local git remote and enterprise-token readiness. */
 export async function inspectGiteeEnvironment(
   root: string,
   config?: ProjectGiteeConfig,
-  tokenInput?: string | null,
   deps?: GiteeApiDeps,
 ): Promise<GiteeEnvironmentStatus> {
   const base = canonicalRoot(root);
@@ -402,7 +736,7 @@ export async function inspectGiteeEnvironment(
     : await resolveDefaultBaseBranch(base);
   const defaultBaseBranch = config?.defaultBaseBranch ?? detectedBase ?? "master";
 
-  const token = (tokenInput ?? deps?.token ?? process.env.GITEE_ACCESS_TOKEN ?? "").trim();
+  const token = resolveEnterpriseToken(deps);
   if (!token) {
     return {
       tokenConfigured: false,
@@ -414,7 +748,7 @@ export async function inspectGiteeEnvironment(
       remoteUrl,
       defaultBaseBranch,
       ready: false,
-      reason: "尚未配置 Gitee 私人令牌 (Access Token)，请在「工作台设置 -> 全局设置」中填写",
+      reason: "尚未配置 Gitee 企业访问令牌，请在启动 Workbench 的环境中设置 GITEE_ENT_MCP_ACCESS_TOKEN",
       reasonCode: "token_missing",
       reasonDetail: null,
       httpStatus: null,
@@ -428,32 +762,41 @@ export async function inspectGiteeEnvironment(
   let authReasonCode: GiteeStatusReasonCode | null = null;
   let authReasonDetail: string | null = null;
   let authHttpStatus: number | null = null;
-  try {
-    const { data } = await giteeRequest<RawGiteeUser>("/user", token, { timeoutMs: 8_000 }, deps);
-    if (data && typeof data.login === "string" && data.login.trim()) {
-      authenticated = true;
-      account = data.login.trim();
-      accountName = typeof data.name === "string" && data.name.trim() ? data.name.trim() : account;
-    } else {
-      authReason = "Gitee 私人令牌验证未返回有效账号信息";
-      authReasonCode = "auth_invalid_response";
-    }
-  } catch (err) {
-    authenticated = false;
-    if (err instanceof WorkbenchError && err.details?.upstreamErrorCode === "gitee_api_http_error") {
-      authReasonCode = "auth_failed";
-      const status = err.details.upstreamStatus ?? err.details.httpStatus;
-      authHttpStatus = typeof status === "number" ? status : null;
-      authReasonDetail = typeof err.details.upstreamDetail === "string" ? err.details.upstreamDetail : null;
-      authReason = err.message;
-    } else if (err instanceof WorkbenchError && err.details?.upstreamErrorCode === "gitee_network_error") {
-      authReasonCode = "network_failed";
-      authReasonDetail = typeof err.details.upstreamDetail === "string" ? err.details.upstreamDetail : null;
-      authReason = err.message;
-    } else {
-      authReasonCode = "auth_failed";
-      authReasonDetail = err instanceof Error ? err.message : null;
-      authReason = authReasonDetail ?? "Gitee 私人令牌无效或已过期";
+  if (!enterprise) {
+    authReason = "尚未配置 Gitee 企业空间标识，请在项目设置中填写";
+    authReasonCode = "repo_missing";
+  } else {
+    try {
+      const transport = createTransport(token, deps);
+      const [user] = await Promise.all([
+        transport.request<RawUser>("/users"),
+        transport.resolveEnterprise(enterprise),
+      ]);
+      if (user && typeof user.login === "string" && user.login.trim()) {
+        authenticated = true;
+        account = user.login.trim();
+        accountName = typeof user.name === "string" && user.name.trim() ? user.name.trim() : account;
+      } else {
+        authReason = "Gitee 企业访问令牌验证未返回有效账号信息";
+        authReasonCode = "auth_invalid_response";
+      }
+    } catch (err) {
+      authenticated = false;
+      if (err instanceof WorkbenchError && err.details?.upstreamErrorCode === "gitee_enterprise_http_error") {
+        authReasonCode = "auth_failed";
+        const status = err.details.upstreamStatus ?? err.details.httpStatus;
+        authHttpStatus = typeof status === "number" ? status : null;
+        authReasonDetail = typeof err.details.upstreamDetail === "string" ? err.details.upstreamDetail : null;
+        authReason = err.message;
+      } else if (err instanceof WorkbenchError && err.details?.upstreamErrorCode === "gitee_enterprise_network_error") {
+        authReasonCode = "network_failed";
+        authReasonDetail = typeof err.details.upstreamDetail === "string" ? err.details.upstreamDetail : null;
+        authReason = err.message;
+      } else {
+        authReasonCode = "auth_failed";
+        authReasonDetail = err instanceof Error ? err.message : null;
+        authReason = authReasonDetail ?? "Gitee 企业访问令牌无效或已过期";
+      }
     }
   }
 
@@ -462,7 +805,7 @@ export async function inspectGiteeEnvironment(
   let reasonDetail: string | null = null;
   let httpStatus: number | null = null;
   if (!authenticated) {
-    reason = authReason ?? "Gitee 私人令牌无效或连接失败";
+    reason = authReason ?? "Gitee 企业访问令牌无效或连接失败";
     reasonCode = authReasonCode ?? "auth_failed";
     reasonDetail = authReasonDetail;
     httpStatus = authHttpStatus;
@@ -520,285 +863,84 @@ export function buildGiteeReasonMessageDetails(
     }
     return { messageKey: "gitee.reasonAuthFailed" };
   }
-  return { messageKey: "gitee.reasonRepoMissing" };
+  if (status.reasonCode === "repo_missing" || !status.repo) {
+    return { messageKey: "gitee.reasonRepoMissing" };
+  }
+  return { messageKey: "gitee.statusNotReady" };
 }
 
-export type GiteeIssueFilter = "assigned" | "created" | "all";
-
-/**
- * Fetches Gitee issues relevant to the authenticated user.
- * Combines `/v5/user/issues` and `/v5/enterprises/{enterprise}/issues` so issues with
- * `repository: null` (unlinked enterprise work items) are reliably retrieved.
- * Gitee v5 only supports `assigned` / `created` / `all`; the enterprise endpoint maps
- * these to `assignee` / `creator` / both and has no collaborator filter.
- */
-export async function listGiteeMyIssues(
-  input: {
-    token: string;
-    enterprise?: string | null;
-    filter?: GiteeIssueFilter;
-    state?: "active" | "open" | "progressing" | "closed" | "all";
-    search?: string;
-    perPage?: number;
-  },
-  deps?: GiteeApiDeps,
-): Promise<{ account: string; enterprise: string | null; items: GiteeIssueItem[] }> {
-  const token = input.token.trim();
-  if (!token) {
-    throw new WorkbenchError("invalid_input", "尚未配置 Gitee 私人令牌 (Access Token)", {
-      messageKey: "gitee.errTokenMissing",
+function mapPr(raw: RawPr, repo: string): RequirementGitHubPrLink {
+  if (!isId(raw.id) || !isId(raw.iid)) {
+    throw new WorkbenchError("execution_failed", "Gitee 企业 PR 返回了无效的标识", {
+      messageKey: "gitee.errPrMissingNumber",
     });
   }
-
-  const filter = input.filter ?? "all";
-  const stateFilter = input.state ?? "active";
-  const perPage = Math.min(100, Math.max(10, input.perPage ?? 50));
-  const enterprise = input.enterprise ? validateGiteeEnterpriseSlug(input.enterprise) : null;
-
-  const { data: user } = await giteeRequest<RawGiteeUser>("/user", token, {}, deps);
-  const account = user?.login?.trim();
-  if (!account) {
-    throw new WorkbenchError("execution_failed", "无法识别当前 Gitee 登录账号", {
-      messageKey: "gitee.errUnrecognizedAccount",
-    });
-  }
-
-  const apiStates: Array<"open" | "progressing" | "closed" | "all"> =
-    stateFilter === "active" ? ["open", "progressing"] : [stateFilter];
-
-  type IssueBatchResult =
-    | { ok: true; sourceEnterprise: string | null; list: RawGiteeIssue[] }
-    | { ok: false; error: unknown };
-  const requests: Array<Promise<IssueBatchResult>> = [];
-
-  for (const st of apiStates) {
-    const qs = new URLSearchParams({
-      filter,
-      state: st,
-      sort: "updated",
-      direction: "desc",
-      page: "1",
-      per_page: String(perPage),
-    });
-    requests.push(
-      giteeRequest<RawGiteeIssue[]>(`/user/issues?${qs.toString()}`, token, {}, deps)
-        .then(
-          (res): IssueBatchResult => ({
-            ok: true,
-            sourceEnterprise: null,
-            list: Array.isArray(res.data) ? res.data : [],
-          }),
-        )
-        .catch((error): IssueBatchResult => ({ ok: false, error })),
-    );
-
-    if (enterprise) {
-      const roles: Array<"assignee" | "creator"> =
-        filter === "assigned" ? ["assignee"] : filter === "created" ? ["creator"] : ["assignee", "creator"];
-      for (const role of roles) {
-        const entQs = new URLSearchParams({
-          state: st,
-          [role]: account,
-          sort: "updated",
-          direction: "desc",
-          page: "1",
-          per_page: String(perPage),
-        });
-        requests.push(
-          giteeRequest<RawGiteeIssue[]>(
-            `/enterprises/${encodeURIComponent(enterprise)}/issues?${entQs.toString()}`,
-            token,
-            {},
-            deps,
-          )
-            .then(
-              (res): IssueBatchResult => ({
-                ok: true,
-                sourceEnterprise: enterprise,
-                list: Array.isArray(res.data) ? res.data : [],
-              }),
-            )
-            .catch((error): IssueBatchResult => ({ ok: false, error })),
-        );
-      }
-    }
-  }
-
-  const results = await Promise.all(requests);
-  const succeeded = results.filter((r): r is Extract<IssueBatchResult, { ok: true }> => r.ok);
-  if (succeeded.length === 0) {
-    const firstErr = results.find((r): r is Extract<IssueBatchResult, { ok: false }> => !r.ok)?.error;
-    throw firstErr instanceof Error
-      ? firstErr
-      : new WorkbenchError("execution_failed", "获取 Gitee 工作项列表失败");
-  }
-
-  const byIdent = new Map<string, GiteeIssueItem>();
-  for (const batch of succeeded) {
-    for (const raw of batch.list) {
-      const mapped = mapRawGiteeIssue(raw, batch.sourceEnterprise);
-      if (!mapped) continue;
-      const key = mapped.ident.toUpperCase();
-      if (!byIdent.has(key)) {
-        byIdent.set(key, mapped);
-      }
-    }
-  }
-
-  let items = [...byIdent.values()];
-  const search = input.search?.trim().toLowerCase();
-  if (search) {
-    items = items.filter(
-      (item) =>
-        item.ident.toLowerCase().includes(search) ||
-        item.title.toLowerCase().includes(search) ||
-        (item.programName?.toLowerCase().includes(search) ?? false) ||
-        (item.repository?.toLowerCase().includes(search) ?? false),
-    );
-  }
-
-  items.sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
-  return { account, enterprise, items };
-}
-
-/** Fetches a single Gitee issue from enterprise or repository scope (supports repository-unlinked issues). */
-export async function viewGiteeIssue(
-  input: {
-    token: string;
-    issueRef: string;
-    enterprise?: string | null;
-    repo?: string | null;
-  },
-  deps?: GiteeApiDeps,
-): Promise<GiteeIssueItem> {
-  const token = input.token.trim();
-  if (!token) {
-    throw new WorkbenchError("invalid_input", "尚未配置 Gitee 私人令牌 (Access Token)", {
-      messageKey: "gitee.errTokenMissing",
-    });
-  }
-
-  const parsed = parseGiteeIssueRef(input.issueRef, {
-    enterprise: input.enterprise,
-    repo: input.repo,
-  });
-
-  const attempts: Array<() => Promise<RawGiteeIssue>> = [];
-  if (parsed.enterprise) {
-    const ent = parsed.enterprise;
-    attempts.push(async () => {
-      const res = await giteeRequest<RawGiteeIssue>(
-        `/enterprises/${encodeURIComponent(ent)}/issues/${encodeURIComponent(parsed.ident)}`,
-        token,
-        {},
-        deps,
-      );
-      return res.data;
-    });
-  }
-  if (parsed.repo) {
-    const [owner, repo] = parsed.repo.split("/") as [string, string];
-    attempts.push(async () => {
-      const res = await giteeRequest<RawGiteeIssue>(
-        `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/issues/${encodeURIComponent(parsed.ident)}`,
-        token,
-        {},
-        deps,
-      );
-      return res.data;
-    });
-  }
-
-  if (attempts.length === 0) {
-    throw new WorkbenchError(
-      "invalid_input",
-      "无法确定 Gitee 企业或仓库路径，请提供完整工作项 URL 或在项目设置中配置企业空间标识",
-      { messageKey: "gitee.errMissingScope" },
-    );
-  }
-
-  let lastErr: unknown = null;
-  for (const run of attempts) {
-    try {
-      const raw = await run();
-      const mapped = mapRawGiteeIssue(raw, parsed.enterprise);
-      if (mapped) return mapped;
-    } catch (err) {
-      lastErr = err;
-    }
-  }
-
-  throw lastErr instanceof Error
-    ? lastErr
-    : new WorkbenchError("execution_failed", `读取 Gitee 工作项 #${parsed.ident} 失败`, {
-        messageKey: "gitee.errViewIssueFailed",
-        messageParams: { ident: parsed.ident },
-      });
-}
-
-function mapRawGiteePr(raw: RawGiteePr, repo: string, fallbackHead: string, fallbackBase: string): RequirementGitHubPrLink {
-  const num = typeof raw.number === "number" ? raw.number : 0;
   const rawState = String(raw.state ?? "").toLowerCase();
   const state: "open" | "merged" | "closed" =
     rawState === "merged" ? "merged" : rawState === "closed" ? "closed" : "open";
-  const headBranch =
-    typeof raw.head === "string" ? raw.head : (raw.head?.ref ?? fallbackHead);
-  const baseBranch =
-    typeof raw.base === "string" ? raw.base : (raw.base?.ref ?? fallbackBase);
-  const mergedAt = raw.merged_at ? Date.parse(raw.merged_at) || Date.now() : null;
-  const url =
-    typeof raw.html_url === "string" && raw.html_url.startsWith("https://")
-      ? raw.html_url
-      : `https://gitee.com/${repo}/pulls/${num}`;
-
+  const headBranch = typeof raw.source_branch === "string"
+    ? raw.source_branch
+    : (raw.source_branch?.branch ?? "");
+  const baseBranch = typeof raw.target_branch === "string"
+    ? raw.target_branch
+    : (raw.target_branch?.branch ?? "master");
   return {
-    number: num,
-    url,
-    title: sanitizeOutput(String(raw.title ?? `PR !${num}`), 300).text,
+    number: raw.iid,
+    providerId: raw.id,
+    url: `https://gitee.com/${repo}/pulls/${raw.iid}`,
+    title: sanitizeOutput(String(raw.title ?? `PR !${raw.iid}`), 300).text,
     headBranch,
     baseBranch,
     state,
-    mergedAt,
-    mergeCommit: typeof raw.merge_commit_sha === "string" && /^[0-9a-f]{40,64}$/i.test(raw.merge_commit_sha)
-      ? raw.merge_commit_sha : null,
+    mergedAt: raw.merged_at ? Date.parse(raw.merged_at) || Date.now() : null,
+    mergeCommit: null,
     lastSyncedAt: Date.now(),
   };
 }
 
+async function listPullRequests(
+  transport: GiteeTransport,
+  enterpriseId: number,
+  projectId: number,
+  state: "opened" | "closed" | "merged" | null,
+): Promise<{ items: RawPr[]; total: number }> {
+  const items: RawPr[] = [];
+  let pageNo = 1;
+  let total: number;
+  do {
+    const params = new URLSearchParams({ page: String(pageNo), per_page: String(METADATA_PAGE_SIZE) });
+    if (state) params.set("state", state);
+    const result = await transport.page<RawPr>(`/${enterpriseId}/projects/${projectId}/pull_requests`, params);
+    items.push(...result.data);
+    total = result.total_count;
+    pageNo++;
+  } while ((pageNo - 1) * METADATA_PAGE_SIZE < total && pageNo <= MAX_PR_SCAN_PAGES);
+  return { items, total };
+}
+
+/** Finds an open PR for the delivery branch; the enterprise API has no branch filter. */
 export async function findOpenGiteePrForBranch(
-  input: { repo: string; headBranch: string; baseBranch?: string; token: string },
+  input: { repo: string; enterprise?: string | null; headBranch: string; baseBranch?: string },
   deps?: GiteeApiDeps,
 ): Promise<RequirementGitHubPrLink | null> {
   const repo = validateGiteeRepoSlug(input.repo);
   const headBranch = validateGitBranchName(input.headBranch);
   const baseBranch = input.baseBranch ? validateGitBranchName(input.baseBranch) : undefined;
-  const [owner, repoName] = repo.split("/") as [string, string];
-  const qs = new URLSearchParams({
-    state: "open",
-    head: headBranch,
-    ...(baseBranch ? { base: baseBranch } : {}),
-  });
   try {
-    const { data } = await giteeRequest<RawGiteePr[]>(
-      `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repoName)}/pulls?${qs.toString()}`,
-      input.token.trim(),
-      {},
-      deps,
-    );
-    const list = Array.isArray(data) ? data : [];
-    const matched = list.find((item) => {
-      if (!item || typeof item.number !== "number") return false;
-      const itemState = String(item.state ?? "").toLowerCase();
-      if (itemState && itemState !== "open" && itemState !== "opened") return false;
-      const rawHead = typeof item.head === "string" ? item.head : item.head?.ref;
-      const rawBase = typeof item.base === "string" ? item.base : item.base?.ref;
-      const headMatches = rawHead === headBranch || rawHead === `${owner}:${headBranch}`;
-      const baseMatches = !baseBranch || !rawBase || rawBase === baseBranch;
-      return headMatches && baseMatches;
+    const token = requireEnterpriseToken(deps);
+    const transport = createTransport(token, deps);
+    const enterprise = await transport.resolveEnterprise(enterpriseSlug(input.enterprise, repo));
+    const projectId = await transport.projectId(enterprise, repo);
+    const { items } = await listPullRequests(transport, enterprise.id, projectId, "opened");
+    const matched = items.find((item) => {
+      if (!isId(item.id) || !isId(item.iid)) return false;
+      const head = typeof item.source_branch === "string" ? item.source_branch : item.source_branch?.branch;
+      const base = typeof item.target_branch === "string" ? item.target_branch : item.target_branch?.branch;
+      return head === headBranch && (!baseBranch || base === baseBranch);
     });
-    if (!matched) return null;
-    return mapRawGiteePr(matched, repo, headBranch, baseBranch ?? "master");
-  } catch {
+    return matched ? mapPr(matched, repo) : null;
+  } catch (err) {
+    if (err instanceof WorkbenchError && err.code === "invalid_input") throw err;
     return null;
   }
 }
@@ -806,11 +948,11 @@ export async function findOpenGiteePrForBranch(
 export async function createOrUpdateGiteePr(
   input: {
     repo: string;
+    enterprise?: string | null;
     headBranch: string;
     baseBranch: string;
     title: string;
     body: string;
-    token: string;
   },
   deps?: GiteeApiDeps,
 ): Promise<RequirementGitHubPrLink & { created: boolean }> {
@@ -823,12 +965,6 @@ export async function createOrUpdateGiteePr(
       messageParams: { baseBranch },
     });
   }
-  const token = input.token.trim();
-  if (!token) {
-    throw new WorkbenchError("invalid_input", "尚未配置 Gitee 私人令牌 (Access Token)", {
-      messageKey: "gitee.errTokenMissing",
-    });
-  }
   const cleanTitle = sanitizeOutput(input.title.trim(), 240).text.replace(/[\r\n]+/g, " ").trim();
   const cleanBody = sanitizeOutput(input.body.trim(), 40_000).text;
   if (!cleanTitle) {
@@ -837,56 +973,50 @@ export async function createOrUpdateGiteePr(
     });
   }
 
-  const [owner, repoName] = repo.split("/") as [string, string];
-  const existing = await findOpenGiteePrForBranch({ repo, headBranch, baseBranch, token }, deps);
+  const token = requireEnterpriseToken(deps);
+  const transport = createTransport(token, deps);
+  const enterprise = await transport.resolveEnterprise(enterpriseSlug(input.enterprise, repo));
+  const projectId = await transport.projectId(enterprise, repo);
+  const { items } = await listPullRequests(transport, enterprise.id, projectId, "opened");
+  const existing = items.find((item) => {
+    const head = typeof item.source_branch === "string" ? item.source_branch : item.source_branch?.branch;
+    const base = typeof item.target_branch === "string" ? item.target_branch : item.target_branch?.branch;
+    return head === headBranch && base === baseBranch;
+  });
   if (existing) {
-    const { data } = await giteeRequest<RawGiteePr>(
-      `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repoName)}/pulls/${existing.number}`,
-      token,
-      {
-        method: "PATCH",
-        body: {
-          title: cleanTitle,
-          body: cleanBody,
-        },
-      },
-      deps,
+    if (!isId(existing.id)) throw invalidResponse();
+    const updated = await transport.request<RawPr>(
+      `/${enterprise.id}/projects/${projectId}/pull_requests/${existing.id}`,
+      undefined,
+      { method: "PUT", body: { title: cleanTitle, body: cleanBody } },
     );
-    return {
-      ...mapRawGiteePr(data, repo, headBranch, baseBranch),
-      created: false,
-    };
+    return { ...mapPr(updated, repo), created: false };
   }
 
-  const { data } = await giteeRequest<RawGiteePr>(
-    `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repoName)}/pulls`,
-    token,
+  const created = await transport.request<RawPr | RawPr[]>(
+    `/${enterprise.id}/projects/${projectId}/pull_requests`,
+    undefined,
     {
       method: "POST",
-      body: {
-        title: cleanTitle,
-        head: headBranch,
-        base: baseBranch,
-        body: cleanBody,
-        prune_source_branch: false,
-      },
+    body: {
+      source_branch: headBranch,
+      target_branch: baseBranch,
+      title: cleanTitle,
+      body: cleanBody,
+      prune_branch: 0,
     },
-    deps,
-  );
-
-  if (!data || typeof data.number !== "number") {
+  });
+  const raw = Array.isArray(created) ? created[0] : created;
+  if (!raw) {
     throw new WorkbenchError("execution_failed", "Gitee PR 已请求创建但未返回有效 PR 编号", {
       messageKey: "gitee.errPrMissingNumber",
     });
   }
-  return {
-    ...mapRawGiteePr(data, repo, headBranch, baseBranch),
-    created: true,
-  };
+  return { ...mapPr(raw, repo), created: true };
 }
 
 export async function viewGiteePr(
-  input: { repo: string; prNumber: number; token: string },
+  input: { repo: string; enterprise?: string | null; prNumber: number; providerId?: number | null },
   deps?: GiteeApiDeps,
 ): Promise<RequirementGitHubPrLink> {
   const repo = validateGiteeRepoSlug(input.repo);
@@ -896,18 +1026,23 @@ export async function viewGiteePr(
       messageParams: { prNumber: String(input.prNumber) },
     });
   }
-  const token = input.token.trim();
-  if (!token) {
-    throw new WorkbenchError("invalid_input", "尚未配置 Gitee 私人令牌 (Access Token)", {
-      messageKey: "gitee.errTokenMissing",
+  const token = requireEnterpriseToken(deps);
+  const transport = createTransport(token, deps);
+  const enterprise = await transport.resolveEnterprise(enterpriseSlug(input.enterprise, repo));
+  const projectId = await transport.projectId(enterprise, repo);
+  if (isId(input.providerId)) {
+    const detail = await transport.request<RawPr>(
+      `/${enterprise.id}/projects/${projectId}/pull_requests/${input.providerId}`,
+    );
+    return mapPr(detail, repo);
+  }
+  const { items } = await listPullRequests(transport, enterprise.id, projectId, null);
+  const match = items.find((pr) => pr.iid === input.prNumber);
+  if (!match) {
+    throw new WorkbenchError("not_found", `未找到 Gitee PR !${input.prNumber}`, {
+      messageKey: "gitee.errInvalidPrNumber",
+      messageParams: { prNumber: String(input.prNumber) },
     });
   }
-  const [owner, repoName] = repo.split("/") as [string, string];
-  const { data } = await giteeRequest<RawGiteePr>(
-    `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repoName)}/pulls/${input.prNumber}`,
-    token,
-    {},
-    deps,
-  );
-  return mapRawGiteePr(data, repo, "", "master");
+  return mapPr(match, repo);
 }

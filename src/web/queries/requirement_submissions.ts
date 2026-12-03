@@ -130,7 +130,7 @@ export async function submitImportGiteeIssue(opts: {
   const requestProjectId = useUiStore.getState().activeProjectId;
   const ui = useUiStore.getState();
   const modalInstanceId = ui.modalInstanceId;
-  const issueRef = opts.issueRef?.trim() ?? "";
+  const issueRef = opts.issue?.bodyLoaded === false ? opts.issue.url : opts.issueRef?.trim() ?? "";
   if (!opts.issue && !issueRef) {
     ui.showToastKey("gitee.toastNeedRef", undefined, true);
     return;
@@ -138,7 +138,7 @@ export async function submitImportGiteeIssue(opts: {
   const res = await runBusy(() =>
     api.importGitHubIssue({
       provider: "gitee",
-      ...(opts.issue ? { giteeIssue: opts.issue } : { issueRef }),
+      ...(opts.issue && opts.issue.bodyLoaded !== false ? { giteeIssue: opts.issue } : { issueRef }),
     }, requestProjectId),
   );
   if (res) {

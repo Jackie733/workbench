@@ -108,7 +108,7 @@ describe("WB-08 multi-project hub registry and daemon", () => {
     };
     expect(Object.keys(state).sort()).toEqual([
       "hubMode", "activeProjectId", "projects", "harnesses", "routing", "outputLanguage",
-      "giteeTokenConfigured", "giteeTokenMasked", "activeRuns", "cooldownCount",
+      "activeRuns", "cooldownCount",
     ].sort());
     expect(state.projects.map((project) => project.id).sort()).toEqual([pA.id, pB.id].sort());
     for (const project of state.projects) {

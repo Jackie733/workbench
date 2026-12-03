@@ -201,6 +201,8 @@ export interface RequirementGitHubIssueLink {
 
 export interface RequirementGitHubPrLink {
   number: number;
+  /** Provider-internal id required for detail lookups (Gitee enterprise PR id). */
+  providerId?: number | null;
   url: string;
   title: string;
   headBranch: string;

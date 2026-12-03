@@ -212,12 +212,10 @@ export async function deliverRequirement(
   const remoteProvider = await resolveProjectRemoteProvider(base, projectMeta, deps);
   let repo: string;
   let baseBranch: string;
-  let giteeToken = "";
   let giteeEnterprise: string | null = null;
 
   if (remoteProvider === "gitee") {
-    giteeToken = (deps?.giteeToken ?? deps?.giteeDeps?.token ?? process.env.GITEE_ACCESS_TOKEN ?? "").trim();
-    const giteeEnv = await inspectGiteeEnvironment(base, projectMeta.gitee, giteeToken, deps?.giteeDeps);
+    const giteeEnv = await inspectGiteeEnvironment(base, projectMeta.gitee, deps?.giteeDeps);
     if (!giteeEnv.ready || !giteeEnv.repo) {
       throw new WorkbenchError(
         "execution_failed",
@@ -458,11 +456,11 @@ export async function deliverRequirement(
       ? await createOrUpdateGiteePr(
           {
             repo,
+            enterprise: giteeEnterprise,
             headBranch: targetBranch,
             baseBranch,
             title: prTitle,
             body: prBody,
-            token: giteeToken,
           },
           deps?.giteeDeps,
         )

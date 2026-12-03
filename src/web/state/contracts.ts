@@ -74,8 +74,6 @@ export type ModalState =
       tab?: SettingsTab;
       draft: RoutingConfig | null;
       hubLangDraft?: OutputLanguage;
-      giteeTokenDraft?: string;
-      clearGiteeToken?: boolean;
       projLangDraft?: OutputLanguage | "inherit";
       projProviderDraft?: GitRemoteProvider;
       ghRepoDraft?: string;

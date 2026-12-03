@@ -1,251 +1,31 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import {
-  acceptRequirement,
-  approveDesign,
-  createRequirement,
-  deliverRequirement,
-  getRequirement,
-  getRequirementDeliveryPreview,
-  initProject,
-  linkRequirementGitHubIssue,
-  propose,
-  updateProjectConfig,
-} from "../../src/core/engine.ts";
+import { WorkbenchError } from "../../src/core/errors.ts";
 import {
   createOrUpdateGiteePr,
   detectGitRemoteProvider,
   findOpenGiteePrForBranch,
   inspectGiteeEnvironment,
-  listGiteeMyIssues,
+  listGiteeImportOptions,
+  listGiteeIssues,
   parseGiteeIssueRef,
   parseGiteeRepoFromRemoteUrl,
   viewGiteeIssue,
   viewGiteePr,
   type GiteeApiDeps,
 } from "../../src/core/gitee.ts";
-import { observeGitSnapshot } from "../../src/core/git.ts";
-import { buildRequirementPrBody } from "../../src/core/github.ts";
-import { runVerification } from "../../src/core/runner.ts";
+
+const ENTERPRISE_TOKEN = "enterprise-secret-value";
+const LEGACY_PRIVATE_TOKEN = "private-secret-value";
 
 const tempDirs: string[] = [];
 
-function createGiteeRepoWithBareRemote(
-  bareRemoteOverride?: string,
-): { repo: string; bareRemote: string } {
-  const bareRemote = bareRemoteOverride ?? fs.mkdtempSync(path.join(os.tmpdir(), "wb-gitee-bare-"));
-  const repo = fs.mkdtempSync(path.join(os.tmpdir(), "wb-gitee-repo-"));
-  tempDirs.push(bareRemote, repo);
-
-  execFileSync("git", ["init", "--bare", "--initial-branch=master"], { cwd: bareRemote, stdio: "ignore" });
-  execFileSync("git", ["init", "-b", "master"], { cwd: repo, stdio: "ignore" });
-  execFileSync("git", ["config", "user.name", "Gitee Tester"], { cwd: repo, stdio: "ignore" });
-  execFileSync("git", ["config", "user.email", "tester@example.com"], { cwd: repo, stdio: "ignore" });
-  execFileSync("git", ["remote", "add", "origin", bareRemote], { cwd: repo, stdio: "ignore" });
-
-  fs.writeFileSync(path.join(repo, "app.ts"), "export const v = 1;\n");
-  execFileSync("git", ["add", "."], { cwd: repo, stdio: "ignore" });
-  execFileSync("git", ["commit", "-m", "initial commit"], { cwd: repo, stdio: "ignore" });
-  execFileSync("git", ["push", "-u", "origin", "master"], { cwd: repo, stdio: "ignore" });
-  return { repo, bareRemote };
-}
-
-function createMockGiteeFetch() {
-  const calls: Array<{ method: string; url: string; body?: Record<string, unknown> }> = [];
-  const prs = new Map<
-    number,
-    {
-      number: number;
-      html_url: string;
-      title: string;
-      body: string;
-      state: "open" | "merged" | "closed";
-      head: { ref: string };
-      base: { ref: string };
-      merged_at: string | null;
-      merge_commit_sha?: string | null;
-    }
-  >();
-  let nextPrNumber = 12;
-
-  const fetchMock: NonNullable<GiteeApiDeps["fetch"]> = async (url, init) => {
-    const method = (init?.method ?? "GET").toUpperCase();
-    const parsedBody =
-      typeof init?.body === "string" && init.body.trim()
-        ? (JSON.parse(init.body) as Record<string, unknown>)
-        : undefined;
-    calls.push({ method, url, body: parsedBody });
-
-    const auth = (init?.headers as Record<string, string> | undefined)?.Authorization ?? "";
-    if (!auth.includes("valid-gitee-token")) {
-      return new Response(JSON.stringify({ message: "401 Unauthorized" }), { status: 401 });
-    }
-
-    const u = new URL(url);
-    const p = u.pathname;
-
-    if (method === "GET" && p === "/api/v5/user") {
-      return new Response(JSON.stringify({ login: "jackie", name: "Jackie" }), { status: 200 });
-    }
-
-    if (method === "GET" && p === "/api/v5/user/issues") {
-      const state = u.searchParams.get("state");
-      if (state === "progressing") {
-        return new Response(
-          JSON.stringify([
-            {
-              number: "I8UNL1",
-              html_url: "https://e.gitee.com/openstring/issues/list?issue=I8UNL1",
-              title: "PC端登录页适配",
-              body: "无仓库绑定的企业任务正文",
-              state: "progressing",
-              issue_state_detail: { title: "进行中" },
-              issue_type_detail: { title: "需求" },
-              labels: [{ name: "frontend" }],
-              repository: null,
-              program: { name: "DeepMDT 3.0" },
-              updated_at: "2026-11-18T08:00:00+08:00",
-            },
-          ]),
-          { status: 200 },
-        );
-      }
-      return new Response(JSON.stringify([]), { status: 200 });
-    }
-
-    if (method === "GET" && p === "/api/v5/enterprises/openstring/issues") {
-      const state = u.searchParams.get("state");
-      if (state === "open") {
-        return new Response(
-          JSON.stringify([
-            {
-              number: "I8ENT2",
-              html_url: "https://e.gitee.com/openstring/issues/list?issue=I8ENT2",
-              title: "表格导出 CSV 支持中文表头",
-              body: "企业工作项详细说明",
-              state: "open",
-              issue_state_detail: { title: "待办" },
-              issue_type_detail: { title: "任务" },
-              labels: [],
-              repository: null,
-              program: { name: "DeepMDT 3.0" },
-              updated_at: "2026-11-18T09:00:00+08:00",
-            },
-          ]),
-          { status: 200 },
-        );
-      }
-      if (state === "progressing") {
-        // Duplicate of I8UNL1 to verify deduplication.
-        return new Response(
-          JSON.stringify([
-            {
-              number: "I8UNL1",
-              html_url: "https://e.gitee.com/openstring/issues/list?issue=I8UNL1",
-              title: "PC端登录页适配",
-              body: "无仓库绑定的企业任务正文",
-              state: "progressing",
-              repository: null,
-              updated_at: "2026-11-18T08:00:00+08:00",
-            },
-          ]),
-          { status: 200 },
-        );
-      }
-      if (state === "all") {
-        return new Response(
-          JSON.stringify([
-            {
-              number: "I8ENT2",
-              html_url: "https://e.gitee.com/openstring/issues/list?issue=I8ENT2",
-              title: "表格导出 CSV 支持中文表头",
-              body: "企业工作项详细说明",
-              state: "open",
-              issue_state_detail: { title: "待办" },
-              issue_type_detail: { title: "任务" },
-              repository: null,
-              program: { name: "DeepMDT 3.0" },
-              updated_at: "2026-11-18T09:00:00+08:00",
-            },
-            {
-              number: "I8COL3",
-              html_url: "https://e.gitee.com/openstring/issues/list?issue=I8COL3",
-              title: "协作者视角的工作项",
-              body: "",
-              state: "progressing",
-              issue_state_detail: { title: "进行中" },
-              issue_type_detail: { title: "需求" },
-              labels: [],
-              repository: null,
-              program: { name: "放疗云" },
-              updated_at: "2026-11-19T10:00:00+08:00",
-            },
-          ]),
-          { status: 200 },
-        );
-      }
-      return new Response(JSON.stringify([]), { status: 200 });
-    }
-
-    if (method === "GET" && p === "/api/v5/enterprises/openstring/issues/I8ENT2") {
-      return new Response(
-        JSON.stringify({
-          number: "I8ENT2",
-          html_url: "https://e.gitee.com/openstring/issues/list?issue=I8ENT2",
-          title: "表格导出 CSV 支持中文表头",
-          body: "企业工作项详细说明",
-          state: "open",
-          issue_state_detail: { title: "待办" },
-          issue_type_detail: { title: "任务" },
-          repository: null,
-          program: { name: "DeepMDT 3.0" },
-          updated_at: "2026-11-18T09:00:00+08:00",
-        }),
-        { status: 200 },
-      );
-    }
-
-    if (method === "GET" && p === "/api/v5/repos/openstring/deepmdt-frontend-pc/pulls") {
-      const head = u.searchParams.get("head");
-      const found = [...prs.values()].filter((pr) => pr.state === "open" && (!head || pr.head.ref === head));
-      return new Response(JSON.stringify(found), { status: 200 });
-    }
-
-    if (method === "POST" && p === "/api/v5/repos/openstring/deepmdt-frontend-pc/pulls") {
-      const num = nextPrNumber++;
-      const created = {
-        number: num,
-        html_url: `https://gitee.com/openstring/deepmdt-frontend-pc/pulls/${num}`,
-        title: String(parsedBody?.title ?? ""),
-        body: String(parsedBody?.body ?? ""),
-        state: "open" as const,
-        head: { ref: String(parsedBody?.head ?? "") },
-        base: { ref: String(parsedBody?.base ?? "master") },
-        merged_at: null,
-      };
-      prs.set(num, created);
-      return new Response(JSON.stringify(created), { status: 201 });
-    }
-
-    const prPatchMatch = /^\/api\/v5\/repos\/openstring\/deepmdt-frontend-pc\/pulls\/(\d+)$/.exec(p);
-    if (prPatchMatch) {
-      const num = Number(prPatchMatch[1]);
-      const existing = prs.get(num);
-      if (!existing) return new Response(JSON.stringify({ message: "Not Found" }), { status: 404 });
-      if (method === "PATCH") {
-        existing.title = String(parsedBody?.title ?? existing.title);
-        existing.body = String(parsedBody?.body ?? existing.body);
-      }
-      return new Response(JSON.stringify(existing), { status: 200 });
-    }
-
-    return new Response(JSON.stringify({ message: `Unhandled mock route: ${method} ${p}` }), { status: 404 });
-  };
-
-  return { fetchMock, calls, prs };
+function tempDir(): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wb-gitee-core-"));
+  tempDirs.push(dir);
+  return dir;
 }
 
 afterEach(() => {
@@ -254,8 +34,72 @@ afterEach(() => {
   }
 });
 
-describe("Gitee V5 integration", () => {
-  test("parses Gitee SSH/HTTPS remotes, detects provider, and parses various work item references", () => {
+function json(data: unknown, status = 200): Response {
+  return new Response(JSON.stringify(data), { status });
+}
+
+type MockCall = { method: string; url: URL; body?: Record<string, unknown> };
+
+function mockEnterprise(
+  respond: (url: URL, method: string, body: Record<string, unknown> | undefined) => Response | undefined,
+  options: {
+    enterpriseListPage?: (url: URL) => Response;
+    user?: unknown;
+    token?: string;
+  } = {},
+) {
+  const token = options.token ?? ENTERPRISE_TOKEN;
+  const calls: MockCall[] = [];
+  const fetch: NonNullable<GiteeApiDeps["fetch"]> = async (url, init) => {
+    const method = (init?.method ?? "GET").toUpperCase();
+    const body =
+      typeof init?.body === "string" && init.body.trim()
+        ? (JSON.parse(init.body) as Record<string, unknown>)
+        : undefined;
+    const parsed = new URL(url);
+    calls.push({ method, url: parsed, body });
+
+    expect(url.startsWith("https://api.gitee.com/enterprises/")).toBe(true);
+    expect(url).not.toContain(token);
+    expect(url).not.toContain(LEGACY_PRIVATE_TOKEN);
+    const headers = new Headers(init?.headers);
+    expect(headers.get("Authorization")).toBe(`Bearer ${token}`);
+    expect(headers.get("User-Agent")).toBe("mcp-gitee-ent workbench");
+
+    const response = respond(parsed, method, body);
+    if (response) return response;
+    if (parsed.pathname === "/enterprises/list") {
+      return options.enterpriseListPage?.(parsed) ??
+        json({
+          total_count: 2,
+          data: [{ id: 456, name: "Workbench", path: "workbench" }, { id: 456, path: "openstring" }],
+        });
+    }
+    if (parsed.pathname === "/enterprises/users") {
+      return json(options.user ?? { id: 789, login: "mcp-owner", name: "MCP Owner" });
+    }
+    throw new Error(`Unexpected request: ${method} ${parsed.pathname}`);
+  };
+  return { calls, deps: { fetch, enterpriseToken: token } satisfies GiteeApiDeps };
+}
+
+function rawIssue(overrides: Record<string, unknown> = {}) {
+  return {
+    ident: "IABC12",
+    title: "Enterprise work item",
+    state: "progressing",
+    issue_state_id: 12,
+    issue_state: { id: 12, title: "In progress" },
+    issue_type: { title: "Task" },
+    program_id: null,
+    author: { login: "creator" },
+    updated_at: "2026-11-18T08:00:00Z",
+    ...overrides,
+  };
+}
+
+describe("Gitee remote and work item reference parsing", () => {
+  test("parses SSH/HTTPS remotes, detects provider, and parses issue references", () => {
     expect(parseGiteeRepoFromRemoteUrl("git@gitee.com:openstring/deepmdt-frontend-pc.git")).toBe(
       "openstring/deepmdt-frontend-pc",
     );
@@ -302,307 +146,737 @@ describe("Gitee V5 integration", () => {
       repo: "openstring/deepmdt-frontend-pc",
     });
   });
+});
 
-  test("lists repository-unlinked my issues, deduplicates across user/enterprise endpoints, and creates/updates PRs", async () => {
-    const { repo } = createGiteeRepoWithBareRemote();
-    const { fetchMock, calls, prs } = createMockGiteeFetch();
-    const deps: GiteeApiDeps = {
-      fetch: fetchMock,
-      getRemoteUrl: async () => "git@gitee.com:openstring/deepmdt-frontend-pc.git",
-      resolveDefaultBaseBranch: async () => "master",
+describe("Gitee enterprise import options", () => {
+  test("loads every enterprise, state and project page independently of work items", async () => {
+    const states = Array.from({ length: 205 }, (_, index) => ({
+      id: index + 1,
+      title: `State ${index + 1}`,
+      serial: 205 - index,
+      color: "#123456",
+      icon: "circle",
+    }));
+    const programs = Array.from({ length: 202 }, (_, index) => ({ id: index + 1, name: `Project ${index + 1}` }));
+    const { calls, deps } = mockEnterprise(
+      (url) => {
+        const page = Number(url.searchParams.get("page"));
+        expect(url.searchParams.get("per_page")).toBe("100");
+        if (url.pathname === "/enterprises/456/issue_states") {
+          return json({ total_count: states.length, data: states.slice((page - 1) * 100, page * 100) });
+        }
+        if (url.pathname === "/enterprises/456/programs") {
+          return json({ total_count: programs.length, data: programs.slice((page - 1) * 100, page * 100) });
+        }
+        return undefined;
+      },
+      {
+        enterpriseListPage: (url) =>
+          Number(url.searchParams.get("page")) === 1
+            ? json({
+                total_count: 101,
+                data: Array.from({ length: 100 }, (_, index) => ({ id: index + 1, path: `other-${index}` })),
+              })
+            : json({ total_count: 101, data: [{ id: 456, path: "workbench" }] }),
+      },
+    );
+
+    const options = await listGiteeImportOptions({ enterprise: "workbench" }, deps);
+    expect(options.enterpriseEnabled).toBe(true);
+    expect(options.states.map((state) => state.id)).toEqual(states.map((state) => state.id).reverse());
+    expect(options.states[0]).toEqual({
+      id: 205,
+      name: "State 205",
+      serial: 1,
+      color: "#123456",
+      icon: "circle",
+    });
+    expect(options.programs.map((program) => program.name)).toEqual(programs.map((program) => program.name));
+    expect(
+      calls.filter((call) => call.url.pathname === "/enterprises/list").map((call) => call.url.searchParams.get("page")),
+    ).toEqual(["1", "2"]);
+    expect(calls.some((call) => call.url.pathname.endsWith("/issues") || call.url.pathname.endsWith("/users"))).toBe(false);
+  });
+
+  test("keeps zero-result metadata and sorts serial ties deterministically across pages", async () => {
+    const { calls, deps } = mockEnterprise((url) => {
+      if (url.pathname.endsWith("/issue_states")) {
+        return Number(url.searchParams.get("page")) === 1
+          ? json({ total_count: 101, data: [] })
+          : json({
+              total_count: 101,
+              data: [
+                { id: 9, title: "Unused", serial: 2 },
+                { id: 2, title: "Also unused", serial: 2 },
+                { id: 1, title: "Unordered" },
+              ],
+            });
+      }
+      if (url.pathname.endsWith("/programs")) return json({ total_count: 0, data: [] });
+      return undefined;
+    });
+
+    const result = await listGiteeImportOptions({ enterprise: "workbench" }, deps);
+    expect(result.states.map((state) => state.id)).toEqual([2, 9, 1]);
+    expect(result.programs).toEqual([]);
+    expect(
+      calls.some((call) => call.url.pathname.endsWith("/issue_states") && call.url.searchParams.get("page") === "2"),
+    ).toBe(true);
+  });
+
+  test("disables enterprise options without a token and never falls back to process credentials", async () => {
+    const original = process.env.GITEE_ENT_MCP_ACCESS_TOKEN;
+    try {
+      process.env.GITEE_ENT_MCP_ACCESS_TOKEN = ENTERPRISE_TOKEN;
+      for (const enterpriseToken of [null, ""]) {
+        const fetch: NonNullable<GiteeApiDeps["fetch"]> = async () => {
+          throw new Error("No request allowed without an explicit token");
+        };
+        expect(await listGiteeImportOptions({ enterprise: "workbench" }, { enterpriseToken, fetch })).toEqual({
+          enterpriseEnabled: false,
+          states: [],
+          programs: [],
+        });
+      }
+    } finally {
+      if (original === undefined) delete process.env.GITEE_ENT_MCP_ACCESS_TOKEN;
+      else process.env.GITEE_ENT_MCP_ACCESS_TOKEN = original;
+    }
+  });
+});
+
+describe("Gitee enterprise issue pages", () => {
+  test("uses the MCP identity for collaborator-only queries and combines server-side filter IDs", async () => {
+    const { calls, deps } = mockEnterprise((url) => {
+      if (url.pathname === "/enterprises/456/issues") return json({ total_count: 36, data: [rawIssue()] });
+      return undefined;
+    });
+
+    const result = await listGiteeIssues(
+      {
+        enterprise: "workbench",
+        filter: "collaborator",
+        state: "all",
+        search: "  search text  ",
+        stateIds: [12, 15, 12],
+        programIds: [0, 42],
+        page: 2,
+        perPage: 10,
+      },
+      deps,
+    );
+    const issueUrl = calls.find((call) => call.url.pathname.endsWith("/issues"))!.url;
+    expect(Object.fromEntries(issueUrl.searchParams)).toEqual({
+      page: "2",
+      per_page: "10",
+      sort: "updated_at",
+      direction: "desc",
+      collaborator_ids: "789",
+      issue_state_ids: "12,15",
+      program_id: "0,42",
+      search: "search text",
+    });
+    expect(result).toMatchObject({
+      account: "mcp-owner",
+      enterprise: "workbench",
+      page: 2,
+      perPage: 10,
+      totalCount: 36,
+      hasMore: true,
+    });
+    expect(result.items[0]).toMatchObject({
+      ident: "IABC12",
+      url: "https://e.gitee.com/workbench/issues/list?issue=IABC12",
+      body: "",
+      bodyLoaded: false,
+      stateId: 12,
+      programId: 0,
+      programName: null,
+      repository: null,
+      creator: "creator",
+    });
+    expect(calls.some((call) => call.url.pathname.endsWith("/issue_states") || call.url.pathname.endsWith("/programs")))
+      .toBe(false);
+  });
+
+  test.each([
+    ["all", "only_related_me", "1"],
+    ["assigned", "assignee_id", "789"],
+    ["created", "author_id", "789"],
+    ["collaborator", "collaborator_ids", "789"],
+  ] as const)("maps %s role without implicit assignee or author restrictions", async (filter, key, value) => {
+    const { calls, deps } = mockEnterprise((url) =>
+      url.pathname.endsWith("/issues") ? json({ total_count: 0, data: [] }) : undefined,
+    );
+    await listGiteeIssues({ enterprise: "workbench", filter }, deps);
+
+    const params = calls.find((call) => call.url.pathname.endsWith("/issues"))!.url.searchParams;
+    expect(params.get(key)).toBe(value);
+    for (const other of ["only_related_me", "assignee_id", "author_id", "collaborator_ids"]) {
+      if (other !== key) expect(params.has(other)).toBe(false);
+    }
+    expect(params.get("state")).toBe("open,progressing");
+  });
+
+  test("maps active, explicit, and unfiltered states to enterprise state parameters", async () => {
+    const checks: Array<[Parameters<typeof listGiteeIssues>[0]["state"], string | null]> = [
+      [undefined, "open,progressing"],
+      ["active", "open,progressing"],
+      ["progressing", "progressing"],
+      ["closed", "closed"],
+      ["all", null],
+    ];
+    for (const [state, expected] of checks) {
+      const { calls, deps } = mockEnterprise((url) =>
+        url.pathname.endsWith("/issues") ? json({ total_count: 0, data: [] }) : undefined,
+      );
+      await listGiteeIssues({ enterprise: "workbench", state }, deps);
+      const params = calls.find((call) => call.url.pathname.endsWith("/issues"))!.url.searchParams;
+      expect(params.get("state")).toBe(expected);
+    }
+  });
+
+  test("uses raw page offsets rather than mapped item count for sparse and empty pages", async () => {
+    const { deps } = mockEnterprise((url) => {
+      if (!url.pathname.endsWith("/issues")) return undefined;
+      const page = Number(url.searchParams.get("page"));
+      return json({ total_count: 21, data: page === 1 ? [rawIssue()] : [] });
+    });
+    const first = await listGiteeIssues({ enterprise: "workbench", page: 1, perPage: 10 }, deps);
+    const sparse = await listGiteeIssues({ enterprise: "workbench", page: 2, perPage: 10 }, deps);
+    const last = await listGiteeIssues({ enterprise: "workbench", page: 3, perPage: 10 }, deps);
+    expect(first.hasMore).toBe(true);
+    expect(sparse.items).toEqual([]);
+    expect(sparse.hasMore).toBe(true);
+    expect(last.hasMore).toBe(false);
+    expect(last.totalCount).toBe(21);
+  });
+
+  test("maps program names from complete metadata without substituting Git repositories", async () => {
+    const { calls, deps } = mockEnterprise((url) => {
+      if (url.pathname.endsWith("/issues")) {
+        return json({
+          total_count: 2,
+          data: [
+            rawIssue({ program_id: 101, body: "Full body", repository: { full_name: "owner/repository" } }),
+            rawIssue({ ident: "IABC13", program_id: 101 }),
+          ],
+        });
+      }
+      if (url.pathname.endsWith("/programs")) {
+        return Number(url.searchParams.get("page")) === 1
+          ? json({
+              total_count: 101,
+              data: Array.from({ length: 100 }, (_, index) => ({ id: index + 1, name: `Project ${index + 1}` })),
+            })
+          : json({ total_count: 101, data: [{ id: 101, name: "Business project" }] });
+      }
+      return undefined;
+    });
+
+    const result = await listGiteeIssues({ enterprise: "workbench" }, deps);
+    expect(result.items[0]).toMatchObject({
+      programId: 101,
+      programName: "Business project",
+      repository: "owner/repository",
+      bodyLoaded: true,
+      body: "Full body",
+    });
+    expect(result.items[1]).toMatchObject({ programName: "Business project", repository: null, bodyLoaded: false });
+    expect(calls.some((call) => call.url.pathname.endsWith("/issue_states"))).toBe(false);
+  });
+
+  test.each([
+    { stateIds: [-1] },
+    { stateIds: [0] },
+    { stateIds: [1.5] },
+    { programIds: [-1] },
+    { programIds: [NaN] },
+    { page: 0 },
+    { page: 1.5 },
+    { perPage: 101 },
+  ])("rejects invalid IDs and pagination before querying", async (filters) => {
+    const { calls, deps } = mockEnterprise(() => undefined);
+    await expect(listGiteeIssues({ enterprise: "workbench", ...filters }, deps)).rejects.toMatchObject({
+      code: "invalid_input",
+    });
+    expect(calls).toEqual([]);
+  });
+
+  test("does not broaden an explicitly empty selection", async () => {
+    const { calls, deps } = mockEnterprise(() => undefined);
+    const result = await listGiteeIssues({ enterprise: "workbench", stateIds: [] }, deps);
+    expect(result).toMatchObject({ items: [], totalCount: 0, hasMore: false });
+    expect(calls.some((call) => call.url.pathname.endsWith("/issues"))).toBe(false);
+  });
+});
+
+describe("Gitee enterprise work item detail", () => {
+  test("loads the description by ident and marks the body as loaded", async () => {
+    const { calls, deps } = mockEnterprise((url) => {
+      if (url.pathname === "/enterprises/456/issues/I8ENT2") {
+        return json({
+          ident: "I8ENT2",
+          title: "表格导出 CSV 支持中文表头",
+          description: "企业工作项详细说明",
+          state: "open",
+          issue_state: { id: 12, title: "待办" },
+          issue_type: { title: "任务" },
+          program: { id: 31, name: "DeepMDT 3.0" },
+          updated_at: "2026-11-18T09:00:00+08:00",
+        });
+      }
+      return undefined;
+    });
+
+    const issue = await viewGiteeIssue(
+      { issueRef: "#I8ENT2", enterprise: "openstring" },
+      deps,
+    );
+    expect(issue).toMatchObject({
+      ident: "I8ENT2",
+      title: "表格导出 CSV 支持中文表头",
+      body: "企业工作项详细说明",
+      bodyLoaded: true,
+      state: "open",
+      stateName: "待办",
+      issueType: "任务",
+      programId: 31,
+      programName: "DeepMDT 3.0",
+      url: "https://e.gitee.com/openstring/issues/list?issue=I8ENT2",
+    });
+    const detailCall = calls.find((call) => call.url.pathname.endsWith("/issues/I8ENT2"))!;
+    expect(detailCall.method).toBe("GET");
+    expect(detailCall.url.searchParams.get("qt")).toBe("ident");
+  });
+
+  test("derives the enterprise from a repository issue URL and preserves an issue_url", async () => {
+    const { calls, deps } = mockEnterprise((url) => {
+      if (url.pathname === "/enterprises/456/issues/I8REPO1") {
+        return json({
+          ident: "I8REPO1",
+          title: "Repository issue",
+          body: "Body from list-style payload",
+          issue_url: "https://gitee.com/openstring/repo/issues/I8REPO1",
+          state: "closed",
+          updated_at: "2026-11-18T09:00:00+08:00",
+        });
+      }
+      return undefined;
+    });
+
+    const issue = await viewGiteeIssue(
+      { issueRef: "https://gitee.com/openstring/repo/issues/I8REPO1" },
+      deps,
+    );
+    expect(issue.body).toBe("Body from list-style payload");
+    expect(issue.bodyLoaded).toBe(true);
+    expect(issue.state).toBe("closed");
+    expect(issue.url).toBe("https://gitee.com/openstring/repo/issues/I8REPO1");
+    expect(calls[0]!.url.pathname).toBe("/enterprises/list");
+  });
+});
+
+describe("Gitee enterprise environment status", () => {
+  const baseDeps = (fetch?: GiteeApiDeps["fetch"]): GiteeApiDeps => ({
+    enterpriseToken: ENTERPRISE_TOKEN,
+    fetch,
+    getRemoteUrl: async () => "git@gitee.com:openstring/deepmdt-frontend-pc.git",
+    resolveDefaultBaseBranch: async () => "master",
+  });
+
+  test("reports token_missing without querying upstream", async () => {
+    const { calls, deps } = mockEnterprise(() => undefined);
+    const status = await inspectGiteeEnvironment(
+      tempDir(),
+      undefined,
+      { ...baseDeps(), fetch: deps.fetch, enterpriseToken: null },
+    );
+    expect(status).toMatchObject({
+      tokenConfigured: false,
+      authenticated: false,
+      ready: false,
+      reasonCode: "token_missing",
+      repo: "openstring/deepmdt-frontend-pc",
+      enterprise: "openstring",
+      defaultBaseBranch: "master",
+    });
+    expect(calls).toEqual([]);
+  });
+
+  test("reports ready with the MCP account for a configured repository", async () => {
+    const { deps } = mockEnterprise(() => undefined);
+    const status = await inspectGiteeEnvironment(tempDir(), undefined, { ...baseDeps(), fetch: deps.fetch });
+    expect(status).toMatchObject({
+      tokenConfigured: true,
+      authenticated: true,
+      account: "mcp-owner",
+      accountName: "MCP Owner",
+      repo: "openstring/deepmdt-frontend-pc",
+      enterprise: "openstring",
+      ready: true,
+      reason: null,
+    });
+  });
+
+  test("reports auth_failed with the upstream status and a redacted detail", async () => {
+    const { deps } = mockEnterprise((url) =>
+      url.pathname === "/enterprises/list"
+        ? json({ message: `Denied Bearer ${ENTERPRISE_TOKEN}; private=${LEGACY_PRIVATE_TOKEN}` }, 401)
+        : undefined,
+    );
+    const status = await inspectGiteeEnvironment(tempDir(), undefined, { ...baseDeps(), fetch: deps.fetch });
+    expect(status).toMatchObject({
+      tokenConfigured: true,
+      authenticated: false,
+      ready: false,
+      reasonCode: "auth_failed",
+      httpStatus: 401,
+    });
+    const serialized = JSON.stringify(status);
+    expect(serialized).not.toContain(ENTERPRISE_TOKEN);
+    expect(status.reasonDetail).toContain("[REDACTED]");
+  });
+
+  test("reports repo_missing after authenticating when no Gitee remote is configured", async () => {
+    const { deps } = mockEnterprise(() => undefined);
+    const status = await inspectGiteeEnvironment(tempDir(), undefined, {
+      ...baseDeps(),
+      fetch: deps.fetch,
+      getRemoteUrl: async () => null,
+    });
+    expect(status).toMatchObject({
+      tokenConfigured: true,
+      authenticated: false,
+      ready: false,
+      reasonCode: "repo_missing",
+      repo: null,
+      enterprise: null,
+    });
+  });
+
+  test("redacts credentials echoed by network errors and successful payloads", async () => {
+    const { deps } = mockEnterprise((url) => {
+      if (url.pathname.endsWith("/issues")) {
+        return json({ total_count: 1, data: [rawIssue({ title: ENTERPRISE_TOKEN, body: `prefix ${ENTERPRISE_TOKEN}` })] });
+      }
+      return undefined;
+    });
+    const result = await listGiteeIssues({ enterprise: "workbench" }, deps);
+    expect(result.items[0]?.title).toBe("[REDACTED]");
+    expect(result.items[0]?.body).toBe("prefix [REDACTED]");
+
+    try {
+      await listGiteeImportOptions(
+        { enterprise: "workbench" },
+        {
+          enterpriseToken: ENTERPRISE_TOKEN,
+          fetch: async () => {
+            throw new Error(`Network failed ${ENTERPRISE_TOKEN} ${LEGACY_PRIVATE_TOKEN}`);
+          },
+        },
+      );
+      throw new Error("Expected network error");
+    } catch (error) {
+      expect(error).toBeInstanceOf(WorkbenchError);
+      const serialized = JSON.stringify((error as WorkbenchError).toJSON());
+      expect(serialized).not.toContain(ENTERPRISE_TOKEN);
+      expect((error as WorkbenchError).details?.upstreamErrorCode).toBe("gitee_enterprise_network_error");
+    }
+  });
+
+  test("fails when the configured enterprise is not accessible instead of guessing an ID", async () => {
+    const { calls, deps } = mockEnterprise(() => undefined, {
+      enterpriseListPage: () => json({ total_count: 1, data: [{ id: 1, path: "different" }] }),
+    });
+    await expect(listGiteeImportOptions({ enterprise: "workbench" }, deps)).rejects.toMatchObject({
+      code: "not_found",
+      details: { upstreamErrorCode: "gitee_enterprise_not_accessible" },
+    });
+    expect(calls.map((call) => call.url.pathname)).toEqual(["/enterprises/list"]);
+  });
+
+  test("requires the MCP user ID and never substitutes the enterprise ID", async () => {
+    const { calls, deps } = mockEnterprise(() => undefined, { user: { login: "mcp-owner" } });
+    await expect(
+      listGiteeIssues({ enterprise: "workbench", filter: "collaborator" }, deps),
+    ).rejects.toMatchObject({ details: { upstreamErrorCode: "gitee_enterprise_invalid_response" } });
+    expect(calls.some((call) => call.url.pathname.endsWith("/issues"))).toBe(false);
+  });
+
+  test("propagates issue authorization failures with redaction and no v5 fallback", async () => {
+    const { calls, deps } = mockEnterprise((url) =>
+      url.pathname.endsWith("/issues")
+        ? json({ message: `Forbidden ${ENTERPRISE_TOKEN}` }, 403)
+        : undefined,
+    );
+    try {
+      await listGiteeIssues({ enterprise: "workbench", filter: "collaborator" }, deps);
+      throw new Error("Expected authorization error");
+    } catch (error) {
+      expect(error).toBeInstanceOf(WorkbenchError);
+      expect((error as WorkbenchError).details).toMatchObject({
+        httpStatus: 403,
+        upstreamErrorCode: "gitee_enterprise_http_error",
+      });
+      expect(JSON.stringify((error as WorkbenchError).toJSON())).not.toContain(ENTERPRISE_TOKEN);
+    }
+    expect(
+      calls.some(
+        (call) => call.url.pathname.endsWith("/programs") || call.url.pathname.includes("/api/v5/"),
+      ),
+    ).toBe(false);
+  });
+});
+
+describe("Gitee enterprise pull requests", () => {
+  type StoredPr = {
+    id: number;
+    iid: number;
+    title: string;
+    body?: string;
+    state: string;
+    source_branch: string;
+    target_branch: string;
+    merged_at?: string | null;
+  };
+
+  function createPrMock(initial: StoredPr[] = []) {
+    const calls: MockCall[] = [];
+    const prs = new Map<number, StoredPr>(initial.map((pr) => [pr.id, pr]));
+    let nextIid = 12;
+    let nextId = 1000;
+    const fetch: NonNullable<GiteeApiDeps["fetch"]> = async (url, init) => {
+      const method = (init?.method ?? "GET").toUpperCase();
+      const body =
+        typeof init?.body === "string" && init.body.trim()
+          ? (JSON.parse(init.body) as Record<string, unknown>)
+          : undefined;
+      const parsed = new URL(url);
+      calls.push({ method, url: parsed, body });
+      expect(url.startsWith("https://api.gitee.com/enterprises/")).toBe(true);
+      expect(url).not.toContain(ENTERPRISE_TOKEN);
+      expect(url).not.toContain(LEGACY_PRIVATE_TOKEN);
+      expect(new Headers(init?.headers).get("Authorization")).toBe(`Bearer ${ENTERPRISE_TOKEN}`);
+
+      const p = parsed.pathname;
+      if (p === "/enterprises/list") {
+        return json({ total_count: 1, data: [{ id: 456, path: "openstring" }] });
+      }
+      if (p === "/enterprises/456/projects") {
+        expect(parsed.searchParams.get("search")).toBe("deepmdt-frontend-pc");
+        return json({
+          total_count: 1,
+          data: [{ id: 1, path_with_namespace: "openstring/deepmdt-frontend-pc" }],
+        });
+      }
+      if (p === "/enterprises/456/projects/1/pull_requests") {
+        const state = parsed.searchParams.get("state");
+        if (method === "POST") {
+          const iid = nextIid++;
+          const id = nextId++;
+          const pr: StoredPr = {
+            id,
+            iid,
+            title: String(body?.title ?? ""),
+            body: String(body?.body ?? ""),
+            state: "opened",
+            source_branch: String(body?.source_branch ?? ""),
+            target_branch: String(body?.target_branch ?? ""),
+            merged_at: null,
+          };
+          prs.set(id, pr);
+          return json([pr], 201);
+        }
+        const items = [...prs.values()].filter((pr) => !state || pr.state === state);
+        return json({ total_count: items.length, data: items });
+      }
+      const detailMatch = /^\/enterprises\/456\/projects\/1\/pull_requests\/(\d+)$/.exec(p);
+      if (detailMatch) {
+        const pr = prs.get(Number(detailMatch[1]));
+        if (!pr) return json({ message: "Not Found" }, 404);
+        if (method === "PUT") {
+          pr.title = String(body?.title ?? pr.title);
+          pr.body = String(body?.body ?? pr.body);
+        }
+        return json(pr);
+      }
+      throw new Error(`Unexpected request: ${method} ${p}`);
     };
+    return { calls, deps: { fetch, enterpriseToken: ENTERPRISE_TOKEN } satisfies GiteeApiDeps, prs };
+  }
 
-    const noTokenStatus = await inspectGiteeEnvironment(repo, undefined, null, deps);
-    expect(noTokenStatus.ready).toBe(false);
-    expect(noTokenStatus.tokenConfigured).toBe(false);
-    expect(noTokenStatus.repo).toBe("openstring/deepmdt-frontend-pc");
-    expect(noTokenStatus.enterprise).toBe("openstring");
+  test("finds an opened PR for the branch using project mapping", async () => {
+    const { calls, deps } = createPrMock([
+      {
+        id: 900,
+        iid: 99,
+        title: "Unrelated PR",
+        state: "opened",
+        source_branch: "feat/other",
+        target_branch: "master",
+      },
+      {
+        id: 901,
+        iid: 100,
+        title: "Target PR",
+        state: "opened",
+        source_branch: "feat/target",
+        target_branch: "release",
+      },
+    ]);
 
-    const okStatus = await inspectGiteeEnvironment(repo, undefined, "valid-gitee-token", deps);
-    expect(okStatus.ready).toBe(true);
-    expect(okStatus.authenticated).toBe(true);
-    expect(okStatus.account).toBe("jackie");
-    expect(okStatus.defaultBaseBranch).toBe("master");
-
-    const listed = await listGiteeMyIssues(
-      { token: "valid-gitee-token", enterprise: "openstring", filter: "assigned", state: "active" },
+    const wrongBase = await findOpenGiteePrForBranch(
+      { repo: "openstring/deepmdt-frontend-pc", headBranch: "feat/target", baseBranch: "master" },
       deps,
     );
-    expect(listed.account).toBe("jackie");
-    expect(listed.items.map((i) => i.ident)).toEqual(["I8ENT2", "I8UNL1"]);
-    expect(listed.items[0]?.repository).toBeNull();
-    expect(listed.items[0]?.programName).toBe("DeepMDT 3.0");
+    expect(wrongBase).toBeNull();
 
-    const filtered = await listGiteeMyIssues(
-      { token: "valid-gitee-token", enterprise: "openstring", search: "CSV" },
+    const matched = await findOpenGiteePrForBranch(
+      { repo: "openstring/deepmdt-frontend-pc", headBranch: "feat/target", baseBranch: "release" },
       deps,
     );
-    expect(filtered.items).toHaveLength(1);
-    expect(filtered.items[0]?.ident).toBe("I8ENT2");
+    expect(matched).toMatchObject({
+      number: 100,
+      providerId: 901,
+      url: "https://gitee.com/openstring/deepmdt-frontend-pc/pulls/100",
+      headBranch: "feat/target",
+      baseBranch: "release",
+      state: "open",
+    });
+    expect(calls.find((call) => call.url.pathname.endsWith("/pull_requests"))!.url.searchParams.get("state"))
+      .toBe("opened");
+  });
 
-    const single = await viewGiteeIssue(
-      { token: "valid-gitee-token", issueRef: "#I8ENT2", enterprise: "openstring" },
-      deps,
-    );
-    expect(single.title).toBe("表格导出 CSV 支持中文表头");
-
-    const pr1 = await createOrUpdateGiteePr(
+  test("creates a PR with the enterprise payload and accepts an array response", async () => {
+    const { calls, deps, prs } = createPrMock();
+    const created = await createOrUpdateGiteePr(
       {
         repo: "openstring/deepmdt-frontend-pc",
         headBranch: "feat/req-001",
         baseBranch: "master",
         title: "REQ-001: 表格导出 CSV",
         body: "Closes #I8ENT2",
-        token: "valid-gitee-token",
       },
       deps,
     );
-    expect(pr1.created).toBe(true);
-    expect(pr1.number).toBe(12);
+    expect(created).toMatchObject({
+      created: true,
+      number: 12,
+      providerId: 1000,
+      url: "https://gitee.com/openstring/deepmdt-frontend-pc/pulls/12",
+      title: "REQ-001: 表格导出 CSV",
+      headBranch: "feat/req-001",
+      baseBranch: "master",
+      state: "open",
+      mergeCommit: null,
+    });
+    const post = calls.find((call) => call.method === "POST")!;
+    expect(post.body).toEqual({
+      source_branch: "feat/req-001",
+      target_branch: "master",
+      title: "REQ-001: 表格导出 CSV",
+      body: "Closes #I8ENT2",
+      prune_branch: 0,
+    });
+    expect(prs.get(1000)?.body).toBe("Closes #I8ENT2");
+  });
 
-    const pr2 = await createOrUpdateGiteePr(
+  test("updates an existing open PR instead of creating a duplicate", async () => {
+    const { calls, deps, prs } = createPrMock([
+      {
+        id: 1000,
+        iid: 12,
+        title: "Old title",
+        body: "Old body",
+        state: "opened",
+        source_branch: "feat/req-001",
+        target_branch: "master",
+      },
+    ]);
+    const updated = await createOrUpdateGiteePr(
       {
         repo: "openstring/deepmdt-frontend-pc",
         headBranch: "feat/req-001",
         baseBranch: "master",
         title: "REQ-001: 表格导出 CSV (v2)",
         body: "Closes #I8ENT2\nUpdated body",
-        token: "valid-gitee-token",
       },
       deps,
     );
-    expect(pr2.created).toBe(false);
-    expect(pr2.number).toBe(12);
-    expect(prs.get(12)?.title).toBe("REQ-001: 表格导出 CSV (v2)");
-
-    // Ensure access_token is only sent via Authorization header, never in POST/PATCH JSON bodies.
-    const prWriteCalls = calls.filter(
-      (c) => (c.method === "POST" || c.method === "PATCH") && c.url.includes("/pulls"),
-    );
-    expect(prWriteCalls.length).toBe(2);
-    for (const call of prWriteCalls) {
-      expect(call.body?.access_token).toBeUndefined();
-    }
-
-    prs.get(12)!.state = "merged";
-    prs.get(12)!.merged_at = "2026-11-18T10:00:00+08:00";
-    prs.get(12)!.merge_commit_sha = "b".repeat(40);
-    const viewed = await viewGiteePr(
-      { repo: "openstring/deepmdt-frontend-pc", prNumber: 12, token: "valid-gitee-token" },
-      deps,
-    );
-    expect(viewed.state).toBe("merged");
-    expect(viewed.mergedAt).toBeGreaterThan(0);
-    expect(viewed.mergeCommit).toBe("b".repeat(40));
+    expect(updated).toMatchObject({ created: false, number: 12, providerId: 1000 });
+    expect(calls.some((call) => call.method === "POST")).toBe(false);
+    const put = calls.find((call) => call.method === "PUT")!;
+    expect(put.body).toEqual({ title: "REQ-001: 表格导出 CSV (v2)", body: "Closes #I8ENT2\nUpdated body" });
+    expect(prs.get(1000)).toMatchObject({
+      title: "REQ-001: 表格导出 CSV (v2)",
+      body: "Closes #I8ENT2\nUpdated body",
+    });
   });
 
-  test("deliverRequirement({ createPr: true }) pushes feature branch to Gitee, links #I8ENT2 in PR body, and never comments/updates issue", async () => {
-    const { repo, bareRemote } = createGiteeRepoWithBareRemote();
-    const { fetchMock, calls, prs } = createMockGiteeFetch();
-    const giteeDeps: GiteeApiDeps = {
-      fetch: fetchMock,
-      getRemoteUrl: async () => "git@gitee.com:openstring/deepmdt-frontend-pc.git",
-      resolveDefaultBaseBranch: async () => "master",
-    };
-
-    await initProject(repo, { name: "deepmdt-frontend-pc", privacyMode: "local" });
-    await updateProjectConfig(repo, {
-      gitee: { repo: "openstring/deepmdt-frontend-pc", enterprise: "openstring", defaultBaseBranch: "master" },
-    });
-
-    await createRequirement(repo, {
-      goal: "表格导出 CSV 支持中文表头",
-      criteria: [{ id: "AC-1", description: "passes", required: true, command: "echo ok" }],
-    });
-    await linkRequirementGitHubIssue(repo, "REQ-001", {
-      provider: "gitee",
-      repo: "openstring/deepmdt-frontend-pc",
-      enterprise: "openstring",
-      issue: {
-        number: "I8ENT2",
-        url: "https://e.gitee.com/openstring/issues/list?issue=I8ENT2",
-        title: "表格导出 CSV 支持中文表头",
-        state: "open",
-        issueType: "任务",
-        programName: "DeepMDT 3.0",
-        lastSyncedAt: Date.now(),
-      },
-    });
-    await propose(repo, "REQ-001", { designMarkdown: "# Design\nExport UTF-8 BOM CSV.", actor: "agent" });
-    const baseSnap = await observeGitSnapshot(repo);
-    await approveDesign(repo, "REQ-001", { baseline: baseSnap });
-
-    fs.writeFileSync(path.join(repo, "app.ts"), "export const v = 2;\n");
-    await runVerification(repo, "REQ-001", { command: "echo ok", criterionIds: ["AC-1"] });
-    const accSnap = await observeGitSnapshot(repo);
-    await acceptRequirement(repo, "REQ-001", { currentCodeSnapshotHash: accSnap!.fingerprint });
-
-    const preview = await getRequirementDeliveryPreview(repo, "REQ-001", {
-      giteeDeps,
-      giteeToken: "valid-gitee-token",
-    });
-    expect(preview.remoteProvider).toBe("gitee");
-    expect(preview.githubRepo).toBe("openstring/deepmdt-frontend-pc");
-    expect(preview.baseBranch).toBe("master");
-    expect(preview.canCreatePr).toBe(true);
-
-    const detail = getRequirement(repo, "REQ-001");
-    expect(buildRequirementPrBody(detail)).toContain("Closes #I8ENT2");
-    expect(buildRequirementPrBody(detail)).toContain("关联 Gitee 工作项");
-
-    const delivered = await deliverRequirement(
-      repo,
-      "REQ-001",
+  test("views a PR by provider id, otherwise by scanning the list", async () => {
+    const { calls, deps } = createPrMock([
       {
-        files: ["app.ts"],
-        commitMessage: "feat(req-001): support UTF-8 CSV export",
-        createPr: true,
-        baseBranch: "master",
+        id: 700,
+        iid: 7,
+        title: "Merged PR",
+        body: "body",
+        state: "merged",
+        source_branch: "feat/req-001",
+        target_branch: "master",
+        merged_at: "2026-11-18T10:00:00+08:00",
       },
-      { giteeDeps, giteeToken: "valid-gitee-token" },
+    ]);
+
+    const byProvider = await viewGiteePr(
+      { repo: "openstring/deepmdt-frontend-pc", prNumber: 7, providerId: 700 },
+      deps,
     );
+    expect(byProvider).toMatchObject({
+      number: 7,
+      providerId: 700,
+      state: "merged",
+      mergedAt: Date.parse("2026-11-18T10:00:00+08:00"),
+      mergeCommit: null,
+    });
+    expect(calls.find((call) => call.url.pathname.endsWith("/pull_requests/700"))).toBeDefined();
 
-    expect(delivered.pr?.number).toBe(12);
-    expect(delivered.pr?.url).toBe("https://gitee.com/openstring/deepmdt-frontend-pc/pulls/12");
-    expect(delivered.detail.state.github?.provider).toBe("gitee");
-    expect(delivered.detail.state.github?.issue?.number).toBe("I8ENT2");
-    expect(delivered.detail.state.github?.pr?.number).toBe(12);
-    expect(prs.get(12)?.body).toContain("Closes #I8ENT2");
+    const byScan = await viewGiteePr({ repo: "openstring/deepmdt-frontend-pc", prNumber: 7 }, deps);
+    expect(byScan.number).toBe(7);
+    expect(byScan.providerId).toBe(700);
 
-    // Verify branch was pushed to remote origin.
-    const remoteBranch = execFileSync("git", ["branch", "--list", "feat/req-001"], {
-      cwd: bareRemote,
-      encoding: "utf8",
-    }).trim();
-    expect(remoteBranch).toContain("feat/req-001");
-
-    // Verify zero comment or issue-mutation calls were made to Gitee.
-    const issueWriteCalls = calls.filter(
-      (c) => (c.method === "POST" || c.method === "PATCH") && c.url.includes("/issues"),
-    );
-    expect(issueWriteCalls).toHaveLength(0);
+    await expect(
+      viewGiteePr({ repo: "openstring/deepmdt-frontend-pc", prNumber: 404 }, deps),
+    ).rejects.toMatchObject({ code: "not_found" });
+    await expect(
+      viewGiteePr({ repo: "openstring/deepmdt-frontend-pc", prNumber: 0 }, { ...deps }),
+    ).rejects.toMatchObject({ code: "invalid_input" });
   });
 
-  test("listGiteeMyIssues maps ownership filters to Gitee v5 assignee/creator parameters only", async () => {
-    const cases = [
-      { filter: "assigned", roles: ["assignee"], absentRoles: ["creator"] },
-      { filter: "created", roles: ["creator"], absentRoles: ["assignee"] },
-      { filter: "all", roles: ["assignee", "creator"], absentRoles: [] },
-    ] as const;
-
-    for (const item of cases) {
-      const { fetchMock, calls } = createMockGiteeFetch();
-      const listed = await listGiteeMyIssues(
-        { token: "valid-gitee-token", enterprise: "openstring", filter: item.filter, state: "all" },
-        { fetch: fetchMock },
-      );
-      expect(listed.account).toBe("jackie");
-
-      const issueCalls = calls
-        .filter((call) => call.url.includes("/issues"))
-        .map((call) => new URL(call.url));
-      const personalCalls = issueCalls.filter((url) => url.pathname === "/api/v5/user/issues");
-      expect(personalCalls).toHaveLength(1);
-      expect(personalCalls[0]?.searchParams.get("filter")).toBe(item.filter);
-
-      const enterpriseCalls = issueCalls.filter(
-        (url) => url.pathname === "/api/v5/enterprises/openstring/issues",
-      );
-      expect(enterpriseCalls).toHaveLength(item.roles.length);
-      for (const role of item.roles) {
-        expect(enterpriseCalls.some((url) => url.searchParams.get(role) === "jackie")).toBe(true);
-      }
-      for (const role of item.absentRoles) {
-        expect(enterpriseCalls.every((url) => !url.searchParams.has(role))).toBe(true);
-      }
-      expect(issueCalls.every((url) => !url.searchParams.has("collaborator"))).toBe(true);
-    }
-
-    // Without an enterprise space, the personal endpoint still honors assigned/created/all.
-    const { fetchMock } = createMockGiteeFetch();
-    const noEnterprise = await listGiteeMyIssues(
-      { token: "valid-gitee-token", filter: "assigned", state: "progressing" },
-      { fetch: fetchMock },
-    );
-    expect(noEnterprise.enterprise).toBeNull();
-    expect(noEnterprise.items.map((item) => item.ident)).toEqual(["I8UNL1"]);
-  });
-
-  test("listGiteeMyIssues throws when all sub-requests fail and preserves partial results without polluting enterprise", async () => {
-    const failAllFetch: NonNullable<GiteeApiDeps["fetch"]> = async (url) => {
-      const p = new URL(url).pathname;
-      if (p === "/api/v5/user") {
-        return new Response(JSON.stringify({ login: "jackie" }), { status: 200 });
-      }
-      return new Response(JSON.stringify({ message: "403 Forbidden: missing issues scope" }), { status: 403 });
+  test("requires an explicit enterprise token and never falls back to a v5 private token", async () => {
+    const fetch: NonNullable<GiteeApiDeps["fetch"]> = async (url) => {
+      throw new Error(`No request allowed: ${url}`);
     };
     await expect(
-      listGiteeMyIssues({ token: "tok", enterprise: "openstring" }, { fetch: failAllFetch }),
-    ).rejects.toThrow("403");
-
-    const partialFetch: NonNullable<GiteeApiDeps["fetch"]> = async (url) => {
-      const u = new URL(url);
-      if (u.pathname === "/api/v5/user") {
-        return new Response(JSON.stringify({ login: "jackie" }), { status: 200 });
-      }
-      if (u.pathname === "/api/v5/user/issues") {
-        if (u.searchParams.get("state") === "open") {
-          return new Response(
-            JSON.stringify([
-              {
-                number: "I9PERS",
-                title: "个人仓库 Issue",
-                state: "open",
-                repository: { full_name: "other-org/other-repo" },
-                updated_at: "2026-11-18T11:00:00+08:00",
-              },
-            ]),
-            { status: 200 },
-          );
-        }
-        return new Response(JSON.stringify([]), { status: 200 });
-      }
-      return new Response(JSON.stringify({ message: "Enterprise not found" }), { status: 404 });
-    };
-    const partial = await listGiteeMyIssues({ token: "tok", enterprise: "openstring" }, { fetch: partialFetch });
-    expect(partial.items).toHaveLength(1);
-    expect(partial.items[0]?.ident).toBe("I9PERS");
-    expect(partial.items[0]?.enterprise).toBeNull();
-    expect(partial.items[0]?.url).toBe("https://gitee.com/other-org/other-repo/issues/I9PERS");
-  });
-
-  test("findOpenGiteePrForBranch verifies headBranch and baseBranch client-side", async () => {
-    const mockFetch: NonNullable<GiteeApiDeps["fetch"]> = async () =>
-      new Response(
-        JSON.stringify([
-          {
-            number: 99,
-            state: "open",
-            title: "Unrelated PR",
-            head: { ref: "feat/other" },
-            base: { ref: "master" },
-          },
-          {
-            number: 100,
-            state: "open",
-            title: "Target PR",
-            head: { ref: "feat/target" },
-            base: { ref: "release" },
-          },
-        ]),
-        { status: 200 },
-      );
-
-    const wrongBase = await findOpenGiteePrForBranch(
-      { repo: "openstring/deepmdt-frontend-pc", headBranch: "feat/target", baseBranch: "master", token: "tok" },
-      { fetch: mockFetch },
-    );
-    expect(wrongBase).toBeNull();
-
-    const matched = await findOpenGiteePrForBranch(
-      { repo: "openstring/deepmdt-frontend-pc", headBranch: "feat/target", baseBranch: "release", token: "tok" },
-      { fetch: mockFetch },
-    );
-    expect(matched?.number).toBe(100);
+      createOrUpdateGiteePr(
+        {
+          repo: "openstring/deepmdt-frontend-pc",
+          headBranch: "feat/req-001",
+          baseBranch: "master",
+          title: "PR",
+          body: "body",
+        },
+        { enterpriseToken: null, fetch },
+      ),
+    ).rejects.toMatchObject({
+      code: "invalid_input",
+      details: { upstreamErrorCode: "gitee_enterprise_token_missing" },
+    });
+    await expect(
+      viewGiteePr(
+        { repo: "openstring/deepmdt-frontend-pc", prNumber: 1 },
+        { enterpriseToken: null, fetch },
+      ),
+    ).rejects.toMatchObject({ details: { upstreamErrorCode: "gitee_enterprise_token_missing" } });
   });
 });

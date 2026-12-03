@@ -17,7 +17,6 @@ import {
   readHubConfig,
   registerHubProject,
   removeDaemonInfo,
-  resolveEffectiveGiteeToken,
   resolveHubDir,
   syncHubProjectNameByRoot,
   writeDaemonInfo,
@@ -208,7 +207,6 @@ export async function startWorkbenchServer(options: {
     ensureWatcherFor,
     reloadWebBundle,
     getHubOutputLanguage: () => readHubConfig().outputLanguage,
-    getGiteeAccessToken: () => resolveEffectiveGiteeToken(readHubConfig()),
     onProjectNameUpdated: hubMode
       ? (projectRoot, name) => {
           syncHubProjectNameByRoot(projectRoot, name);

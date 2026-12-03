@@ -14,7 +14,8 @@ import {
   detectGitRemoteProvider,
   extractGiteeOwner,
   inspectGiteeEnvironment,
-  listGiteeMyIssues,
+  listGiteeImportOptions,
+  listGiteeIssues,
   parseGiteeRepoFromRemoteUrl,
   type GiteeIssueFilter,
 } from "../../core/gitee.ts";
@@ -37,7 +38,7 @@ import { type RoutingConfig } from "../../hub/types.ts";
 import { ProjectApiContext, jsonResponse, readBody } from "./shared.ts";
 
 export async function handleProjectRoutes(req: Request, url: URL, method: string, pathname: string, base: string, ctx: ProjectApiContext): Promise<Response | null> {
-  const { deps, resolveGiteeToken, resolveRemoteUrl, resolveProjectRouting } = ctx;
+  const { deps, resolveRemoteUrl, resolveProjectRouting } = ctx;
   if (method === "GET" && pathname === "/api/project") {
     const status = getProjectStatus(base);
     const git = await observeGitSnapshot(base);
@@ -231,34 +232,58 @@ export async function handleProjectRoutes(req: Request, url: URL, method: string
 
   if (method === "GET" && pathname === "/api/gitee/status") {
     const status = getProjectStatus(base);
-    const envStatus = await inspectGiteeEnvironment(base, status.project?.gitee, resolveGiteeToken(), deps.giteeDeps);
+    const envStatus = await inspectGiteeEnvironment(base, status.project?.gitee, deps.giteeDeps);
     return jsonResponse(envStatus);
   }
 
-  if (method === "GET" && pathname === "/api/gitee/issues") {
-    const token = resolveGiteeToken();
-    if (!token) {
-      throw new WorkbenchError("invalid_input", "尚未配置 Gitee 私人令牌 (Access Token)，请先在「工作台设置 -> 全局设置」中填写", {
-        messageKey: "gitee.reasonTokenMissing",
-      });
-    }
+  if (method === "GET" && (pathname === "/api/gitee/issues" || pathname === "/api/gitee/import-options")) {
     const status = getProjectStatus(base);
     const remoteRepo = status.project?.gitee?.repo ?? parseGiteeRepoFromRemoteUrl(await resolveRemoteUrl(base));
     const enterprise =
       url.searchParams.get("enterprise")?.trim() ||
       status.project?.gitee?.enterprise ||
       extractGiteeOwner(remoteRepo);
+    if (!enterprise) {
+      throw new WorkbenchError("invalid_input", "请在项目设置中配置 Gitee 企业空间标识", {
+        messageKey: "gitee.errMissingScope",
+      });
+    }
+    if (pathname === "/api/gitee/import-options") {
+      return jsonResponse(await listGiteeImportOptions({ enterprise }, deps.giteeDeps));
+    }
     const rawFilter = url.searchParams.get("filter");
     const filter: GiteeIssueFilter =
-      rawFilter === "assigned" || rawFilter === "created" || rawFilter === "all" ? rawFilter : "all";
+      rawFilter === "assigned" || rawFilter === "created" || rawFilter === "collaborator" || rawFilter === "all" ? rawFilter : "all";
     const rawState = url.searchParams.get("state");
     const state =
       rawState === "open" || rawState === "progressing" || rawState === "closed" || rawState === "all"
         ? rawState
         : "active";
     const search = url.searchParams.get("q") ?? undefined;
-    const result = await listGiteeMyIssues(
-      { token, enterprise, filter, state, search },
+    const readPositiveInteger = (key: string, fallback: number, maximum = Number.MAX_SAFE_INTEGER): number => {
+      const raw = url.searchParams.get(key);
+      if (raw === null) return fallback;
+      if (!/^[1-9]\d*$/.test(raw) || !Number.isSafeInteger(Number(raw)) || Number(raw) > maximum) {
+        throw new WorkbenchError("invalid_input", `无效的 ${key}`);
+      }
+      return Number(raw);
+    };
+    const readIds = (key: string, allowZero = false): number[] | undefined => {
+      const raw = url.searchParams.get(key);
+      if (raw === null) return undefined;
+      const values = raw.split(",");
+      if (values.length > 200 || values.some((value) =>
+        !/^\d+$/.test(value) || !Number.isSafeInteger(Number(value)) || Number(value) < (allowZero ? 0 : 1))) {
+        throw new WorkbenchError("invalid_input", `无效的 ${key}`);
+      }
+      return [...new Set(values.map(Number))];
+    };
+    const page = readPositiveInteger("page", 1);
+    const perPage = readPositiveInteger("perPage", 50, 100);
+    const stateIds = readIds("stateIds");
+    const programIds = readIds("programIds", true);
+    const result = await listGiteeIssues(
+      { enterprise, filter, state, search, stateIds, programIds, page, perPage },
       deps.giteeDeps,
     );
     const existingReqs = isProjectInitialized(base)
@@ -274,6 +299,10 @@ export async function handleProjectRoutes(req: Request, url: URL, method: string
     return jsonResponse({
       account: result.account,
       enterprise: result.enterprise,
+      page: result.page,
+      perPage: result.perPage,
+      totalCount: result.totalCount,
+      hasMore: result.hasMore,
       items: result.items.map((item) => ({
         ...item,
         importedRequirementId: importedByIdent.get(item.ident.toUpperCase()) ?? null,

@@ -44,12 +44,7 @@ export async function getRequirementDeliveryPreview(
   let remoteReason: string | null;
 
   if (remoteProvider === "gitee") {
-    const giteeEnv = await inspectGiteeEnvironment(
-      base,
-      projectMeta.gitee,
-      deps?.giteeToken ?? deps?.giteeDeps?.token,
-      deps?.giteeDeps,
-    );
+    const giteeEnv = await inspectGiteeEnvironment(base, projectMeta.gitee, deps?.giteeDeps);
     baseBranch = explicitBaseBranch ?? giteeEnv.defaultBaseBranch ?? "master";
     remoteRepo = giteeEnv.repo;
     remoteReady = giteeEnv.ready;

@@ -21,6 +21,11 @@ import { type BrowserInstance, type BrowserPage, clickReady } from "./e2e_helper
 const browserEnv = resolveTestBrowser();
 const HAS_BROWSER = browserEnv !== null;
 
+const EXPECTED_TOKEN = "web-enterprise-token";
+const PROJECT_ID = 501;
+const ENTERPRISE_ID = 88;
+const ENTERPRISE_SLUG = "openstring";
+
 const tempDirs: string[] = [];
 const servers: WorkbenchServerHandle[] = [];
 const origHubEnv = process.env.WORKBENCH_HUB_DIR;
@@ -50,98 +55,198 @@ function makeTempHub(): string {
   return dir;
 }
 
-function createMockGiteeDeps() {
-  const prs = new Map<number, { number: number; title: string; body: string }>();
+interface MockRequestRecord {
+  url: string;
+  method: string;
+  auth: string;
+  userAgent: string;
+  body?: Record<string, unknown>;
+}
+
+function createMockGiteeDeps(options: {
+  token?: string | null;
+  failMetadata?: boolean;
+  metadataGate?: Promise<void>;
+  onMetadataRequest?: () => void;
+} = {}) {
+  const token = options.token === undefined ? EXPECTED_TOKEN : options.token;
   const issueCalls: string[] = [];
+  const detailCalls: string[] = [];
+  const requests: MockRequestRecord[] = [];
+  const states = [
+    { id: 101, title: "开发中", color: "#2563eb", serial: 1 },
+    { id: 102, title: "已验收", color: "#10b981", serial: 2 },
+    { id: 103, title: "零工作项状态", color: "#f59e0b", serial: 3 },
+  ];
+  const programs = [{ id: 201, name: "DeepMDT 3.0" }, { id: 202, name: "零工作项项目" }];
+  const enterpriseIssues = Array.from({ length: 51 }, (_, i) => ({
+    ident: `I8ENT${i + 1}`,
+    title: `企业工作项 ${i + 1}`,
+    state: i === 1 ? "closed" : "open",
+    issue_state_id: i === 1 ? 102 : 101,
+    issue_state: states[i === 1 ? 1 : 0],
+    issue_type: { title: "需求" },
+    program_id: i === 1 ? 0 : 201,
+    labels: [],
+    assignee: { id: 777, login: "enterprise-owner" },
+    author: { id: 778, login: "author" },
+    collaborators: i < 2 ? [{ id: 777, login: "enterprise-owner" }] : [],
+    updated_at: "2026-11-18T15:00:00+08:00",
+    created_at: "2026-11-17T15:00:00+08:00",
+  }));
+  const fullDescription = "完整的企业工作项描述，必须保留到需求正文。";
+  const pullRequests = new Map<number, Record<string, unknown>>();
   let nextPr = 31;
+  let createdPrBody: string | null = null;
 
   const giteeDeps: GiteeApiDeps = {
+    enterpriseToken: token,
     getRemoteUrl: async () => "git@gitee.com:openstring/deepmdt-frontend-pc.git",
     resolveDefaultBaseBranch: async () => "master",
     fetch: async (url, init) => {
       const method = (init?.method ?? "GET").toUpperCase();
+      const headers = new Headers(init?.headers);
       const body =
         typeof init?.body === "string" && init.body.trim()
           ? (JSON.parse(init.body) as Record<string, unknown>)
           : undefined;
-      const auth = (init?.headers as Record<string, string> | undefined)?.Authorization ?? "";
-      if (!auth.includes("web-gitee-token")) {
-        return new Response(JSON.stringify({ message: "Unauthorized" }), { status: 401 });
-      }
+      requests.push({
+        url,
+        method,
+        auth: headers.get("Authorization") ?? "",
+        userAgent: headers.get("User-Agent") ?? "",
+        ...(body ? { body } : {}),
+      });
       const u = new URL(url);
       const p = u.pathname;
-      if (method === "GET" && p === "/api/v5/user") {
-        return new Response(JSON.stringify({ login: "jackie", name: "Jackie" }), { status: 200 });
+      const paged = (data: unknown[]) => {
+        const page = Number(u.searchParams.get("page") ?? 1);
+        const perPage = Number(u.searchParams.get("per_page") ?? 100);
+        return Response.json({ total_count: data.length, data: data.slice((page - 1) * perPage, page * perPage) });
+      };
+      if (u.hostname !== "api.gitee.com" || !p.startsWith("/enterprises/")) {
+        return Response.json({ message: "Not Found" }, { status: 404 });
       }
-      if (method === "GET" && p === "/api/v5/user/issues") {
+      if (headers.get("Authorization") !== `Bearer ${EXPECTED_TOKEN}`) {
+        return Response.json({ message: "Unauthorized" }, { status: 401 });
+      }
+      if (p === "/enterprises/list") {
+        return paged([{ id: ENTERPRISE_ID, name: "Openstring", path: ENTERPRISE_SLUG }]);
+      }
+      if (p === "/enterprises/users") {
+        return Response.json({ id: 777, login: "enterprise-owner", name: "MCP owner" });
+      }
+      if (p === `/enterprises/${ENTERPRISE_ID}/issue_states` || p === `/enterprises/${ENTERPRISE_ID}/programs`) {
+        options.onMetadataRequest?.();
+        await options.metadataGate;
+        if (options.failMetadata) return Response.json({ message: "Metadata denied" }, { status: 403 });
+        return paged(p.endsWith("/issue_states") ? states : programs);
+      }
+      if (method === "GET" && p === `/enterprises/${ENTERPRISE_ID}/issues`) {
         issueCalls.push(url);
-        return new Response(JSON.stringify([]), { status: 200 });
+        const selectedStates = u.searchParams.get("issue_state_ids")?.split(",").map(Number);
+        const selectedPrograms = u.searchParams.get("program_id")?.split(",").map(Number);
+        const search = u.searchParams.get("search")?.toLowerCase();
+        const items = enterpriseIssues.filter((item) =>
+          (!selectedStates || selectedStates.includes(item.issue_state_id)) &&
+          (!selectedPrograms || selectedPrograms.includes(item.program_id)) &&
+          (!search || `${item.ident} ${item.title}`.toLowerCase().includes(search)) &&
+          (!u.searchParams.has("assignee_id") ||
+            String(item.assignee.id) === u.searchParams.get("assignee_id")) &&
+          (!u.searchParams.has("author_id") || String(item.author.id) === u.searchParams.get("author_id")) &&
+          (!u.searchParams.has("collaborator_ids") ||
+            item.collaborators.some((user) => String(user.id) === u.searchParams.get("collaborator_ids"))),
+        );
+        return paged(items);
       }
-      if (method === "GET" && p === "/api/v5/enterprises/openstring/issues") {
-        issueCalls.push(url);
-        const webIssue1 = {
-          number: "I8WEB1",
-          html_url: "https://e.gitee.com/openstring/issues/list?issue=I8WEB1",
-          title: "PC工作台筛选栏优化",
-          body: "无仓库工作项详情正文",
-          state: "open",
-          issue_state_detail: { title: "开发中" },
-          issue_type_detail: { title: "需求" },
-          labels: [{ name: "ui" }],
-          repository: null,
-          program: { name: "DeepMDT 3.0" },
-          updated_at: "2026-11-18T15:00:00+08:00",
-        };
-        const webIssue2 = {
-          number: "I8WEB2",
-          html_url: "https://e.gitee.com/openstring/issues/list?issue=I8WEB2",
-          title: "剂量验证报告导出签章",
-          body: "",
-          state: "closed",
-          issue_state_detail: { title: "已验收" },
-          issue_type_detail: { title: "缺陷" },
-          labels: [],
-          repository: { full_name: "openstring/rt-cloud" },
-          program: { name: "放疗云" },
-          updated_at: "2026-11-17T10:00:00+08:00",
-        };
-        const stateParam = u.searchParams.get("state");
-        // Mirror Gitee v5: assignee and creator are separate filters; there is no collaborator role.
-        const assignedItems = stateParam === "open" || stateParam === "all" ? [webIssue1] : [];
-        const createdItems = stateParam === "closed" || stateParam === "all" ? [webIssue2] : [];
-        const wantsAssigned = u.searchParams.has("assignee");
-        const wantsCreated = u.searchParams.has("creator");
-        if (wantsAssigned && !wantsCreated) {
-          return new Response(JSON.stringify(assignedItems), { status: 200 });
+      if (method === "GET" && p.startsWith(`/enterprises/${ENTERPRISE_ID}/issues/`)) {
+        detailCalls.push(url);
+        const ident = decodeURIComponent(p.split("/").at(-1) ?? "").toUpperCase();
+        const item = enterpriseIssues.find((issue) => issue.ident === ident);
+        if (!item) return Response.json({ message: "Not Found" }, { status: 404 });
+        return Response.json({
+          ident: item.ident,
+          title: item.title,
+          issue_url: `https://e.gitee.com/${ENTERPRISE_SLUG}/issues/list?issue=${item.ident}`,
+          description: fullDescription,
+          state: item.state,
+          issue_state_id: item.issue_state_id,
+          issue_state: item.issue_state,
+          issue_type: item.issue_type,
+          program_id: item.program_id,
+          labels: item.labels,
+          assignee: item.assignee,
+          author: item.author,
+          updated_at: item.updated_at,
+          created_at: item.created_at,
+        });
+      }
+      if (method === "GET" && p === `/enterprises/${ENTERPRISE_ID}/projects`) {
+        return paged([{
+          id: PROJECT_ID,
+          name: "deepmdt-frontend-pc",
+          path_with_namespace: "openstring/deepmdt-frontend-pc",
+        }]);
+      }
+      if (p === `/enterprises/${ENTERPRISE_ID}/projects/${PROJECT_ID}/pull_requests`) {
+        if (method === "GET") {
+          const state = u.searchParams.get("state");
+          const items = [...pullRequests.values()].filter(
+            (pr) => !state || String(pr.state ?? "") === state || (state === "opened" && pr.state === "open"),
+          );
+          return paged(items);
         }
-        if (wantsCreated && !wantsAssigned) {
-          return new Response(JSON.stringify(createdItems), { status: 200 });
+        if (method === "POST") {
+          const iid = nextPr++;
+          const raw = {
+            id: 3000 + iid,
+            iid,
+            title: String(body?.title ?? ""),
+            body: String(body?.body ?? ""),
+            state: "opened",
+            source_branch: { branch: String(body?.source_branch ?? "") },
+            target_branch: { branch: String(body?.target_branch ?? "master") },
+            merged_at: null,
+          };
+          createdPrBody = raw.body;
+          pullRequests.set(raw.id, raw);
+          return Response.json(raw, { status: 201 });
         }
-        return new Response(JSON.stringify([...assignedItems, ...createdItems]), { status: 200 });
       }
-      if (method === "GET" && p === "/api/v5/repos/openstring/deepmdt-frontend-pc/pulls") {
-        return new Response(JSON.stringify([]), { status: 200 });
+      if (method === "GET" && p.startsWith(`/enterprises/${ENTERPRISE_ID}/projects/${PROJECT_ID}/pull_requests/`)) {
+        const id = Number(p.split("/").at(-1));
+        const pr = pullRequests.get(id);
+        return pr ? Response.json(pr) : Response.json({ message: "Not Found" }, { status: 404 });
       }
-      if (method === "POST" && p === "/api/v5/repos/openstring/deepmdt-frontend-pc/pulls") {
-        const num = nextPr++;
-        const pr = {
-          number: num,
-          html_url: `https://gitee.com/openstring/deepmdt-frontend-pc/pulls/${num}`,
-          title: String(body?.title ?? ""),
-          body: String(body?.body ?? ""),
-          state: "open",
-          head: { ref: String(body?.head ?? "") },
-          base: { ref: String(body?.base ?? "master") },
-          merged_at: null,
-        };
-        prs.set(num, { number: num, title: pr.title, body: pr.body });
-        return new Response(JSON.stringify(pr), { status: 201 });
-      }
-      return new Response(JSON.stringify({ message: "Not Found" }), { status: 404 });
+      return Response.json({ message: "Not Found" }, { status: 404 });
     },
   };
 
-  return { giteeDeps, prs, issueCalls };
+  return {
+    giteeDeps,
+    issueCalls,
+    detailCalls,
+    requests,
+    getCreatedPrBody: () => createdPrBody,
+  };
+}
+
+function expectEnterpriseTransport(
+  requests: MockRequestRecord[],
+  options: { bearer?: string; forbiddenUrlToken?: string | null } = {},
+) {
+  const bearer = options.bearer ?? EXPECTED_TOKEN;
+  const forbiddenUrlToken = options.forbiddenUrlToken === undefined
+    ? (options.bearer ? null : EXPECTED_TOKEN)
+    : options.forbiddenUrlToken;
+  for (const request of requests) {
+    expect(new URL(request.url).hostname).toBe("api.gitee.com");
+    expect(new URL(request.url).pathname.startsWith("/enterprises/")).toBe(true);
+    expect(request.url).not.toContain("/api/v5");
+    if (forbiddenUrlToken) expect(request.url).not.toContain(forbiddenUrlToken);
+    expect(request.auth).toBe(`Bearer ${bearer}`);
+    expect(request.userAgent).toBe("mcp-gitee-ent workbench");
+  }
 }
 
 beforeAll(async () => {
@@ -170,413 +275,322 @@ afterAll(async () => {
 });
 
 describe("Gitee Web UI workflow", () => {
-  test("configures Gitee token in settings, imports unlinked Gitee work item, and creates linked Gitee PR", async () => {
+  async function setupGiteeProject(name = "deepmdt-frontend-pc"): Promise<string> {
     makeTempHub();
     const { repo } = makeGiteeGitRepo();
-    await initProject(repo, { name: "deepmdt-frontend-pc", privacyMode: "local" });
+    await initProject(repo, { name, privacyMode: "local" });
     await updateProjectConfig(repo, {
-      gitee: { repo: "openstring/deepmdt-frontend-pc", enterprise: "openstring", defaultBaseBranch: "master" },
+      gitee: { repo: "openstring/deepmdt-frontend-pc", enterprise: ENTERPRISE_SLUG, defaultBaseBranch: "master" },
     });
+    return repo;
+  }
 
-    const { giteeDeps, prs, issueCalls } = createMockGiteeDeps();
-    const server = await startWorkbenchServer({ root: repo, port: 0, writeDiscovery: false, giteeDeps });
+  async function openEnterpriseImport(
+    options: Parameters<typeof createMockGiteeDeps>[0] = {},
+    onPage?: (page: BrowserPage) => void,
+  ) {
+    const repo = await setupGiteeProject();
+    const fixture = createMockGiteeDeps(options);
+    const server = await startWorkbenchServer({
+      root: repo,
+      port: 0,
+      writeDiscovery: false,
+      giteeDeps: fixture.giteeDeps,
+    });
     servers.push(server);
-
-    expect(HAS_BROWSER).toBe(true);
     const page = await browser!.newPage();
-    try {
-      await page.setViewport({ width: 1360, height: 860 });
-      await page.goto(server.url, { waitUntil: "networkidle2" });
+    onPage?.(page);
+    await page.setViewport({ width: 1360, height: 860 });
+    await page.goto(server.url, { waitUntil: "networkidle2" });
+    await clickReady(page, '[data-testid="new-req-btn"]');
+    await clickReady(page, '[data-testid="new-req-mode-import"]');
+    return { ...fixture, page, server, repo };
+  }
 
-      // Missing-token import errors link directly to global credentials.
-      await page.waitForSelector('[data-testid="new-req-btn"]', { timeout: 10_000 });
+  test("enterprise metadata retains empty facets, filters collaborators, paginates, and imports full descriptions", async () => {
+    const { page, server, issueCalls, detailCalls, requests } = await openEnterpriseImport();
+    const importBodies: Record<string, unknown>[] = [];
+    page.on("request", (request: { url(): string; method(): string; postData(): string | undefined }) => {
+      if (request.method() === "POST" && request.url().includes("/api/requirements/import-issue")) {
+        importBodies.push(JSON.parse(request.postData()!));
+      }
+    });
+    try {
+      await page.waitForSelector('[data-testid="gitee-issue-item-I8ENT1"]', { timeout: 10_000 });
+      expect(await page.evaluate(() => document.querySelector('[data-testid="gitee-owner-filter"]')?.textContent)).toContain("与我相关的");
+      expect(await page.evaluate(() => document.querySelector('[data-testid="gitee-result-count"]')?.textContent)).toContain("51");
+      expect(await page.evaluate(() => !!document.querySelector('[data-testid="gitee-issue-item-I8ENT51"]'))).toBe(false);
+      await clickReady(page, '[data-testid="gitee-load-more"]');
+      await page.waitForSelector('[data-testid="gitee-issue-item-I8ENT51"]', { timeout: 10_000 });
+      expect(issueCalls.some((url) => new URL(url).searchParams.get("page") === "2")).toBe(true);
+
+      // Metadata options include states and programs that match no work item.
+      await page.click('[data-testid="gitee-status-filter"]');
+      await page.waitForSelector('[data-testid="gitee-status-filter-option"][data-value="零工作项状态"]');
+      expect(await page.evaluate(() => document.querySelector('[data-testid="gitee-status-filter-option"][data-value="零工作项状态"]')?.textContent?.trim())).toBe("零工作项状态");
+      await page.click('[data-testid="gitee-status-filter-option"][data-value="零工作项状态"]');
+      await page.click('[data-testid="gitee-status-filter"]');
+      await page.waitForFunction(() => !document.querySelector('[data-testid^="gitee-issue-item-"]'));
+      await page.click('[data-testid="gitee-project-filter"]');
+      await page.waitForSelector('[data-testid="gitee-project-filter-option"][data-value="零工作项项目"]');
+      await page.click('[data-testid="gitee-project-filter-option"][data-value="零工作项项目"]');
+      await page.click('[data-testid="gitee-project-filter"]');
+      await page.waitForFunction(() => !document.querySelector('[data-testid="refresh-gitee-issues-btn"]:disabled'));
+      expect(new URL(issueCalls.at(-1)!).searchParams.get("issue_state_ids")).toBe("103");
+      expect(new URL(issueCalls.at(-1)!).searchParams.get("program_id")).toBe("202");
+      expect(await page.evaluate(() => !!document.querySelector('[data-testid^="gitee-issue-item-"]'))).toBe(false);
+      await page.click('[data-testid="gitee-clear-filters"]');
+      await page.waitForSelector('[data-testid="gitee-issue-item-I8ENT1"]');
+
+      await page.click('[data-testid="gitee-status-filter"]');
+      await page.click('[data-testid="gitee-status-filter-option"][data-value="开发中"]');
+      await page.click('[data-testid="gitee-status-filter"]');
+      await page.click('[data-testid="gitee-project-filter"]');
+      await page.click('[data-testid="gitee-project-filter-option"][data-value="DeepMDT 3.0"]');
+      await page.click('[data-testid="gitee-project-filter"]');
+      await selectUiOption(page, '[data-testid="gitee-owner-filter"]', "collaborator");
+      await page.waitForFunction(() => document.querySelectorAll('[data-testid^="gitee-issue-item-"]').length === 1);
+      const collaboratorRequest = new URL(issueCalls.at(-1)!);
+      expect(collaboratorRequest.searchParams.get("collaborator_ids")).toBe("777");
+      expect(collaboratorRequest.searchParams.get("issue_state_ids")).toBe("101");
+      expect(collaboratorRequest.searchParams.get("program_id")).toBe("201");
+      expect(collaboratorRequest.searchParams.has("assignee_id")).toBe(false);
+      expect(collaboratorRequest.searchParams.has("author_id")).toBe(false);
+      expect(collaboratorRequest.searchParams.get("page")).toBe("1");
+      expect(await page.evaluate(() => document.querySelector('[data-testid="gitee-active-filters"]')?.textContent)).toContain("DeepMDT 3.0");
+
+      await page.type('[data-testid="gitee-issue-search"]', "no-matching-enterprise-issue");
+      await page.waitForFunction(() => !document.querySelector('[data-testid="refresh-gitee-issues-btn"]:disabled'));
+      expect(new URL(issueCalls.at(-1)!).searchParams.get("search")).toBe("no-matching-enterprise-issue");
+      expect(await page.evaluate(() => !!document.querySelector('[data-testid^="gitee-issue-item-"]'))).toBe(false);
+      if (process.env.WORKBENCH_GITEE_SCREENSHOT) {
+        await page.click('[data-testid="gitee-status-filter"]');
+        await page.waitForSelector('[data-testid="gitee-status-filter-option"][data-value="零工作项状态"]');
+        await (page as BrowserPage & { screenshot(options: { path: string; fullPage: boolean }): Promise<unknown> }).screenshot({
+          path: process.env.WORKBENCH_GITEE_SCREENSHOT,
+          fullPage: true,
+        });
+        await page.click('[data-testid="gitee-status-filter"]');
+      }
+      await page.click('[data-testid="gitee-issue-search"]');
+      await page.evaluate(() => (document.querySelector('[data-testid="gitee-issue-search"]') as HTMLInputElement).select());
+      await page.keyboard.press("Backspace");
+      await page.waitForSelector('[data-testid="gitee-issue-item-I8ENT1"]');
+
+      await page.click('[data-testid="gitee-clear-filters"]');
+      await page.waitForSelector('[data-testid="gitee-issue-item-I8ENT2"]');
+      await page.click('[data-testid="gitee-project-filter"]');
+      await page.click('[data-testid="gitee-project-filter-option"][data-value="__none__"]');
+      await page.click('[data-testid="gitee-project-filter"]');
+      await page.waitForFunction(() => !document.querySelector('[data-testid="gitee-issue-item-I8ENT1"]'));
+      await page.waitForSelector('[data-testid="gitee-issue-item-I8ENT2"]');
+      expect(new URL(issueCalls.at(-1)!).searchParams.get("program_id")).toBe("0");
+
+      await page.click('[data-testid="gitee-issue-item-I8ENT2"]');
+      await page.click('[data-testid="import-issue-draft-btn"]');
+      await page.waitForFunction(() => !document.querySelector('[data-testid="new-req-modal"]'), { timeout: 10_000 });
+      // The enterprise list omits descriptions, so only the ref is sent and the server re-fetches the full item.
+      expect(importBodies[0]?.giteeIssue).toBeUndefined();
+      expect(importBodies[0]?.issueRef).toContain("I8ENT2");
+      expect(detailCalls.some((url) => new URL(url).pathname.endsWith("/issues/I8ENT2"))).toBe(true);
+      const imported = await (await fetch(new URL("/api/requirements/REQ-001", server.url))).json() as {
+        detail: { specMarkdown: string };
+      };
+      expect(imported.detail.specMarkdown).toContain("完整的企业工作项描述，必须保留到需求正文。");
+      expectEnterpriseTransport(requests);
+    } finally {
+      await page.close();
+    }
+  }, { timeout: 90_000 });
+
+  test("waits for metadata and keeps deleted remembered names clearable without broadening results", async () => {
+    const { promise: metadataGate, resolve: release } = Promise.withResolvers<void>();
+    const { promise: requested, resolve: metadataRequested } = Promise.withResolvers<void>();
+    const { page, server, issueCalls } = await openEnterpriseImport({
+      metadataGate,
+      onMetadataRequest: metadataRequested,
+    });
+    try {
+      await requested;
+      expect(issueCalls).toEqual([]);
+      expect(await page.evaluate(() => document.querySelector('[data-testid="gitee-issue-list"]')?.textContent)).toContain("正在");
+      release();
+      await page.waitForSelector('[data-testid="gitee-issue-item-I8ENT1"]');
+      await page.keyboard.press("Escape");
+      await page.waitForFunction(() => !document.querySelector('[data-testid="new-req-modal"]'));
+      await page.evaluate(() => localStorage.setItem("wb-gitee-import-filters::repo:openstring/deepmdt-frontend-pc", JSON.stringify({
+        v: 1,
+        filter: "collaborator",
+        statuses: ["已删除状态"],
+        projects: ["已删除项目"],
+      })));
+      await page.goto(server.url, { waitUntil: "networkidle2" });
+      const callsBefore = issueCalls.length;
       await clickReady(page, '[data-testid="new-req-btn"]');
       await clickReady(page, '[data-testid="new-req-mode-import"]');
-      await clickReady(page, '[data-testid="goto-gitee-settings-btn"]');
-      await page.waitForSelector('[data-testid="settings-pane-global"]', { timeout: 10_000 });
-      await page.waitForSelector('[data-testid="hub-gitee-token-input"]', { timeout: 10_000 });
-      await page.type('[data-testid="hub-gitee-token-input"]', "web-gitee-token");
-      await page.click('[data-testid="save-settings-btn"]');
-      await page.waitForFunction(() => !document.querySelector('[data-testid="routing-modal"]'), { timeout: 10_000 });
-
-      // 2. Open New Requirement -> switch to Gitee import tab -> list and select #I8WEB1 -> import draft.
-      await page.click('[data-testid="new-req-btn"]');
-      await page.waitForSelector('[data-testid="new-req-mode-import"]', { timeout: 10_000 });
-      const tabLabel = await page.evaluate(
-        () => document.querySelector('[data-testid="new-req-mode-import"]')?.textContent ?? "",
-      );
-      expect(tabLabel).toContain("Gitee");
-      await page.click('[data-testid="new-req-mode-import"]');
-
-      await page.waitForSelector('[data-testid="gitee-issue-item-I8WEB1"]', { timeout: 10_000 });
-      const itemText = await page.evaluate(
-        () => document.querySelector('[data-testid="gitee-issue-item-I8WEB1"]')?.textContent ?? "",
-      );
-      expect(itemText).toContain("PC工作台筛选栏优化");
-      expect(itemText).toContain("未绑定仓库");
-
-      // 2.1 Ownership is a single-select dropdown defaulting to "assigned or created".
-      await page.waitForSelector('[data-testid="gitee-issue-item-I8WEB2"]', { timeout: 10_000 });
-      await page.waitForSelector('[data-testid="gitee-owner-filter"]', { timeout: 10_000 });
-      const defaultOwnerText = await page.evaluate(
-        () => document.querySelector('[data-testid="gitee-owner-filter"]')?.textContent ?? "",
-      );
-      expect(defaultOwnerText).toContain("负责或创建");
-      const initialCount = await page.evaluate(
-        () => document.querySelector('[data-testid="gitee-result-count"]')?.textContent ?? "",
-      );
-      expect(initialCount).toContain("2");
-
-      // 2.1.1 Selecting "created by me" narrows the list and sends creator only (never collaborator).
-      const callsBeforeOwnerSwitch = issueCalls.length;
-      await selectUiOption(page, '[data-testid="gitee-owner-filter"]', "created");
-      await page.waitForFunction(
-        () => !document.querySelector('[data-testid="gitee-issue-item-I8WEB1"]'),
-        { timeout: 10_000 },
-      );
-      await page.waitForSelector('[data-testid="gitee-issue-item-I8WEB2"]', { timeout: 10_000 });
-      const createdOwnerText = await page.evaluate(
-        () => document.querySelector('[data-testid="gitee-owner-filter"]')?.textContent ?? "",
-      );
-      expect(createdOwnerText).toContain("我创建的");
-      const ownerSwitchCalls = issueCalls.slice(callsBeforeOwnerSwitch).map((url) => new URL(url));
-      const createdUserRequests = ownerSwitchCalls.filter(
-        (url) => url.pathname === "/api/v5/user/issues" && url.searchParams.get("filter") === "created",
-      );
-      expect(createdUserRequests.length).toBeGreaterThan(0);
-      const createdEnterpriseRequests = ownerSwitchCalls.filter(
-        (url) =>
-          url.pathname === "/api/v5/enterprises/openstring/issues" &&
-          url.searchParams.get("creator") === "jackie" &&
-          !url.searchParams.has("assignee"),
-      );
-      expect(createdEnterpriseRequests.length).toBeGreaterThan(0);
-      expect(issueCalls.every((url) => !new URL(url).searchParams.has("collaborator"))).toBe(true);
-
-      await selectUiOption(page, '[data-testid="gitee-owner-filter"]', "all");
-      await page.waitForSelector('[data-testid="gitee-issue-item-I8WEB1"]', { timeout: 10_000 });
-
-      // 2.2 Status multi-select narrows the list, and the chips row clears it.
-      await page.click('[data-testid="gitee-status-filter"]');
-      await page.waitForSelector('[data-testid="gitee-status-filter-option"]', { timeout: 10_000 });
-      await page.click('[data-testid="gitee-status-filter-option"][data-value="已验收"]');
-      await page.waitForFunction(
-        () => !document.querySelector('[data-testid="gitee-issue-item-I8WEB1"]'),
-        { timeout: 10_000 },
-      );
-      const statusFilteredCount = await page.evaluate(
-        () => document.querySelector('[data-testid="gitee-result-count"]')?.textContent ?? "",
-      );
-      expect(statusFilteredCount).toContain("1");
-      await page.click('[data-testid="gitee-status-filter"]');
-      await page.waitForSelector('[data-testid="gitee-clear-filters"]', { timeout: 10_000 });
+      await page.waitForSelector('[data-testid="gitee-active-filters"]');
+      await page.waitForFunction(() => (document.querySelector('[data-testid="gitee-owner-filter"]')?.textContent ?? "").includes("我是协作者"));
+      expect(await page.evaluate(() => document.querySelector('[data-testid="gitee-active-filters"]')?.textContent)).toContain("已删除状态");
+      expect(await page.evaluate(() => document.querySelector('[data-testid="gitee-active-filters"]')?.textContent)).toContain("已删除项目");
+      expect(issueCalls.length).toBe(callsBefore);
+      expect(await page.evaluate(() => !!document.querySelector('[data-testid^="gitee-issue-item-"]'))).toBe(false);
       await page.click('[data-testid="gitee-clear-filters"]');
-      await page.waitForSelector('[data-testid="gitee-issue-item-I8WEB1"]', { timeout: 10_000 });
+      await page.waitForSelector('[data-testid="gitee-issue-item-I8ENT1"]');
+      const lastCall = new URL(issueCalls.at(-1)!);
+      expect(lastCall.searchParams.get("collaborator_ids")).toBe("777");
+      expect(lastCall.searchParams.has("issue_state_ids")).toBe(false);
+      expect(lastCall.searchParams.has("program_id")).toBe(false);
+    } finally {
+      release();
+      await page.close();
+    }
+  }, { timeout: 45_000 });
 
-      // 2.3 Project multi-select filters by associated program.
-      await page.click('[data-testid="gitee-project-filter"]');
-      await page.waitForSelector('[data-testid="gitee-project-filter-option"]', { timeout: 10_000 });
-      await page.click('[data-testid="gitee-project-filter-option"][data-value="DeepMDT 3.0"]');
-      await page.waitForFunction(
-        () => !document.querySelector('[data-testid="gitee-issue-item-I8WEB2"]'),
-        { timeout: 10_000 },
-      );
-      await page.click('[data-testid="gitee-project-filter"]');
-      await page.click('[data-testid="gitee-status-filter"]');
-      await page.waitForSelector('[data-testid="gitee-status-filter-option"]', { timeout: 10_000 });
-      await page.click('[data-testid="gitee-status-filter-option"][data-value="已验收"]');
-      await page.click('[data-testid="gitee-status-filter"]');
-      await page.waitForFunction(
-        () => !document.querySelector('[data-testid="gitee-issue-list"] [data-testid^="gitee-issue-item-"]'),
-        { timeout: 10_000 },
-      );
-      expect(await page.evaluate(() => {
-        const pane = document.querySelector('[data-testid="gitee-import-pane"]');
-        const clearLabel = pane?.querySelector('[data-testid="gitee-clear-filters"]')?.textContent?.trim();
-        return Array.from(pane?.querySelectorAll("button") ?? [])
-          .filter((button) => button.textContent?.trim() === clearLabel).length;
-      })).toBe(1);
-      await page.click('[data-testid="gitee-clear-filters"]');
-      await page.waitForSelector('[data-testid="gitee-issue-item-I8WEB2"]', { timeout: 10_000 });
-
-      await page.click('[data-testid="gitee-issue-item-I8WEB1"]');
-      await page.click('[data-testid="import-issue-draft-btn"]');
-
-      await page.waitForSelector('[data-testid="more-menu-btn"]', { timeout: 10_000 });
-      await page.click('[data-testid="more-menu-btn"]');
-      await page.waitForSelector('[data-testid="ws-github-issue-link"]', { timeout: 10_000 });
-      const badgeText = await page.evaluate(
-        () => document.querySelector('[data-testid="ws-github-issue-link"]')?.textContent ?? "",
-      );
-      expect(badgeText).toContain("#I8WEB1");
-      await page.keyboard.press("Escape");
-
-      // 3. Complete design, verify, accept in backend, then deliver Gitee PR in browser UI.
-      await propose(repo, "REQ-001", {
-        designMarkdown: "# Design\nImprove filters.",
-        criteria: [{ id: "AC-1", description: "passes", required: true, command: "echo ok" }],
-        actor: "agent",
-      });
-      const baseSnap = await observeGitSnapshot(repo);
-      await approveDesign(repo, "REQ-001", { baseline: baseSnap });
-      fs.writeFileSync(path.join(repo, "app.ts"), "export const v = 2;\n");
-      await runVerification(repo, "REQ-001", { command: "echo ok", criterionIds: ["AC-1"] });
-      const accSnap = await observeGitSnapshot(repo);
-      await acceptRequirement(repo, "REQ-001", { currentCodeSnapshotHash: accSnap!.fingerprint });
-
-      await page.goto(server.url, { waitUntil: "networkidle2" });
-      await page.waitForSelector('[data-action="set-scope"][data-value="active"]', { timeout: 10_000 });
-      await page.click('[data-action="set-scope"][data-value="active"]');
-      await page.waitForSelector('[data-testid="req-row-REQ-001"]', { timeout: 10_000 });
-      await page.click('[data-testid="req-row-REQ-001"]');
-
-      await page.waitForSelector('[data-testid="open-deliver-btn"]', { timeout: 10000 });
-      await page.click('[data-testid="open-deliver-btn"]');
-      await page.waitForSelector('[data-testid="deliver-mode-pr"]', { timeout: 10_000 });
-      await page.click('[data-testid="deliver-mode-pr"]');
-
-      await page.waitForFunction(
-        () => (document.querySelector('[data-testid="submit-deliver-btn"]')?.textContent ?? "").includes("Gitee PR"),
-        { timeout: 10_000 },
-      );
-      await page.click('[data-testid="submit-deliver-btn"]');
-      await page.waitForFunction(() => !document.querySelector('[data-testid="deliver-modal"]'), { timeout: 10_000 });
-      await page.click('[data-testid="more-menu-btn"]');
-      await page.waitForSelector('[data-testid="ws-github-pr-link"]', { timeout: 10000 });
-
-      const prBadge = await page.evaluate(
-        () => document.querySelector('[data-testid="ws-github-pr-link"]')?.textContent ?? "",
-      );
-      expect(prBadge).toContain("PR #31");
-      expect(prs.get(31)?.body).toContain("Closes #I8WEB1");
+  test("shows metadata errors instead of fetching an apparently complete unfiltered list", async () => {
+    const options = { failMetadata: true };
+    const { page, issueCalls } = await openEnterpriseImport(options);
+    try {
+      await page.waitForSelector('[data-testid="gitee-options-error"]', { timeout: 10_000 });
+      expect(issueCalls).toEqual([]);
+      expect(await page.evaluate(() => document.querySelector('[data-testid="gitee-options-error"]')?.textContent)).toContain("Metadata denied");
+      options.failMetadata = false;
+      await page.click('[data-testid="refresh-gitee-issues-btn"]');
+      await page.waitForSelector('[data-testid="gitee-issue-item-I8ENT1"]', { timeout: 10_000 });
     } finally {
       await page.close();
     }
   }, { timeout: 30_000 });
 
-  test("remembers owner, status, and project filters per repository across close, reload, and reopen", async () => {
-    makeTempHub();
-    const { repo } = makeGiteeGitRepo();
-    await initProject(repo, { name: "deepmdt-frontend-pc", privacyMode: "local" });
-    await updateProjectConfig(repo, {
-      gitee: { repo: "openstring/deepmdt-frontend-pc", enterprise: "openstring", defaultBaseBranch: "master" },
+  test("missing enterprise token warns in the import pane without any settings token input", async () => {
+    const apiRequests: string[] = [];
+    const { page, server, requests } = await openEnterpriseImport({ token: null }, (createdPage) => {
+      createdPage.on("request", (request: { url(): string }) => apiRequests.push(request.url()));
     });
-
-    const { giteeDeps } = createMockGiteeDeps();
-    let server = await startWorkbenchServer({ root: repo, port: 0, writeDiscovery: false, giteeDeps });
-    servers.push(server);
-
-    expect(HAS_BROWSER).toBe(true);
-    const page = await browser!.newPage();
     try {
-      await page.setViewport({ width: 1360, height: 860 });
-      await page.goto(server.url, { waitUntil: "networkidle2" });
+      await page.waitForSelector('[data-testid="gitee-import-pane"]', { timeout: 10_000 });
+      const paneText = await page.evaluate(
+        () => document.querySelector('[data-testid="gitee-import-pane"]')?.textContent ?? "",
+      );
+      expect(paneText).toContain("GITEE_ENT_MCP_ACCESS_TOKEN");
+      expect(await page.evaluate(() => !!document.querySelector('[data-testid="goto-gitee-settings-btn"]'))).toBe(false);
+      expect(await page.evaluate(() => !!document.querySelector('[data-testid="gitee-issue-list"]'))).toBe(false);
 
-      await page.waitForSelector('[data-testid="open-routing-btn"]', { timeout: 10_000 });
-      await page.click('[data-testid="open-routing-btn"]');
-      await page.waitForSelector('[data-testid="settings-tab-global"]', { timeout: 10_000 });
-      await page.click('[data-testid="settings-tab-global"]');
-      await page.waitForSelector('[data-testid="hub-gitee-token-input"]', { timeout: 10_000 });
-      await page.type('[data-testid="hub-gitee-token-input"]', "web-gitee-token");
-      await page.click('[data-testid="save-settings-btn"]');
-      await page.waitForFunction(() => !document.querySelector('[data-testid="routing-modal"]'), { timeout: 10_000 });
-
-      const openImport = async () => {
-        await page.click('[data-testid="new-req-btn"]');
-        await page.waitForSelector('[data-testid="new-req-mode-import"]', { timeout: 10_000 });
-        await page.click('[data-testid="new-req-mode-import"]');
-        await page.waitForSelector('[data-testid="gitee-issue-item-I8WEB1"]', { timeout: 10_000 });
+      const status = await (await fetch(new URL("/api/gitee/status", server.url))).json() as {
+        reasonCode: string | null;
+        tokenConfigured: boolean;
       };
+      expect(status.tokenConfigured).toBe(false);
+      expect(status.reasonCode).toBe("token_missing");
 
-      const expectRememberedFilters = async () => {
-        await page.waitForSelector('[data-testid="gitee-owner-filter"]', { timeout: 10_000 });
-        const ownerText = await page.evaluate(
-          () => document.querySelector('[data-testid="gitee-owner-filter"]')?.textContent ?? "",
-        );
-        expect(ownerText).toContain("我负责的");
-        const statusText = await page.evaluate(
-          () => document.querySelector('[data-testid="gitee-status-filter"]')?.textContent ?? "",
-        );
-        expect(statusText).toContain("开发中");
-        const projectText = await page.evaluate(
-          () => document.querySelector('[data-testid="gitee-project-filter"]')?.textContent ?? "",
-        );
-        expect(projectText).toContain("DeepMDT 3.0");
-        const chipsText = await page.evaluate(
-          () => document.querySelector('[data-testid="gitee-active-filters"]')?.textContent ?? "",
-        );
-        expect(chipsText).toContain("开发中");
-        expect(chipsText).toContain("DeepMDT 3.0");
-        const countText = await page.evaluate(
-          () => document.querySelector('[data-testid="gitee-result-count"]')?.textContent ?? "",
-        );
-        expect(countText).toContain("1");
-      };
-
-      await openImport();
-      await selectUiOption(page, '[data-testid="gitee-owner-filter"]', "assigned");
-      await page.waitForFunction(
-        () => !document.querySelector('[data-testid="gitee-issue-item-I8WEB2"]'),
-        { timeout: 10_000 },
-      );
-      await page.click('[data-testid="gitee-status-filter"]');
-      await page.waitForSelector('[data-testid="gitee-status-filter-option"]', { timeout: 10_000 });
-      await page.click('[data-testid="gitee-status-filter-option"][data-value="开发中"]');
-      await page.waitForFunction(
-        () => !document.querySelector('[data-testid="gitee-issue-item-I8WEB2"]'),
-        { timeout: 10_000 },
-      );
-      await page.click('[data-testid="gitee-status-filter"]');
-
-      await page.click('[data-testid="gitee-project-filter"]');
-      await page.waitForSelector('[data-testid="gitee-project-filter-option"]', { timeout: 10_000 });
-      await page.click('[data-testid="gitee-project-filter-option"][data-value="DeepMDT 3.0"]');
-      await page.click('[data-testid="gitee-project-filter"]');
-      await expectRememberedFilters();
-
+      // The global settings pane no longer owns a Gitee token field.
       await page.keyboard.press("Escape");
-      await page.waitForFunction(() => !document.querySelector('[data-testid="new-req-modal"]'), {
-        timeout: 10_000,
-      });
-      await openImport();
-      await expectRememberedFilters();
+      await page.waitForFunction(() => !document.querySelector('[data-testid="new-req-modal"]'));
+      await clickReady(page, '[data-testid="open-routing-btn"]');
+      await clickReady(page, '[data-testid="settings-tab-global"]');
+      await page.waitForSelector('[data-testid="settings-pane-global"]', { timeout: 10_000 });
+      expect(await page.evaluate(() => !!document.querySelector('[data-testid="hub-gitee-token-input"]'))).toBe(false);
 
-      await page.goto(server.url, { waitUntil: "networkidle2" });
-      await page.waitForSelector('[data-testid="new-req-btn"]', { timeout: 10_000 });
-      await openImport();
-      await expectRememberedFilters();
-
-      // 模拟“停止后在同一访问地址重新启动”：localStorage 的 origin 保持不变，筛选应恢复。
-      const restartPort = server.port;
-      server.stop();
-      servers.splice(servers.indexOf(server), 1);
-      server = await startWorkbenchServer({ root: repo, port: restartPort, writeDiscovery: false, giteeDeps });
-      servers.push(server);
-      await page.goto(server.url, { waitUntil: "networkidle2" });
-      await page.waitForSelector('[data-testid="new-req-btn"]', { timeout: 10_000 });
-      await openImport();
-      await expectRememberedFilters();
-    } finally {
-      await page.close();
-    }
-  }, { timeout: 60_000 });
-
-  test("discards older remembered filters when a later write fails, falling back to defaults", async () => {
-    makeTempHub();
-    const { repo } = makeGiteeGitRepo();
-    await initProject(repo, { name: "deepmdt-frontend-pc", privacyMode: "local" });
-    await updateProjectConfig(repo, {
-      gitee: { repo: "openstring/deepmdt-frontend-pc", enterprise: "openstring", defaultBaseBranch: "master" },
-    });
-
-    const { giteeDeps } = createMockGiteeDeps();
-    const server = await startWorkbenchServer({ root: repo, port: 0, writeDiscovery: false, giteeDeps });
-    servers.push(server);
-
-    expect(HAS_BROWSER).toBe(true);
-    const page = await browser!.newPage();
-    try {
-      await page.setViewport({ width: 1360, height: 860 });
-      await page.goto(server.url, { waitUntil: "networkidle2" });
-
-      await page.waitForSelector('[data-testid="open-routing-btn"]', { timeout: 10_000 });
-      await page.click('[data-testid="open-routing-btn"]');
-      await page.waitForSelector('[data-testid="settings-tab-global"]', { timeout: 10_000 });
-      await page.click('[data-testid="settings-tab-global"]');
-      await page.waitForSelector('[data-testid="hub-gitee-token-input"]', { timeout: 10_000 });
-      await page.type('[data-testid="hub-gitee-token-input"]', "web-gitee-token");
-      await page.click('[data-testid="save-settings-btn"]');
-      await page.waitForFunction(() => !document.querySelector('[data-testid="routing-modal"]'), { timeout: 10_000 });
-
-      const openImport = async () => {
-        await page.click('[data-testid="new-req-btn"]');
-        await page.waitForSelector('[data-testid="new-req-mode-import"]', { timeout: 10_000 });
-        await page.click('[data-testid="new-req-mode-import"]');
-        await page.waitForSelector('[data-testid="gitee-issue-item-I8WEB1"]', { timeout: 10_000 });
-      };
-
-      // 先成功保存一组非默认筛选。
-      await openImport();
-      await selectUiOption(page, '[data-testid="gitee-owner-filter"]', "assigned");
-      await page.waitForFunction(
-        () => !document.querySelector('[data-testid="gitee-issue-item-I8WEB2"]'),
-        { timeout: 10_000 },
-      );
-      await page.click('[data-testid="gitee-status-filter"]');
-      await page.waitForSelector('[data-testid="gitee-status-filter-option"]', { timeout: 10_000 });
-      await page.click('[data-testid="gitee-status-filter-option"][data-value="开发中"]');
-      await page.click('[data-testid="gitee-status-filter"]');
-      const savedKeys = await page.evaluate(() =>
-        Object.keys(localStorage).filter((key) => key.startsWith("wb-gitee-import-filters::")),
-      );
-      expect(savedKeys).toHaveLength(1);
-
-      await page.keyboard.press("Escape");
-      await page.waitForFunction(() => !document.querySelector('[data-testid="new-req-modal"]'), {
-        timeout: 10_000,
-      });
-
-      // 模拟 localStorage 配额不足：筛选写入抛错，旧记录必须被清除。
-      await page.evaluate(() => {
-        const proto = Storage.prototype;
-        const original = proto.setItem;
-        proto.setItem = function (this: Storage, key: string, value: string) {
-          if (key.startsWith("wb-gitee-import-filters::")) {
-            throw new DOMException("Quota exceeded", "QuotaExceededError");
-          }
-          original.call(this, key, value);
-        };
-      });
-
-      await openImport();
-      await selectUiOption(page, '[data-testid="gitee-owner-filter"]', "created");
-      await page.waitForFunction(
-        () => (document.querySelector('[data-testid="gitee-owner-filter"]')?.textContent ?? "").includes("我创建的"),
-        { timeout: 10_000 },
-      );
-      const remainingKeys = await page.evaluate(() =>
-        Object.keys(localStorage).filter((key) => key.startsWith("wb-gitee-import-filters::")),
-      );
-      expect(remainingKeys).toHaveLength(0);
-
-      await page.keyboard.press("Escape");
-      await page.waitForFunction(() => !document.querySelector('[data-testid="new-req-modal"]'), {
-        timeout: 10_000,
-      });
-      await openImport();
-
-      const ownerText = await page.evaluate(
-        () => document.querySelector('[data-testid="gitee-owner-filter"]')?.textContent ?? "",
-      );
-      expect(ownerText).toContain("负责或创建");
-      const statusText = await page.evaluate(
-        () => document.querySelector('[data-testid="gitee-status-filter"]')?.textContent ?? "",
-      );
-      expect(statusText).not.toContain("开发中");
-      const projectText = await page.evaluate(
-        () => document.querySelector('[data-testid="gitee-project-filter"]')?.textContent ?? "",
-      );
-      expect(projectText).not.toContain("DeepMDT 3.0");
-      const chipsText = await page.evaluate(
-        () => document.querySelector('[data-testid="gitee-active-filters"]')?.textContent ?? null,
-      );
-      expect(chipsText).toBeNull();
-      await page.waitForSelector('[data-testid="gitee-issue-item-I8WEB2"]', { timeout: 10_000 });
-      await page.click('[data-testid="gitee-issue-item-I8WEB1"]');
-      await page.waitForSelector('[data-testid="import-issue-draft-btn"]', { timeout: 10_000 });
+      expect(apiRequests.some((url) => url.includes("/api/gitee/status"))).toBe(true);
+      expect(apiRequests.some((url) => url.includes("/api/gitee/import-options"))).toBe(false);
+      expect(apiRequests.some((url) => url.includes("/api/gitee/issues"))).toBe(false);
+      expect(requests).toEqual([]);
+      expect(apiRequests.some((url) => url.includes(EXPECTED_TOKEN))).toBe(false);
     } finally {
       await page.close();
     }
   }, { timeout: 45_000 });
+
+  test("renders localized enterprise auth failure without Chinese prefix in English UI", async () => {
+    const { page, requests } = await openEnterpriseImport({ token: "bad-enterprise-token" });
+    try {
+      await page.waitForSelector('[data-testid="new-req-modal"]', { timeout: 10_000 });
+      await page.keyboard.press("Escape");
+      await page.waitForFunction(() => !document.querySelector('[data-testid="new-req-modal"]'));
+
+      await clickReady(page, '[data-testid="open-routing-btn"]', 10_000);
+      await page.waitForSelector('[data-testid="settings-tab-global"]', { timeout: 10_000 });
+      await page.click('[data-testid="settings-tab-global"]');
+      await selectUiOption(page, '[data-testid="ui-language-select"]', "en");
+      await page.waitForFunction(() => document.documentElement.lang === "en", { timeout: 10_000 });
+
+      await page.click('[data-testid="settings-tab-repository"]');
+      await page.waitForSelector('[data-testid="project-provider-status"]', { timeout: 10_000 });
+      const badgeText = await page.evaluate(
+        () => document.querySelector('[data-testid="project-provider-status"]')?.textContent ?? "",
+      );
+      expect(badgeText).toBe("Gitee enterprise access token verification failed (HTTP 401): Unauthorized");
+      expect(/[\u4e00-\u9fff]/.test(badgeText)).toBe(false);
+
+      await page.evaluate(() => {
+        const modal = document.querySelector('[data-testid="routing-modal"]');
+        const closeBtn = Array.from(modal?.querySelectorAll("button") ?? []).find(
+          (b) => b.textContent?.trim() === "Cancel",
+        );
+        closeBtn?.click();
+      });
+      await page.waitForFunction(() => !document.querySelector('[data-testid="routing-modal"]'), { timeout: 10_000 });
+
+      await page.click('[data-testid="new-req-btn"]');
+      await page.waitForSelector('[data-testid="new-req-mode-import"]', { timeout: 10_000 });
+      await page.click('[data-testid="new-req-mode-import"]');
+      await page.waitForSelector('[data-testid="gitee-import-pane"]', { timeout: 10_000 });
+      const importText = await page.evaluate(
+        () => document.querySelector('[data-testid="gitee-import-pane"]')?.textContent ?? "",
+      );
+      expect(importText).toContain("Gitee enterprise access token verification failed (HTTP 401): Unauthorized");
+      expect(/[\u4e00-\u9fff]/.test(importText)).toBe(false);
+      expect(requests.length).toBeGreaterThan(0);
+      expectEnterpriseTransport(requests, {
+        bearer: "bad-enterprise-token",
+        forbiddenUrlToken: "bad-enterprise-token",
+      });
+    } finally {
+      await page.close();
+    }
+  }, { timeout: 45_000 });
+
+  test("localizes manual invalid Gitee work item ref validation in both English and Chinese", async () => {
+    const { page } = await openEnterpriseImport();
+    try {
+      await page.waitForSelector('[data-testid="gitee-issue-item-I8ENT1"]', { timeout: 10_000 });
+      await selectUiOption(page, '[data-testid="ui-language-select"]', "en");
+      await page.waitForFunction(() => document.documentElement.lang === "en", { timeout: 10_000 });
+      await page.waitForSelector('[data-testid="import-issue-ref"]', { timeout: 10_000 });
+      await page.type('[data-testid="import-issue-ref"]', "invalid-gitee-ref!!");
+      await page.click('[data-testid="import-issue-draft-btn"]');
+      await page.waitForFunction(
+        () =>
+          (document.querySelector('[data-slot="toast-root"]')?.textContent ?? "").includes(
+            "Please enter a valid Gitee work item ID",
+          ),
+        { timeout: 10_000 },
+      );
+      const enToast = await page.evaluate(
+        () => document.querySelector('[data-slot="toast-root"]')?.textContent ?? "",
+      );
+      expect(/[\u4e00-\u9fff]/.test(enToast)).toBe(false);
+
+      await selectUiOption(page, '[data-testid="ui-language-select"]', "zh-CN");
+      await page.waitForFunction(
+        () =>
+          (document.querySelector('[data-slot="toast-root"]')?.textContent ?? "").includes(
+            "请输入有效的 Gitee 工作项编号",
+          ),
+        { timeout: 10_000 },
+      );
+    } finally {
+      await page.close();
+    }
+  }, { timeout: 30_000 });
 
   test("allows manually switching an SSH-aliased project to Gitee in Project Settings", async () => {
     makeTempHub();
     const { repo } = makeGiteeGitRepo();
     await initProject(repo, { name: "ssh-alias-project", privacyMode: "local" });
 
-    const { giteeDeps } = createMockGiteeDeps();
+    const fixture = createMockGiteeDeps();
     const aliasDeps: GiteeApiDeps = {
-      ...giteeDeps,
+      ...fixture.giteeDeps,
       getRemoteUrl: async () => "git@gitee-work:openstring/deepmdt-frontend-pc.git",
     };
     const server = await startWorkbenchServer({ root: repo, port: 0, writeDiscovery: false, giteeDeps: aliasDeps });
@@ -597,7 +611,7 @@ describe("Gitee Web UI workflow", () => {
       await page.click('[data-testid="project-provider-gitee"]');
       await page.waitForSelector('[data-testid="project-gitee-repo-input"]', { timeout: 10_000 });
       await page.type('[data-testid="project-gitee-repo-input"]', "openstring/deepmdt-frontend-pc");
-      await page.type('[data-testid="project-gitee-enterprise-input"]', "openstring");
+      await page.type('[data-testid="project-gitee-enterprise-input"]', ENTERPRISE_SLUG);
       await page.click('[data-testid="save-settings-btn"]');
       await page.waitForFunction(() => !document.querySelector('[data-testid="routing-modal"]'), { timeout: 10_000 });
 
@@ -607,20 +621,16 @@ describe("Gitee Web UI workflow", () => {
         () => document.querySelector('[data-testid="new-req-mode-import"]')?.textContent ?? "",
       );
       expect(tabLabel).toContain("Gitee");
+      await page.click('[data-testid="new-req-mode-import"]');
+      await page.waitForSelector('[data-testid="gitee-issue-item-I8ENT1"]', { timeout: 10_000 });
     } finally {
       await page.close();
     }
   }, { timeout: 30_000 });
 
-  test("renders localized Gitee auth failure without Chinese prefix in English UI across Settings and Import", async () => {
-    makeTempHub();
-    const { repo } = makeGiteeGitRepo();
-    await initProject(repo, { name: "deepmdt-frontend-pc", privacyMode: "local" });
-    await updateProjectConfig(repo, {
-      gitee: { repo: "openstring/deepmdt-frontend-pc", enterprise: "openstring", defaultBaseBranch: "master" },
-    });
-
-    const { giteeDeps } = createMockGiteeDeps();
+  test("imports a manual enterprise ref and delivers a Gitee PR with the work item link", async () => {
+    const repo = await setupGiteeProject();
+    const { giteeDeps, requests, getCreatedPrBody } = createMockGiteeDeps();
     const server = await startWorkbenchServer({ root: repo, port: 0, writeDiscovery: false, giteeDeps });
     servers.push(server);
 
@@ -630,113 +640,62 @@ describe("Gitee Web UI workflow", () => {
       await page.setViewport({ width: 1360, height: 860 });
       await page.goto(server.url, { waitUntil: "networkidle2" });
 
-      // 1. Save an invalid token that triggers mock HTTP 401 Unauthorized, then switch UI to English.
-      await page.waitForSelector('[data-testid="open-routing-btn"]', { timeout: 10_000 });
-      await page.click('[data-testid="open-routing-btn"]');
-      await page.waitForSelector('[data-testid="settings-tab-global"]', { timeout: 10_000 });
-      await page.click('[data-testid="settings-tab-global"]');
-      await page.waitForSelector('[data-testid="hub-gitee-token-input"]', { timeout: 10_000 });
-      await page.type('[data-testid="hub-gitee-token-input"]', "bad-gitee-token");
-      await page.click('[data-testid="save-settings-btn"]');
-      await page.waitForFunction(() => !document.querySelector('[data-testid="routing-modal"]'), { timeout: 10_000 });
-
-      await selectUiOption(page, '[data-testid="ui-language-select"]', "en");
-      await page.waitForFunction(() => document.documentElement.lang === "en", { timeout: 10_000 });
-
-      // 2. Settings -> Repository tab displays English Gitee auth failure with HTTP status & upstream detail.
-      await clickReady(page, '[data-testid="open-routing-btn"]', 10_000);
-      await page.waitForSelector('[data-testid="settings-tab-repository"]', { timeout: 10_000 });
-      await page.click('[data-testid="settings-tab-repository"]');
-      await page.waitForSelector('[data-testid="project-provider-status"]', { timeout: 10_000 });
-      const badgeText = await page.evaluate(
-        () => document.querySelector('[data-testid="project-provider-status"]')?.textContent ?? "",
-      );
-      expect(badgeText).toBe("Gitee Access Token verification failed (HTTP 401): Unauthorized");
-      expect(/[\u4e00-\u9fff]/.test(badgeText)).toBe(false);
-      await page.evaluate(() => {
-        const modal = document.querySelector('[data-testid="routing-modal"]');
-        const closeBtn = Array.from(modal?.querySelectorAll("button") ?? []).find(
-          (b) => b.textContent?.trim() === "Cancel",
-        );
-        closeBtn?.click();
-      });
-      await page.waitForFunction(() => !document.querySelector('[data-testid="routing-modal"]'), { timeout: 10_000 });
-
-      // 3. New requirement -> Gitee import pane displays English auth failure without Chinese prefix.
-      await page.click('[data-testid="new-req-btn"]');
-      await page.waitForSelector('[data-testid="new-req-mode-import"]', { timeout: 10_000 });
-      await page.click('[data-testid="new-req-mode-import"]');
-      await page.waitForSelector('[data-testid="gitee-import-pane"]', { timeout: 10_000 });
-      const importText = await page.evaluate(
-        () => document.querySelector('[data-testid="gitee-import-pane"]')?.textContent ?? "",
-      );
-      expect(importText).toContain("Gitee Access Token verification failed (HTTP 401): Unauthorized");
-      expect(/[\u4e00-\u9fff]/.test(importText)).toBe(false);
-    } finally {
-      await page.close();
-    }
-  }, { timeout: 30_000 });
-
-  test("localizes manual invalid Gitee work item ref validation in both English and Chinese", async () => {
-    makeTempHub();
-    const { repo } = makeGiteeGitRepo();
-    await initProject(repo, { name: "deepmdt-frontend-pc", privacyMode: "local" });
-    await updateProjectConfig(repo, {
-      gitee: { repo: "openstring/deepmdt-frontend-pc", enterprise: "openstring", defaultBaseBranch: "master" },
-    });
-
-    const { giteeDeps } = createMockGiteeDeps();
-    const server = await startWorkbenchServer({ root: repo, port: 0, writeDiscovery: false, giteeDeps });
-    servers.push(server);
-
-    expect(HAS_BROWSER).toBe(true);
-    const page = await browser!.newPage();
-    try {
-      await page.setViewport({ width: 1360, height: 860 });
-      await page.goto(server.url, { waitUntil: "networkidle2" });
-
-      // 1. Configure valid token so manual import pane submits to backend validation.
-      await page.waitForSelector('[data-testid="open-routing-btn"]', { timeout: 10_000 });
-      await page.click('[data-testid="open-routing-btn"]');
-      await page.waitForSelector('[data-testid="settings-tab-global"]', { timeout: 10_000 });
-      await page.click('[data-testid="settings-tab-global"]');
-      await page.waitForSelector('[data-testid="hub-gitee-token-input"]', { timeout: 10_000 });
-      await page.type('[data-testid="hub-gitee-token-input"]', "web-gitee-token");
-      await page.click('[data-testid="save-settings-btn"]');
-      await page.waitForFunction(() => !document.querySelector('[data-testid="routing-modal"]'), { timeout: 10_000 });
-
-      // 2. Submit invalid work item ref in English -> localized validation toast without Chinese text.
-      await selectUiOption(page, '[data-testid="ui-language-select"]', "en");
-      await page.waitForFunction(() => document.documentElement.lang === "en", { timeout: 10_000 });
-      await page.click('[data-testid="new-req-btn"]');
-      await page.waitForSelector('[data-testid="new-req-mode-import"]', { timeout: 10_000 });
-      await page.click('[data-testid="new-req-mode-import"]');
+      await page.waitForSelector('[data-testid="new-req-btn"]', { timeout: 10_000 });
+      await clickReady(page, '[data-testid="new-req-btn"]');
+      await clickReady(page, '[data-testid="new-req-mode-import"]');
       await page.waitForSelector('[data-testid="import-issue-ref"]', { timeout: 10_000 });
-      await page.type('[data-testid="import-issue-ref"]', "invalid-gitee-ref!!");
+      await page.type('[data-testid="import-issue-ref"]', "I8ENT2");
       await page.click('[data-testid="import-issue-draft-btn"]');
-      await page.waitForFunction(
-        () =>
-          (document.querySelector('[data-slot="toast-root"]')?.textContent ?? "").includes(
-            "Please enter a valid Gitee work item ID",
-          ),
-        { timeout: 10_000 },
-      );
-      const enToast = await page.evaluate(
-        () => document.querySelector('[data-slot="toast-root"]')?.textContent ?? "",
-      );
-      expect(/[\u4e00-\u9fff]/.test(enToast)).toBe(false);
 
-      // 3. Switch to Simplified Chinese and confirm the same validation toast renders localized Chinese text.
-      await selectUiOption(page, '[data-testid="ui-language-select"]', "zh-CN");
+      await page.waitForSelector('[data-testid="more-menu-btn"]', { timeout: 15_000 });
+      await page.click('[data-testid="more-menu-btn"]');
+      await page.waitForSelector('[data-testid="ws-github-issue-link"]', { timeout: 10_000 });
+      const badgeText = await page.evaluate(
+        () => document.querySelector('[data-testid="ws-github-issue-link"]')?.textContent ?? "",
+      );
+      expect(badgeText).toContain("#I8ENT2");
+      await page.keyboard.press("Escape");
+
+      await propose(repo, "REQ-001", {
+        designMarkdown: "# Design\nImprove filters.",
+        criteria: [{ id: "AC-1", description: "passes", required: true, command: "echo ok" }],
+        actor: "agent",
+      });
+      const baseSnap = await observeGitSnapshot(repo);
+      await approveDesign(repo, "REQ-001", { baseline: baseSnap });
+      fs.writeFileSync(path.join(repo, "app.ts"), "export const v = 2;\n");
+      await runVerification(repo, "REQ-001", { command: "echo ok", criterionIds: ["AC-1"] });
+      const accSnap = await observeGitSnapshot(repo);
+      await acceptRequirement(repo, "REQ-001", { currentCodeSnapshotHash: accSnap!.fingerprint });
+
+      await page.goto(server.url, { waitUntil: "networkidle2" });
+      await page.waitForSelector('[data-action="set-scope"][data-value="active"]', { timeout: 10_000 });
+      await page.click('[data-action="set-scope"][data-value="active"]');
+      await page.waitForSelector('[data-testid="req-row-REQ-001"]', { timeout: 10_000 });
+      await page.click('[data-testid="req-row-REQ-001"]');
+
+      await page.waitForSelector('[data-testid="open-deliver-btn"]', { timeout: 10_000 });
+      await page.click('[data-testid="open-deliver-btn"]');
+      await page.waitForSelector('[data-testid="deliver-mode-pr"]', { timeout: 10_000 });
+      await page.click('[data-testid="deliver-mode-pr"]');
+
       await page.waitForFunction(
-        () =>
-          (document.querySelector('[data-slot="toast-root"]')?.textContent ?? "").includes(
-            "请输入有效的 Gitee 工作项编号",
-          ),
+        () => (document.querySelector('[data-testid="submit-deliver-btn"]')?.textContent ?? "").includes("Gitee PR"),
         { timeout: 10_000 },
       );
+      await page.click('[data-testid="submit-deliver-btn"]');
+      await page.waitForFunction(() => !document.querySelector('[data-testid="deliver-modal"]'), { timeout: 15_000 });
+      await page.click('[data-testid="more-menu-btn"]');
+      await page.waitForSelector('[data-testid="ws-github-pr-link"]', { timeout: 10_000 });
+
+      const prBadge = await page.evaluate(
+        () => document.querySelector('[data-testid="ws-github-pr-link"]')?.textContent ?? "",
+      );
+      expect(prBadge).toContain("PR #31");
+      expect(getCreatedPrBody()).toContain("Closes #I8ENT2");
+      expectEnterpriseTransport(requests);
     } finally {
       await page.close();
     }
-  }, { timeout: 30_000 });
+  }, { timeout: 60_000 });
 });

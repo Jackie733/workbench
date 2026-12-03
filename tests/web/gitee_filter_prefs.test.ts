@@ -76,6 +76,13 @@ describe("Gitee import filter preferences", () => {
     });
   });
 
+  test("round-trips collaborator and remembered facets including no project", () => {
+    const storage = createStorage();
+    const prefs = { filter: "collaborator" as const, statuses: ["已删除状态"], projects: ["__none__", "项目"] };
+    expect(saveGiteeImportFilterPrefs(SCOPE, prefs, storage)).toBe(true);
+    expect(loadGiteeImportFilterPrefs(SCOPE, storage)).toEqual(prefs);
+  });
+
   test("keeps repositories isolated from each other", () => {
     const storage = createStorage();
     saveGiteeImportFilterPrefs(
@@ -125,7 +132,7 @@ describe("Gitee import filter preferences", () => {
       createStorage({
         [STORAGE_KEY]: JSON.stringify({
           v: 1,
-          filter: "collaborator",
+          filter: "unsupported-filter",
           statuses: ["待办"],
           projects: ["DeepMDT 3.0"],
         }),

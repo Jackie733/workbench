@@ -185,8 +185,6 @@ interface MutationResult extends Partial<RequirementResult> {
   activeProjectId?: string | null;
   harnesses?: HarnessInfo[];
   outputLanguage?: OutputLanguage;
-  giteeTokenConfigured?: boolean;
-  giteeTokenMasked?: string | null;
 }
 /** API 边界统一消费已确认结果，组件无需再发起第二轮全局刷新。 */
 export async function applyApiMutation(url: URL, method: string, projectId: string | null, raw: Record<string, unknown>): Promise<void> {

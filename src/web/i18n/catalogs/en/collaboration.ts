@@ -519,7 +519,6 @@ export const messages: Record<keyof typeof zhCN, string> = {
   "routing.fallbackEffortTitle": "Fallback model reasoning effort",
   "routing.automationTitle": "Execution automation",
   "routing.projectLangTitle": "Project output language",
-  "routing.gotoGlobalToken": "Configure Token in Global Preferences",
   "routing.worktreeDisabledHint": "Sandbox bootstrap and preview settings are inactive while Worktree isolation is disabled.",
   "routing.unsavedChanges": "Unsaved changes: {sections}",
   "routing.saveAll": "Save settings",

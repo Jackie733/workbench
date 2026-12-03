@@ -47,7 +47,7 @@
 ├── daemon.json                   # 守护进程元数据 (pid, port, url, startedAt, version)
 ├── service.json                  # 用户级原生服务安装记录 (LaunchAgent / systemd --user，权限 0600)
 ├── hub.log                       # 守护进程运行日志（按大小自动轮转截断）
-├── hub.json                      # 多项目注册表 + 输出语言 / Gitee Token / 可观测性配置（无 routing 字段）
+├── hub.json                      # 多项目注册表 + 输出语言 / 可观测性配置（无 routing 字段；Gitee 企业令牌只来自进程环境）
 ├── sandboxes.json                # 活跃 Git Worktree 隔离沙箱登记表
 ├── worktrees/<REQ-ID>/           # 隔离 Git Worktree 沙箱目录
 └── telemetry/

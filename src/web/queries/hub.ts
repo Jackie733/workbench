@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import type { GiteeIssueFilter } from "../../core/gitee.ts";
 import type { RoutingConfig } from "../../hub/types.ts";
 import {
@@ -38,17 +38,38 @@ export function useGiteeStatusQuery(activeProjectId: string | null, enabled: boo
   });
 }
 
+export function useGiteeImportOptionsQuery(activeProjectId: string | null, enabled: boolean) {
+  return useQuery({
+    queryKey: queryKeys.giteeImportOptions(activeProjectId),
+    queryFn: ({ signal }) => api.getGiteeImportOptions(activeProjectId, signal),
+    enabled,
+    staleTime: 5 * 60_000,
+  });
+}
+
 export function useGiteeIssuesQuery(
   activeProjectId: string | null,
   params: {
     filter: GiteeIssueFilter;
     q: string;
+    statuses?: string[];
+    projects?: string[];
+    stateIds?: number[];
+    programIds?: number[];
   },
   enabled: boolean,
 ) {
-  return useQuery({
-    queryKey: queryKeys.giteeIssues(activeProjectId, params.filter, "all", params.q),
-    queryFn: ({ signal, queryKey: [, , projectId] }) => api.listGiteeIssues(projectId, { filter: params.filter, state: "all", q: params.q }, signal),
+  return useInfiniteQuery({
+    queryKey: queryKeys.giteeIssues(
+      activeProjectId, params.filter, "all", params.q,
+      params.statuses, params.projects, params.stateIds, params.programIds,
+    ),
+    queryFn: ({ signal, pageParam }) => api.listGiteeIssues(activeProjectId, {
+      filter: params.filter, state: "all", q: params.q,
+      stateIds: params.stateIds, programIds: params.programIds, page: pageParam, perPage: 50,
+    }, signal),
+    initialPageParam: 1,
+    getNextPageParam: (lastPage) => lastPage.hasMore ? lastPage.page + 1 : undefined,
     enabled,
   });
 }

@@ -4,7 +4,7 @@ import { readStorageItem, removeStorageItem, writeStorageItem, type UiLanguageSt
 const STORAGE_KEY_PREFIX = "wb-gitee-import-filters::";
 const PREFS_VERSION = 1;
 const MAX_FACET_VALUES = 200;
-const VALID_FILTERS: readonly GiteeIssueFilter[] = ["assigned", "created", "all"];
+const VALID_FILTERS: readonly GiteeIssueFilter[] = ["assigned", "created", "collaborator", "all"];
 
 export interface GiteeImportFilterPrefs {
   filter: GiteeIssueFilter;

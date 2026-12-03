@@ -20,8 +20,11 @@ export const queryKeys = {
   projectSandboxes: (projectId: string | null) => ["project", "sandboxes", projectId] as const,
   githubStatus: (projectId: string | null) => ["github", "status", projectId] as const,
   giteeStatus: (projectId: string | null) => ["gitee", "status", projectId] as const,
-  giteeIssues: (projectId: string | null, filter: string, state: string, q: string) =>
-    ["gitee", "issues", projectId, filter, state, q] as const,
+  giteeImportOptions: (projectId: string | null) => ["gitee", "importOptions", projectId] as const,
+  giteeIssues: (
+    projectId: string | null, filter: string, state: string, q: string,
+    statuses: string[] = [], projects: string[] = [], stateIds: number[] = [], programIds: number[] = [],
+  ) => ["gitee", "issues", projectId, filter, state, q, statuses, projects, stateIds, programIds] as const,
   requirements: (projectId: string | null, scope: Scope) => ["requirements", projectId, scope] as const,
   requirement: (projectId: string | null, id: string | null) => ["requirement", projectId, id] as const,
   threads: (projectId: string | null) => ["threads", projectId] as const,

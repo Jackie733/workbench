@@ -269,7 +269,6 @@ export interface ProjectApiDeps {
   ensureWatcherFor: (projectRoot: string) => void;
   reloadWebBundle: (opts?: { manual?: boolean; broadcast?: boolean }) => Promise<{ reloaded: boolean }>;
   getHubOutputLanguage: () => OutputLanguage | undefined;
-  getGiteeAccessToken?: () => string | null;
   onProjectNameUpdated?: (projectRoot: string, name: string) => void;
   githubDeps?: GitHubCommandDeps;
   giteeDeps?: GiteeApiDeps;
@@ -301,7 +300,6 @@ export interface ProjectApiContext {
     snapHash: string | null,
     labels?: string[],
   ) => Promise<{ detail: RequirementDetail; warning?: string; warningRef?: StructuredMessageRef }>;
-  resolveGiteeToken: () => string | null;
   resolveRemoteUrl: (projectRoot: string) => Promise<string | null>;
   trySyncIssueMilestone: (
     projectRoot: string,
@@ -354,12 +352,6 @@ export function createProjectApiContext(deps: ProjectApiDeps): ProjectApiContext
         ...(warningRef ? { warningRef } : {}),
       };
     }
-  };
-
-  const resolveGiteeToken = (): string | null => {
-    const raw = deps.getGiteeAccessToken?.() ?? deps.giteeDeps?.token ?? process.env.GITEE_ACCESS_TOKEN ?? "";
-    const trimmed = raw.trim();
-    return trimmed || null;
   };
 
   const resolveRemoteUrl = async (projectRoot: string): Promise<string | null> => {
@@ -421,7 +413,6 @@ export function createProjectApiContext(deps: ProjectApiDeps): ProjectApiContext
   return {
     deps,
     tryCreateAndLinkIssue,
-    resolveGiteeToken,
     resolveRemoteUrl,
     trySyncIssueMilestone,
     resolveProjectRouting,

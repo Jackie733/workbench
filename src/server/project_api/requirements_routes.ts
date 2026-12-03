@@ -25,7 +25,7 @@ import { createOrReuseWorktree, syncRequirementMirrorToSandbox } from "../../cor
 import { ProjectApiContext, jsonResponse, readBody, readStringArray } from "./shared.ts";
 
 export async function handleRequirementsCollectionRoutes(req: Request, url: URL, method: string, pathname: string, base: string, ctx: ProjectApiContext): Promise<Response | null> {
-  const { deps, tryCreateAndLinkIssue, resolveGiteeToken, resolveRemoteUrl } = ctx;
+  const { deps, tryCreateAndLinkIssue, resolveRemoteUrl } = ctx;
   if (method === "GET" && pathname === "/api/requirements") {
     const rawScope = url.searchParams.get("scope") ?? "active";
     if (!(REQUIREMENT_SCOPES as readonly string[]).includes(rawScope)) {
@@ -74,7 +74,6 @@ export async function handleRequirementsCollectionRoutes(req: Request, url: URL,
             : (detectedProvider ?? "github");
 
     if (provider === "gitee") {
-      const token = resolveGiteeToken();
       const remoteRepo = projectMeta?.gitee?.repo ?? parseGiteeRepoFromRemoteUrl(remoteUrl);
       const enterprise =
         (typeof body.enterprise === "string" && body.enterprise.trim()) ||
@@ -126,15 +125,8 @@ export async function handleRequirementsCollectionRoutes(req: Request, url: URL,
             messageKey: "gitee.errIssueRefRequired",
           });
         }
-        if (!token) {
-          throw new WorkbenchError(
-            "invalid_input",
-            "尚未配置 Gitee 私人令牌 (Access Token)，请先在「工作台设置 -> 全局设置」中填写",
-            { messageKey: "gitee.reasonTokenMissing" },
-          );
-        }
         giteeIssue = await viewGiteeIssue(
-          { token, issueRef: rawIssueRef, enterprise, repo: remoteRepo },
+          { issueRef: rawIssueRef, enterprise, repo: remoteRepo },
           deps.giteeDeps,
         );
       }

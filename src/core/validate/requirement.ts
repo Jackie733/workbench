@@ -165,6 +165,7 @@ function validateRequirementGitHubPr(raw: unknown): RequirementGitHubPrLink | nu
   assertSafeExtensionKeys(raw, "github.pr");
   if (
     !isSafeInt(raw.number, 1) ||
+    (raw.providerId !== undefined && raw.providerId !== null && !isSafeInt(raw.providerId, 1)) ||
     !isSafeHttpsUrl(raw.url) ||
     !isSafeText(raw.title, 400) ||
     !isSafeText(raw.headBranch, 256) ||

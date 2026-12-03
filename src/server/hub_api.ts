@@ -21,11 +21,9 @@ import { queryHubInsights, type InsightsQueryFilter } from "../hub/ledger.ts";
 import { enrichAgentRunRecord, QUOTA_POOL_LABELS } from "../hub/pricing.ts";
 import {
   browseDirectory,
-  maskAccessToken,
   readHubConfig,
   registerHubProject,
   removeHubProject,
-  resolveEffectiveGiteeToken,
   setActiveHubProject,
   updateHubObservability,
   updateHubPreferences,
@@ -311,7 +309,6 @@ export function createHubApiHandler(context: HubApiContext) {
         }
       }
 
-      const effectiveGiteeToken = resolveEffectiveGiteeToken(cfg);
       return jsonResponse({
         hubMode,
         activeProjectId: activeId,
@@ -319,8 +316,6 @@ export function createHubApiHandler(context: HubApiContext) {
         harnesses: localHarnesses,
         routing: activeRouting,
         outputLanguage: cfg.outputLanguage ?? DEFAULT_OUTPUT_LANGUAGE,
-        giteeTokenConfigured: Boolean(effectiveGiteeToken),
-        giteeTokenMasked: maskAccessToken(effectiveGiteeToken),
         activeRuns,
         cooldownCount: telemetry.activeCooldowns.length,
       });
@@ -332,19 +327,10 @@ export function createHubApiHandler(context: HubApiContext) {
       if (body.outputLanguage !== undefined && !outputLanguage) {
         throw new WorkbenchError("invalid_input", `不支持的输出语言: ${String(body.outputLanguage)}`);
       }
-      const giteeAccessToken =
-        body.giteeAccessToken === null
-          ? null
-          : typeof body.giteeAccessToken === "string"
-            ? body.giteeAccessToken
-            : undefined;
-      const cfg = updateHubPreferences({ outputLanguage, giteeAccessToken });
-      const effectiveToken = resolveEffectiveGiteeToken(cfg);
+      const cfg = updateHubPreferences({ outputLanguage });
       broadcastUi({ type: "hub.updated", reason: "preferences.updated", at: Date.now() });
       return jsonResponse({
         outputLanguage: cfg.outputLanguage ?? DEFAULT_OUTPUT_LANGUAGE,
-        giteeTokenConfigured: Boolean(effectiveToken),
-        giteeTokenMasked: maskAccessToken(effectiveToken),
       });
     }
 

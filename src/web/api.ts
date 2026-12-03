@@ -44,6 +44,7 @@ import type { ProjectContextSummary } from "../core/context.ts";
 import type { StructuredMessageRef } from "../core/errors.ts";
 import type { GitObservation } from "../core/git.ts";
 import type { GiteeEnvironmentStatus, GiteeIssueFilter, GiteeIssueItem } from "../core/gitee.ts";
+import type { GiteeImportOptions } from "../core/gitee.ts";
 import type { GitHubEnvironmentStatus, ImportedGitHubIssue } from "../core/github.ts";
 import type { SandboxRecord } from "../core/sandbox.ts";
 import type { InsightsQueryFilter, InsightsResponse } from "../hub/ledger.ts";
@@ -132,8 +133,6 @@ export interface HubStateResponse {
   harnesses: HarnessInfo[];
   routing: RoutingConfig | null;
   outputLanguage?: OutputLanguage;
-  giteeTokenConfigured?: boolean;
-  giteeTokenMasked?: string | null;
   activeRuns: Array<AgentRunRecord & { requirementId: string; root?: string; projectId?: string }>;
   cooldownCount?: number;
 }
@@ -309,12 +308,8 @@ export const api = {
       method: "PUT",
       body: JSON.stringify(routing),
     }),
-  updateHubPreferences: (input: { outputLanguage?: OutputLanguage; giteeAccessToken?: string | null }) =>
-    requestJson<{
-      outputLanguage: OutputLanguage;
-      giteeTokenConfigured?: boolean;
-      giteeTokenMasked?: string | null;
-    }>("/api/hub/preferences", {
+  updateHubPreferences: (input: { outputLanguage?: OutputLanguage }) =>
+    requestJson<{ outputLanguage: OutputLanguage }>("/api/hub/preferences", {
       method: "PUT",
       body: JSON.stringify(input),
     }),
@@ -377,19 +372,32 @@ export const api = {
     requestJson<GitHubEnvironmentStatus>(withProjectParam("/api/github/status", projectId), { signal }),
   getGiteeStatus: (projectId: string | null, signal?: AbortSignal) =>
     requestJson<GiteeEnvironmentStatus>(withProjectParam("/api/gitee/status", projectId), { signal }),
+  getGiteeImportOptions: (projectId: string | null, signal?: AbortSignal) =>
+    requestJson<GiteeImportOptions>(withProjectParam("/api/gitee/import-options", projectId), { signal }),
   listGiteeIssues: (projectId: string | null, params?: {
     filter?: GiteeIssueFilter;
     state?: "active" | "open" | "progressing" | "closed" | "all";
     q?: string;
     enterprise?: string;
+    stateIds?: number[];
+    programIds?: number[];
+    page?: number;
+    perPage?: number;
   }, signal?: AbortSignal) => {
     const qs = new URLSearchParams();
     if (params?.filter) qs.set("filter", params.filter);
     if (params?.state) qs.set("state", params.state);
     if (params?.q?.trim()) qs.set("q", params.q.trim());
     if (params?.enterprise?.trim()) qs.set("enterprise", params.enterprise.trim());
+    if (params?.stateIds?.length) qs.set("stateIds", params.stateIds.join(","));
+    if (params?.programIds?.length) qs.set("programIds", params.programIds.join(","));
+    if (params?.page !== undefined) qs.set("page", String(params.page));
+    if (params?.perPage !== undefined) qs.set("perPage", String(params.perPage));
     const suffix = qs.toString();
-    return requestJson<{ account: string; enterprise: string | null; items: GiteeIssueListItem[] }>(
+    return requestJson<{
+      account: string; enterprise: string | null; items: GiteeIssueListItem[];
+      page: number; perPage: number; totalCount: number; hasMore: boolean;
+    }>(
       withProjectParam(suffix ? `/api/gitee/issues?${suffix}` : "/api/gitee/issues", projectId), { signal },
     );
   },

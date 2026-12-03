@@ -8,6 +8,7 @@ import {
   submitImportGitHubIssue,
   submitNewRequirement,
   useGiteeIssuesQuery,
+  useGiteeImportOptionsQuery,
 } from "../../queries.ts";
 import { describeClientError, formatGiteeStatusReason, formatGitHubStatusReason, t } from "../../i18n.ts";
 import {
@@ -74,7 +75,7 @@ function giteeProjectDotColor(name: string): string {
 interface GiteeFilterOption {
   value: string;
   label: string;
-  count: number;
+  count?: number;
   color?: string;
 }
 
@@ -171,7 +172,7 @@ function GiteeFilterSelect(props: {
                   <span className="size-2 shrink-0 rounded-full" style={{ backgroundColor: opt.color }} />
                 )}
                 <span className="min-w-0 flex-1 truncate">{opt.label}</span>
-                <span className="shrink-0 text-xs text-muted-foreground">{opt.count}</span>
+                {opt.count !== undefined && <span className="shrink-0 text-xs text-muted-foreground">{opt.count}</span>}
               </button>
             );
           })}
@@ -213,19 +214,39 @@ export function NewRequirementModal({ m, common }: { m: ModalVariant<"new_req">;
   const giteeStatuses = m?.kind === "new_req" ? (m.giteeStatuses ?? storedGiteeFilters.statuses) : [];
   const giteeProjects = m?.kind === "new_req" ? (m.giteeProjects ?? storedGiteeFilters.projects) : [];
   const giteeSearch = m?.kind === "new_req" ? (m.giteeSearch ?? "") : "";
+  const giteeBrowserEnabled = Boolean(
+    m.mode === "import_issue" && isGiteeProject && giteeStatus?.authenticated,
+  );
+  const giteeOptionsQuery = useGiteeImportOptionsQuery(activeProjectId, giteeBrowserEnabled);
+  const enterpriseEnabled = giteeOptionsQuery.data?.enterpriseEnabled === true;
+  const stateIds = enterpriseEnabled
+    ? giteeOptionsQuery.data!.states.filter((state) => giteeStatuses.includes(state.name)).map((state) => state.id)
+    : [];
+  const programIds = enterpriseEnabled
+    ? [
+        ...(giteeProjects.includes(GITEE_NO_PROGRAM_KEY) ? [0] : []),
+        ...giteeOptionsQuery.data!.programs.filter((program) => giteeProjects.includes(program.name)).map((program) => program.id),
+      ]
+    : [];
+  // A deleted remembered name must not turn a filtered request into an unfiltered request.
+  const unmatchedGiteeFacets = enterpriseEnabled && (
+    (giteeStatuses.length > 0 && stateIds.length === 0) ||
+    (giteeProjects.length > 0 && programIds.length === 0)
+  );
   const giteeIssuesQuery = useGiteeIssuesQuery(
     activeProjectId,
-    { filter: giteeFilter, q: giteeSearch },
-    Boolean(
-      m?.kind === "new_req" &&
-        m.mode === "import_issue" &&
-        isGiteeProject &&
-        giteeStatus?.authenticated,
-    ),
+    {
+      filter: giteeFilter, q: giteeSearch,
+      ...(enterpriseEnabled ? { statuses: giteeStatuses, projects: giteeProjects, stateIds, programIds } : {}),
+    },
+    giteeBrowserEnabled && giteeOptionsQuery.isSuccess && !unmatchedGiteeFacets,
   );
 
-  const giteeItems = giteeIssuesQuery.data?.items ?? [];
+  const giteeItems = unmatchedGiteeFacets ? [] : giteeIssuesQuery.data?.pages.flatMap((page) => page.items) ?? [];
   const giteeStatusOptions: GiteeFilterOption[] = (() => {
+    if (enterpriseEnabled) return giteeOptionsQuery.data!.states.map((state) => ({
+      value: state.name, label: state.name, color: state.color ?? giteeStatusDotColor(state.name),
+    }));
     const counts = new Map<string, { count: number; rawState?: string }>();
     for (const item of giteeItems) {
       const key = item.stateName ?? item.state;
@@ -242,6 +263,12 @@ export function NewRequirementModal({ m, common }: { m: ModalVariant<"new_req">;
       .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label, "zh-CN"));
   })();
   const giteeProjectOptions: GiteeFilterOption[] = (() => {
+    if (enterpriseEnabled) return [
+      { value: GITEE_NO_PROGRAM_KEY, label: t(language, "gitee.noProgram") },
+      ...giteeOptionsQuery.data!.programs.map((program) => ({
+        value: program.name, label: program.name, color: program.color ?? giteeProjectDotColor(program.name),
+      })),
+    ];
     const counts = new Map<string, number>();
     for (const item of giteeItems) {
       const key = item.programName ?? GITEE_NO_PROGRAM_KEY;
@@ -263,7 +290,7 @@ export function NewRequirementModal({ m, common }: { m: ModalVariant<"new_req">;
     giteeStatusOptions.push({
       value,
       label: value,
-      count: 0,
+      count: enterpriseEnabled ? undefined : 0,
       color: giteeStatusDotColor(value),
     });
   }
@@ -272,11 +299,12 @@ export function NewRequirementModal({ m, common }: { m: ModalVariant<"new_req">;
     giteeProjectOptions.push({
       value,
       label: value === GITEE_NO_PROGRAM_KEY ? t(language, "gitee.noProgram") : value,
-      count: 0,
+      count: enterpriseEnabled ? undefined : 0,
       color: value === GITEE_NO_PROGRAM_KEY ? undefined : giteeProjectDotColor(value),
     });
   }
   const giteeVisibleItems = giteeItems.filter((item) => {
+    if (enterpriseEnabled) return true;
     const statusKey = item.stateName ?? item.state;
     if (giteeStatuses.length > 0 && !giteeStatuses.includes(statusKey)) return false;
     const projectKey = item.programName ?? GITEE_NO_PROGRAM_KEY;
@@ -559,23 +587,8 @@ export function NewRequirementModal({ m, common }: { m: ModalVariant<"new_req">;
             {giteeStatus && !giteeStatus.authenticated ? (
               <Alert variant="warning">
                 <Icon icon={AlertTriangle} size={14} />
-                <AlertDescription className="space-y-2">
+                <AlertDescription>
                   <div>{formatGiteeStatusReason(language, giteeStatus)}</div>
-                  <Button
-                    variant="outline"
-                    size="xs"
-                    type="button"
-                    data-testid="goto-gitee-settings-btn"
-                    onClick={() =>
-                      setModal({
-                        kind: "routing",
-                        tab: giteeStatus.reasonCode === "token_missing" || !giteeStatus.tokenConfigured ? "global" : "repository",
-                        draft: null,
-                      })
-                    }
-                  >
-                    {t(language, "gitee.gotoSettings")}
-                  </Button>
                 </AlertDescription>
               </Alert>
             ) : (
@@ -588,14 +601,15 @@ export function NewRequirementModal({ m, common }: { m: ModalVariant<"new_req">;
                     data-testid="gitee-owner-filter"
                     value={giteeFilter}
                     onValueChange={(next) => {
-                      if (next === "assigned" || next === "created" || next === "all") {
-                        patchGiteeFilters({ giteeFilter: next, giteeStatuses: [], giteeProjects: [] });
+                      if (next === "assigned" || next === "created" || next === "all" || next === "collaborator") {
+                        patchGiteeFilters({ giteeFilter: next });
                       }
                     }}
                     options={[
                       { value: "assigned", label: t(language, "gitee.filterAssigned") },
                       { value: "created", label: t(language, "gitee.filterCreated") },
-                      { value: "all", label: t(language, "gitee.filterAll") },
+                      { value: "collaborator", label: t(language, "gitee.filterCollaborator") },
+                      { value: "all", label: t(language, "gitee.filterRelated") },
                     ]}
                   />
                   <GiteeFilterSelect
@@ -621,15 +635,22 @@ export function NewRequirementModal({ m, common }: { m: ModalVariant<"new_req">;
                     formatSelectedCount={(count) => t(language, "gitee.selectedCount", { count })}
                   />
                   <span className="ms-auto text-xs text-muted-foreground" data-testid="gitee-result-count">
-                    {t(language, "gitee.resultCount", { count: giteeVisibleItems.length })}
+                    {giteeOptionsQuery.isSuccess && t(language, "gitee.resultCount", {
+                      count: enterpriseEnabled
+                        ? unmatchedGiteeFacets ? 0 : giteeIssuesQuery.data?.pages[0]?.totalCount ?? 0
+                        : giteeVisibleItems.length,
+                    })}
                   </span>
                   <Button
                     variant="outline"
                     size="xs"
                     type="button"
                     data-testid="refresh-gitee-issues-btn"
-                    disabled={giteeIssuesQuery.isFetching}
-                    onClick={() => void giteeIssuesQuery.refetch()}
+                    disabled={giteeOptionsQuery.isFetching || giteeIssuesQuery.isFetching}
+                    onClick={() => {
+                      if (giteeOptionsQuery.isError) void giteeOptionsQuery.refetch();
+                      else if (giteeOptionsQuery.isSuccess && !unmatchedGiteeFacets) void giteeIssuesQuery.refetch();
+                    }}
                   >
                     {t(language, "gitee.refresh")}
                   </Button>
@@ -708,10 +729,18 @@ export function NewRequirementModal({ m, common }: { m: ModalVariant<"new_req">;
                   contentProps={{ className: "flex flex-col gap-1.5 p-1.5" }}
                   overscrollContain
                 >
-                  {giteeIssuesQuery.isLoading ? (
+                  {giteeOptionsQuery.isLoading || giteeIssuesQuery.isLoading ? (
                     <div className="muted xs p-3 text-center">
                       {t(language, "gitee.loading")}
                     </div>
+                  ) : giteeOptionsQuery.isError ? (
+                    <Alert variant="error" data-testid="gitee-options-error">
+                      <Icon icon={AlertTriangle} size={14} />
+                      <AlertDescription>
+                        {t(language, "gitee.optionsLoadFailed")}
+                        {describeClientError(language, giteeOptionsQuery.error)}
+                      </AlertDescription>
+                    </Alert>
                   ) : giteeIssuesQuery.isError ? (
                     <Alert variant="error">
                       <Icon icon={AlertTriangle} size={14} />
@@ -814,6 +843,18 @@ export function NewRequirementModal({ m, common }: { m: ModalVariant<"new_req">;
                     })
                   )}
                 </ScrollArea>
+                {!unmatchedGiteeFacets && giteeIssuesQuery.hasNextPage && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    type="button"
+                    data-testid="gitee-load-more"
+                    disabled={giteeIssuesQuery.isFetching}
+                    onClick={() => void giteeIssuesQuery.fetchNextPage()}
+                  >
+                    {t(language, giteeIssuesQuery.isFetchingNextPage ? "gitee.loading" : "gitee.loadMore")}
+                  </Button>
+                )}
               </>
             )}
 

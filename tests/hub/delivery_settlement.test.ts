@@ -353,19 +353,41 @@ describe("durable delivery settlement", () => {
     const commit = squashOnRemote(repo, sandbox);
     discardSandboxWorktree(repo, "REQ-001");
     let providerReads = 0;
+    const enterpriseToken = "enterprise-secret";
     const server = await startWorkbenchServer({
       root: repo, port: 0, writeDiscovery: false, hubMode: false,
       githubDeps: { whichGh: () => { throw new Error("Gitee must not invoke GitHub"); } },
       giteeDeps: {
-        token: "test-token",
-        fetch: async (url) => {
-          expect(url).toContain("/repos/owner/repo/pulls/7");
-          providerReads++;
-          return new Response(JSON.stringify({
-            number: 7, html_url: "https://gitee.com/owner/repo/pulls/7", title: "Accepted feature",
-            state: "merged", head: { ref: sandbox.branch }, base: { ref: "main" },
-            merged_at: new Date().toISOString(), merge_commit_sha: commit,
-          }), { status: 200, headers: { "Content-Type": "application/json" } });
+        enterpriseToken,
+        fetch: async (url, init) => {
+          const parsed = new URL(url);
+          expect(parsed.origin).toBe("https://api.gitee.com");
+          expect(url).not.toContain(enterpriseToken);
+          expect(new Headers(init?.headers).get("Authorization")).toBe(`Bearer ${enterpriseToken}`);
+          const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status });
+          if (parsed.pathname === "/enterprises/list") {
+            return json({ total_count: 1, data: [{ id: 8, path: "owner" }] });
+          }
+          if (parsed.pathname === "/enterprises/8/projects") {
+            expect(parsed.searchParams.get("search")).toBe("repo");
+            return json({ total_count: 1, data: [{ id: 17, path_with_namespace: "owner/repo" }] });
+          }
+          if (parsed.pathname === "/enterprises/8/projects/17/pull_requests") {
+            providerReads++;
+            return json({
+              total_count: 1,
+              data: [{
+                id: 70,
+                iid: 7,
+                title: "Accepted feature",
+                state: "merged",
+                source_branch: sandbox.branch,
+                target_branch: "main",
+                merged_at: new Date().toISOString(),
+              }],
+            });
+          }
+          throw new Error(`Unexpected Gitee request: ${parsed.pathname}`);
         },
       },
     });
@@ -373,8 +395,9 @@ describe("durable delivery settlement", () => {
     const response = await fetch(`${server.url}/api/requirements/REQ-001/github/pr-sync`, {
       method: "POST", headers: { "Content-Type": "application/json" }, body: "{}",
     });
-    expect(response.status).toBe(200);
-    const result = await response.json() as { detail: { completion: { status: string } }; mainUpdated: boolean };
+    const responseText = await response.text();
+    expect(response.status, responseText).toBe(200);
+    const result = JSON.parse(responseText) as { detail: { completion: { status: string } }; mainUpdated: boolean };
     expect(result.detail.completion.status).toBe("complete");
     expect(result.mainUpdated).toBe(true);
     expect(providerReads).toBe(1);

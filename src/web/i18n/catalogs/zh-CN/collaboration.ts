@@ -517,7 +517,6 @@ export const messages = {
   "routing.fallbackEffortTitle": "备选模型推理强度 (Reasoning Effort)",
   "routing.automationTitle": "执行自动化策略",
   "routing.projectLangTitle": "项目输出语言",
-  "routing.gotoGlobalToken": "前往全局偏好配置 Token",
   "routing.worktreeDisabledHint": "关闭 Worktree 隔离后，以下沙箱初始化与预览配置不会生效。",
   "routing.unsavedChanges": "有未保存更改：{sections}",
   "routing.saveAll": "保存设置",

@@ -24,6 +24,7 @@ export {
   useAuthStatusQuery,
   useGitHubStatusQuery,
   useGiteeStatusQuery,
+  useGiteeImportOptionsQuery,
   useGiteeIssuesQuery,
   useRequirementRunsQuery,
   useRunContextQuery,

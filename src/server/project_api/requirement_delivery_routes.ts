@@ -27,7 +27,7 @@ import { cleanupSandboxOnCancel, inspectSandboxDrift, syncSandboxPrAndCleanup } 
 import { ProjectApiContext, jsonResponse, readBody, rebuildWebBundleSilently } from "./shared.ts";
 
 export async function handleRequirementDeliveryRoutes(req: Request, url: URL, method: string, sub: string, id: string, base: string, ctx: ProjectApiContext): Promise<Response | null> {
-  const { deps, resolveGiteeToken, resolveRemoteUrl, trySyncIssueMilestone } = ctx;
+  const { deps, resolveRemoteUrl, trySyncIssueMilestone } = ctx;
   if (method === "GET" && sub === "archive-preview") {
     return jsonResponse(getRequirementArchivePreview(base, id));
   }
@@ -49,7 +49,6 @@ export async function handleRequirementDeliveryRoutes(req: Request, url: URL, me
     const preview = await getRequirementDeliveryPreview(base, id, {
       ...deps.githubDeps,
       giteeDeps: deps.giteeDeps,
-      giteeToken: resolveGiteeToken(),
     });
     const sandboxDrift = preview.sandboxActive
       ? await inspectSandboxDrift(base, id, { includeSiblings: true, fetchRemote: false }).catch(() => null)
@@ -79,7 +78,6 @@ export async function handleRequirementDeliveryRoutes(req: Request, url: URL, me
       {
         ...deps.githubDeps,
         giteeDeps: deps.giteeDeps,
-        giteeToken: resolveGiteeToken(),
       },
     );
     if (body.createPr !== true) {
@@ -114,16 +112,10 @@ export async function handleRequirementDeliveryRoutes(req: Request, url: URL, me
         projectMeta?.gitee?.enterprise ||
         detectGitRemoteProvider(remoteUrl) === "gitee";
       if (isGitee && body.provider !== "github") {
-        const token = resolveGiteeToken();
-        if (!token) {
-          throw new WorkbenchError("invalid_input", "尚未配置 Gitee 私人令牌 (Access Token)", {
-            messageKey: "gitee.errTokenMissing",
-          });
-        }
         const remoteRepo = projectMeta?.gitee?.repo ?? parseGiteeRepoFromRemoteUrl(remoteUrl);
         const enterprise = projectMeta?.gitee?.enterprise ?? extractGiteeOwner(remoteRepo);
         const issue = await viewGiteeIssue(
-          { token, issueRef: String(body.issueRef), enterprise, repo: remoteRepo },
+          { issueRef: String(body.issueRef), enterprise, repo: remoteRepo },
           deps.giteeDeps,
         );
         const targetRepo = remoteRepo ?? issue.repository ?? "";
@@ -241,7 +233,7 @@ export async function handleRequirementDeliveryRoutes(req: Request, url: URL, me
         forceCleanup: body.forceCleanup === true,
         onBeforeCleanup: () => deps.previewManager?.stopPreview(base, id, "cleanup"),
       },
-      { ...deps.githubDeps, giteeDeps: deps.giteeDeps, giteeToken: resolveGiteeToken() },
+      { ...deps.githubDeps, giteeDeps: deps.giteeDeps },
     );
     const webBundleChanged = (synced.mainUpdated || synced.cleanedSandbox) && synced.touchesWeb;
     const webState = await rebuildWebBundleSilently(deps, webBundleChanged);

@@ -66,11 +66,7 @@ function isRepositoryDirty(lm: RoutingModalData): boolean {
 }
 
 function isHubDirty(lm: RoutingModalData, savedHubLang: OutputLanguage): boolean {
-  return (
-    (lm.hubLangDraft !== undefined && lm.hubLangDraft !== savedHubLang) ||
-    Boolean(lm.clearGiteeToken) ||
-    Boolean((lm.giteeTokenDraft ?? "").trim())
-  );
+  return lm.hubLangDraft !== undefined && lm.hubLangDraft !== savedHubLang;
 }
 
 const SECTION_META: Record<
@@ -145,7 +141,6 @@ export function RoutingSettingsModal({
 
   const hubLangValue = m.hubLangDraft ?? hub?.outputLanguage ?? "zh-CN";
   const savedHubLang = hub?.outputLanguage ?? "zh-CN";
-  const giteeTokenValue = m.giteeTokenDraft ?? "";
   const projLangValue = m.projLangDraft ?? project?.project?.outputLanguage ?? "inherit";
   const projProviderValue: GitRemoteProvider = m.projProviderDraft ?? (isGiteeProject ? "gitee" : "github");
   const ghRepoValue = m.ghRepoDraft ?? project?.project?.github?.repo ?? githubStatus?.repo ?? "";
@@ -213,12 +208,7 @@ export function RoutingSettingsModal({
     const currentSection = resolveSettingsSection(lm.tab);
     const latestCfg = lm.draft ?? routing;
 
-    const tokenPatch = lm.clearGiteeToken
-      ? null
-      : (lm.giteeTokenDraft ?? "").trim()
-        ? (lm.giteeTokenDraft ?? "").trim()
-        : undefined;
-    const shouldSaveHub = lm.hubLangDraft !== undefined || tokenPatch !== undefined;
+    const shouldSaveHub = lm.hubLangDraft !== undefined;
     const projectDraftDirty = isVerificationDirty(lm) || isRepositoryDirty(lm);
     const routingChanged = Boolean(lm.draft && routing && JSON.stringify(lm.draft) !== JSON.stringify(routing));
 
@@ -235,10 +225,9 @@ export function RoutingSettingsModal({
 
     const res = await runBusy(async () => {
       if (saveHub) {
-        await api.updateHubPreferences({
-          ...(lm.hubLangDraft !== undefined ? { outputLanguage: lm.hubLangDraft } : {}),
-          ...(tokenPatch !== undefined ? { giteeAccessToken: tokenPatch } : {}),
-        });
+        await api.updateHubPreferences(
+          lm.hubLangDraft !== undefined ? { outputLanguage: lm.hubLangDraft } : {},
+        );
       }
 
       if (saveProject && project) {
@@ -515,17 +504,12 @@ export function RoutingSettingsModal({
                 giteeBaseValue={giteeBaseValue}
                 githubStatus={githubStatus}
                 giteeStatus={giteeStatus}
-                giteeTokenConfigured={Boolean(hub?.giteeTokenConfigured)}
                 updateModal={updateModal}
               />
             ) : (
               <GlobalSettingsSection
                 language={language}
                 hubLangValue={hubLangValue}
-                giteeTokenValue={giteeTokenValue}
-                clearGiteeToken={m.clearGiteeToken}
-                giteeTokenConfigured={Boolean(hub?.giteeTokenConfigured)}
-                giteeTokenMasked={hub?.giteeTokenMasked}
                 updateModal={updateModal}
               />
             )}

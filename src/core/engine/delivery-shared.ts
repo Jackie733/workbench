@@ -67,7 +67,6 @@ export function normalizeDeliveryFiles(files: string[]): string[] {
 
 export type DeliveryCommandDeps = GitHubCommandDeps & {
   giteeDeps?: GiteeApiDeps;
-  giteeToken?: string | null;
 };
 
 export async function resolveProjectRemoteProvider(

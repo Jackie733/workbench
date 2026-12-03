@@ -700,7 +700,6 @@ export async function mergeSandboxToMain(
 
 export type SandboxPrSyncDeps = GitHubCommandDeps & {
   giteeDeps?: GiteeApiDeps;
-  giteeToken?: string | null;
   fetchRemoteBranch?: typeof fetchRemoteBranch;
   fetchAndFastForwardBranch?: typeof fetchAndFastForwardBranch;
 };
@@ -730,10 +729,17 @@ export async function syncSandboxPrAndCleanup(
     const existingPr = current.state.github?.pr;
     if (!repo || !existingPr) throw new WorkbenchError("not_found", `需求 ${reqId} 尚未创建关联的 PR`);
     const isGitee = current.state.github?.provider === "gitee" || /gitee\.com/i.test(existingPr.url);
-    const token = (deps?.giteeToken ?? deps?.giteeDeps?.token ?? process.env.GITEE_ACCESS_TOKEN ?? "").trim();
-    if (isGitee && !token) throw new WorkbenchError("invalid_input", "尚未配置 Gitee 私人令牌 (Access Token)");
+    const giteeEnterprise = current.state.github?.enterprise ?? null;
     const latestPr = isGitee
-      ? await viewGiteePr({ repo, prNumber: existingPr.number, token: token! }, deps?.giteeDeps)
+      ? await viewGiteePr(
+          {
+            repo,
+            enterprise: giteeEnterprise,
+            prNumber: existingPr.number,
+            providerId: existingPr.providerId ?? null,
+          },
+          deps?.giteeDeps,
+        )
       : await viewGitHubPr({ root: base, repo, prNumber: existingPr.number }, deps);
     let detail = await recordRequirementGitHubSync(base, reqId, {
       prPatch: latestPr,

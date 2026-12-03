@@ -86,7 +86,7 @@ export interface HubConfig {
   activeProjectId: string | null;
   projects: HubProjectEntry[];
   outputLanguage?: OutputLanguage;
-  giteeAccessToken?: string;
+
   observability?: HubObservabilityConfig;
 }
 

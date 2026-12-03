@@ -95,8 +95,6 @@ export function readHubConfig(): HubConfig {
         : (projects[0]?.id ?? null);
 
     const outputLanguage = normalizeOutputLanguage(raw.outputLanguage) ?? DEFAULT_OUTPUT_LANGUAGE;
-    const giteeAccessToken =
-      typeof raw.giteeAccessToken === "string" && raw.giteeAccessToken.trim() ? raw.giteeAccessToken.trim() : undefined;
     const observability = normalizeObservabilityConfig(raw.observability);
 
     return {
@@ -104,7 +102,6 @@ export function readHubConfig(): HubConfig {
       activeProjectId: activeId,
       projects,
       outputLanguage,
-      ...(giteeAccessToken ? { giteeAccessToken } : {}),
       ...(observability ? { observability } : {}),
     };
   } catch {
@@ -264,10 +261,7 @@ export function updateHubProjectMeta(
   return cfg;
 }
 
-export function updateHubPreferences(patch: {
-  outputLanguage?: OutputLanguage;
-  giteeAccessToken?: string | null;
-}): HubConfig {
+export function updateHubPreferences(patch: { outputLanguage?: OutputLanguage }): HubConfig {
   const config = readHubConfig();
   if (patch.outputLanguage !== undefined) {
     const valid = normalizeOutputLanguage(patch.outputLanguage);
@@ -275,17 +269,6 @@ export function updateHubPreferences(patch: {
       throw new WorkbenchError("invalid_input", `不支持的输出语言配置: ${String(patch.outputLanguage)}`);
     }
     config.outputLanguage = valid;
-  }
-  if (patch.giteeAccessToken !== undefined) {
-    if (patch.giteeAccessToken === null || patch.giteeAccessToken.trim() === "") {
-      delete config.giteeAccessToken;
-    } else {
-      const clean = patch.giteeAccessToken.trim();
-      if (clean.length > 512 || /[\0\r\n\s]/.test(clean)) {
-        throw new WorkbenchError("invalid_input", "Gitee 私人令牌格式不合法（不能包含空白或控制字符）");
-      }
-      config.giteeAccessToken = clean;
-    }
   }
   return writeHubConfig(config);
 }
@@ -357,20 +340,6 @@ export function updateHubObservability(patch: HubObservabilityConfig): HubConfig
     delete config.observability;
   }
   return writeHubConfig(config);
-}
-
-export function resolveEffectiveGiteeToken(cfg?: HubConfig | null): string | null {
-  const configured = cfg?.giteeAccessToken?.trim();
-  if (configured) return configured;
-  const envToken = process.env.GITEE_ACCESS_TOKEN?.trim();
-  return envToken || null;
-}
-
-export function maskAccessToken(token?: string | null): string | null {
-  const clean = token?.trim();
-  if (!clean) return null;
-  if (clean.length <= 4) return "••••";
-  return `••••${clean.slice(-4)}`;
 }
 
 export function writeDaemonInfo(info: DaemonInfo): string {
