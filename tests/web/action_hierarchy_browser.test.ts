@@ -243,6 +243,15 @@ suite("Issue #17 Home 与工作区主次操作层级", () => {
         allEnabled: true,
         allLabeled: true,
       });
+      const populatedHomePrimaryActions = await page.evaluate(() =>
+        Array.from(document.querySelectorAll<HTMLButtonElement>('[data-testid="home-view"] button'))
+          .filter((button) => {
+            const rect = button.getBoundingClientRect();
+            return button.classList.contains("bg-primary") && rect.width > 0 && rect.height > 0 && getComputedStyle(button).visibility !== "hidden";
+          })
+          .map((button) => button.dataset.testid ?? ""),
+      );
+      expect(populatedHomePrimaryActions).toEqual(["new-req-btn"]);
       await clickReady(page, '[data-testid="back-home-btn"]');
 
       const expectedByScope: Array<[string, string[]]> = [
@@ -275,6 +284,14 @@ suite("Issue #17 Home 与工作区主次操作层级", () => {
         { timeout: 5_000 },
         requirements.coding,
       );
+      await page.waitForSelector('[data-testid="workspace-detail"]', { timeout: 5_000 });
+      await page.evaluate(() => (document.querySelector('[data-testid="back-home-btn"]') as HTMLButtonElement).focus());
+      await page.keyboard.press("Enter");
+      await page.waitForFunction(
+        () => !document.querySelector('[data-testid="workspace-detail"]') && document.querySelectorAll('.req-row[aria-current="true"]').length === 0,
+        { timeout: 5_000 },
+      );
+      await page.waitForSelector('[data-testid="home-view"]', { timeout: 5_000 });
       await page.evaluate((id: string) => {
         (document.querySelector(`[data-testid="req-row-${id}"]`) as HTMLElement).focus();
       }, requirements.active);
@@ -303,6 +320,7 @@ suite("Issue #17 Home 与工作区主次操作层级", () => {
     const root = initGitRepoIn(tempDirs);
     await initProject(root, { name: "操作层级回归", privacyMode: "local" });
     const requirements = await seedHierarchyRequirements(root);
+    const githubIssueSyncCommands: string[][] = [];
     const executor = new HubExecutor({
       initialHarnesses: [installedCodexHarness()],
       commandBuilder: () => ({
@@ -311,7 +329,20 @@ suite("Issue #17 Home 与工作区主次操作层级", () => {
         displayCommand: "issue-17-run",
       }),
     });
-    const server = await startWorkbenchServer({ root, port: 0, writeDiscovery: false, hubMode: true, executor });
+    const server = await startWorkbenchServer({
+      root,
+      port: 0,
+      writeDiscovery: false,
+      hubMode: true,
+      executor,
+      githubDeps: {
+        whichGh: () => "/test/gh",
+        runGh: async (_ghBin, args) => {
+          githubIssueSyncCommands.push(args);
+          return { code: 0, stdout: "", stderr: "" };
+        },
+      },
+    });
     servers.push(server);
     const page = await browser!.newPage();
     const pageErrors: string[] = [];
@@ -397,6 +428,15 @@ suite("Issue #17 Home 与工作区主次操作层级", () => {
       await clickReady(page, '[data-action="set-scope"][data-value="all"]');
       await clickReady(page, `[data-testid="req-row-${requirements.done}"]`);
       await page.waitForSelector('[data-testid="open-deliver-btn"]', { timeout: 8_000 });
+      const donePrimaryActions = await page.evaluate(() =>
+        Array.from(document.querySelectorAll<HTMLButtonElement>('[data-testid="action-banner"] button'))
+          .filter((button) => {
+            const rect = button.getBoundingClientRect();
+            return button.classList.contains("bg-primary") && rect.width > 0 && rect.height > 0 && getComputedStyle(button).visibility !== "hidden";
+          })
+          .map((button) => button.dataset.testid ?? ""),
+      );
+      expect(donePrimaryActions).toHaveLength(1);
       const deliveryHierarchy = await page.evaluate(() => {
         const report = (testId: string) => {
           const button = document.querySelector(`[data-testid="${testId}"]`) as HTMLButtonElement | null;
@@ -417,7 +457,7 @@ suite("Issue #17 Home 与工作区主次操作层级", () => {
           reopen: report("action-reopen"),
         };
       });
-      expect(deliveryHierarchy.deliver.className).toContain("bg-popover");
+      expect(deliveryHierarchy.deliver.className).toContain("bg-primary");
       expect(deliveryHierarchy.deliver.visible).toBe(true);
       expect(deliveryHierarchy.deliver.enabled).toBe(true);
       expect(deliveryHierarchy.deliver.label).toBeTruthy();
@@ -485,9 +525,47 @@ suite("Issue #17 Home 与工作区主次操作层级", () => {
       expect(menuHierarchy.cancelLabel).toBeTruthy();
       expect(menuHierarchy.cancelAfterSeparator).toBe(true);
       expect(menuHierarchy.cancelOutsideMenu).toBe(false);
+      await page.setViewport({ width: 390, height: 844 });
+      const narrowMenuState = await page.evaluate(() => {
+        const withinViewport = (element: Element | null) => {
+          if (!(element instanceof HTMLElement)) return false;
+          const rect = element.getBoundingClientRect();
+          return rect.width > 0 && rect.height > 0 && getComputedStyle(element).visibility !== "hidden" && rect.left >= 0 && rect.right <= window.innerWidth && rect.top >= 0 && rect.bottom <= window.innerHeight;
+        };
+        const banner = document.querySelector('[data-testid="action-banner"]');
+        const menuButton = document.querySelector('[data-testid="more-menu-btn"]');
+        const menu = document.querySelector('[data-testid="more-menu"]');
+        const sync = document.querySelector('[data-testid="menu-sync-issue-btn"]') as HTMLButtonElement | null;
+        const primaryActions = Array.from(banner?.querySelectorAll<HTMLButtonElement>("button") ?? [])
+          .filter((button) => button.classList.contains("bg-primary") && withinViewport(button));
+        return {
+          primaryCount: primaryActions.length,
+          primaryInBounds: primaryActions.every(withinViewport),
+          menuButtonInBounds: withinViewport(menuButton),
+          menuButtonEnabled: Boolean(menuButton && !(menuButton as HTMLButtonElement).disabled),
+          menuInBounds: withinViewport(menu),
+          syncInBounds: withinViewport(sync),
+          syncEnabled: Boolean(sync && !sync.disabled),
+          pageWidth: document.documentElement.scrollWidth,
+        };
+      });
+      expect(narrowMenuState.primaryCount).toBe(1);
+      expect(narrowMenuState.primaryInBounds).toBe(true);
+      expect(narrowMenuState.menuButtonInBounds).toBe(true);
+      expect(narrowMenuState.menuButtonEnabled).toBe(true);
+      expect(narrowMenuState.menuInBounds).toBe(true);
+      expect(narrowMenuState.syncInBounds).toBe(true);
+      expect(narrowMenuState.syncEnabled).toBe(true);
+      expect(narrowMenuState.pageWidth).toBeLessThanOrEqual(390);
       expect(await focusMenuItem(page, "menu-sync-issue-btn")).toBe(true);
-      await page.keyboard.press("Escape");
+      await page.keyboard.press("Enter");
+      await page.waitForFunction(
+        () => Array.from(document.querySelectorAll('[data-slot="toast-title"]')).some((toast) => toast.textContent?.includes("已同步状态至 Issue #17")),
+        { timeout: 10_000 },
+      );
+      expect(githubIssueSyncCommands.some((args) => args.includes("comment") && args.includes("17") && args.includes("--repo") && args.includes("acme/workbench"))).toBe(true);
 
+      await page.setViewport({ width: 1000, height: 960 });
       await clickReady(page, '[data-testid="back-home-btn"]');
       await page.waitForSelector('[data-testid="home-view"]', { timeout: 5_000 });
       await clickReady(page, '[data-action="set-scope"][data-value="all"]');
@@ -519,9 +597,14 @@ suite("Issue #17 Home 与工作区主次操作层级", () => {
         const discardRect = discard?.getBoundingClientRect();
         return {
           stage: document.querySelector('[data-testid="ws-stage-badge"]')?.textContent?.trim() ?? "",
+          primaryCount: Array.from(document.querySelectorAll<HTMLButtonElement>('[data-testid="action-banner"] button'))
+            .filter((button) => {
+              const rect = button.getBoundingClientRect();
+              return button.classList.contains("bg-primary") && rect.width > 0 && rect.height > 0 && getComputedStyle(button).visibility !== "hidden";
+            }).length,
           reopenVisible: Boolean(reopen && reopenRect && reopenRect.width > 0 && reopenRect.height > 0 && getComputedStyle(reopen).visibility !== "hidden"),
           reopenEnabled: Boolean(reopen && !reopen.disabled),
-          reopenSecondary: Boolean(reopen?.className.includes("bg-popover")),
+          reopenPrimary: Boolean(reopen?.className.includes("bg-primary")),
           reopenLabel: reopen?.innerText.trim() ?? "",
           discardVisible: Boolean(discard && discardRect && discardRect.width > 0 && discardRect.height > 0 && getComputedStyle(discard).visibility !== "hidden"),
           discardEnabled: Boolean(discard && !discard.disabled),
@@ -531,9 +614,10 @@ suite("Issue #17 Home 与工作区主次操作层级", () => {
         };
       });
       expect(cancelledState.stage).toContain("已取消");
+      expect(cancelledState.primaryCount).toBe(1);
       expect(cancelledState.reopenVisible).toBe(true);
       expect(cancelledState.reopenEnabled).toBe(true);
-      expect(cancelledState.reopenSecondary).toBe(true);
+      expect(cancelledState.reopenPrimary).toBe(true);
       expect(cancelledState.reopenLabel).toBeTruthy();
       expect(cancelledState.discardVisible).toBe(true);
       expect(cancelledState.discardEnabled).toBe(true);
