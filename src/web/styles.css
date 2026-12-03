@@ -1342,7 +1342,7 @@
 .dot.working { background: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
 
 .model-runner-trigger { min-width: 0; flex-shrink: 1; }
-.routing-picker-trigger { width: 230px; max-width: 280px; min-width: 0; flex-shrink: 1; justify-content: space-between; }
+.routing-picker-trigger { width: 100%; max-width: 100%; min-width: 0; flex-shrink: 1; justify-content: space-between; }
 .model-runner-trigger .truncate { min-width: 0; }
 .routing-picker-trigger .truncate { min-width: 0; }
 

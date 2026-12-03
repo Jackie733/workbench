@@ -161,8 +161,8 @@ describe("REQ-019 P0 关键按钮接入范围", () => {
       expectAsyncAction(drawer, testId);
     }
 
-    const routing = read("src/web/components/RoutingSettingsModal.tsx");
-    for (const testId of ["refresh-harnesses-btn", "save-routing-btn", "save-project-btn"]) {
+    const routing = readModuleGroup("src/web/components/RoutingSettingsModal.tsx", "src/web/components/routing");
+    for (const testId of ["refresh-harnesses-btn", "save-settings-btn"]) {
       expectAsyncAction(routing, testId);
     }
   });

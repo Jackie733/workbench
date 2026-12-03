@@ -16,27 +16,10 @@ import { runVerification } from "../../src/core/runner.ts";
 import { startWorkbenchServer, type WorkbenchServerHandle } from "../../src/server/index.ts";
 import { resolveTestBrowser } from "./browser_env.ts";
 import { selectUiOption } from "./coss_select_helper.ts";
+import { type BrowserInstance, type BrowserPage, clickReady } from "./e2e_helpers.ts";
 
 const browserEnv = resolveTestBrowser();
 const HAS_BROWSER = browserEnv !== null;
-
-interface BrowserPage {
-  setViewport(vp: { width: number; height: number }): Promise<void>;
-  goto(url: string, opts?: { waitUntil?: string }): Promise<unknown>;
-  waitForSelector(sel: string, opts?: { timeout?: number }): Promise<unknown>;
-  waitForFunction(fn: string | ((...args: unknown[]) => boolean), opts?: { timeout?: number }, ...args: unknown[]): Promise<unknown>;
-  click(sel: string): Promise<void>;
-  select(sel: string, ...values: string[]): Promise<string[]>;
-  type(sel: string, text: string): Promise<void>;
-  keyboard: { press(key: string): Promise<void> };
-  evaluate<T>(fn: (...args: any[]) => T, ...args: any[]): Promise<T>;
-  close(): Promise<void>;
-}
-
-interface BrowserInstance {
-  newPage(): Promise<BrowserPage>;
-  close(): Promise<void>;
-}
 
 const tempDirs: string[] = [];
 const servers: WorkbenchServerHandle[] = [];
@@ -205,14 +188,15 @@ describe("Gitee Web UI workflow", () => {
       await page.setViewport({ width: 1360, height: 860 });
       await page.goto(server.url, { waitUntil: "networkidle2" });
 
-      // 1. Open Settings -> configure Gitee Token.
-      await page.waitForSelector('[data-testid="open-routing-btn"]', { timeout: 10_000 });
-      await page.click('[data-testid="open-routing-btn"]');
-      await page.waitForSelector('[data-testid="settings-tab-project"]', { timeout: 10_000 });
-      await page.click('[data-testid="settings-tab-project"]');
+      // Missing-token import errors link directly to global credentials.
+      await page.waitForSelector('[data-testid="new-req-btn"]', { timeout: 10_000 });
+      await clickReady(page, '[data-testid="new-req-btn"]');
+      await clickReady(page, '[data-testid="new-req-mode-import"]');
+      await clickReady(page, '[data-testid="goto-gitee-settings-btn"]');
+      await page.waitForSelector('[data-testid="settings-pane-global"]', { timeout: 10_000 });
       await page.waitForSelector('[data-testid="hub-gitee-token-input"]', { timeout: 10_000 });
       await page.type('[data-testid="hub-gitee-token-input"]', "web-gitee-token");
-      await page.click('[data-testid="save-project-btn"]');
+      await page.click('[data-testid="save-settings-btn"]');
       await page.waitForFunction(() => !document.querySelector('[data-testid="routing-modal"]'), { timeout: 10_000 });
 
       // 2. Open New Requirement -> switch to Gitee import tab -> list and select #I8WEB1 -> import draft.
@@ -390,11 +374,11 @@ describe("Gitee Web UI workflow", () => {
 
       await page.waitForSelector('[data-testid="open-routing-btn"]', { timeout: 10_000 });
       await page.click('[data-testid="open-routing-btn"]');
-      await page.waitForSelector('[data-testid="settings-tab-project"]', { timeout: 10_000 });
-      await page.click('[data-testid="settings-tab-project"]');
+      await page.waitForSelector('[data-testid="settings-tab-global"]', { timeout: 10_000 });
+      await page.click('[data-testid="settings-tab-global"]');
       await page.waitForSelector('[data-testid="hub-gitee-token-input"]', { timeout: 10_000 });
       await page.type('[data-testid="hub-gitee-token-input"]', "web-gitee-token");
-      await page.click('[data-testid="save-project-btn"]');
+      await page.click('[data-testid="save-settings-btn"]');
       await page.waitForFunction(() => !document.querySelector('[data-testid="routing-modal"]'), { timeout: 10_000 });
 
       const openImport = async () => {
@@ -497,11 +481,11 @@ describe("Gitee Web UI workflow", () => {
 
       await page.waitForSelector('[data-testid="open-routing-btn"]', { timeout: 10_000 });
       await page.click('[data-testid="open-routing-btn"]');
-      await page.waitForSelector('[data-testid="settings-tab-project"]', { timeout: 10_000 });
-      await page.click('[data-testid="settings-tab-project"]');
+      await page.waitForSelector('[data-testid="settings-tab-global"]', { timeout: 10_000 });
+      await page.click('[data-testid="settings-tab-global"]');
       await page.waitForSelector('[data-testid="hub-gitee-token-input"]', { timeout: 10_000 });
       await page.type('[data-testid="hub-gitee-token-input"]', "web-gitee-token");
-      await page.click('[data-testid="save-project-btn"]');
+      await page.click('[data-testid="save-settings-btn"]');
       await page.waitForFunction(() => !document.querySelector('[data-testid="routing-modal"]'), { timeout: 10_000 });
 
       const openImport = async () => {
@@ -606,15 +590,15 @@ describe("Gitee Web UI workflow", () => {
 
       await page.waitForSelector('[data-testid="open-routing-btn"]', { timeout: 10_000 });
       await page.click('[data-testid="open-routing-btn"]');
-      await page.waitForSelector('[data-testid="settings-tab-project"]', { timeout: 10_000 });
-      await page.click('[data-testid="settings-tab-project"]');
+      await page.waitForSelector('[data-testid="settings-tab-repository"]', { timeout: 10_000 });
+      await page.click('[data-testid="settings-tab-repository"]');
 
       await page.waitForSelector('[data-testid="project-provider-gitee"]', { timeout: 10_000 });
       await page.click('[data-testid="project-provider-gitee"]');
       await page.waitForSelector('[data-testid="project-gitee-repo-input"]', { timeout: 10_000 });
       await page.type('[data-testid="project-gitee-repo-input"]', "openstring/deepmdt-frontend-pc");
       await page.type('[data-testid="project-gitee-enterprise-input"]', "openstring");
-      await page.click('[data-testid="save-project-btn"]');
+      await page.click('[data-testid="save-settings-btn"]');
       await page.waitForFunction(() => !document.querySelector('[data-testid="routing-modal"]'), { timeout: 10_000 });
 
       await page.click('[data-testid="new-req-btn"]');
@@ -649,20 +633,20 @@ describe("Gitee Web UI workflow", () => {
       // 1. Save an invalid token that triggers mock HTTP 401 Unauthorized, then switch UI to English.
       await page.waitForSelector('[data-testid="open-routing-btn"]', { timeout: 10_000 });
       await page.click('[data-testid="open-routing-btn"]');
-      await page.waitForSelector('[data-testid="settings-tab-project"]', { timeout: 10_000 });
-      await page.click('[data-testid="settings-tab-project"]');
+      await page.waitForSelector('[data-testid="settings-tab-global"]', { timeout: 10_000 });
+      await page.click('[data-testid="settings-tab-global"]');
       await page.waitForSelector('[data-testid="hub-gitee-token-input"]', { timeout: 10_000 });
       await page.type('[data-testid="hub-gitee-token-input"]', "bad-gitee-token");
-      await page.click('[data-testid="save-project-btn"]');
+      await page.click('[data-testid="save-settings-btn"]');
       await page.waitForFunction(() => !document.querySelector('[data-testid="routing-modal"]'), { timeout: 10_000 });
 
       await selectUiOption(page, '[data-testid="ui-language-select"]', "en");
       await page.waitForFunction(() => document.documentElement.lang === "en", { timeout: 10_000 });
 
-      // 2. Settings -> Project tab displays English Gitee auth failure with HTTP status & upstream detail.
-      await page.click('[data-testid="open-routing-btn"]');
-      await page.waitForSelector('[data-testid="settings-tab-project"]', { timeout: 10_000 });
-      await page.click('[data-testid="settings-tab-project"]');
+      // 2. Settings -> Repository tab displays English Gitee auth failure with HTTP status & upstream detail.
+      await clickReady(page, '[data-testid="open-routing-btn"]', 10_000);
+      await page.waitForSelector('[data-testid="settings-tab-repository"]', { timeout: 10_000 });
+      await page.click('[data-testid="settings-tab-repository"]');
       await page.waitForSelector('[data-testid="project-provider-status"]', { timeout: 10_000 });
       const badgeText = await page.evaluate(
         () => document.querySelector('[data-testid="project-provider-status"]')?.textContent ?? "",
@@ -714,11 +698,11 @@ describe("Gitee Web UI workflow", () => {
       // 1. Configure valid token so manual import pane submits to backend validation.
       await page.waitForSelector('[data-testid="open-routing-btn"]', { timeout: 10_000 });
       await page.click('[data-testid="open-routing-btn"]');
-      await page.waitForSelector('[data-testid="settings-tab-project"]', { timeout: 10_000 });
-      await page.click('[data-testid="settings-tab-project"]');
+      await page.waitForSelector('[data-testid="settings-tab-global"]', { timeout: 10_000 });
+      await page.click('[data-testid="settings-tab-global"]');
       await page.waitForSelector('[data-testid="hub-gitee-token-input"]', { timeout: 10_000 });
       await page.type('[data-testid="hub-gitee-token-input"]', "web-gitee-token");
-      await page.click('[data-testid="save-project-btn"]');
+      await page.click('[data-testid="save-settings-btn"]');
       await page.waitForFunction(() => !document.querySelector('[data-testid="routing-modal"]'), { timeout: 10_000 });
 
       // 2. Submit invalid work item ref in English -> localized validation toast without Chinese text.

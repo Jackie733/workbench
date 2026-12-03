@@ -1147,7 +1147,7 @@ suite("Web E2E layout, routing picker, and bilingual UI flows", () => {
       await clickReady(page, '[data-testid="open-routing-btn"]');
       await page.waitForSelector('[data-testid="routing-modal"]', { timeout: 5000 });
       expect(await bodyText()).toContain("Workspace settings");
-      await page.click('[data-testid="settings-tab-project"]');
+      await page.click('[data-testid="settings-tab-repository"]');
       expect(
         await page.evaluate(
           () => document.querySelector('[data-testid="project-output-language-select"]')?.getAttribute("data-value") ?? "",
@@ -1161,7 +1161,7 @@ suite("Web E2E layout, routing picker, and bilingual UI flows", () => {
       expect(giteeStatusText.length).toBeGreaterThan(0);
       expect(/[\u4e00-\u9fff]/.test(giteeStatusText)).toBe(false);
       await page.type('[data-testid="project-gitee-base-input"]', " bad");
-      await page.click('[data-testid="save-project-btn"]');
+      await page.click('[data-testid="save-settings-btn"]');
       await page.waitForFunction(
         () =>
           Array.from(document.querySelectorAll('[data-slot="toast-root"]')).some((el) =>
@@ -1184,7 +1184,7 @@ suite("Web E2E layout, routing picker, and bilingual UI flows", () => {
       expect(githubStatusText.length).toBeGreaterThan(0);
       expect(/[\u4e00-\u9fff]/.test(githubStatusText)).toBe(false);
       await page.type('[data-testid="project-github-repo-input"]', "bad repo");
-      await page.click('[data-testid="save-project-btn"]');
+      await page.click('[data-testid="save-settings-btn"]');
       await page.waitForFunction(
         () =>
           Array.from(document.querySelectorAll('[data-slot="toast-root"]')).some((el) =>

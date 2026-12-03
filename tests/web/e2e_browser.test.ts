@@ -742,15 +742,17 @@ suite("WB-05 & WB-06 real Chromium E2E flows", () => {
       await clickReady(page, '[data-testid="open-routing-btn"]');
       await page.waitForSelector('[data-testid="routing-modal"]', { timeout: 5000 });
       expect(await page.evaluate(() => Boolean(document.querySelector('[data-testid="custom-model-input"]')))).toBe(false);
-      await clickReady(page, '[data-testid="settings-tab-project"]');
+      await clickReady(page, '[data-testid="settings-tab-global"]');
       await page.waitForSelector('[data-testid="hub-output-language-select"]', { timeout: 5000 });
       await selectUiOption(page, '[data-testid="hub-output-language-select"]', "en");
+      await clickReady(page, '[data-testid="settings-tab-repository"]');
       await page.waitForSelector('[data-testid="project-github-repo-input"]', { timeout: 5000 });
       const inheritLabel = await page.evaluate(
         () =>
           document.querySelector('[data-testid="project-output-language-select"]')?.textContent ?? "",
       );
       expect(inheritLabel).toContain("当前：zh-CN"); // 已持久化的全局语言，而非未保存草稿
+      await clickReady(page, '[data-testid="settings-tab-global"]');
       await selectUiOption(page, '[data-testid="hub-output-language-select"]', "zh-CN");
       await clickReady(page, '[data-testid="settings-tab-routing"]');
       // REQ-015 审查修复：长模型名在路由选择器中内部省略，锁定推理强度标签保持 28px 单行且悬浮提示展示完整值。
@@ -786,8 +788,9 @@ suite("WB-05 & WB-06 real Chromium E2E flows", () => {
       expect(lockedEffortMetrics.lockedTitle).toContain("XHigh (极高)");
       await page.select('[data-testid="route-select-defaultLead"]', "qodercn::Qwen4-Max");
       await selectUiOption(page, '[data-testid="route-effort-defaultLead"]', "xhigh");
-      await clickReady(page, '[data-testid="save-routing-btn"]');
+      await clickReady(page, '[data-testid="save-settings-btn"]');
       await page.waitForFunction(() => !document.querySelector('[data-testid="routing-modal"]'), { timeout: 5000 });
+      await page.waitForFunction(() => !document.querySelector('[data-slot="toast-root"]'), { timeout: 8000 });
 
       // Reopen immediately and verify saved routing/effort persisted, then customize model+effort, save, reopen & reload
       await clickReady(page, '[data-testid="open-routing-btn"]');
@@ -802,8 +805,9 @@ suite("WB-05 & WB-06 real Chromium E2E flows", () => {
       await selectUiOption(page, '[data-testid="route-effort-defaultLead"]', "high");
       await page.select('[data-testid="route-select-sotaLead"]', "opencode::opencode/deepseek-v4.1-flash-free");
       await selectUiOption(page, '[data-testid="route-effort-sotaLead"]', "medium");
-      await clickReady(page, '[data-testid="save-routing-btn"]');
+      await clickReady(page, '[data-testid="save-settings-btn"]');
       await page.waitForFunction(() => !document.querySelector('[data-testid="routing-modal"]'), { timeout: 5000 });
+      await page.waitForFunction(() => !document.querySelector('[data-slot="toast-root"]'), { timeout: 8000 });
 
       await clickReady(page, '[data-testid="open-routing-btn"]');
       await page.waitForSelector('[data-testid="routing-modal"]', { timeout: 5000 });
@@ -820,6 +824,29 @@ suite("WB-05 & WB-06 real Chromium E2E flows", () => {
         sotaLeadEffort: "medium",
       });
 
+      // Fallback reasoning effort + priority reorder + cross-tab unified save
+      await page.select('[data-testid="route-fallback-defaultLead-0"]', "qodercn::Qwen4-Max");
+      await selectUiOption(page, '[data-testid="route-fallback-effort-defaultLead-0"]', "high");
+      const hasSecondFallback = await page.evaluate(() =>
+        Boolean(document.querySelector('[data-testid="route-fallback-defaultLead-1"]')),
+      );
+      if (!hasSecondFallback) {
+        await clickReady(page, '[data-testid="add-fallback-defaultLead"]');
+        await page.waitForSelector('[data-testid="route-fallback-defaultLead-1"]', { timeout: 5000 });
+      }
+      await page.select('[data-testid="route-fallback-defaultLead-1"]', "opencode::opencode/deepseek-v4.1-flash-free");
+      await selectUiOption(page, '[data-testid="route-fallback-effort-defaultLead-1"]', "low");
+      await clickReady(page, '[data-testid="move-fallback-up-defaultLead-1"]');
+      await clickReady(page, '[data-testid="settings-tab-repository"]');
+      await page.waitForSelector('[data-testid="project-output-language-select"]', { timeout: 5000 });
+      await selectUiOption(page, '[data-testid="project-output-language-select"]', "zh-CN");
+      const dirtyText = await page.evaluate(
+        () => document.querySelector('[data-testid="settings-dirty-indicator"]')?.textContent ?? "",
+      );
+      expect(dirtyText.length).toBeGreaterThan(0);
+      await clickReady(page, '[data-testid="save-settings-btn"]');
+      await page.waitForFunction(() => !document.querySelector('[data-testid="routing-modal"]'), { timeout: 5000 });
+
       await page.goto(server.url, { waitUntil: "networkidle0" });
       await clickReady(page, `[data-testid="hub-project-${alphaId}"]`);
       await page.waitForSelector('[data-testid="req-row-REQ-001"]', { timeout: 5000 });
@@ -830,8 +857,25 @@ suite("WB-05 & WB-06 real Chromium E2E flows", () => {
         defaultLeadEffort: document.querySelector('[data-testid="route-effort-defaultLead"]')?.getAttribute("data-value") ?? "",
         sotaLeadModel: (document.querySelector('[data-testid="route-select-sotaLead"]') as HTMLSelectElement)?.value,
         sotaLeadEffort: document.querySelector('[data-testid="route-effort-sotaLead"]')?.getAttribute("data-value") ?? "",
+        fb0Model: (document.querySelector('[data-testid="route-fallback-defaultLead-0"]') as HTMLSelectElement)?.value,
+        fb0Effort: document.querySelector('[data-testid="route-fallback-effort-defaultLead-0"]')?.getAttribute("data-value") ?? "",
+        fb1Model: (document.querySelector('[data-testid="route-fallback-defaultLead-1"]') as HTMLSelectElement)?.value,
+        fb1Effort: document.querySelector('[data-testid="route-fallback-effort-defaultLead-1"]')?.getAttribute("data-value") ?? "",
       }));
-      expect(afterReload).toEqual(secondReopen);
+      expect(afterReload).toEqual({
+        ...secondReopen,
+        fb0Model: "opencode::opencode/deepseek-v4.1-flash-free",
+        fb0Effort: "low",
+        fb1Model: "qodercn::Qwen4-Max",
+        fb1Effort: "high",
+      });
+      await clickReady(page, '[data-testid="settings-tab-repository"]');
+      await page.waitForSelector('[data-testid="project-output-language-select"]', { timeout: 5000 });
+      expect(
+        await page.evaluate(
+          () => document.querySelector('[data-testid="project-output-language-select"]')?.getAttribute("data-value") ?? "",
+        ),
+      ).toBe("zh-CN");
       await clickReady(page, '[data-testid="routing-modal"] [data-slot="dialog-footer"] button:not([data-testid])');
       await page.waitForFunction(() => !document.querySelector('[data-testid="routing-modal"]'), { timeout: 5000 });
 

@@ -58,7 +58,7 @@ export function RoutingModelPicker({
       </select>
       <Popover open={open} onOpenChange={setOpen}>
         {/* 锚点与触发按钮分离，保持同一锚点节点在配置弹窗重新渲染期间引用稳定。 */}
-        <span ref={anchorRef} className="inline-flex min-w-0 max-w-full" data-testid={`${testId}-anchor`}>
+        <span ref={anchorRef} className="inline-flex w-full min-w-0 max-w-full" data-testid={`${testId}-anchor`}>
           <PopoverTrigger
             render={
               <Button
@@ -66,7 +66,7 @@ export function RoutingModelPicker({
                 type="button"
                 variant="outline"
                 size="xs"
-                className="routing-picker-trigger w-full min-w-0 justify-between"
+                className="routing-picker-trigger w-full min-w-0 shrink justify-between"
                 data-testid={`${testId}-trigger`}
                 aria-label={t(language, "routing.pickerAriaCurrent", {
                   label: resolvedAriaLabel,

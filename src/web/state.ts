@@ -6,6 +6,7 @@ export {
   type ProjectSortMode,
   type ProjectGroupMode,
   type DiffViewMode,
+  type SettingsTab,
   type CriterionDraft,
   type ModalState,
 } from "./state/contracts.ts";

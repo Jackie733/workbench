@@ -9,32 +9,10 @@ import { HubExecutor } from "../../src/hub/executor.ts";
 import { startWorkbenchServer, type WorkbenchServerHandle } from "../../src/server/index.ts";
 import { resolveTestBrowser } from "./browser_env.ts";
 import { selectUiOption } from "./coss_select_helper.ts";
+import { type BrowserInstance, type BrowserPage, clickReady as clickHitReady } from "./e2e_helpers.ts";
 
 const browserEnv = resolveTestBrowser();
 const HAS_BROWSER = browserEnv !== null;
-
-interface BrowserPage {
-  setViewport(vp: { width: number; height: number }): Promise<void>;
-  goto(url: string, opts?: { waitUntil?: string }): Promise<unknown>;
-  waitForSelector(sel: string, opts?: { timeout?: number }): Promise<unknown>;
-  waitForFunction(
-    fn: string | ((...args: any[]) => boolean),
-    opts?: { timeout?: number },
-    ...args: unknown[]
-  ): Promise<unknown>;
-  click(sel: string): Promise<void>;
-  type(sel: string, text: string): Promise<void>;
-  select(sel: string, ...values: string[]): Promise<string[]>;
-  evaluate<T>(fn: (...args: any[]) => T, ...args: any[]): Promise<T>;
-  keyboard: { press(key: string): Promise<void> };
-  on(ev: string, fn: (...args: any[]) => void): void;
-  close(): Promise<void>;
-}
-
-interface BrowserInstance {
-  newPage(): Promise<BrowserPage>;
-  close(): Promise<void>;
-}
 
 const FAVORITE_KEY_PREFIX = "wb-model-favorite::";
 const tempDirs: string[] = [];
@@ -101,8 +79,8 @@ async function clickReady(page: BrowserPage, selector: string, timeout = 5000): 
 
 async function waitAriaPressed(page: BrowserPage, selector: string, pressed: boolean): Promise<void> {
   await page.waitForFunction(
-    (sel: string, expected: string) =>
-      document.querySelector(sel)?.getAttribute("aria-pressed") === expected,
+    (sel: unknown, expected: unknown) =>
+      document.querySelector(String(sel))?.getAttribute("aria-pressed") === String(expected),
     { timeout: 5000 },
     selector,
     String(pressed),
@@ -128,7 +106,7 @@ async function openRoutingStagePicker(page: BrowserPage, stage: string): Promise
 
 async function waitRoutingStagePickerClosed(page: BrowserPage, stage: string): Promise<void> {
   await page.waitForFunction(
-    (id: string) => !document.querySelector(`[data-testid="${id}-search"]`),
+    (id: unknown) => !document.querySelector(`[data-testid="${String(id)}-search"]`),
     { timeout: 5000 },
     `route-select-${stage}`,
   );
@@ -566,9 +544,9 @@ suite("REQ-002 模型收藏真实浏览器交互", () => {
       expect(await readSelectValue(page, "route-select-sotaLead")).toBe("opencode::free-model");
       expect(await readSelectValue(page, "route-effort-sotaLead")).toBe("");
 
-      await clickReady(page, '[data-testid="save-routing-btn"]');
+      await clickReady(page, '[data-testid="save-settings-btn"]');
       await page.waitForFunction(() => !document.querySelector('[data-testid="routing-modal"]'), { timeout: 5000 });
-      await clickReady(page, '[data-testid="open-routing-btn"]');
+      await clickHitReady(page, '[data-testid="open-routing-btn"]', 8000);
       await page.waitForSelector('[data-testid="routing-modal"]', { timeout: 5000 });
       expect(await readSelectValue(page, "route-select-sotaLead")).toBe("opencode::free-model");
       expect(await readSelectValue(page, "route-effort-sotaLead")).toBe("");
@@ -582,11 +560,11 @@ suite("REQ-002 模型收藏真实浏览器交互", () => {
       expect(await readSelectValue(page, "route-effort-sotaLead")).toBe("high");
 
       // 保存后确认同键点选未清除 defaultLead 既有的 xhigh
-      await clickReady(page, '[data-testid="save-routing-btn"]');
+      await clickReady(page, '[data-testid="save-settings-btn"]');
       await page.waitForFunction(() => !document.querySelector('[data-testid="routing-modal"]'), { timeout: 5000 });
 
       // 重新打开确认可见菜单选择与强度均已持久化
-      await clickReady(page, '[data-testid="open-routing-btn"]');
+      await clickHitReady(page, '[data-testid="open-routing-btn"]', 8000);
       await page.waitForSelector('[data-testid="routing-modal"]', { timeout: 5000 });
       expect(await readSelectValue(page, "route-select-defaultLead")).toBe("codex::gpt-6.1-sol");
       expect(await readSelectValue(page, "route-select-sotaLead")).toBe("omp::gpt-6.1-sol");

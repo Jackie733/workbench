@@ -10,6 +10,7 @@ export type DrawerTab = "discuss" | "console" | "diff";
 export type ProjectSortMode = "attention" | "recent" | "name" | "added";
 export type ProjectGroupMode = "none" | "status";
 export type DiffViewMode = "split" | "unified";
+export type SettingsTab = "routing" | "verification" | "repository" | "global" | "project";
 
 export interface CriterionDraft {
   id: string;
@@ -70,7 +71,7 @@ export type ModalState =
     }
   | {
       kind: "routing";
-      tab?: "routing" | "project";
+      tab?: SettingsTab;
       draft: RoutingConfig | null;
       hubLangDraft?: OutputLanguage;
       giteeTokenDraft?: string;

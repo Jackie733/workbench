@@ -563,7 +563,7 @@ describe("Flow Phase 3 real Chromium E2E (WB-21 – WB-24)", () => {
       await page.click('[data-testid="preview-configure-btn"]');
       await page.waitForSelector('[data-testid="project-worktree-preview-command"]', { timeout: 10_000 });
       await page.type('[data-testid="project-worktree-preview-command"]', "bun run wb28_preview_srv.ts");
-      await page.click('[data-testid="save-project-btn"]');
+      await page.click('[data-testid="save-settings-btn"]');
       await page.waitForSelector('[data-testid="preview-start-btn"]', { timeout: 10_000 });
 
       // 2. Start preview -> verify live URL & HTTP response

@@ -569,7 +569,7 @@ export function NewRequirementModal({ m, common }: { m: ModalVariant<"new_req">;
                     onClick={() =>
                       setModal({
                         kind: "routing",
-                        tab: "project",
+                        tab: giteeStatus.reasonCode === "token_missing" || !giteeStatus.tokenConfigured ? "global" : "repository",
                         draft: null,
                       })
                     }

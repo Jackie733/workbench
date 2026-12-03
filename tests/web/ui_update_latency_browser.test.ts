@@ -359,7 +359,8 @@ if (process.env.WORKBENCH_UI_UPDATE_PERF === "1") test("创建、验收、讨论
           } else {
             const project = { ...getProjectStatus(root).project!, outputLanguage: i % 2 ? "en" as const : "zh-CN" as const };
             c.setProject(project); c.setMutation(() => ({ project }));
-            await c.page.evaluate((lang) => (window as any).__wb.ui.getState().setModal({ kind: "routing", tab: "project", projLangDraft: lang }), project.outputLanguage); button = '[data-testid="save-project-btn"]';
+            await c.page.evaluate((lang) => (window as any).__wb.ui.getState().setModal({ kind: "routing", tab: "project", projLangDraft: lang }), project.outputLanguage);
+            button = phase === "优化前" ? '[data-testid="save-project-btn"]' : '[data-testid="save-settings-btn"]';
           }
           if (button) await c.page.waitForSelector(button);
           await c.page.waitForNetworkIdle({ idleTime: 80 });

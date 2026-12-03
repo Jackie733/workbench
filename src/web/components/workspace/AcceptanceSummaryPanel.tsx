@@ -204,7 +204,7 @@ export function AcceptanceSummaryPanel({
               variant="ghost"
               type="button"
               data-testid="preview-configure-btn"
-              onClick={() => setModal({ kind: "routing", tab: "project", draft: null })}
+              onClick={() => setModal({ kind: "routing", tab: "verification", draft: null })}
             >
               {t(language, "preview.configureBtn")}
             </Button>
