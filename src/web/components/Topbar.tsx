@@ -131,6 +131,8 @@ export function Topbar() {
             className={`seg-btn ${mainView !== "insights" ? "active" : ""}`}
             type="button"
             data-testid="topbar-workspace-btn"
+            aria-label={t(language, "topbar.workspaceView")}
+            title={t(language, "topbar.workspaceView")}
             aria-pressed={mainView !== "insights"}
             onClick={() => {
               setSidebarOpen(false);

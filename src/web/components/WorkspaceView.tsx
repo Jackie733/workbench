@@ -790,14 +790,14 @@ export function WorkspaceView() {
                 {banner.primaryAction && renderBannerAction(banner.primaryAction, "default")}
                 {pairedAction && renderBannerAction(pairedAction, "outline")}
                 {canSyncCompletion && (
-                  <AsyncButton size="sm" type="button" data-testid="sync-wrapup-btn" disabled={busy} onAction={syncCompletion}>
+                  <AsyncButton size="sm" variant="outline" type="button" data-testid="sync-wrapup-btn" disabled={busy} onAction={syncCompletion}>
                     <span className="truncate">{t(language, !s.github?.pr && !canRetryLocalWrapup ? "ws.verifyDelivery" : pendingWrapup || canRetryLocalWrapup ? "ws.wrapupSync" : "ws.syncPr")}</span>
                   </AsyncButton>
                 )}
                 {canDeliver && (
                   <Button
                     size="sm"
-                    variant={s.delivery ? "outline" : "default"}
+                    variant="outline"
                     type="button"
                     data-testid="open-deliver-btn"
                     disabled={busy}

@@ -17,6 +17,7 @@ export interface BrowserPage {
   click(sel: string): Promise<void>;
   select(sel: string, ...values: string[]): Promise<string[]>;
   type(sel: string, text: string): Promise<void>;
+  screenshot(opts: { path: string; fullPage?: boolean }): Promise<unknown>;
   evaluate<T>(fn: (...args: any[]) => T, ...args: any[]): Promise<T>;
   evaluateOnNewDocument(fn: (...args: any[]) => void, ...args: any[]): Promise<unknown>;
   mouse: {
