@@ -38,6 +38,7 @@ let browser: BrowserInstance | null = null;
 
 interface HierarchyRequirements {
   active: string;
+  activeSandboxPath: string;
   decision: string;
   coding: string;
   done: string;
@@ -60,7 +61,7 @@ async function approveRequirementDesign(root: string, id: string): Promise<void>
 
 async function seedHierarchyRequirements(root: string): Promise<HierarchyRequirements> {
   const active = await createRequirementWithCriterion(root, "当前活跃需求：明确主操作");
-  await createOrReuseWorktree(root, active);
+  const activeSandbox = await createOrReuseWorktree(root, active);
   fs.writeFileSync(path.join(root, "home-sync-base.ts"), "export const homeSyncBase = true;\n");
   execFileSync("git", ["add", "home-sync-base.ts"], { cwd: root, stdio: "ignore" });
   execFileSync("git", ["commit", "-m", "advance base for Home sandbox sync"], { cwd: root, stdio: "ignore" });
@@ -116,7 +117,7 @@ async function seedHierarchyRequirements(root: string): Promise<HierarchyRequire
     },
   });
 
-  return { active, decision, coding, done, complete, cancelled };
+  return { active, activeSandboxPath: activeSandbox.worktreePath, decision, coding, done, complete, cancelled };
 }
 
 async function readRowIds(page: BrowserPage): Promise<string[]> {
@@ -195,14 +196,24 @@ suite("Issue #17 Home 与工作区主次操作层级", () => {
 
       const emptyHome = await page.evaluate(() => {
         const create = document.querySelector('[data-testid="new-req-btn"]') as HTMLButtonElement | null;
+        const search = document.querySelector('[data-testid="search-input"]') as HTMLInputElement | null;
+        const scopes = Array.from(document.querySelectorAll<HTMLElement>('[data-action="set-scope"]'));
+        const createRect = create?.getBoundingClientRect();
         return {
-          createVisible: Boolean(create && create.getBoundingClientRect().width > 0),
+          createVisible: Boolean(create && createRect && createRect.width > 0 && createRect.height > 0 && getComputedStyle(create).visibility !== "hidden"),
+          createEnabled: Boolean(create && !create.disabled),
           createPrimary: Boolean(create?.className.includes("bg-primary")),
-          scopes: document.querySelectorAll('[data-action="set-scope"]').length,
-          searchVisible: Boolean(document.querySelector('[data-testid="search-input"]')),
+          createLabel: create?.innerText.trim() ?? "",
+          scopes: scopes.length,
+          visibleScopes: scopes.filter((scope) => {
+            const rect = scope.getBoundingClientRect();
+            return rect.width > 0 && rect.height > 0 && getComputedStyle(scope).visibility !== "hidden";
+          }).length,
+          searchVisible: Boolean(search && search.getBoundingClientRect().width > 0 && search.getBoundingClientRect().height > 0),
         };
       });
-      expect(emptyHome).toEqual({ createVisible: true, createPrimary: true, scopes: 4, searchVisible: true });
+      expect(emptyHome).toMatchObject({ createVisible: true, createEnabled: true, createPrimary: true, scopes: 4, visibleScopes: 4, searchVisible: true });
+      expect(emptyHome.createLabel).toBeTruthy();
       await clickReady(page, '[data-testid="new-req-btn"]');
       await page.waitForSelector('[data-testid="new-req-modal"]', { timeout: 5_000 });
       await page.keyboard.press("Escape");
@@ -217,9 +228,21 @@ suite("Issue #17 Home 与工作区主次操作层级", () => {
         return {
           ids: buttons.map((button) => button.dataset.testid ?? ""),
           allSecondary: buttons.every((button) => button.className.includes("bg-popover")),
+          allVisible: buttons.every((button) => {
+            const rect = button.getBoundingClientRect();
+            return rect.width > 0 && rect.height > 0 && getComputedStyle(button).visibility !== "hidden";
+          }),
+          allEnabled: buttons.every((button) => !(button as HTMLButtonElement).disabled),
+          allLabeled: buttons.every((button) => Boolean(button.textContent?.trim())),
         };
       });
-      expect(homeSyncState).toEqual({ ids: [`req-sync-sandbox-btn-${requirements.active}`], allSecondary: true });
+      expect(homeSyncState).toEqual({
+        ids: [`req-sync-sandbox-btn-${requirements.active}`],
+        allSecondary: true,
+        allVisible: true,
+        allEnabled: true,
+        allLabeled: true,
+      });
       await clickReady(page, '[data-testid="back-home-btn"]');
 
       const expectedByScope: Array<[string, string[]]> = [
@@ -299,12 +322,36 @@ suite("Issue #17 Home 与工作区主次操作层级", () => {
       await page.waitForSelector(`[data-testid="req-row-${requirements.coding}"]`, { timeout: 8_000 });
       await clickReady(page, `[data-testid="req-row-${requirements.coding}"]`);
       await page.waitForSelector('[data-testid="action-dispatch_implement"]', { timeout: 8_000 });
-      const codingActions = await page.evaluate(() => ({
-        primary: document.querySelector('[data-testid="action-dispatch_implement"]')?.className ?? "",
-        paired: document.querySelector('[data-testid="action-run_all_verifications"]')?.className ?? "",
-      }));
-      expect(codingActions.primary).toContain("bg-primary");
-      expect(codingActions.paired).toContain("bg-popover");
+      const codingActions = await page.evaluate(() => {
+        const report = (testId: string) => {
+          const button = document.querySelector(`[data-testid="${testId}"]`) as HTMLButtonElement | null;
+          const rect = button?.getBoundingClientRect();
+          return {
+            className: button?.className ?? "",
+            visible: Boolean(button && rect && rect.width > 0 && rect.height > 0 && getComputedStyle(button).visibility !== "hidden"),
+            enabled: Boolean(button && !button.disabled),
+            label: button?.innerText.trim() ?? "",
+            width: rect?.width ?? 0,
+            height: rect?.height ?? 0,
+          };
+        };
+        return {
+          primary: report("action-dispatch_implement"),
+          paired: report("action-run_all_verifications"),
+        };
+      });
+      expect(codingActions.primary.className).toContain("bg-primary");
+      expect(codingActions.primary.visible).toBe(true);
+      expect(codingActions.primary.enabled).toBe(true);
+      expect(codingActions.primary.label).toBeTruthy();
+      expect(codingActions.primary.width).toBeGreaterThan(0);
+      expect(codingActions.primary.height).toBeGreaterThan(0);
+      expect(codingActions.paired.className).toContain("bg-popover");
+      expect(codingActions.paired.visible).toBe(true);
+      expect(codingActions.paired.enabled).toBe(true);
+      expect(codingActions.paired.label).toBeTruthy();
+      expect(codingActions.paired.width).toBeGreaterThan(0);
+      expect(codingActions.paired.height).toBeGreaterThan(0);
       await captureIssue17Screenshots(page);
       await page.setViewport({ width: 1000, height: 960 });
 
@@ -326,27 +373,66 @@ suite("Issue #17 Home 与工作区主次操作层级", () => {
       await page.waitForSelector('[data-testid="action-banner"]', { timeout: 5_000 });
       const planningHierarchy = await page.evaluate(() => {
         const buttons = Array.from(document.querySelectorAll<HTMLElement>('[data-testid="action-banner"] [data-testid^="action-"]'));
+        const visible = buttons.filter((button) => {
+          const rect = button.getBoundingClientRect();
+          return rect.width > 0 && rect.height > 0 && getComputedStyle(button).visibility !== "hidden";
+        });
         return {
-          primaryCount: buttons.filter((button) => button.className.includes("bg-primary")).length,
-          secondaryCount: buttons.filter((button) => button.className.includes("bg-popover")).length,
+          primaryCount: visible.filter((button) => button.className.includes("bg-primary")).length,
+          secondaryCount: visible.filter((button) => button.className.includes("bg-popover")).length,
+          enabledPrimaryCount: visible.filter((button) => button.className.includes("bg-primary") && !(button as HTMLButtonElement).disabled).length,
+          enabledSecondaryCount: visible.filter((button) => button.className.includes("bg-popover") && !(button as HTMLButtonElement).disabled).length,
+          labeledCount: visible.filter((button) => Boolean(button.textContent?.trim())).length,
+          visibleCount: visible.length,
         };
       });
       expect(planningHierarchy.primaryCount).toBe(1);
       expect(planningHierarchy.secondaryCount).toBeGreaterThanOrEqual(1);
+      expect(planningHierarchy.enabledPrimaryCount).toBe(1);
+      expect(planningHierarchy.enabledSecondaryCount).toBeGreaterThanOrEqual(1);
+      expect(planningHierarchy.labeledCount).toBe(planningHierarchy.visibleCount);
 
       await clickReady(page, '[data-testid="back-home-btn"]');
       await page.waitForSelector('[data-testid="home-view"]', { timeout: 5_000 });
       await clickReady(page, '[data-action="set-scope"][data-value="all"]');
       await clickReady(page, `[data-testid="req-row-${requirements.done}"]`);
       await page.waitForSelector('[data-testid="open-deliver-btn"]', { timeout: 8_000 });
-      const deliveryHierarchy = await page.evaluate(() => ({
-        deliver: document.querySelector('[data-testid="open-deliver-btn"]')?.className ?? "",
-        sync: document.querySelector('[data-testid="sync-wrapup-btn"]')?.className ?? "",
-        reopen: document.querySelector('[data-testid="action-reopen"]')?.className ?? "",
-      }));
-      expect(deliveryHierarchy.deliver).toContain("bg-popover");
-      if (deliveryHierarchy.sync) expect(deliveryHierarchy.sync).toContain("bg-popover");
-      expect(deliveryHierarchy.reopen).toContain("bg-popover");
+      const deliveryHierarchy = await page.evaluate(() => {
+        const report = (testId: string) => {
+          const button = document.querySelector(`[data-testid="${testId}"]`) as HTMLButtonElement | null;
+          const rect = button?.getBoundingClientRect();
+          return {
+            present: Boolean(button),
+            className: button?.className ?? "",
+            visible: Boolean(button && rect && rect.width > 0 && rect.height > 0 && getComputedStyle(button).visibility !== "hidden"),
+            enabled: Boolean(button && !button.disabled),
+            label: button?.innerText.trim() ?? "",
+            width: rect?.width ?? 0,
+            height: rect?.height ?? 0,
+          };
+        };
+        return {
+          deliver: report("open-deliver-btn"),
+          sync: report("sync-wrapup-btn"),
+          reopen: report("action-reopen"),
+        };
+      });
+      expect(deliveryHierarchy.deliver.className).toContain("bg-popover");
+      expect(deliveryHierarchy.deliver.visible).toBe(true);
+      expect(deliveryHierarchy.deliver.enabled).toBe(true);
+      expect(deliveryHierarchy.deliver.label).toBeTruthy();
+      expect(deliveryHierarchy.deliver.width).toBeGreaterThan(0);
+      expect(deliveryHierarchy.deliver.height).toBeGreaterThan(0);
+      if (deliveryHierarchy.sync.present) {
+        expect(deliveryHierarchy.sync.className).toContain("bg-popover");
+        expect(deliveryHierarchy.sync.visible).toBe(true);
+        expect(deliveryHierarchy.sync.enabled).toBe(true);
+        expect(deliveryHierarchy.sync.label).toBeTruthy();
+      }
+      expect(deliveryHierarchy.reopen.className).toContain("bg-popover");
+      expect(deliveryHierarchy.reopen.visible).toBe(true);
+      expect(deliveryHierarchy.reopen.enabled).toBe(true);
+      expect(deliveryHierarchy.reopen.label).toBeTruthy();
       await clickReady(page, '[data-testid="open-deliver-btn"]');
       await page.waitForSelector('[data-testid="deliver-modal"]', { timeout: 5_000 });
       await clickReady(page, '[data-testid="submit-deliver-btn"]');
@@ -366,11 +452,12 @@ suite("Issue #17 Home 与工作区主次操作层级", () => {
       await page.keyboard.press("Enter");
       await page.waitForSelector('[data-testid="more-menu"]', { timeout: 5_000 });
       const menuHierarchy = await page.evaluate(() => {
-        const cancel = document.querySelector('[data-testid="menu-cancel-btn"]');
+        const cancel = document.querySelector('[data-testid="menu-cancel-btn"]') as HTMLButtonElement | null;
         const item = cancel?.closest('[data-slot="menu-item"]');
         const external = document.querySelector('[data-testid="ws-github-issue-link"]') as HTMLAnchorElement | null;
         const menuItems = Array.from(document.querySelectorAll<HTMLElement>('[data-testid="more-menu"] [role="menuitem"]'))
           .map((menuItem) => menuItem.textContent?.trim() ?? "");
+        const cancelRect = cancel?.getBoundingClientRect();
         return {
           editInMenu: Boolean(document.querySelector('[data-testid="more-menu"] [data-testid="menu-edit-req-btn"]')),
           sandboxInMenu: Boolean(document.querySelector('[data-testid="more-menu"] [data-testid="menu-enable-sandbox-btn"]')),
@@ -379,6 +466,9 @@ suite("Issue #17 Home 与工作区主次操作层级", () => {
           debugInMenu: menuItems.some((label) => /debug|调试/i.test(label)),
           issueOpenUrl: external?.getAttribute("href") ?? "",
           cancelVariant: item?.getAttribute("data-variant") ?? "",
+          cancelVisible: Boolean(cancel && cancelRect && cancelRect.width > 0 && cancelRect.height > 0 && getComputedStyle(cancel).visibility !== "hidden"),
+          cancelEnabled: Boolean(cancel && !cancel.disabled),
+          cancelLabel: cancel?.innerText.trim() ?? "",
           cancelAfterSeparator: item?.previousElementSibling?.getAttribute("data-slot") === "menu-separator",
           cancelOutsideMenu: Boolean(document.querySelector('[data-testid="workspace-detail"] > [data-testid="menu-cancel-btn"]')),
         };
@@ -390,11 +480,20 @@ suite("Issue #17 Home 与工作区主次操作层级", () => {
       expect(menuHierarchy.debugInMenu).toBe(true);
       expect(menuHierarchy.issueOpenUrl).toBe("https://github.com/acme/workbench/issues/17");
       expect(menuHierarchy.cancelVariant).toBe("destructive");
+      expect(menuHierarchy.cancelVisible).toBe(true);
+      expect(menuHierarchy.cancelEnabled).toBe(true);
+      expect(menuHierarchy.cancelLabel).toBeTruthy();
       expect(menuHierarchy.cancelAfterSeparator).toBe(true);
       expect(menuHierarchy.cancelOutsideMenu).toBe(false);
       expect(await focusMenuItem(page, "menu-sync-issue-btn")).toBe(true);
       await page.keyboard.press("Escape");
 
+      await clickReady(page, '[data-testid="back-home-btn"]');
+      await page.waitForSelector('[data-testid="home-view"]', { timeout: 5_000 });
+      await clickReady(page, '[data-action="set-scope"][data-value="all"]');
+      await clickReady(page, `[data-testid="req-row-${requirements.active}"] .req-title`);
+      await page.waitForSelector('[data-testid="sandbox-status-btn"]', { timeout: 5_000 });
+      fs.writeFileSync(path.join(requirements.activeSandboxPath, "issue-17-cancel-retained.ts"), "export const retainedForReview = true;\n");
       await clickReady(page, '[data-testid="more-menu-btn"]');
       await page.waitForSelector('[data-testid="more-menu"]', { timeout: 5_000 });
       await clickReady(page, '[data-testid="menu-cancel-btn"]');
@@ -411,7 +510,47 @@ suite("Issue #17 Home 与工作区主次操作层级", () => {
         () => document.querySelector('[data-testid="ws-stage-badge"]')?.textContent?.includes("已取消") === true,
         { timeout: 8_000 },
       );
-      await page.waitForSelector('[data-testid="action-reopen"]', { timeout: 5_000 });
+      await clickReady(page, '[data-testid="sandbox-status-btn"]');
+      await page.waitForSelector('[data-testid="cancelled-sandbox-callout"]', { timeout: 5_000 });
+      const cancelledState = await page.evaluate(() => {
+        const reopen = document.querySelector('[data-testid="action-reopen"]') as HTMLButtonElement | null;
+        const discard = document.querySelector('[data-testid="discard-sandbox-btn"]') as HTMLButtonElement | null;
+        const reopenRect = reopen?.getBoundingClientRect();
+        const discardRect = discard?.getBoundingClientRect();
+        return {
+          stage: document.querySelector('[data-testid="ws-stage-badge"]')?.textContent?.trim() ?? "",
+          reopenVisible: Boolean(reopen && reopenRect && reopenRect.width > 0 && reopenRect.height > 0 && getComputedStyle(reopen).visibility !== "hidden"),
+          reopenEnabled: Boolean(reopen && !reopen.disabled),
+          reopenSecondary: Boolean(reopen?.className.includes("bg-popover")),
+          reopenLabel: reopen?.innerText.trim() ?? "",
+          discardVisible: Boolean(discard && discardRect && discardRect.width > 0 && discardRect.height > 0 && getComputedStyle(discard).visibility !== "hidden"),
+          discardEnabled: Boolean(discard && !discard.disabled),
+          discardSecondary: Boolean(discard?.className.includes("bg-popover")),
+          discardLabel: discard?.innerText.trim() ?? "",
+          retainedCallout: document.querySelector('[data-testid="cancelled-sandbox-callout"]')?.textContent?.trim() ?? "",
+        };
+      });
+      expect(cancelledState.stage).toContain("已取消");
+      expect(cancelledState.reopenVisible).toBe(true);
+      expect(cancelledState.reopenEnabled).toBe(true);
+      expect(cancelledState.reopenSecondary).toBe(true);
+      expect(cancelledState.reopenLabel).toBeTruthy();
+      expect(cancelledState.discardVisible).toBe(true);
+      expect(cancelledState.discardEnabled).toBe(true);
+      expect(cancelledState.discardSecondary).toBe(true);
+      expect(cancelledState.discardLabel).toBeTruthy();
+      expect(cancelledState.retainedCallout).toBeTruthy();
+      await clickReady(page, '[data-testid="sandbox-status-btn"]');
+      await clickReady(page, '[data-testid="more-menu-btn"]');
+      await page.waitForSelector('[data-testid="more-menu"]', { timeout: 5_000 });
+      const cancelledMenu = await page.evaluate(() => ({
+        cancelAvailable: Boolean(document.querySelector('[data-testid="more-menu"] [data-testid="menu-cancel-btn"]')),
+        reopenAvailableInMenu: Boolean(document.querySelector('[data-testid="more-menu"] [data-testid="menu-reopen-btn"]')),
+        reopenAvailableInDetail: Boolean(document.querySelector('[data-testid="action-reopen"]')),
+      }));
+      expect(cancelledMenu.cancelAvailable).toBe(false);
+      expect(cancelledMenu.reopenAvailableInMenu || cancelledMenu.reopenAvailableInDetail).toBe(true);
+      await page.keyboard.press("Escape");
       await clickReady(page, '[data-testid="action-reopen"]');
       await page.waitForSelector('[data-testid="lifecycle-confirm-btn"]', { timeout: 5_000 });
       await clickReady(page, "#lifecycle-reason");
@@ -469,7 +608,14 @@ suite("Issue #17 Home 与工作区主次操作层级", () => {
       await page.evaluate(() => (document.querySelector('[data-testid="more-menu-btn"]') as HTMLButtonElement).focus());
       await page.keyboard.press("Enter");
       await page.waitForSelector('[data-testid="more-menu"]', { timeout: 5_000 });
-      expect(await focusMenuItem(page, "menu-sync-issue-btn")).toBe(true);
+      await page.waitForFunction(
+        () => {
+          const menu = document.querySelector('[data-testid="more-menu"]');
+          return Boolean(menu && document.activeElement && menu.contains(document.activeElement));
+        },
+        { timeout: 5_000 },
+      );
+      expect(await focusMenuItem(page, "menu-edit-req-btn")).toBe(true);
       await page.keyboard.press("Escape");
       await page.evaluate(() => (document.querySelector('[data-testid="back-home-btn"]') as HTMLButtonElement).focus());
       await page.keyboard.press("Enter");
