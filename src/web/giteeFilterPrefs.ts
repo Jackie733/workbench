@@ -2,7 +2,8 @@ import type { GiteeIssueFilter } from "../core/gitee.ts";
 import { readStorageItem, removeStorageItem, writeStorageItem, type UiLanguageStorage } from "./i18n.ts";
 
 const STORAGE_KEY_PREFIX = "wb-gitee-import-filters::";
-const PREFS_VERSION = 1;
+const PREFS_VERSION = 2;
+const LEGACY_PREFS_VERSION = 1;
 const MAX_FACET_VALUES = 200;
 const VALID_FILTERS: readonly GiteeIssueFilter[] = ["assigned", "created", "collaborator", "all"];
 
@@ -84,9 +85,13 @@ export function loadGiteeImportFilterPrefs(
     const parsed = JSON.parse(raw) as unknown;
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return defaultPrefs();
     const record = parsed as Record<string, unknown>;
-    if (record.v !== PREFS_VERSION) return defaultPrefs();
+    const legacy = record.v === LEGACY_PREFS_VERSION;
+    if (record.v !== PREFS_VERSION && !legacy) return defaultPrefs();
+    // v1's implicit default was "all"; adopt the new collaborator default once,
+    // while keeping the remembered facets.
+    const filter = legacy && record.filter === "all" ? "collaborator" : normalizeFilter(record.filter);
     return {
-      filter: normalizeFilter(record.filter),
+      filter,
       statuses: normalizeFacetValues(record.statuses),
       projects: normalizeFacetValues(record.projects),
     };

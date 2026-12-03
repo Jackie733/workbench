@@ -64,7 +64,7 @@ describe("Gitee import filter preferences", () => {
     expect(saved).toBe(true);
     expect(storage.data.has(STORAGE_KEY)).toBe(true);
     expect(JSON.parse(storage.data.get(STORAGE_KEY)!)).toEqual({
-      v: 1,
+      v: 2,
       filter: "created",
       statuses: ["开发中", "已验收"],
       projects: ["DeepMDT 3.0"],
@@ -117,13 +117,23 @@ describe("Gitee import filter preferences", () => {
       "[]",
       "null",
       '"text"',
-      JSON.stringify({ v: 2, filter: "created", statuses: ["待办"], projects: ["P"] }),
+      JSON.stringify({ v: 3, filter: "created", statuses: ["待办"], projects: ["P"] }),
       JSON.stringify({ filter: "created", statuses: ["待办"] }),
     ]) {
       expect(loadGiteeImportFilterPrefs(SCOPE, createStorage({ [STORAGE_KEY]: raw }))).toEqual(
         DEFAULT_GITEE_IMPORT_FILTER_PREFS,
       );
     }
+  });
+
+  test("migrates the legacy default filter to collaborator once", () => {
+    const loaded = loadGiteeImportFilterPrefs(
+      SCOPE,
+      createStorage({
+        [STORAGE_KEY]: JSON.stringify({ v: 1, filter: "all", statuses: ["待办"], projects: ["DeepMDT 3.0"] }),
+      }),
+    );
+    expect(loaded).toEqual({ filter: "collaborator", statuses: ["待办"], projects: ["DeepMDT 3.0"] });
   });
 
   test("falls back to collaborator for unknown filters while keeping valid facets", () => {
