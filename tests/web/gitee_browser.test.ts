@@ -419,7 +419,13 @@ describe("Gitee Web UI workflow", () => {
     try {
       await requested;
       expect(issueCalls).toEqual([]);
-      expect(await page.evaluate(() => document.querySelector('[data-testid="gitee-issue-list"]')?.textContent)).toContain("正在");
+      expect(await page.evaluate(() => !!document.querySelector('[data-testid="gitee-issue-skeleton"]'))).toBe(true);
+      if (process.env.WORKBENCH_GITEE_SCREENSHOT) {
+        await (page as BrowserPage & { screenshot(options: { path: string; fullPage: boolean }): Promise<unknown> }).screenshot({
+          path: `${process.env.WORKBENCH_GITEE_SCREENSHOT}.skeleton.png`,
+          fullPage: true,
+        });
+      }
       release();
       await page.waitForSelector('[data-testid="gitee-issue-item-I8ENT1"]');
       await page.keyboard.press("Escape");

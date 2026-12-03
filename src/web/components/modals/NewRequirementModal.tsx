@@ -33,6 +33,7 @@ import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover.tsx";
 import { RadioGroupPrimitive, RadioPrimitive } from "../ui/radio-group.tsx";
 import { SegmentedControl, SegmentedControlItem } from "../ui/segmented-control.tsx";
 import { SimpleSelect } from "../ui/select.tsx";
+import { Skeleton } from "../ui/skeleton.tsx";
 import { ScrollArea } from "../ui/scroll-area.tsx";
 import { Textarea } from "../ui/textarea.tsx";
 import type { ModalCommonProps, ModalVariant } from "./shared.ts";
@@ -77,6 +78,29 @@ interface GiteeFilterOption {
   label: string;
   count?: number;
   color?: string;
+}
+
+function GiteeIssueListSkeleton({ label, rows = 4 }: { label: string; rows?: number }): React.ReactElement {
+  return (
+    <div data-testid="gitee-issue-skeleton" aria-busy="true" className="flex flex-col gap-1.5">
+      <span className="sr-only">{label}</span>
+      {Array.from({ length: rows }, (_, index) => (
+        <div key={index} className="rounded-md border px-2.5 py-2">
+          <div className="mb-1.5 flex items-center gap-1.5">
+            <Skeleton className="h-4 w-16" />
+            <Skeleton className="h-5 w-14" />
+            <Skeleton className="h-4 w-20" />
+          </div>
+          <Skeleton className="h-4 w-3/4" />
+          <Skeleton className="mt-1 h-4 w-2/5" />
+          <div className="mt-1.5 flex items-center gap-2">
+            <Skeleton className="size-4 rounded-full" />
+            <Skeleton className="h-3 w-24" />
+          </div>
+        </div>
+      ))}
+    </div>
+  );
 }
 
 function GiteeFilterSelect(props: {
@@ -260,7 +284,7 @@ export function NewRequirementModal({ m, common }: { m: ModalVariant<"new_req">;
         count,
         color: giteeStatusDotColor(value, rawState),
       }))
-      .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label, "zh-CN"));
+      .sort((a, b) => (b.count ?? 0) - (a.count ?? 0) || a.label.localeCompare(b.label, "zh-CN"));
   })();
   const giteeProjectOptions: GiteeFilterOption[] = (() => {
     if (enterpriseEnabled) return [
@@ -281,7 +305,7 @@ export function NewRequirementModal({ m, common }: { m: ModalVariant<"new_req">;
         count,
         color: value === GITEE_NO_PROGRAM_KEY ? undefined : giteeProjectDotColor(value),
       }))
-      .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label, "zh-CN"));
+      .sort((a, b) => (b.count ?? 0) - (a.count ?? 0) || a.label.localeCompare(b.label, "zh-CN"));
   })();
   // Keep remembered facets visible even when the current result page no longer contains them,
   // otherwise the stored filter would silently hide every item with no way to clear it.
@@ -730,9 +754,7 @@ export function NewRequirementModal({ m, common }: { m: ModalVariant<"new_req">;
                   overscrollContain
                 >
                   {giteeOptionsQuery.isLoading || giteeIssuesQuery.isLoading ? (
-                    <div className="muted xs p-3 text-center">
-                      {t(language, "gitee.loading")}
-                    </div>
+                    <GiteeIssueListSkeleton label={t(language, "gitee.loading")} />
                   ) : giteeOptionsQuery.isError ? (
                     <Alert variant="error" data-testid="gitee-options-error">
                       <Icon icon={AlertTriangle} size={14} />
@@ -852,7 +874,7 @@ export function NewRequirementModal({ m, common }: { m: ModalVariant<"new_req">;
                     disabled={giteeIssuesQuery.isFetching}
                     onClick={() => void giteeIssuesQuery.fetchNextPage()}
                   >
-                    {t(language, giteeIssuesQuery.isFetchingNextPage ? "gitee.loading" : "gitee.loadMore")}
+                    {t(language, "gitee.loadMore")}
                   </Button>
                 )}
               </>
