@@ -408,7 +408,12 @@ describe("post-acceptance delivery wrap-up UI", () => {
       );
       await page.click('[data-testid="submit-deliver-btn"]');
       await page.waitForFunction(() => !document.querySelector('[data-testid="deliver-modal"]'), { timeout: 10_000 });
-      await page.click('[data-testid="workspace-action-details-btn"]');
+      await page.waitForFunction(
+        () => (document.querySelector('[data-testid="delivery-summary-line"]')?.textContent ?? "").includes("PR #42"),
+        { timeout: 10_000 },
+      );
+      await page.evaluate(() => (document.querySelector('[data-testid="more-menu-btn"]') as HTMLButtonElement | null)?.click());
+      await page.waitForSelector('[data-testid="more-menu"]', { timeout: 5_000 });
       await page.waitForSelector('[data-testid="sync-pr-btn"]', { timeout: 10_000 });
       await page.click('[data-testid="sync-pr-btn"]');
       await page.waitForFunction(
@@ -811,7 +816,7 @@ describe("post-acceptance delivery wrap-up UI", () => {
       await page.keyboard.press("Escape");
 
       // Sync merged PR when main repo has uncommitted changes -> localized skip reason toast
-      await page.click('[data-testid="workspace-action-details-btn"]');
+      await page.click('[data-testid="more-menu-btn"]');
       await page.waitForSelector('[data-testid="sync-pr-btn"]', { timeout: 10_000 });
       await page.click('[data-testid="sync-pr-btn"]');
       await page.waitForFunction(

@@ -58,8 +58,7 @@ import { RunnerSelect } from "./Primitives.tsx";
 import { AsyncButton } from "./ui/async-button.tsx";
 import { Badge } from "./ui/badge.tsx";
 import { Button } from "./ui/button.tsx";
-import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "./ui/menu.tsx";
-import { Popover, PopoverPopup, PopoverTitle, PopoverTrigger } from "./ui/popover.tsx";
+import { Menu, MenuGroup, MenuGroupLabel, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "./ui/menu.tsx";
 import { ScrollArea } from "./ui/scroll-area.tsx";
 import { Tabs, TabsList, TabsTab } from "./ui/tabs.tsx";
 import { ExecutionAuditTab, TimelineRunsTab } from "./ExecutionAuditTab.tsx";
@@ -67,7 +66,7 @@ import { AcceptanceSummaryPanel } from "./workspace/AcceptanceSummaryPanel.tsx";
 import { ChangesVerifyTab } from "./workspace/ChangesVerifyTab.tsx";
 import { DiffViewerPanel } from "./workspace/DiffViewerPanel.tsx";
 import { SpecDesignTab } from "./workspace/SpecDesignTab.tsx";
-import { ApprovalConfirmation, LiveAgentRows, StageStepper, WorkspaceTitle, mapTone, type ConfirmApproval } from "./workspace/shared.tsx";
+import { ApprovalConfirmation, BannerText, LiveAgentRows, StageStepper, WorkspaceTitle, mapTone, type ConfirmApproval } from "./workspace/shared.tsx";
 export { DiffViewerPanel } from "./workspace/DiffViewerPanel.tsx";
 
 export { ExecutionAuditTab, TimelineRunsTab };
@@ -80,6 +79,8 @@ export function WorkspaceView() {
   const busy = useUiStore((s) => s.busy);
   const drawerOpen = useUiStore((s) => s.drawerOpen);
   const setDrawerOpen = useUiStore((s) => s.setDrawerOpen);
+  const drawerTab = useUiStore((s) => s.drawerTab);
+  const setDrawerTab = useUiStore((s) => s.setDrawerTab);
   const moreMenuOpen = useUiStore((s) => s.moreMenuOpen);
   const moreMenuButtonRef = useRef<HTMLButtonElement | null>(null);
   const moreMenuAnchorRef = useRef<HTMLSpanElement | null>(null);
@@ -107,11 +108,9 @@ export function WorkspaceView() {
     label: string;
     run: (resetSandbox: boolean) => Promise<void>;
   } | null>(null);
-  const [actionDetailsOpen, setActionDetailsOpen] = useState(false);
 
   useEffect(() => {
     setApproval(null);
-    setActionDetailsOpen(false);
   }, [activeProjectId, selectedId, reqData?.detail?.state.stage]);
 
   const d = reqData?.detail ?? null;
@@ -270,12 +269,49 @@ export function WorkspaceView() {
     (id === "request_changes" && (banner.primaryAction?.id === "accept" || banner.primaryAction?.id === "dispatch_fix_review")),
   );
   const otherActions = banner.secondaryActions.filter((action) => action !== pairedAction);
+  // 同一动作只在顶部区域出现一次：已在横幅内联展示的动作不再进入「更多」菜单，
+  // 编码态第二行已展示「跨模型审查」时也不再在溢出列表中重复「重新审查」。
+  const inlineBannerActionIds = new Set<string>(
+    [banner.primaryAction?.id, pairedAction?.id].filter((id): id is NonNullable<typeof id> => Boolean(id)),
+  );
+  const showInlineReviewBtn = canReview && banner.primaryAction?.id !== "dispatch_review";
+  const filteredOtherActions = otherActions.filter(
+    (action) => !(action.id === "dispatch_review" && showInlineReviewBtn),
+  );
+  const allStageActionIds = new Set<string>([
+    ...inlineBannerActionIds,
+    ...filteredOtherActions.map((action) => action.id),
+  ]);
   const recentRun = s.agentRuns?.at(-1);
   const runResult = recentRun && recentRun.status !== "running" && recentRun.action !== "ask"
     ? t(language, "ws.lastRun", { status: formatAgentStatusLabel(language, recentRun.status) })
     : undefined;
 
-  const renderBannerAction = (action: BannerAction, variant: "default" | "outline", inDetails = false) => {
+  const runBannerAction = (action: BannerAction) => {
+    const label = translateRef(language, action.labelKey, action.label, action.labelParams);
+    const run = (resetSandbox: boolean) => handleBannerAction(d, action.id, { resetSandbox });
+    if (action.id === "focus_manual_checks") {
+      // REQ-028 F-3: both spec and changes already render the checklist, so stay put
+      // there; only switch back to spec from unrelated tabs.
+      if (workspaceTab !== "spec" && workspaceTab !== "changes") setWorkspaceTab("spec");
+      if (typeof window !== "undefined") {
+        window.setTimeout(() => {
+          const target = document.querySelector('[data-testid="acceptance-manual-checks-card"]');
+          if (!target) return;
+          target.scrollIntoView({ behavior: "smooth", block: "center" });
+          target.classList.add("manual-checks-flash");
+          window.setTimeout(() => target.classList.remove("manual-checks-flash"), 1800);
+        }, 80);
+      }
+      return;
+    }
+    if (action.id === "approve_only" || action.id === "approve_and_implement") {
+      return confirmApproval(label, run);
+    }
+    return run(false);
+  };
+
+  const renderBannerAction = (action: BannerAction, variant: "default" | "outline") => {
     const label = translateRef(language, action.labelKey, action.label, action.labelParams);
     return (
       <AsyncButton
@@ -286,33 +322,7 @@ export function WorkspaceView() {
         data-testid={`action-${action.id}`}
         disabled={busy || runningThis || Boolean(action.disabledReason)}
         title={action.disabledReason ?? label}
-        onAction={() => {
-          const run = (resetSandbox: boolean) => handleBannerAction(d, action.id, { resetSandbox });
-          if (action.id === "focus_manual_checks") {
-            if (inDetails) setActionDetailsOpen(false);
-            // REQ-028 F-3: both spec and changes already render the checklist, so stay put
-            // there; only switch back to spec from unrelated tabs.
-            if (workspaceTab !== "spec" && workspaceTab !== "changes") setWorkspaceTab("spec");
-            if (typeof window !== "undefined") {
-              window.setTimeout(() => {
-                const target = document.querySelector('[data-testid="acceptance-manual-checks-card"]');
-                if (!target) return;
-                target.scrollIntoView({ behavior: "smooth", block: "center" });
-                target.classList.add("manual-checks-flash");
-                window.setTimeout(() => target.classList.remove("manual-checks-flash"), 1800);
-              }, 80);
-            }
-            return;
-          }
-          if (action.id === "approve_only" || action.id === "approve_and_implement") {
-            if (inDetails) setActionDetailsOpen(false);
-            return confirmApproval(label, run);
-          }
-          if (inDetails && ["accept", "accept_override", "request_changes", "revise_plan", "reopen"].includes(action.id)) {
-            setActionDetailsOpen(false);
-          }
-          return run(false);
-        }}
+        onAction={() => runBannerAction(action)}
       >
         <span className="truncate">{label}</span>
       </AsyncButton>
@@ -350,16 +360,29 @@ export function WorkspaceView() {
   const canMerge = s.stage === "done" && !pendingWrapup && !mergedPr && Boolean(reqData?.sandbox && deliveryPreview?.canMergeLocal);
   const canSyncPr = s.stage === "done" && Boolean(s.github?.pr);
   const canApplySandbox = s.stage === "done" && !pendingWrapup && !mergedPr && Boolean(reqData?.sandbox);
-  const deliveryOptions = (canDeliver && canMerge) || canSyncPr || canApplySandbox;
-  const detailsLabel = t(language, !runningThis && deliveryOptions ? "ws.deliveryOptions" : "ws.actionDetails");
-  const mergeLocalButton = canMerge && !runningThis && (
-    <Button size="sm" variant={canDeliver ? "outline" : "default"} type="button" data-testid="merge-local-btn" disabled={busy} onClick={() => {
-      if (canDeliver) setActionDetailsOpen(false);
-      openDeliverModal(false, "local_merge");
-    }}>
-      <span className="truncate">{t(language, "ws.mergeLocalBtn")}</span>
-    </Button>
+  const deliveryOptions = canMerge || canSyncPr || canApplySandbox;
+  const stageMenuLabel = t(
+    language,
+    deliveryOptions && filteredOtherActions.length === 0 ? "ws.deliveryOptions" : "ws.actionDetails",
   );
+  const applySandboxChanges = async () => {
+    const requestProjectId = useUiStore.getState().activeProjectId;
+    if (guardRequirementRunLock(s.id)) return;
+    const res = await runBusy(() => api.applySandbox(s.id, requestProjectId));
+    if (res) {
+      showToastKey(
+        res.restartRecommended
+          ? "toast.appliedRestart"
+          : res.webBundleRebuilt
+            ? "toast.appliedBundle"
+            : res.webReloaded
+              ? "toast.appliedReload"
+              : "toast.applied",
+        { count: res.appliedFiles.length },
+      );
+      notifyCascadeSyncResults(res.cascadeResults);
+    }
+  };
 
   return (
     <div className="workspace-detail" data-testid="workspace-detail">
@@ -425,6 +448,71 @@ export function WorkspaceView() {
                 <div className="xs muted" data-testid="more-menu-lock-hint" style={{ padding: "6px 8px", maxWidth: 280 }}>
                   {t(language, "ws.runLockMenuHint")}
                 </div>
+              )}
+              {!runningThis && s.stage !== "done" && s.lastFeedback && canRunModel && (
+                <div className="xs muted" data-testid="more-menu-last-feedback" style={{ padding: "6px 8px", maxWidth: 280 }}>
+                  <strong>{t(language, "ws.lastFeedback")}</strong>{" "}
+                  <span className="whitespace-pre-wrap">{s.lastFeedback}</span>
+                </div>
+              )}
+              {!runningThis && s.stage === "done" && (
+                <div className="xs muted" data-testid="completion-details" style={{ padding: "6px 8px", maxWidth: 280 }}>
+                  {completionLabel(d.completion, language)}
+                  {d.completion?.reason ? ` · ${d.completion.reason}` : completionStatus === "unknown" ? ` · ${t(language, "ws.completionUnknownHint")}` : ""}
+                </div>
+              )}
+              {!runningThis && (filteredOtherActions.length > 0 || deliveryOptions) && (
+                <>
+                  <MenuGroup>
+                    <MenuGroupLabel>{stageMenuLabel}</MenuGroupLabel>
+                    {filteredOtherActions.map((action) => {
+                      const label = translateRef(language, action.labelKey, action.label, action.labelParams);
+                      return (
+                        <MenuItem
+                          key={`${s.id}:${action.id}`}
+                          nativeButton
+                          disabled={busy || runningThis || Boolean(action.disabledReason)}
+                          title={action.disabledReason ?? label}
+                          onClick={() => void runBannerAction(action)}
+                          render={<button type="button" data-testid={`action-${action.id}`} />}
+                        >
+                          {label}
+                        </MenuItem>
+                      );
+                    })}
+                    {canMerge && (
+                      <MenuItem
+                        nativeButton
+                        disabled={busy || runningThis}
+                        onClick={() => openDeliverModal(false, "local_merge")}
+                        render={<button type="button" data-testid="merge-local-btn" />}
+                      >
+                        {t(language, "ws.mergeLocalBtn")}
+                      </MenuItem>
+                    )}
+                    {canSyncPr && (
+                      <MenuItem
+                        nativeButton
+                        disabled={busy || runningThis}
+                        onClick={() => void syncPrStatus()}
+                        render={<button type="button" data-testid="sync-pr-btn" />}
+                      >
+                        {t(language, reqData?.sandbox ? "ws.syncPrCleanup" : "ws.syncPr")}
+                      </MenuItem>
+                    )}
+                    {canApplySandbox && (
+                      <MenuItem
+                        nativeButton
+                        disabled={busy || runningThis}
+                        onClick={() => void applySandboxChanges()}
+                        render={<button type="button" data-testid="apply-sandbox-btn" />}
+                      >
+                        {t(language, deliveryPreview?.canCreatePr ? "ws.applySandboxLocal" : "ws.applySandbox")}
+                      </MenuItem>
+                    )}
+                  </MenuGroup>
+                  <MenuSeparator />
+                </>
               )}
               {!isArchived && <>
               <MenuItem
@@ -521,7 +609,7 @@ export function WorkspaceView() {
                   {t(language, "ws.menu.syncIssue", { number: s.github.issue.number })}
                 </MenuItem>
               ) : null)}
-              {s.stage === "planning" && (
+              {s.stage === "planning" && !allStageActionIds.has("authorize_fast_track") && (
                 <MenuItem
                   disabled={runningThis}
                   nativeButton
@@ -533,7 +621,7 @@ export function WorkspaceView() {
                   {t(language, "ws.menu.fastTrack")}
                 </MenuItem>
               )}
-              {s.stage === "coding" && (
+              {s.stage === "coding" && !allStageActionIds.has("revise_plan") && (
                 <MenuItem
                   disabled={runningThis}
                   nativeButton
@@ -561,7 +649,7 @@ export function WorkspaceView() {
                   </MenuItem>
                 </>
               )}
-              {!isArchived && (s.stage === "done" || s.stage === "cancelled") && (
+              {!isArchived && (s.stage === "done" || s.stage === "cancelled") && !allStageActionIds.has("reopen") && (
                 <MenuItem
                   disabled={runningThis}
                   nativeButton
@@ -653,7 +741,14 @@ export function WorkspaceView() {
           aria-expanded={drawerOpen}
           aria-label={drawerOpen ? t(language, "topbar.collapseDrawer") : t(language, "topbar.expandDrawer")}
           title={drawerOpen ? t(language, "topbar.drawerTitleOpen") : t(language, "topbar.drawerTitleClosed")}
-          onClick={() => setDrawerOpen(!drawerOpen)}
+          onClick={() => {
+            if (!drawerOpen) {
+              // 收起抽屉后点击带运行蓝点的入口，应直接回到运行终端流。
+              if (runningThis && !activeAskRun && drawerTab !== "console") setDrawerTab("console");
+              else if (activeAskRun && !runningThis && drawerTab !== "discuss") setDrawerTab("discuss");
+            }
+            setDrawerOpen(!drawerOpen);
+          }}
         >
           <span className="drawer-toggle-icon">
             <Icon icon={drawerOpen ? PanelRightClose : PanelRightOpen} size={14} />
@@ -690,7 +785,7 @@ export function WorkspaceView() {
         ) : (
           <>
             <div className="ws-execution-row">
-              <div className="banner-text truncate" title={headline}>{headline}</div>
+              <BannerText text={headline} />
               <div className="ws-inline-actions">
                 {banner.primaryAction && renderBannerAction(banner.primaryAction, "default")}
                 {pairedAction && renderBannerAction(pairedAction, "outline")}
@@ -717,14 +812,13 @@ export function WorkspaceView() {
                     </span>
                   </Button>
                 )}
-                {!canDeliver && mergeLocalButton}
               </div>
             </div>
             <div className="ws-execution-row">
               {canRunModel ? (
                 <div className="banner-runner-row" role="group" aria-label={t(language, "ws.modelDispatch")}>
                   <RunnerSelect stageAction={defaultAct} testId="banner-runner-select" tier={s.tier} />
-                  {canReview && (
+                  {canReview && showInlineReviewBtn && (
                     <AsyncButton
                       size="sm"
                       variant="outline"
@@ -752,69 +846,6 @@ export function WorkspaceView() {
             </div>
           </>
         )}
-        <Popover open={actionDetailsOpen} onOpenChange={setActionDetailsOpen}>
-          <PopoverTrigger
-            render={<Button size="sm" variant="outline" type="button" className="ws-action-details" data-testid="workspace-action-details-btn" aria-label={detailsLabel} title={detailsLabel} />}
-          >
-            <Icon icon={Ellipsis} size={14} /> <span className="ws-compact-label">{detailsLabel}</span>
-          </PopoverTrigger>
-          <PopoverPopup align="end" className="w-96 max-w-(--available-width)" data-testid="workspace-action-details">
-            <div className="ws-popup-content">
-              <PopoverTitle>{detailsLabel}</PopoverTitle>
-              <p>{headline}</p>
-              {runningThis && <p>{t(language, "ws.runLockHint")}</p>}
-              {s.lastFeedback && <p className="whitespace-pre-wrap"><strong>{t(language, "ws.lastFeedback")}</strong> {s.lastFeedback}</p>}
-              {stageContext && <p>{stageContext.text}</p>}
-              {s.stage === "done" && (
-                <p data-testid="completion-details">
-                  {completionLabel(d.completion, language)}
-                  {d.completion?.reason ? ` · ${d.completion.reason}` : completionStatus === "unknown" ? ` · ${t(language, "ws.completionUnknownHint")}` : ""}
-                </p>
-              )}
-              {runResult && !runningThis && <p>{runResult}{recentRun?.errorSummary ? ` · ${recentRun.errorSummary}` : ""}</p>}
-              {!runningThis && (otherActions.length > 0 || deliveryOptions) && (
-                <div className="ws-popup-actions">
-                  {otherActions.map((action) => renderBannerAction(action, "outline", true))}
-                  {canDeliver && mergeLocalButton}
-                  {canSyncPr && (
-                    <AsyncButton size="sm" variant="outline" type="button" data-testid="sync-pr-btn" disabled={busy} onAction={syncPrStatus}>
-                      <span className="truncate">{t(language, reqData?.sandbox ? "ws.syncPrCleanup" : "ws.syncPr")}</span>
-                    </AsyncButton>
-                  )}
-                  {canApplySandbox && (
-                    <AsyncButton
-                      size="sm"
-                      variant="outline"
-                      type="button"
-                      data-testid="apply-sandbox-btn"
-                      disabled={busy}
-                      onAction={async () => {
-                        const requestProjectId = useUiStore.getState().activeProjectId;
-                        if (guardRequirementRunLock(s.id)) return;
-                        const res = await runBusy(() => api.applySandbox(s.id, requestProjectId));
-                        if (res) {
-                          showToastKey(
-                            res.restartRecommended
-                              ? "toast.appliedRestart"
-                              : res.webBundleRebuilt
-                                ? "toast.appliedBundle"
-                                : res.webReloaded
-                                  ? "toast.appliedReload"
-                                  : "toast.applied",
-                            { count: res.appliedFiles.length },
-                          );
-                          notifyCascadeSyncResults(res.cascadeResults);
-                        }
-                      }}
-                    >
-                      <span className="truncate">{t(language, deliveryPreview?.canCreatePr ? "ws.applySandboxLocal" : "ws.applySandbox")}</span>
-                    </AsyncButton>
-                  )}
-                </div>
-              )}
-            </div>
-          </PopoverPopup>
-        </Popover>
       </section>
       )}
       </div>

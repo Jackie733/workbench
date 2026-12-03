@@ -912,11 +912,13 @@ suite("WB-05 & WB-06 real Chromium E2E flows", () => {
           () => !document.querySelector('[data-testid="review-report-card"]')?.textContent?.includes("跨模型审查通过"),
         )
       ) {
-        const canManualReview = await page.evaluate(() =>
-          Boolean(document.querySelector('[data-testid="run-review-btn"]:not([disabled])')),
-        );
-        if (canManualReview) {
-          await clickReady(page, '[data-testid="run-review-btn"]');
+        const manualReviewSelector = await page.evaluate(() => {
+          if (document.querySelector('[data-testid="run-review-btn"]:not([disabled])')) return "run-review-btn";
+          if (document.querySelector('[data-testid="action-dispatch_review"]:not([disabled])')) return "action-dispatch_review";
+          return "";
+        });
+        if (manualReviewSelector) {
+          await clickReady(page, `[data-testid="${manualReviewSelector}"]`);
         }
       }
       await page.waitForFunction(

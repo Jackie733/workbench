@@ -3253,7 +3253,7 @@ p.insights-coverage { margin-bottom: 10px; }
 
 .banner {
   display: grid;
-  grid-template: 30px 30px / minmax(0, 1fr) auto;
+  grid-template: 30px 30px / minmax(0, 1fr);
   align-items: center;
   gap: 4px 8px;
   background: var(--surface-subtle);
@@ -3270,7 +3270,6 @@ p.insights-coverage { margin-bottom: 10px; }
 .banner.ws-execution-running { border-left-color: var(--accent); background: color-mix(in srgb, var(--accent) 5.5%, var(--surface-subtle)); }
 .ws-execution-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .ws-execution-row:nth-child(2) { grid-row: 2; }
-.ws-action-details { grid-column: 2; grid-row: 1; }
 .banner-text { flex: 1; min-width: 0; font-weight: 500; font-size: 14px; }
 .ws-inline-actions { display: flex; gap: 6px; align-items: center; min-width: 0; max-width: 78%; }
 .ws-inline-actions > button { min-width: 0; flex-shrink: 1; }
@@ -3281,6 +3280,15 @@ p.insights-coverage { margin-bottom: 10px; }
 .ws-live-context { grid-column: 1 / -1; }
 .ws-live-context > [data-slot="badge"] { max-width: 35%; min-width: 0; }
 .ws-live-preview { flex: 1; min-width: 0; font: 12px var(--mono); color: var(--muted); }
+button.ws-live-preview {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  text-align: left;
+  cursor: pointer;
+}
+button.ws-live-preview:hover { color: var(--text); text-decoration: underline; }
+button.ws-live-preview:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 .ws-live-stage { max-width: 28%; color: var(--muted); font-size: 12px; }
 .ws-lock-summary { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); font-size: 12px; white-space: nowrap; }
 .ws-stage-context, .ws-run-result { min-width: 0; color: var(--muted); font-size: 12px; }

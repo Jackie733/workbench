@@ -122,7 +122,10 @@ suite("REQ-012 Web E2E run lock & reconnect recovery flows", () => {
       await page.evaluate((id: string) => {
         const modal = document.querySelector(`[data-testid="${id}"]`);
         const buttons = Array.from(modal?.querySelectorAll("button") ?? []);
-        (buttons.find((b) => (b.textContent ?? "").includes("关闭")) as HTMLButtonElement | undefined)?.click();
+        const target =
+          buttons.find((b) => (b.textContent ?? "").includes("关闭")) ??
+          buttons.find((b) => b.getAttribute("aria-label") === "Close");
+        target?.click();
       }, testId);
       await page.waitForFunction((id: unknown) => !document.querySelector(`[data-testid="${String(id)}"]`), { timeout: 5000 }, testId);
     };
@@ -204,7 +207,13 @@ suite("REQ-012 Web E2E run lock & reconnect recovery flows", () => {
       await page.waitForSelector(".timeline-item", { timeout: 5000 });
       await clickReady(page, '[data-testid="tab-spec"]');
       await page.waitForSelector('[data-testid="save-spec-btn"], [data-action="start-edit-spec"]', { timeout: 5000 });
-      await clickReady(page, '[data-testid="open-console-tab-btn"]');
+      // 实时日志预览本身就是终端入口：切到「探讨」后点击预览应一键回到终端流。
+      await clickReady(page, '[data-testid="drawer-tab-discuss"]');
+      await clickReady(page, '[data-testid="live-banner-preview"]');
+      await page.waitForFunction(
+        () => document.querySelector('[data-testid="drawer-tab-console"]')?.getAttribute("aria-selected") === "true",
+        { timeout: 5000 },
+      );
       await page.waitForSelector('[data-testid="cancel-run-btn"]', { timeout: 5000 });
       expect(await disabled('[data-testid="cancel-run-btn"]')).toBe(false);
 
@@ -363,7 +372,7 @@ suite("REQ-012 Web E2E run lock & reconnect recovery flows", () => {
       // 3. 主动终止后恢复。
       await clickReady(page, '[data-testid="tab-spec"]');
       await startRun(3);
-      await clickReady(page, '[data-testid="open-console-tab-btn"]');
+      await clickReady(page, '[data-testid="live-banner-preview"]');
       await clickReady(page, '[data-testid="cancel-run-btn"]');
       await waitUnlocked();
 

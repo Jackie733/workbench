@@ -88,7 +88,7 @@ export const messages = {
   "live.waiting": "已连接模型进程，等待首段输出…",
   "live.heading": "Agent 正在执行 · {action}",
   "live.fallback": "降级·实际 {model}",
-  "live.viewTerminal": "查看终端流",
+  "live.previewHint": "点击查看实时终端流",
   "live.stop": "终止",
   "review.title": "跨模型 Code Review",
   "review.currentValid": "当前快照有效",

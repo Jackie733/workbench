@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Lock, Terminal } from "lucide-react";
+import { Lock } from "lucide-react";
 import type { AgentRunRecord, RequirementDetail, ReviewVerifiedCheck, Stage } from "../../../core/types.ts";
 import { t } from "../../i18n.ts";
 import { cancelRun } from "../../queries.ts";
@@ -111,8 +111,36 @@ export function WorkspaceTitle({ title }: { title: string }) {
   );
 }
 
-export type ConfirmApproval = (label: string, action: (resetSandbox: boolean) => Promise<void>) => Promise<void> | void;
+export function BannerText({ text }: { text: string }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [truncated, setTruncated] = useState(false);
 
+  useEffect(() => {
+    const node = ref.current;
+    if (!node) return;
+    const measure = () => setTruncated(node.scrollWidth > node.clientWidth);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [text]);
+
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        disabled={!truncated}
+        render={<div ref={ref} className="banner-text truncate" tabIndex={truncated ? 0 : undefined} />}
+      >
+        {text}
+      </TooltipTrigger>
+      <TooltipPopup role="tooltip" side="bottom" align="start" className="max-w-[min(36rem,90vw)] [overflow-wrap:anywhere]">
+        {text}
+      </TooltipPopup>
+    </Tooltip>
+  );
+}
+
+export type ConfirmApproval = (label: string, action: (resetSandbox: boolean) => Promise<void>) => Promise<void> | void;
 export function ApprovalConfirmation({
   label, canResetSandbox, dirtyBaseline, disabled, onClose, onApprove,
 }: {
@@ -197,20 +225,6 @@ export function LiveAgentRows({ run, headline }: { run: AgentRunRecord; headline
           <LiveTimer startedAt={run.startedAt} />
           <Button
             size="sm"
-            variant="outline"
-            type="button"
-            data-testid="open-console-tab-btn"
-            aria-label={t(language, "live.viewTerminal")}
-            title={t(language, "live.viewTerminal")}
-            onClick={() => {
-              setDrawerOpen(true);
-              setDrawerTab("console");
-            }}
-          >
-            <Icon icon={Terminal} size={14} /> <span className="ws-compact-label">{t(language, "live.viewTerminal")}</span>
-          </Button>
-          <Button
-            size="sm"
             variant="destructive"
             type="button"
             data-testid="workspace-stop-run-btn"
@@ -224,7 +238,19 @@ export function LiveAgentRows({ run, headline }: { run: AgentRunRecord; headline
         <Badge variant={run.modelFallback ? "warning" : "info"} title={modelHint}>
           <span className="truncate">{run.modelFallback ? t(language, "live.fallback", { model }) : model}</span>
         </Badge>
-        <code className="ws-live-preview truncate" data-testid="live-banner-preview" title={latestLine}>{latestLine}</code>
+        <button
+          type="button"
+          className="ws-live-preview truncate"
+          data-testid="live-banner-preview"
+          title={`${latestLine} · ${t(language, "live.previewHint")}`}
+          aria-label={`${latestLine} · ${t(language, "live.previewHint")}`}
+          onClick={() => {
+            setDrawerOpen(true);
+            setDrawerTab("console");
+          }}
+        >
+          {latestLine}
+        </button>
         <span className="ws-live-stage truncate" title={headline}>{headline}</span>
         <span className="ws-lock-summary" data-testid="run-lock-hint" role="status" title={t(language, "ws.runLockHint")}>
           <Icon icon={Lock} size={14} /> {t(language, "ws.runLockShort")}

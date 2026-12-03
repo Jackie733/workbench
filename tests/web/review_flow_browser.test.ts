@@ -230,7 +230,7 @@ describe.skipIf(!HAS_BROWSER)("Real browser review triage, fix dispatch, overrid
       expect(typography.acceptanceLabel).toBeGreaterThanOrEqual(12);
 
       // 2. Clicking accept opens override modal requiring reason
-      await clickReady(page, '[data-testid="workspace-action-details-btn"]');
+      await clickReady(page, '[data-testid="more-menu-btn"]');
       await clickReady(page, '[data-testid="action-accept"]');
       await page.waitForSelector('[data-testid="accept-override-modal"]', { timeout: 5000 });
       const disabledInitially = await page.evaluate(
@@ -799,13 +799,13 @@ describe.skipIf(!HAS_BROWSER)("Real browser review triage, fix dispatch, overrid
       await clickReady(page, '[data-testid="tab-changes"]');
       await page.waitForSelector('[data-testid="acceptance-summary-panel"]', { timeout: 5_000 });
 
-      await clickReady(page, '[data-testid="workspace-action-details-btn"]');
-      await page.waitForSelector('[data-testid="workspace-action-details"]', { timeout: 5_000 });
-      await clickReady(page, '[data-testid="workspace-action-details"] [data-testid="action-focus_manual_checks"]');
+      await clickReady(page, '[data-testid="more-menu-btn"]');
+      await page.waitForSelector('[data-testid="more-menu"]', { timeout: 5_000 });
+      await clickReady(page, '[data-testid="more-menu"] [data-testid="action-focus_manual_checks"]');
 
       await page.waitForFunction(
         () =>
-          !document.querySelector('[data-testid="workspace-action-details"]') &&
+          !document.querySelector('[data-testid="more-menu"]') &&
           Boolean(document.querySelector("#manual-verify-cmd")),
         { timeout: 5_000 },
       );
@@ -886,7 +886,7 @@ describe.skipIf(!HAS_BROWSER)("Real browser review triage, fix dispatch, overrid
       const fixLabel = await page.evaluate(() => document.querySelector('[data-testid="review-fix-btn"]')?.textContent ?? "");
       expect(fixLabel).toContain("按选中的 2 项修复");
 
-      await clickReady(page, '[data-testid="workspace-action-details-btn"]');
+      await clickReady(page, '[data-testid="more-menu-btn"]');
       await page.waitForSelector('[data-testid="action-accept"]', { timeout: 10000 });
 
       const primaryBtnText = await page.evaluate(

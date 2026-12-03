@@ -141,8 +141,6 @@ describe("REQ-019 P0 关键按钮接入范围", () => {
       "screenshot-recapture",
       "run-review-btn",
       "action-${",
-      "sync-pr-btn",
-      "apply-sandbox-btn",
     ]) {
       expectAsyncAction(workspace, testId);
     }
