@@ -13,7 +13,7 @@ export interface GiteeImportFilterPrefs {
 }
 
 export const DEFAULT_GITEE_IMPORT_FILTER_PREFS: GiteeImportFilterPrefs = {
-  filter: "all",
+  filter: "collaborator",
   statuses: [],
   projects: [],
 };

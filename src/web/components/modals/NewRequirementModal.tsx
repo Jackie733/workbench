@@ -583,7 +583,7 @@ export function NewRequirementModal({ m, common }: { m: ModalVariant<"new_req">;
         </>
       ) : isGiteeProject ? (
         <div data-testid="gitee-import-pane" className="contents">
-          <DialogPanel className="space-y-3">
+          <DialogPanel className="flex h-[540px] flex-col gap-3">
             {giteeStatus && !giteeStatus.authenticated ? (
               <Alert variant="warning">
                 <Icon icon={AlertTriangle} size={14} />
@@ -724,8 +724,8 @@ export function NewRequirementModal({ m, common }: { m: ModalVariant<"new_req">;
                 />
 
                 <ScrollArea
-                  className="h-auto max-h-72 rounded-lg border"
-                  viewportProps={{ className: "max-h-72", render: <div data-testid="gitee-issue-list" /> }}
+                  className="min-h-0 flex-1 rounded-lg border"
+                  viewportProps={{ className: "h-full", render: <div data-testid="gitee-issue-list" /> }}
                   contentProps={{ className: "flex flex-col gap-1.5 p-1.5" }}
                   overscrollContain
                 >

@@ -605,8 +605,9 @@ export async function listGiteeIssues(
   const params = new URLSearchParams({
     page: String(page),
     per_page: String(perPage),
-    sort: "updated_at",
-    direction: "desc",
+    // Gitee's web list groups by state and orders by priority inside each state.
+    sort: "issue_state_id,priority",
+    direction: "asc",
   });
   const filter = input.filter ?? "all";
   if (filter === "assigned") params.set("assignee_id", String(user.id));

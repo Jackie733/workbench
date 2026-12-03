@@ -44,9 +44,9 @@ describe("giteeFilterMemoryScope", () => {
 });
 
 describe("Gitee import filter preferences", () => {
-  test("defaults to assigned-or-created with no facet filters", () => {
+  test("defaults to collaborator with no facet filters", () => {
     expect(DEFAULT_GITEE_IMPORT_FILTER_PREFS).toEqual({
-      filter: "all",
+      filter: "collaborator",
       statuses: [],
       projects: [],
     });
@@ -126,7 +126,7 @@ describe("Gitee import filter preferences", () => {
     }
   });
 
-  test("falls back to assigned-or-created for unknown filters while keeping valid facets", () => {
+  test("falls back to collaborator for unknown filters while keeping valid facets", () => {
     const loaded = loadGiteeImportFilterPrefs(
       SCOPE,
       createStorage({
@@ -139,7 +139,7 @@ describe("Gitee import filter preferences", () => {
       }),
     );
     expect(loaded).toEqual({
-      filter: "all",
+      filter: "collaborator",
       statuses: ["待办"],
       projects: ["DeepMDT 3.0"],
     });

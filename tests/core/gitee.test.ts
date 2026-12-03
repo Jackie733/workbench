@@ -269,8 +269,8 @@ describe("Gitee enterprise issue pages", () => {
     expect(Object.fromEntries(issueUrl.searchParams)).toEqual({
       page: "2",
       per_page: "10",
-      sort: "updated_at",
-      direction: "desc",
+      sort: "issue_state_id,priority",
+      direction: "asc",
       collaborator_ids: "789",
       issue_state_ids: "12,15",
       program_id: "0,42",

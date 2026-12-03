@@ -317,8 +317,14 @@ describe("Gitee Web UI workflow", () => {
     });
     try {
       await page.waitForSelector('[data-testid="gitee-issue-item-I8ENT1"]', { timeout: 10_000 });
-      expect(await page.evaluate(() => document.querySelector('[data-testid="gitee-owner-filter"]')?.textContent)).toContain("与我相关的");
-      expect(await page.evaluate(() => document.querySelector('[data-testid="gitee-result-count"]')?.textContent)).toContain("51");
+      expect(await page.evaluate(() => document.querySelector('[data-testid="gitee-owner-filter"]')?.textContent)).toContain("我是协作者");
+      expect(await page.evaluate(() => document.querySelector('[data-testid="gitee-result-count"]')?.textContent)).toContain("2");
+      // Switch to the broader related-role to exercise pagination across all fixture items.
+      await selectUiOption(page, '[data-testid="gitee-owner-filter"]', "all");
+      await page.waitForFunction(
+        () => (document.querySelector('[data-testid="gitee-result-count"]')?.textContent ?? "").includes("51"),
+        { timeout: 10_000 },
+      );
       expect(await page.evaluate(() => !!document.querySelector('[data-testid="gitee-issue-item-I8ENT51"]'))).toBe(false);
       await clickReady(page, '[data-testid="gitee-load-more"]');
       await page.waitForSelector('[data-testid="gitee-issue-item-I8ENT51"]', { timeout: 10_000 });
