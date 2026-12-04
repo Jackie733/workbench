@@ -17,6 +17,40 @@ export interface DriverCapabilities {
   nativeResume: boolean;
 }
 
+export type ApprovalDecision = "allow_once" | "allow_for_run" | "deny";
+export type ApprovalKind = "file_write" | "command" | "other";
+export type ApprovalRiskLevel = "medium" | "high";
+export type ApprovalResolutionStatus =
+  | "approved_once"
+  | "approved_for_run"
+  | "denied"
+  | "auto_allowed"
+  | "auto_denied"
+  | "cancelled";
+
+export interface PendingApprovalItem {
+  approvalId: string;
+  runId: string;
+  root: string;
+  projectId?: string;
+  requirementId: string;
+  threadId?: string;
+  action: AgentAction;
+  harness: string;
+  kind: ApprovalKind;
+  riskLevel: ApprovalRiskLevel;
+  toolName: string;
+  title: string;
+  summary: string;
+  /** 用于 `allow_for_run` 内存匹配的同类规则键，如 `cmd:rm_rf`、`write:outside:/tmp/x`。 */
+  ruleKey: string;
+  command?: string;
+  paths?: string[];
+  /** 触发人工审批的简明中文说明。 */
+  reason: string;
+  requestedAt: number;
+}
+
 export type RunDispatchReason =
   | "user"
   | "route_primary"
@@ -218,6 +252,31 @@ export type RunTraceEvent =
       text: string;
       mode: Exclude<SteerMode, "none">;
       turnIndex: number;
+    }
+  | {
+      seq: number;
+      ts: number;
+      type: "approval.requested";
+      approvalId: string;
+      kind: ApprovalKind;
+      riskLevel: ApprovalRiskLevel;
+      toolName: string;
+      summary: string;
+      ruleKey: string;
+      reason: string;
+      command?: string;
+      paths?: string[];
+    }
+  | {
+      seq: number;
+      ts: number;
+      type: "approval.resolved";
+      approvalId: string;
+      resolution: ApprovalResolutionStatus;
+      source: "policy_l2" | "human" | "run_cleanup";
+      decision?: ApprovalDecision;
+      ruleKey?: string;
+      reason?: string;
     }
   | {
       seq: number;

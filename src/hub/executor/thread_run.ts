@@ -405,6 +405,7 @@ export async function executeThreadRun(
       contextWindow: modelSpec.contextWindow,
       tracePath: traceRelPath,
       capabilities: plan.capabilities,
+      waitingApprovalCount: 0,
       metrics: collector.snapshotMetrics(),
       status: "running",
       at: startedAt,
@@ -489,6 +490,7 @@ export async function executeThreadRun(
     host.activeJobs.set(runId, job);
     globalActiveRunIds.add(runId);
   } catch (startupErr) {
+    host.approvalBroker.clearRun(runId, "任务启动失败");
     host.traceCollectors.delete(runId);
     host.runLogs.delete(runId);
     host.activeJobs.delete(runId);
@@ -551,12 +553,14 @@ export async function executeThreadRun(
     idleTimeoutMs: input.idleTimeoutMs,
   });
   let finalized = false;
-  const { resetIdleTimer, clearTimers } = host.createRunTimeoutController(
+  const { resetIdleTimer, pauseIdleTimer, resumeIdleTimer, clearTimers } = host.createRunTimeoutController(
     job,
     idleTimeoutMs,
     maxDurationMs,
     () => finalized,
   );
+  job.onPauseIdleTimer = pauseIdleTimer;
+  job.onResumeIdleTimer = resumeIdleTimer;
 
   const cleanReplyParts: string[] = [];
   let capturedSessionId: string | undefined;
@@ -596,6 +600,18 @@ export async function executeThreadRun(
   };
 
   const permissionPolicy: RunPermissionPolicy = "read_only";
+  host.approvalBroker.registerRun({
+    runId,
+    root: base,
+    codeRoot: base,
+    requirementId: "",
+    threadId,
+    action: "ask",
+    isDesignReview: false,
+    permissionPolicy,
+    harness: target.harness,
+  });
+
   const attachOptions: DriverAttachOptions = {
     harness: target.harness,
     cwd: base,
@@ -608,6 +624,7 @@ export async function executeThreadRun(
     ...(targetModelInfo ? { targetModelInfo } : {}),
     structuredJsonEnabled,
     onActivity: resetIdleTimer,
+    onApprovalRequest: (req) => host.approvalBroker.evaluate(runId, req),
     onSessionId: (sid: string) => {
       capturedSessionId = sid;
     },
@@ -665,6 +682,7 @@ export async function executeThreadRun(
   ) => {
     if (finalized) return;
     finalized = true;
+    host.approvalBroker.clearRun(runId, "任务已结束");
     clearTimers();
     if (job.killTimer) clearTimeout(job.killTimer);
 

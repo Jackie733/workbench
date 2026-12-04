@@ -111,6 +111,8 @@ export function ConsoleOutput({
         ev.type === "tool.end" ||
         ev.type === "assistant.message" ||
         ev.type === "user.steer" ||
+        ev.type === "approval.requested" ||
+        ev.type === "approval.resolved" ||
         ev.type === "turn.end" ||
         ev.type === "context.compaction",
     ),
@@ -588,6 +590,49 @@ export function ConsoleOutput({
                           </span>
                         </div>
                         <div className="trace-user-steer-body">{ev.text}</div>
+                      </div>
+                    );
+                  }
+
+                  if (ev.type === "approval.requested") {
+                    return (
+                      <div
+                        key={`apr-req-${ev.seq}`}
+                        className="console-block trace-approval-row"
+                        data-testid="trace-approval-requested"
+                      >
+                        <Badge size="sm" variant={ev.riskLevel === "high" ? "error" : "warning"}>
+                          {t(language, "console.approvalRequested")}
+                        </Badge>
+                        <span className="trace-approval-text">
+                          <strong>{ev.toolName}</strong> · <code>{ev.ruleKey}</code> — {ev.summary}
+                        </span>
+                      </div>
+                    );
+                  }
+
+                  if (ev.type === "approval.resolved") {
+                    const statusVariant =
+                      ev.resolution === "approved_once" ||
+                      ev.resolution === "approved_for_run" ||
+                      ev.resolution === "auto_allowed"
+                        ? "success"
+                        : ev.resolution === "cancelled"
+                          ? "secondary"
+                          : "error";
+                    return (
+                      <div
+                        key={`apr-res-${ev.seq}`}
+                        className="console-block trace-approval-row"
+                        data-testid="trace-approval-resolved"
+                      >
+                        <Badge size="sm" variant={statusVariant}>
+                          {t(language, `console.approvalStatus.${ev.resolution}`)}
+                        </Badge>
+                        <span className="trace-approval-text">
+                          {ev.ruleKey ? <code>{ev.ruleKey}</code> : null}
+                          {ev.reason ? ` — ${ev.reason}` : ""}
+                        </span>
                       </div>
                     );
                   }

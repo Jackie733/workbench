@@ -1,7 +1,7 @@
 import { compensateConnection, refreshForEvent, resolveEventProject } from "./event_updates.ts";
 import { queryRefreshQueue } from "./updates.ts";
 import { useEffect } from "react";
-import type { AgentAction, AgentRunRecord, DriverCapabilities, RunTraceEvent, SteerMode } from "../../core/types.ts";
+import type { AgentAction, AgentRunRecord, DriverCapabilities, PendingApprovalItem, RunTraceEvent, SteerMode } from "../../core/types.ts";
 import { connectUiWebSocket, type HubStateResponse } from "../api.ts";
 import {
   isAttentionRequirementVisible,
@@ -21,7 +21,7 @@ import { useStreamStore } from "../stores/streamStore.ts";
 import { useUiStore } from "../stores/uiStore.ts";
 import { queryClient, queryKeys } from "./client.ts";
 import { cacheProjectActivation, refreshHubStateAfterConnect } from "./hub.ts";
-import { hydrateRunLog, hydrateRunTrace, hydrateThreadRunTrace } from "./runs.ts";
+import { hydratePendingApprovals, hydrateRunLog, hydrateRunTrace, hydrateThreadRunTrace } from "./runs.ts";
 
 function parseDriverCapabilities(raw: unknown): DriverCapabilities | undefined {
   if (!raw || typeof raw !== "object") return undefined;
@@ -179,6 +179,28 @@ export function useWorkbenchWsSync(enabled = true): void {
 
         if (type === "agent.run.steered") {
           // Trace bubble is driven uniformly by ordered `agent.run.event` (`user.steer`).
+          return;
+        }
+
+        if (type === "agent.approval.requested") {
+          const raw = ev.approval;
+          if (!raw || typeof raw !== "object") return;
+          const item = raw as PendingApprovalItem;
+          if (!item.approvalId || !item.runId) return;
+          const projectId =
+            item.projectId ?? (typeof ev.projectId === "string" ? ev.projectId : undefined);
+          useStreamStore.getState().upsertPendingApproval(
+            projectId ? { ...item, projectId } : item,
+            Date.now(),
+          );
+          return;
+        }
+
+        if (type === "agent.approval.resolved") {
+          const runId = typeof ev.runId === "string" ? ev.runId : "";
+          const approvalId = typeof ev.approvalId === "string" ? ev.approvalId : "";
+          if (!approvalId) return;
+          useStreamStore.getState().resolvePendingApproval(runId, approvalId);
           return;
         }
 
@@ -468,6 +490,7 @@ export function useWorkbenchWsSync(enabled = true): void {
           void refreshHubStateAfterConnect().catch(() => {
             void queryClient.refetchQueries({ queryKey: queryKeys.hubState, type: "active" }, { cancelRefetch: true });
           });
+          void hydratePendingApprovals();
           compensateConnection();
         },
         onDisconnected: () => {
@@ -476,6 +499,7 @@ export function useWorkbenchWsSync(enabled = true): void {
           queryRefreshQueue.clear();
         },
         onReconnect: () => {
+          void hydratePendingApprovals();
           const ui = useUiStore.getState();
           const stream = useStreamStore.getState();
           const reqId = ui.selectedId;

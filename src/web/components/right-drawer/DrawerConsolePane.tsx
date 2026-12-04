@@ -14,7 +14,10 @@ import { AsyncButton } from "../ui/async-button.tsx";
 import { Badge } from "../ui/badge.tsx";
 import { Button } from "../ui/button.tsx";
 import { SimpleSelect } from "../ui/select.tsx";
+import { ApprovalInlineList } from "./ApprovalInlineCard.tsx";
 import { useDrawerStream, type DrawerRunIds } from "./streamHooks.ts";
+
+const EMPTY_APPROVALS: never[] = [];
 
 export function DrawerConsolePane({
   reqId,
@@ -42,6 +45,10 @@ export function DrawerConsolePane({
     ? s.activeRuns[currentRunId]
     : undefined);
   const liveMetrics = useDrawerStream(open, (s) => currentRunId ? s.liveRunMetrics[currentRunId] : undefined);
+  const pendingApprovals = useDrawerStream(
+    open,
+    (s) => (currentRunId ? (s.pendingApprovalsByRun[currentRunId] ?? EMPTY_APPROVALS) : EMPTY_APPROVALS),
+  );
   const baseRun = liveRun ?? runs.find((r) => r.id === currentRunId);
   const currentRun = baseRun ? (liveMetrics ? { ...baseRun, ...liveMetrics } : baseRun) : null;
   const steerMode = liveRun?.capabilities?.steerMode;
@@ -229,6 +236,7 @@ export function DrawerConsolePane({
               <AlertDescription className="text-foreground">{currentRun.errorSummary}</AlertDescription>
             </Alert>
           )}
+          <ApprovalInlineList items={pendingApprovals} language={language} />
           <DrawerConsoleOutput
             active={open}
             reqId={reqId}

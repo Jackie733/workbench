@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import type { AgentRunRecord, DriverCapabilities, RunTraceEvent } from "../../core/types.ts";
+import type { AgentRunRecord, DriverCapabilities, PendingApprovalItem, RunTraceEvent } from "../../core/types.ts";
 
 export type ActiveRunItem = AgentRunRecord & {
   requirementId: string;
@@ -7,6 +7,7 @@ export type ActiveRunItem = AgentRunRecord & {
   root?: string;
   projectId?: string;
   capabilities?: DriverCapabilities;
+  waitingApprovalCount?: number;
 };
 
 export interface RunTraceState {
@@ -55,6 +56,14 @@ export interface StreamStoreState {
   locallyStartedRuns: Record<string, number>;
   /** 已应用的最新快照请求时间；更早发出的快照不得回滚更新的状态。 */
   lastSnapshotStartedAt: number;
+  /** 按 runId 分组的待处理人工审批卡片列表。 */
+  pendingApprovalsByRun: Record<string, PendingApprovalItem[]>;
+  /** 已解决或已取消的 approvalId 集合，防止迟到快照复活已处理卡片。 */
+  resolvedApprovals: Record<string, true>;
+  /** 实时 WS 收到审批请求的时间戳，用于快照回滚守卫。 */
+  locallyRequestedApprovals: Record<string, number>;
+  /** 已应用的最新待审批快照请求时间。 */
+  lastApprovalsSnapshotStartedAt: number;
   liveRunLogs: Record<string, string>;
   /** 内存态 token 级流式增量缓冲（按 runId 隔离，收到对应完整 trace event 或 run 结束时自动清空）。 */
   liveStreamDeltas: Record<string, LiveStreamDelta>;
@@ -71,6 +80,9 @@ export interface StreamStoreState {
 
   syncActiveRuns: (runs: ActiveRunItem[], snapshotStartedAt?: number) => void;
   setRunStarted: (run: ActiveRunItem, requestStartedAt?: number) => void;
+  syncPendingApprovals: (approvals: PendingApprovalItem[], snapshotStartedAt?: number) => void;
+  upsertPendingApproval: (item: PendingApprovalItem, receivedAt?: number) => void;
+  resolvePendingApproval: (runId: string, approvalId: string) => void;
   appendRunLog: (runId: string, chunk: string) => void;
   appendRunDelta: (runId: string, channel: "text" | "thinking", delta: string) => void;
   clearRunDelta: (runId: string, channel?: "text" | "thinking") => void;
@@ -150,6 +162,10 @@ export const useStreamStore = create<StreamStoreState>((set) => ({
   finishedRuns: {},
   locallyStartedRuns: {},
   lastSnapshotStartedAt: 0,
+  pendingApprovalsByRun: {},
+  resolvedApprovals: {},
+  locallyRequestedApprovals: {},
+  lastApprovalsSnapshotStartedAt: 0,
   liveRunLogs: {},
   liveStreamDeltas: {},
   askPromptsByRun: {},
@@ -220,6 +236,110 @@ export const useStreamStore = create<StreamStoreState>((set) => ({
           [run.id]: s.runTraces[run.id] ?? { events: [], lastSeq: 0, hydrated: false, hasTrace: true },
         },
         ...(shouldSelectRun ? { selectedRunByReq: { ...s.selectedRunByReq, [run.requirementId]: run.id } } : {}),
+      };
+    }),
+
+  syncPendingApprovals: (approvals, snapshotStartedAt = Date.now()) =>
+    set((s) => {
+      if (snapshotStartedAt < s.lastApprovalsSnapshotStartedAt) return s;
+      const byId = new Map<string, PendingApprovalItem>();
+      for (const item of approvals) {
+        if (s.resolvedApprovals[item.approvalId] || s.finishedRuns[item.runId]) continue;
+        byId.set(item.approvalId, item);
+      }
+      const nextLocallyRequested: Record<string, number> = {};
+      for (const list of Object.values(s.pendingApprovalsByRun)) {
+        for (const existing of list) {
+          if (s.resolvedApprovals[existing.approvalId] || s.finishedRuns[existing.runId]) continue;
+          const receivedAt = s.locallyRequestedApprovals[existing.approvalId];
+          if (receivedAt !== undefined && receivedAt >= snapshotStartedAt) {
+            if (!byId.has(existing.approvalId)) {
+              byId.set(existing.approvalId, existing);
+            }
+            nextLocallyRequested[existing.approvalId] = receivedAt;
+          }
+        }
+      }
+      const nextByRun: Record<string, PendingApprovalItem[]> = {};
+      for (const item of byId.values()) {
+        const arr = nextByRun[item.runId] ?? [];
+        arr.push(item);
+        nextByRun[item.runId] = arr;
+      }
+      for (const arr of Object.values(nextByRun)) {
+        arr.sort((a, b) => a.requestedAt - b.requestedAt || a.approvalId.localeCompare(b.approvalId));
+      }
+      const nextActive: Record<string, ActiveRunItem> = {};
+      for (const [runId, run] of Object.entries(s.activeRuns)) {
+        nextActive[runId] = { ...run, waitingApprovalCount: nextByRun[runId]?.length ?? 0 };
+      }
+      return {
+        pendingApprovalsByRun: nextByRun,
+        locallyRequestedApprovals: nextLocallyRequested,
+        lastApprovalsSnapshotStartedAt: snapshotStartedAt,
+        activeRuns: nextActive,
+      };
+    }),
+
+  upsertPendingApproval: (item, receivedAt = Date.now()) =>
+    set((s) => {
+      if (s.resolvedApprovals[item.approvalId] || s.finishedRuns[item.runId]) return s;
+      const prevList = s.pendingApprovalsByRun[item.runId] ?? [];
+      const filtered = prevList.filter((existing) => existing.approvalId !== item.approvalId);
+      const nextList = [...filtered, item].sort(
+        (a, b) => a.requestedAt - b.requestedAt || a.approvalId.localeCompare(b.approvalId),
+      );
+      const existingRun = s.activeRuns[item.runId];
+      return {
+        pendingApprovalsByRun: {
+          ...s.pendingApprovalsByRun,
+          [item.runId]: nextList,
+        },
+        locallyRequestedApprovals: {
+          ...s.locallyRequestedApprovals,
+          [item.approvalId]: receivedAt,
+        },
+        ...(existingRun
+          ? {
+              activeRuns: {
+                ...s.activeRuns,
+                [item.runId]: { ...existingRun, waitingApprovalCount: nextList.length },
+              },
+            }
+          : {}),
+      };
+    }),
+
+  resolvePendingApproval: (runId, approvalId) =>
+    set((s) => {
+      const nextResolved: Record<string, true> = { ...s.resolvedApprovals, [approvalId]: true };
+      const nextLocallyRequested = { ...s.locallyRequestedApprovals };
+      delete nextLocallyRequested[approvalId];
+      const nextByRun: Record<string, PendingApprovalItem[]> = { ...s.pendingApprovalsByRun };
+      const targetRunIds = runId ? [runId] : Object.keys(nextByRun);
+      let nextActive = s.activeRuns;
+      for (const rid of targetRunIds) {
+        const list = nextByRun[rid];
+        if (!list) continue;
+        const filtered = list.filter((item) => item.approvalId !== approvalId);
+        if (filtered.length === list.length) continue;
+        if (filtered.length === 0) {
+          delete nextByRun[rid];
+        } else {
+          nextByRun[rid] = filtered;
+        }
+        if (nextActive[rid]) {
+          nextActive = {
+            ...nextActive,
+            [rid]: { ...nextActive[rid]!, waitingApprovalCount: filtered.length },
+          };
+        }
+      }
+      return {
+        pendingApprovalsByRun: nextByRun,
+        resolvedApprovals: nextResolved,
+        locallyRequestedApprovals: nextLocallyRequested,
+        activeRuns: nextActive,
       };
     }),
 
@@ -421,10 +541,26 @@ export const useStreamStore = create<StreamStoreState>((set) => ({
       delete nextAskPrompts[runId];
       const nextMetrics = { ...s.liveRunMetrics };
       delete nextMetrics[runId];
+      const staleApprovals = s.pendingApprovalsByRun[runId];
+      const nextPendingApprovals = { ...s.pendingApprovalsByRun };
+      delete nextPendingApprovals[runId];
+      let nextResolvedApprovals = s.resolvedApprovals;
+      let nextLocallyRequested = s.locallyRequestedApprovals;
+      if (staleApprovals && staleApprovals.length > 0) {
+        nextResolvedApprovals = { ...s.resolvedApprovals };
+        nextLocallyRequested = { ...s.locallyRequestedApprovals };
+        for (const item of staleApprovals) {
+          nextResolvedApprovals[item.approvalId] = true;
+          delete nextLocallyRequested[item.approvalId];
+        }
+      }
       return {
         activeRuns: nextActive,
         finishedRuns: { ...s.finishedRuns, [runId]: true },
         locallyStartedRuns: nextLocallyStarted,
+        pendingApprovalsByRun: nextPendingApprovals,
+        resolvedApprovals: nextResolvedApprovals,
+        locallyRequestedApprovals: nextLocallyRequested,
         liveStreamDeltas: nextDeltas,
         askPromptsByRun: nextAskPrompts,
         liveRunMetrics: nextMetrics,

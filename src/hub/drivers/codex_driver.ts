@@ -9,7 +9,7 @@ import type {
 
 const CODEX_CAPABILITIES: DriverCapabilities = {
   steerMode: "native_mid_turn",
-  interactiveApproval: false,
+  interactiveApproval: true,
   tokenStreaming: true,
   nativeResume: true,
 };
@@ -62,5 +62,6 @@ function mapCodexAttachOptions(options: DriverAttachOptions): CodexAppServerOpti
     onReplyText: options.onReplyText,
     onDisplayText: options.onDisplayText,
     onWarning: options.onWarning,
+    ...(options.onApprovalRequest ? { onApprovalRequest: options.onApprovalRequest } : {}),
   };
 }

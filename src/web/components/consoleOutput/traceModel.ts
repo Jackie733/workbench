@@ -233,7 +233,14 @@ export function pairTraceEvents(events: RunTraceEvent[], filter: TraceFilter): S
     const tType = item.event.type;
     if (filter === "thinking") return tType === "thinking";
     if (filter === "replies") return tType === "assistant.message" || tType === "user.steer" || tType === "run.end";
-    if (filter === "errors") return tType === "run.error" || (tType === "run.end" && item.event.status === "failed");
+    if (filter === "errors") {
+      return (
+        tType === "run.error" ||
+        (tType === "run.end" && item.event.status === "failed") ||
+        (tType === "approval.resolved" &&
+          (item.event.resolution === "denied" || item.event.resolution === "auto_denied"))
+      );
+    }
     return false;
   });
   return groupConsecutiveReadTools(grouped, filter);

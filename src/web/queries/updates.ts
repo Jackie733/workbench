@@ -190,7 +190,7 @@ interface MutationResult extends Partial<RequirementResult> {
 export async function applyApiMutation(url: URL, method: string, projectId: string | null, raw: Record<string, unknown>): Promise<void> {
   const data = raw as MutationResult;
   const path = url.pathname;
-  if (path.endsWith("/steer")) return;
+  if (path.endsWith("/steer") || /^\/api\/runs\/[^/]+\/approvals\/[^/]+$/.test(path)) return;
   const reqId = /^\/api\/requirements\/(REQ-\d+)/.exec(path)?.[1];
   const threadId = /^\/api\/project\/threads\/([^/]+)/.exec(path)?.[1];
   const impact: QueryImpact = { projectId };

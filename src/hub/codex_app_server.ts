@@ -1,6 +1,13 @@
+import { createCodexApprovalHook } from "./codex_approval_hook.ts";
 import type { ChildProcess } from "node:child_process";
 import type { RunTokenUsage } from "../core/types.ts";
 import { sanitizeOutput } from "../core/validate.ts";
+import {
+  canonicalizeTargetPath,
+  unwrapSingleShellWrapper,
+  type ApprovalEvaluationResult,
+  type ApprovalRequestInput,
+} from "./approval_broker.ts";
 import type { RunPermissionPolicy, SteerResult } from "./drivers/types.ts";
 import {
   classifyToolName,
@@ -31,6 +38,7 @@ export interface CodexAppServerOptions {
   onReplyText?: (text: string) => void;
   onDisplayText?: (text: string) => void;
   onWarning?: (line: string) => void;
+  onApprovalRequest?: (req: ApprovalRequestInput) => Promise<ApprovalEvaluationResult>;
 }
 
 export interface CodexAppServerHandle {
@@ -50,10 +58,180 @@ const COMMAND_APPROVAL_METHODS = new Set([
   "execCommandApproval",
 ]);
 const FILE_CHANGE_APPROVAL_METHODS = new Set(["item/fileChange/requestApproval", "applyPatchApproval"]);
+const SHELL_INTERPRETER_NAMES = new Set(["sh", "bash", "zsh", "dash", "ksh"]);
+
+interface PreToolApprovalRecord {
+  callId: string;
+  threadId?: string;
+  turnId?: string;
+  kind: ApprovalRequestInput["kind"];
+  cwd: string;
+  command?: string;
+  paths: string[];
+  result: ApprovalEvaluationResult;
+}
+
+function hasExpandedApprovalScope(params: Record<string, unknown>): boolean {
+  if (params.networkApprovalContext !== undefined && params.networkApprovalContext !== null) {
+    return true;
+  }
+  if (typeof params.grantRoot === "string" && params.grantRoot.trim().length > 0) {
+    return true;
+  }
+  const hasNonEmptyGrant = (value: unknown): boolean => {
+    if (value === true) return true;
+    if (typeof value === "string") return value.trim().length > 0;
+    if (Array.isArray(value)) return value.length > 0;
+    if (value && typeof value === "object") {
+      return Object.values(value as Record<string, unknown>).some(hasNonEmptyGrant);
+    }
+    return false;
+  };
+  return hasNonEmptyGrant(params.additionalPermissions);
+}
+
+function unwrapArgvShellWrapper(argv: unknown): string | undefined {
+  if (!Array.isArray(argv) || argv.length < 3 || !argv.every((v) => typeof v === "string")) {
+    return undefined;
+  }
+  const tokens = argv as string[];
+  const binRaw = tokens[0]!.trim();
+  const slashIdx = binRaw.lastIndexOf("/");
+  const bin = (slashIdx >= 0 ? binRaw.slice(slashIdx + 1) : binRaw).toLowerCase();
+  if (!SHELL_INTERPRETER_NAMES.has(bin)) return undefined;
+  for (let i = 1; i < tokens.length - 1; i += 1) {
+    const arg = tokens[i]!;
+    if (!arg.startsWith("-") || arg.startsWith("--") || arg.length < 2) return undefined;
+    if (arg === "-c" || arg.includes("c")) {
+      return i + 1 === tokens.length - 1 ? tokens[i + 1]!.trim() : undefined;
+    }
+  }
+  return undefined;
+}
+
+function extractStage2UnwrappedCommand(
+  command: string | undefined,
+  params: Record<string, unknown>,
+  startedItem?: Record<string, unknown>,
+): string | undefined {
+  for (const src of [params, startedItem]) {
+    if (!src) continue;
+    for (const key of ["command", "cmd", "argv", "parsedCmd"]) {
+      const fromArray = unwrapArgvShellWrapper(src[key]);
+      if (fromArray) return fromArray;
+    }
+  }
+  if (!command) return undefined;
+  const unwrapped = unwrapSingleShellWrapper(command);
+  return unwrapped !== null ? unwrapped.trim() : undefined;
+}
+
+function matchesPreToolApproval(
+  cached: PreToolApprovalRecord,
+  candidate: {
+    callId: string;
+    threadId?: string;
+    turnId?: string;
+    kind: ApprovalRequestInput["kind"];
+    cwd: string;
+    command?: string;
+    unwrappedCommand?: string;
+    paths: string[];
+    params: Record<string, unknown>;
+  },
+): boolean {
+  if (!cached.result.allowed) return false;
+  if (cached.callId !== candidate.callId) return false;
+  if (cached.threadId && candidate.threadId && cached.threadId !== candidate.threadId) return false;
+  if (cached.turnId && candidate.turnId && cached.turnId !== candidate.turnId) return false;
+  if (cached.kind !== candidate.kind) return false;
+  if (cached.cwd !== candidate.cwd) return false;
+  if (hasExpandedApprovalScope(candidate.params)) return false;
+
+  if (candidate.kind === "command") {
+    if (!cached.command || !candidate.command) return false;
+    const stage1Cmd = cached.command.trim();
+    const stage2Raw = candidate.command.trim();
+    const cmdMatched =
+      stage1Cmd === stage2Raw ||
+      (candidate.unwrappedCommand !== undefined && stage1Cmd === candidate.unwrappedCommand);
+    if (!cmdMatched) return false;
+    if (candidate.paths.length > 0) {
+      const cachedPaths = new Set(cached.paths);
+      if (!candidate.paths.every((p) => cachedPaths.has(p))) return false;
+    }
+    return true;
+  }
+
+  if (candidate.kind === "file_write") {
+    if (cached.paths.length === 0 || candidate.paths.length === 0) return false;
+    const cachedPaths = new Set(cached.paths);
+    return candidate.paths.every((p) => cachedPaths.has(p));
+  }
+
+  return false;
+}
 
 function resolvePermissionPolicy(options: CodexAppServerOptions): RunPermissionPolicy {
   if (options.permissionPolicy) return options.permissionPolicy;
   return options.readOnly ? "read_only" : "write";
+}
+
+function extractCodexCommand(
+  params: Record<string, unknown>,
+  startedItem?: Record<string, unknown>,
+): string | undefined {
+  for (const src of [params, startedItem]) {
+    if (!src) continue;
+    for (const key of ["command", "cmd", "argv", "parsedCmd"]) {
+      const val = src[key];
+      if (typeof val === "string" && val.trim()) return val.trim();
+      if (Array.isArray(val) && val.length > 0 && val.every((v) => typeof v === "string")) {
+        const joined = val.join(" ").trim();
+        if (joined) return joined;
+      }
+    }
+  }
+  return undefined;
+}
+
+function extractCodexFilePaths(
+  params: Record<string, unknown>,
+  startedItem?: Record<string, unknown>,
+): string[] {
+  const out: string[] = [];
+  const pushPath = (v: unknown) => {
+    if (typeof v === "string" && v.trim()) out.push(v.trim());
+  };
+  const collectChanges = (raw: unknown) => {
+    if (Array.isArray(raw)) {
+      for (const entry of raw) {
+        if (typeof entry === "string") pushPath(entry);
+        else if (entry && typeof entry === "object") {
+          const rec = entry as Record<string, unknown>;
+          pushPath(rec.path ?? rec.file ?? rec.filePath ?? rec.target);
+        }
+      }
+    } else if (raw && typeof raw === "object") {
+      for (const key of Object.keys(raw as Record<string, unknown>)) {
+        pushPath(key);
+      }
+    }
+  };
+  for (const src of [params, startedItem]) {
+    if (!src) continue;
+    pushPath(src.path);
+    pushPath(src.filePath);
+    pushPath(src.file);
+    collectChanges(src.changes);
+    collectChanges(src.fileChanges);
+    collectChanges(src.files);
+    collectChanges(src.paths);
+    for (const f of extractTouchedFiles("file_change", src).all) {
+      pushPath(f);
+    }
+  }
+  return Array.from(new Set(out));
 }
 
 function approvalDecision(
@@ -118,15 +296,38 @@ export function driveCodexAppServerProcess(
   let closed = false;
   let cancelled = false;
   let turnDispatched = false;
+  let permissionSetupFailed = false;
   let turnActive = false;
   let turnCompleted = false;
   const policy = resolvePermissionPolicy(options);
+  const preToolApprovals = new Map<string, PreToolApprovalRecord>();
+  const approvalHook = options.onApprovalRequest
+    ? createCodexApprovalHook(async (req, meta) => {
+        const result = await options.onApprovalRequest!(req);
+        if (result.allowed && meta?.callId) {
+          const normCwd = canonicalizeTargetPath(req.cwd ?? options.cwd, options.cwd);
+          const normPaths = (req.paths ?? []).map((p) => canonicalizeTargetPath(p, normCwd));
+          preToolApprovals.set(meta.callId, {
+            callId: meta.callId,
+            ...(meta.threadId ? { threadId: meta.threadId } : {}),
+            ...(meta.turnId ? { turnId: meta.turnId } : {}),
+            kind: req.kind,
+            cwd: normCwd,
+            ...(req.command?.trim() ? { command: req.command.trim() } : {}),
+            paths: normPaths,
+            result,
+          });
+        }
+        return result;
+      })
+    : undefined;
   let turnIndex = 0;
   let lineBuf = "";
   let latestUsage: RunTokenUsage | undefined;
   let latestContextTokens: number | undefined;
   const pending = new Map<number, PendingRpc>();
   const startedToolItems = new Map<string, number>();
+  const startedItemsById = new Map<string, Record<string, unknown>>();
   const agentMessageDeltas = new Map<string, string>();
   const reasoningDeltas = new Map<string, string>();
   const completedAgentItems = new Set<string>();
@@ -171,9 +372,110 @@ export function driveCodexAppServerProcess(
     });
   };
 
-  const handleServerRequest = (id: unknown, method: string) => {
+  const handleServerRequest = async (id: unknown, method: string, params: Record<string, unknown>) => {
     if (COMMAND_APPROVAL_METHODS.has(method) || FILE_CHANGE_APPROVAL_METHODS.has(method)) {
       const isCommand = COMMAND_APPROVAL_METHODS.has(method);
+      if (options.onApprovalRequest) {
+        const itemId =
+          typeof params.itemId === "string"
+            ? params.itemId
+            : typeof params.callId === "string"
+              ? params.callId
+              : "";
+        const startedItem = itemId ? startedItemsById.get(itemId) : undefined;
+        const reqCwd =
+          typeof params.cwd === "string" && params.cwd.trim()
+            ? params.cwd.trim()
+            : typeof startedItem?.cwd === "string" && startedItem.cwd.trim()
+              ? startedItem.cwd.trim()
+              : undefined;
+        let reqInput: ApprovalRequestInput;
+        if (isCommand) {
+          const command = extractCodexCommand(params, startedItem);
+          const extraPaths = extractCodexFilePaths(params, startedItem);
+          reqInput = {
+            protocol: "codex",
+            kind: "command",
+            toolName: "exec",
+            title: command || method,
+            ...(command ? { command } : {}),
+            ...(extraPaths.length > 0 ? { paths: extraPaths } : {}),
+            ...(reqCwd ? { cwd: reqCwd } : {}),
+            rawInput: params,
+          };
+        } else {
+          const paths = extractCodexFilePaths(params, startedItem);
+          reqInput = {
+            protocol: "codex",
+            kind: "file_write",
+            toolName: "file_change",
+            title: paths[0] ? `file_change: ${paths[0]}` : method,
+            ...(paths.length > 0 ? { paths } : {}),
+            ...(reqCwd ? { cwd: reqCwd } : {}),
+            rawInput: params,
+          };
+        }
+        let reusedResult: ApprovalEvaluationResult | undefined;
+        if (itemId) {
+          const cached = preToolApprovals.get(itemId);
+          if (cached) {
+            // 严格一次性消费：同调用进入原生审批阶段后立即移除前置缓存，防止重复复用。
+            preToolApprovals.delete(itemId);
+            const normCwd = canonicalizeTargetPath(reqCwd ?? options.cwd, options.cwd);
+            const normPaths = (reqInput.paths ?? []).map((p) => canonicalizeTargetPath(p, normCwd));
+            const reqThreadId =
+              typeof params.threadId === "string" && params.threadId.trim() ? params.threadId.trim() : threadId;
+            const reqTurnId =
+              typeof params.turnId === "string" && params.turnId.trim() ? params.turnId.trim() : turnId;
+            const unwrappedCommand = isCommand
+              ? extractStage2UnwrappedCommand(reqInput.command, params, startedItem)
+              : undefined;
+            if (
+              matchesPreToolApproval(cached, {
+                callId: itemId,
+                ...(reqThreadId ? { threadId: reqThreadId } : {}),
+                ...(reqTurnId ? { turnId: reqTurnId } : {}),
+                kind: reqInput.kind,
+                cwd: normCwd,
+                ...(reqInput.command ? { command: reqInput.command } : {}),
+                ...(unwrappedCommand ? { unwrappedCommand } : {}),
+                paths: normPaths,
+                params,
+              })
+            ) {
+              reusedResult = cached.result;
+            }
+          }
+        }
+        let result: ApprovalEvaluationResult;
+        if (reusedResult) {
+          result = reusedResult;
+        } else {
+          try {
+            result = await options.onApprovalRequest(reqInput);
+          } catch {
+            result = {
+              allowed: false,
+              tier: "L2",
+              resolution: "auto_denied",
+              ruleKey: "deny:broker_error",
+            };
+          }
+        }
+        if (closed || cancelled) return;
+        writeJsonLine({
+          jsonrpc: "2.0",
+          id,
+          result: { decision: result.allowed ? "accept" : "decline" },
+        });
+        if (!result.allowed && result.reason && threadId && turnId) {
+          void sendRequest("turn/steer", {
+            threadId, expectedTurnId: turnId,
+            input: [{ type: "text", text: `审批拒绝理由：${result.reason}` }],
+          }).catch((error) => { options.onWarning?.(`拒绝理由发送失败：${String(error)}`); });
+        }
+        return;
+      }
       writeJsonLine({
         jsonrpc: "2.0",
         id,
@@ -191,6 +493,9 @@ export function driveCodexAppServerProcess(
   const handleItemStarted = (item: Record<string, unknown>) => {
     const itemType = typeof item.type === "string" ? item.type : "";
     const callId = typeof item.id === "string" ? item.id : `codex-item-${turnIndex}-${Date.now()}`;
+    if (typeof item.id === "string" && item.id) {
+      startedItemsById.set(item.id, item);
+    }
     const turn = Math.max(1, turnIndex);
 
     if (itemType === "commandExecution") {
@@ -251,6 +556,8 @@ export function driveCodexAppServerProcess(
   const handleItemCompleted = (item: Record<string, unknown>) => {
     const itemType = typeof item.type === "string" ? item.type : "";
     const callId = typeof item.id === "string" ? item.id : `codex-item-${turnIndex}`;
+    startedItemsById.delete(callId);
+    preToolApprovals.delete(callId);
     const turn = Math.max(1, turnIndex);
     const startedAt = startedToolItems.get(callId);
     if (startedAt !== undefined) startedToolItems.delete(callId);
@@ -498,6 +805,7 @@ export function driveCodexAppServerProcess(
     if (method === "turn/completed") {
       turnCompleted = true;
       turnActive = false;
+      preToolApprovals.clear();
       const tObj = (params.turn && typeof params.turn === "object" ? params.turn : {}) as Record<string, unknown>;
       resolveTurnCompletion?.(tObj);
       return;
@@ -533,7 +841,8 @@ export function driveCodexAppServerProcess(
     const hasMethod = typeof msg.method === "string";
 
     if (hasId && hasMethod) {
-      handleServerRequest(msg.id, String(msg.method));
+      const params = (msg.params && typeof msg.params === "object" ? msg.params : {}) as Record<string, unknown>;
+      void handleServerRequest(msg.id, String(msg.method), params);
       return;
     }
 
@@ -594,6 +903,8 @@ export function driveCodexAppServerProcess(
   child.once("error", onChildError);
 
   const cleanupChild = () => {
+    approvalHook?.stop();
+    preToolApprovals.clear();
     closed = true;
     turnActive = false;
     turnCompleted = true;
@@ -625,7 +936,8 @@ export function driveCodexAppServerProcess(
       writeJsonLine({ jsonrpc: "2.0", method: "initialized" });
 
       const resolvedModel = options.model && options.model !== "default" ? options.model : undefined;
-      const sandboxMode = policy === "read_only" ? "read-only" : "danger-full-access";
+      const sandboxMode = policy === "read_only" ? "read-only" : "workspace-write";
+      const approvalPolicy = "on-request";
 
       let threadResult: Record<string, unknown> | null = null;
       if (options.resumedSessionId) {
@@ -633,8 +945,9 @@ export function driveCodexAppServerProcess(
           const resumed = await sendRequest<Record<string, unknown>>("thread/resume", {
             threadId: options.resumedSessionId,
             cwd: options.cwd,
-            approvalPolicy: "never",
+            approvalPolicy,
             sandbox: sandboxMode,
+            ...(approvalHook ? { config: approvalHook.config } : {}),
             ...(resolvedModel ? { model: resolvedModel } : {}),
           });
           if (resumed?.thread && typeof (resumed.thread as Record<string, unknown>).id === "string") {
@@ -649,8 +962,9 @@ export function driveCodexAppServerProcess(
       if (!threadResult) {
         threadResult = await sendRequest<Record<string, unknown>>("thread/start", {
           cwd: options.cwd,
-          approvalPolicy: "never",
+          approvalPolicy,
           sandbox: sandboxMode,
+          ...(approvalHook ? { config: approvalHook.config } : {}),
           ...(resolvedModel ? { model: resolvedModel } : {}),
         });
       }
@@ -663,6 +977,15 @@ export function driveCodexAppServerProcess(
         throw new Error("codex app-server thread/start did not return thread.id");
       }
       threadId = resolvedThreadId;
+      if (approvalHook) {
+        permissionSetupFailed = true;
+        const listed = await sendRequest<{ data?: Array<{ hooks?: Array<Record<string, unknown>> }> }>("hooks/list", { threadId });
+        const hook = listed.data?.flatMap((entry) => entry.hooks ?? []).find((entry) => entry.command === approvalHook.command);
+        if (!hook || hook.enabled !== true || hook.trustStatus !== "trusted" || hook.currentHash !== approvalHook.hash) {
+          throw new Error("执行前审批钩子未启用或版本不兼容，已阻止任务启动");
+        }
+        permissionSetupFailed = false;
+      }
       options.onSessionId?.(threadId);
 
       options.onDisplayText?.(
@@ -673,7 +996,7 @@ export function driveCodexAppServerProcess(
       const turnRes = await sendRequest<Record<string, unknown>>("turn/start", {
         threadId,
         cwd: options.cwd,
-        approvalPolicy: "never",
+        approvalPolicy,
         ...(resolvedModel ? { model: resolvedModel } : {}),
         ...(options.reasoningEffort ? { effort: options.reasoningEffort } : {}),
         input: [{ type: "text", text: options.prompt }],
@@ -770,7 +1093,7 @@ export function driveCodexAppServerProcess(
         exitCode: 1,
         sessionId: threadId,
         errorMessage: errMsg,
-        handshakeFailed: !turnDispatched && !cancelled,
+        handshakeFailed: !turnDispatched && !cancelled && !permissionSetupFailed,
       };
     }
   };

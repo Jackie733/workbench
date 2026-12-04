@@ -130,6 +130,7 @@ export function createHubApiHandler(context: HubApiContext) {
         activeCount: cached?.activeCount ?? 0,
         decisionCount: cached?.decisionCount ?? 0,
         runningCount: localRunCounts.get(entry.root) ?? 0,
+        waitingApprovalCount: executor.getWaitingApprovalCountByRoot(entry.root),
         routing: status.project?.routing ? normalizeRoutingConfig(status.project.routing) : (cached?.routing ?? null),
         ...(cached ? {} : { statsPending: true }),
       };
@@ -585,6 +586,22 @@ export function createHubApiHandler(context: HubApiContext) {
     if (method === "POST" && pathname === "/api/hub/reload-web") {
       const res = await reloadWebBundle({ manual: true });
       return jsonResponse({ ok: true, ...res });
+    }
+
+    if (method === "GET" && pathname === "/api/runs/approvals") {
+      const explicitProject = url.searchParams.get("project") ?? req.headers.get("x-workbench-project");
+      const scope = url.searchParams.get("scope");
+      if (scope === "all" || (hubMode && !explicitProject)) {
+        const runId = url.searchParams.get("runId")?.trim() || undefined;
+        const cfg = hubMode ? readHubConfig() : null;
+        const approvals = executor
+          .listPendingApprovals({ ...(runId ? { runId } : {}) })
+          .map((item) => {
+            const pid = cfg ? findProjectId(cfg, item.root) : undefined;
+            return pid ? { ...item, projectId: pid } : item;
+          });
+        return jsonResponse({ approvals });
+      }
     }
 
     // --- Project-Scoped Routes (?project=<id> or default) ---

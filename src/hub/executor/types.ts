@@ -3,7 +3,10 @@ import { type CodeRootLockLease } from "../../core/code_lock.ts";
 import {
   type AgentAction,
   type AgentRunRecord,
+  type ApprovalDecision,
+  type ApprovalResolutionStatus,
   type OutputLanguage,
+  type PendingApprovalItem,
   type ProjectThread,
   type RequirementDetail,
   type HumanAttention,
@@ -13,6 +16,7 @@ import {
   type RunTraceEvent,
   type SteerMode,
 } from "../../core/types.ts";
+import type { ApprovalBroker } from "../approval_broker.ts";
 import { type CustomCommandBuilder, type TimeoutReason } from "../harness_cmd.ts";
 import type { DriverCapabilities, DriverResolveContext, RunDriverId, SteerResult } from "../drivers/types.ts";
 import type { RunDriverPlan } from "../drivers/registry.ts";
@@ -53,6 +57,8 @@ export interface RunExecutorEvent {
     | "agent.run.delta"
     | "agent.run.event"
     | "agent.run.steered"
+    | "agent.approval.requested"
+    | "agent.approval.resolved"
     | "agent.run.metrics"
     | "agent.run.finished"
     | "requirement.attention"
@@ -89,6 +95,12 @@ export interface RunExecutorEvent {
   steerText?: string;
   steerMode?: Exclude<SteerMode, "none">;
   turnIndex?: number;
+  approval?: PendingApprovalItem;
+  approvalId?: string;
+  approvalDecision?: ApprovalDecision;
+  approvalResolution?: ApprovalResolutionStatus;
+  ruleKey?: string;
+  waitingApprovalCount?: number;
   metrics?: Partial<AgentRunRecord>;
   status?: AgentRunRecord["status"];
   rateLimited?: boolean;
@@ -194,6 +206,8 @@ export interface ActiveJob {
   onCancel?: () => void;
   onSteer?: (input: { text: string; steerId: string }) => Promise<SteerResult>;
   onActivity?: () => void;
+  onPauseIdleTimer?: () => void;
+  onResumeIdleTimer?: () => void;
   onDisplayNote?: (line: string) => void;
 }
 
@@ -210,6 +224,7 @@ export interface ExecutorHost {
   readonly startingThreads: Set<string>;
   readonly runLogs: Map<string, string>;
   readonly traceCollectors: Map<string, RunTraceCollector>;
+  readonly approvalBroker: ApprovalBroker;
   readonly plainTextFallbackHarnesses: Set<HarnessId>;
   readonly rpcFallbackHarnesses: Set<HarnessId>;
   readonly cliEntryPath: string;
@@ -225,7 +240,12 @@ export interface ExecutorHost {
     idleTimeoutMs: number,
     maxDurationMs: number,
     isFinalized: () => boolean,
-  ): { resetIdleTimer: () => void; clearTimers: () => void };
+  ): {
+    resetIdleTimer: () => void;
+    pauseIdleTimer: () => void;
+    resumeIdleTimer: () => void;
+    clearTimers: () => void;
+  };
   dispatchRunSidecars(outcome: TelemetryOutcomeInput, ledgerEntry: RunLedgerEntry): void;
   getHarnesses(forceRefresh?: boolean, quickOnly?: boolean): Promise<HarnessInfo[]>;
   resolveProjectRouting(projectRoot: string): RoutingConfig;
@@ -235,6 +255,7 @@ export interface ExecutorHost {
       threadId?: string;
       root?: string;
       capabilities: DriverCapabilities;
+      waitingApprovalCount?: number;
     }
   >;
   killProcessGroup(job: ActiveJob): void;

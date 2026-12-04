@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { acquireCodeRootLock } from "../../core/code_lock.ts";
-import { addDiscussion, getRequirement, saveAgentRunContext, setRequirementNeedsHuman, startAgentRunWithReservation } from "../../core/engine.ts";
+import { addDiscussion, getProjectStatus, getRequirement, saveAgentRunContext, setRequirementNeedsHuman, startAgentRunWithReservation } from "../../core/engine.ts";
 import { WorkbenchError } from "../../core/errors.ts";
 import { canonicalRoot, resolveSafePath } from "../../core/fs.ts";
 import { observeGitSnapshot } from "../../core/git.ts";
@@ -393,6 +393,7 @@ export async function executeRequirementRun(
     tracePath: traceRelPath,
     contextPath: contextRelPath,
     capabilities: plan.capabilities,
+    waitingApprovalCount: 0,
     metrics: collector.snapshotMetrics(),
     status: "running",
     at: startedAt,
@@ -510,12 +511,14 @@ export async function executeRequirementRun(
   });
   let finalized = false;
   let livenessTimer: ReturnType<typeof setInterval> | undefined;
-  const { resetIdleTimer, clearTimers } = host.createRunTimeoutController(
+  const { resetIdleTimer, pauseIdleTimer, resumeIdleTimer, clearTimers } = host.createRunTimeoutController(
     job,
     idleTimeoutMs,
     maxDurationMs,
     () => finalized,
   );
+  job.onPauseIdleTimer = pauseIdleTimer;
+  job.onResumeIdleTimer = resumeIdleTimer;
 
   if (idleTimeoutMs >= 10_000) {
     const stateFile = path.join(base, WORKBENCH_DIR, "items", id, "state.json");
@@ -577,6 +580,26 @@ export async function executeRequirementRun(
     emitCleanChunk(text);
   };
 
+  const projectMeta = getProjectStatus(base).project;
+  const allowedVerificationCommands = [
+    projectMeta?.verification?.fastCommand,
+    projectMeta?.verification?.fullCommand,
+    projectMeta?.worktree?.previewCommand,
+  ].filter((cmd): cmd is string => typeof cmd === "string" && cmd.trim().length > 0);
+
+  host.approvalBroker.registerRun({
+    runId,
+    root: base,
+    codeRoot,
+    requirementId: id,
+    action: input.action,
+    isDesignReview,
+    permissionPolicy,
+    harness: target.harness,
+    screenshotOutDir,
+    allowedVerificationCommands,
+  });
+
   const attachOptions: DriverAttachOptions = {
     harness: target.harness,
     cwd: codeRoot,
@@ -589,6 +612,7 @@ export async function executeRequirementRun(
     ...(targetModelInfo ? { targetModelInfo } : {}),
     structuredJsonEnabled,
     onActivity: resetIdleTimer,
+    onApprovalRequest: (req) => host.approvalBroker.evaluate(runId, req),
     onSessionId: (sid: string) => {
       capturedSessionId = sid;
     },
@@ -645,6 +669,7 @@ export async function executeRequirementRun(
   ) => {
     if (finalized) return;
     finalized = true;
+    host.approvalBroker.clearRun(runId, "任务已结束");
     clearTimers();
     if (livenessTimer) clearInterval(livenessTimer);
     if (job.killTimer) clearTimeout(job.killTimer);

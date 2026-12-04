@@ -52,9 +52,11 @@ import { Input } from "../ui/input.tsx";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu.tsx";
 import { SimpleSelect } from "../ui/select.tsx";
 import { ScrollArea } from "../ui/scroll-area.tsx";
+import { ApprovalInlineList } from "./ApprovalInlineCard.tsx";
 import { useDrawerStream, type DrawerRunIds } from "./streamHooks.ts";
 
 const EMPTY_THREAD_ATTACHMENTS: AttachmentMeta[] = [];
+const EMPTY_APPROVALS: never[] = [];
 
 export function DrawerDiscussionPane({
   d,
@@ -117,6 +119,10 @@ export function DrawerDiscussionPane({
   const activeStreamRun = useDrawerStream(
     open && Boolean(activeStreamRunId),
     (s) => (activeStreamRunId ? s.activeRuns[activeStreamRunId] : undefined),
+  );
+  const streamPendingApprovals = useDrawerStream(
+    open && Boolean(activeStreamRunId),
+    (s) => (activeStreamRunId ? (s.pendingApprovalsByRun[activeStreamRunId] ?? EMPTY_APPROVALS) : EMPTY_APPROVALS),
   );
   const canSteerStream = Boolean(
     activeStreamRun?.capabilities && activeStreamRun.capabilities.steerMode !== "none",
@@ -562,6 +568,7 @@ export function DrawerDiscussionPane({
                 </CollapsiblePanel>
               </Collapsible>
             )}
+            <ApprovalInlineList items={streamPendingApprovals} language={language} />
           </>
         )
       }

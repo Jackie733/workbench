@@ -46,6 +46,11 @@ export {
 
 export type {
   AgentAction,
+  ApprovalDecision,
+  ApprovalKind,
+  ApprovalRiskLevel,
+  ApprovalResolutionStatus,
+  PendingApprovalItem,
   RunBillingMode,
   RunCostSource,
   RunHandoffMode,

@@ -68,6 +68,21 @@ export function HubSidebar({ layoutRef }: { layoutRef?: RefObject<HTMLDivElement
   const [maxWidth, setMaxWidth] = useState<number>(MAX_SIDEBAR_WIDTH);
   const recentSnapshotRef = useRef<Map<string, number>>(new Map());
   const activeRuns = useStreamStore((s) => s.activeRuns);
+  const pendingApprovalsByRun = useStreamStore((s) => s.pendingApprovalsByRun);
+  const lastApprovalsSnapshotStartedAt = useStreamStore((s) => s.lastApprovalsSnapshotStartedAt);
+
+  const getProjectApprovalCount = (p: HubProjectSummary): number => {
+    let liveCount = 0;
+    for (const list of Object.values(pendingApprovalsByRun)) {
+      for (const item of list) {
+        if (item.projectId === p.id || item.root === p.root) {
+          liveCount += 1;
+        }
+      }
+    }
+    if (liveCount > 0) return liveCount;
+    return lastApprovalsSnapshotStartedAt === 0 ? (p.waitingApprovalCount ?? 0) : 0;
+  };
 
   const syncSidebarCssWidth = useCallback(
     (preferredWidth: number) => {
@@ -271,6 +286,7 @@ export function HubSidebar({ layoutRef }: { layoutRef?: RefObject<HTMLDivElement
     const active = p.id === activeProjectId || (activeProjectId === null && p.root === project?.root);
     const pendingPin = pendingPins.get(p.id);
     const pinned = pendingPin ?? Boolean(p.pinned);
+    const approvalCount = getProjectApprovalCount(p);
     return (
       <div key={p.id}>
         <div
@@ -284,12 +300,31 @@ export function HubSidebar({ layoutRef }: { layoutRef?: RefObject<HTMLDivElement
           <div className="sb-item-main">
             <span
               className={`sb-dot ${
-                p.runningCount > 0 ? "running" : p.statsPending ? "" : p.initialized ? "ready" : "uninit"
+                approvalCount > 0
+                  ? "approval-pending"
+                  : p.runningCount > 0
+                    ? "running"
+                    : p.statsPending
+                      ? ""
+                      : p.initialized
+                        ? "ready"
+                        : "uninit"
               }`}
             />
             <span className="sb-item-name">{p.name}</span>
           </div>
           <div className="sb-item-badges">
+            {approvalCount > 0 && (
+              <Badge
+                size="sm"
+                variant="error"
+                className="sb-badge approval"
+                data-testid={`hub-project-approval-badge-${p.id}`}
+                title={t(language, "approval.sidebarTitle", { count: approvalCount })}
+              >
+                {approvalCount}
+              </Badge>
+            )}
             {!p.statsPending && p.decisionCount > 0 && (
               <Badge size="sm" variant="warning" className="sb-badge warn" title={t(language, "sidebar.decisionTitle")}>
                 {p.decisionCount}
@@ -434,36 +469,52 @@ export function HubSidebar({ layoutRef }: { layoutRef?: RefObject<HTMLDivElement
               </div>
 
               {projectsCollapsed ? (
-                activeSummary && (
-                  <div
-                    className="sb-item active sb-project-collapsed-pill"
-                    onClick={() => setProjectsCollapsed(false)}
-                    title={t(language, "sidebar.expandProjects")}
-                  >
-                    <div className="sb-item-main">
-                      <span
-                        className={`sb-dot ${
-                          activeSummary.runningCount > 0
-                              ? "running"
-                              : activeSummary.statsPending
-                                ? ""
-                                : activeSummary.initialized
-                                  ? "ready"
-                                  : "uninit"
-                        }`}
-                      />
-                      <span className="sb-item-name">{activeSummary.name}</span>
+                activeSummary && (() => {
+                  const activeApprovalCount = getProjectApprovalCount(activeSummary);
+                  return (
+                    <div
+                      className="sb-item active sb-project-collapsed-pill"
+                      onClick={() => setProjectsCollapsed(false)}
+                      title={t(language, "sidebar.expandProjects")}
+                    >
+                      <div className="sb-item-main">
+                        <span
+                          className={`sb-dot ${
+                            activeApprovalCount > 0
+                              ? "approval-pending"
+                              : activeSummary.runningCount > 0
+                                ? "running"
+                                : activeSummary.statsPending
+                                  ? ""
+                                  : activeSummary.initialized
+                                    ? "ready"
+                                    : "uninit"
+                          }`}
+                        />
+                        <span className="sb-item-name">{activeSummary.name}</span>
+                      </div>
+                      <div className="sb-item-badges">
+                        {activeApprovalCount > 0 && (
+                          <Badge
+                            size="sm"
+                            variant="error"
+                            className="sb-badge approval"
+                            data-testid={`hub-project-approval-badge-${activeSummary.id}`}
+                            title={t(language, "approval.sidebarTitle", { count: activeApprovalCount })}
+                          >
+                            {activeApprovalCount}
+                          </Badge>
+                        )}
+                        {!activeSummary.statsPending && activeSummary.decisionCount > 0 && (
+                          <Badge size="sm" variant="warning" className="sb-badge warn">{activeSummary.decisionCount}</Badge>
+                        )}
+                        {!activeSummary.statsPending && activeSummary.activeCount > 0 && (
+                          <Badge size="sm" variant="secondary" className="sb-badge">{activeSummary.activeCount}</Badge>
+                        )}
+                      </div>
                     </div>
-                    <div className="sb-item-badges">
-                      {!activeSummary.statsPending && activeSummary.decisionCount > 0 && (
-                        <Badge size="sm" variant="warning" className="sb-badge warn">{activeSummary.decisionCount}</Badge>
-                      )}
-                      {!activeSummary.statsPending && activeSummary.activeCount > 0 && (
-                        <Badge size="sm" variant="secondary" className="sb-badge">{activeSummary.activeCount}</Badge>
-                      )}
-                    </div>
-                  </div>
-                )
+                  );
+                })()
               ) : (
                 <>
                   {projects.length > 0 && (

@@ -121,10 +121,14 @@ export async function startWorkbenchServer(options: {
   const unsubExecutor = executor.subscribe((ev) => {
     const cfg = hubMode ? readHubConfig() : null;
     const projectId = cfg ? findProjectId(cfg, ev.root) : undefined;
-    broadcastUi({
+    const payload: Record<string, unknown> = {
       ...(ev as unknown as Record<string, unknown>),
       ...(projectId ? { projectId } : {}),
-    });
+    };
+    if (ev.approval && projectId) {
+      payload.approval = { ...ev.approval, projectId };
+    }
+    broadcastUi(payload);
   });
 
   const watchChanges = new Map<string, UiFileChanges>();

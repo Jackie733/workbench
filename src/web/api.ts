@@ -3,6 +3,8 @@ import { applyApiMutation, queryRefreshQueue, refreshQueries } from "./queries/u
 import type {
   AgentAction,
   AgentRunRecord,
+  ApprovalDecision,
+  ApprovalResolutionStatus,
   AttachmentMeta,
   CascadeSyncItemResult,
   CriterionInput,
@@ -13,6 +15,7 @@ import type {
   GitRemoteProvider,
   MergeOrderRecommendation,
   OutputLanguage,
+  PendingApprovalItem,
   PrivacyMode,
   ProjectGiteeConfig,
   ProjectGitHubConfig,
@@ -132,6 +135,7 @@ export interface HubProjectSummary extends HubProjectEntry {
   activeCount: number;
   decisionCount: number;
   runningCount: number;
+  waitingApprovalCount?: number;
   routing?: RoutingConfig | null;
   /** Counts are not cached yet; the Hub is refreshing them in the background. */
   statsPending?: boolean;
@@ -144,7 +148,7 @@ export interface HubStateResponse {
   harnesses: HarnessInfo[];
   routing: RoutingConfig | null;
   outputLanguage?: OutputLanguage;
-  activeRuns: Array<AgentRunRecord & { requirementId: string; threadId?: string; root?: string; projectId?: string; capabilities?: DriverCapabilities }>;
+  activeRuns: Array<AgentRunRecord & { requirementId: string; threadId?: string; root?: string; projectId?: string; capabilities?: DriverCapabilities; waitingApprovalCount?: number }>;
   cooldownCount?: number;
 }
 
@@ -1047,6 +1051,35 @@ export const api = {
       withProjectParam(
         `/api/project/threads/${encodeURIComponent(threadId)}/runs/${encodeURIComponent(runId)}/trace?afterSeq=${afterSeq}&limit=${limit}`, projectId
       ),
+    ),
+  listPendingApprovals: (opts?: { scope?: "all"; projectId?: string | null; runId?: string }) => {
+    const qs = new URLSearchParams();
+    if (opts?.scope) qs.set("scope", opts.scope);
+    if (opts?.runId) qs.set("runId", opts.runId);
+    const baseUrl = qs.toString() ? `/api/runs/approvals?${qs.toString()}` : "/api/runs/approvals";
+    const endpoint = opts?.scope === "all" ? baseUrl : withProjectParam(baseUrl, opts?.projectId);
+    return requestJson<{ approvals: PendingApprovalItem[] }>(endpoint);
+  },
+  resolveRunApproval: (
+    runId: string,
+    approvalId: string,
+    body: { decision: ApprovalDecision; reason?: string },
+    projectId?: string | null,
+  ) =>
+    requestJson<{
+      ok: boolean;
+      approvalId: string;
+      runId: string;
+      resolution: ApprovalResolutionStatus;
+      waitingApprovalCount: number;
+      resolvedAt: number;
+      resolvedApprovalIds?: string[];
+    }>(
+      withProjectParam(
+        `/api/runs/${encodeURIComponent(runId)}/approvals/${encodeURIComponent(approvalId)}`,
+        projectId,
+      ),
+      { method: "POST", body: JSON.stringify(body) },
     ),
 };
 

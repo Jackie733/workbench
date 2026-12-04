@@ -297,7 +297,7 @@ describe("hub/run_drivers", () => {
     const acpCaps = registry.resolve(makeContext()).capabilities;
     expect(acpCaps).toEqual({
       steerMode: "cancel_and_continue",
-      interactiveApproval: false,
+      interactiveApproval: true,
       tokenStreaming: true,
       nativeResume: true,
     });
@@ -306,7 +306,7 @@ describe("hub/run_drivers", () => {
       .capabilities;
     expect(codexCaps).toEqual({
       steerMode: "native_mid_turn",
-      interactiveApproval: false,
+      interactiveApproval: true,
       tokenStreaming: true,
       nativeResume: true,
     });

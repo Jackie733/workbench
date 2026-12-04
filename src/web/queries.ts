@@ -19,6 +19,8 @@ export {
   hydrateRunLog,
   hydrateRunTrace,
   hydrateThreadRunTrace,
+  hydratePendingApprovals,
+  resolveRunApprovalAction,
   steerRequirementRunAction,
 } from "./queries/runs.ts";
 export {

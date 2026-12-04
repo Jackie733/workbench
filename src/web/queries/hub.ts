@@ -13,6 +13,7 @@ import { useDraftStore } from "../stores/draftStore.ts";
 import { useStreamStore } from "../stores/streamStore.ts";
 import { useUiStore } from "../stores/uiStore.ts";
 import { queryClient, queryKeys, runBusy } from "./client.ts";
+import { hydratePendingApprovals } from "./runs.ts";
 
 export function useAuthStatusQuery() {
   return useQuery({
@@ -177,6 +178,7 @@ export async function refreshHubStateAfterConnect(): Promise<void> {
   const hub = await api.getHubState({ stats: false });
   applyHubState(hub, snapshotStartedAt);
   queryClient.setQueryData(queryKeys.hubState, hub);
+  void hydratePendingApprovals();
 }
 
 export function useHubStateQuery(enabled = true) {
@@ -188,6 +190,7 @@ export function useHubStateQuery(enabled = true) {
       // 项目计数由 Hub 在后台刷新，不阻塞首屏与项目切换。
       const hub = await api.getHubState({ signal, stats: false });
       applyHubState(hub, snapshotStartedAt);
+      void hydratePendingApprovals();
       return hub;
     },
     enabled,

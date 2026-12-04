@@ -1,6 +1,7 @@
 import type { ChildProcess } from "node:child_process";
-import type { ReasoningEffort, RunTokenUsage } from "../../core/types.ts";
+import type { ApprovalKind, ReasoningEffort, RunTokenUsage } from "../../core/types.ts";
 import { sanitizeOutput } from "../../core/validate.ts";
+import type { ApprovalEvaluationResult, ApprovalRequestInput } from "../approval_broker.ts";
 import { buildHarnessIsolationArgs } from "../harness_cmd.ts";
 import {
   classifyToolName,
@@ -43,6 +44,7 @@ export interface AcpSessionOptions {
   onReplyText?: (text: string) => void;
   onDisplayText?: (text: string) => void;
   onWarning?: (line: string) => void;
+  onApprovalRequest?: (req: ApprovalRequestInput) => Promise<ApprovalEvaluationResult>;
 }
 
 export interface AcpHandle {
@@ -64,6 +66,8 @@ interface ActiveToolState {
   summary: string;
   startedAt: number;
   files: string[];
+  rawInput?: unknown;
+  command?: string;
   wbCommand?: string;
   ended: boolean;
 }
@@ -86,6 +90,29 @@ function classifyPermission(toolKind: string, title: string): ToolPermissionClas
 function resolvePermissionPolicy(options: AcpSessionOptions): RunPermissionPolicy {
   if (options.permissionPolicy) return options.permissionPolicy;
   return options.readOnly ? "read_only" : "write";
+}
+
+function extractCommandFromRawInput(rawInput: unknown): string | undefined {
+  if (!rawInput) return undefined;
+  if (typeof rawInput === "string" && rawInput.trim()) return rawInput.trim();
+  if (typeof rawInput === "object" && !Array.isArray(rawInput)) {
+    const rec = rawInput as Record<string, unknown>;
+    for (const key of ["command", "cmd", "CommandLine", "script"]) {
+      const val = rec[key];
+      if (typeof val === "string" && val.trim()) return val.trim();
+      if (Array.isArray(val) && val.every((v) => typeof v === "string")) {
+        const joined = val.join(" ").trim();
+        if (joined) return joined;
+      }
+    }
+  }
+  return undefined;
+}
+
+function toApprovalKind(permClass: ToolPermissionClass): ApprovalKind {
+  if (permClass === "write") return "file_write";
+  if (permClass === "execute") return "command";
+  return "other";
 }
 
 function isDeniedByPolicy(policy: RunPermissionPolicy, kind: ToolPermissionClass): boolean {
@@ -277,23 +304,102 @@ export function driveAcpProcess(
     });
   };
 
-  const handlePermissionRequest = (id: unknown, params: Record<string, unknown>) => {
+  const handlePermissionRequest = async (id: unknown, params: Record<string, unknown>) => {
     const toolCall = (params.toolCall && typeof params.toolCall === "object" ? params.toolCall : {}) as Record<
       string,
       unknown
     >;
-    const kind = typeof toolCall.kind === "string" ? toolCall.kind : "";
-    const title = typeof toolCall.title === "string" ? toolCall.title : "";
+    const toolCallId = typeof toolCall.toolCallId === "string" ? toolCall.toolCallId : "";
+    const cachedTool = toolCallId ? activeTools.get(toolCallId) : undefined;
+    const rawKind = typeof toolCall.kind === "string" ? toolCall.kind : "";
+    const title =
+      (typeof toolCall.title === "string" && toolCall.title.trim() ? toolCall.title.trim() : "") ||
+      cachedTool?.toolName ||
+      rawKind;
     const opts = Array.isArray(params.options) ? (params.options as Array<Record<string, unknown>>) : [];
 
-    if (isDeniedByPolicy(policy, classifyPermission(kind, title))) {
+    const selectAllowOption = (): Record<string, unknown> | undefined =>
+      opts.find((o) => o?.kind === "allow_once" && typeof o.optionId === "string") ??
+      opts.find(
+        (o) =>
+          typeof o?.optionId === "string" &&
+          o.kind !== "allow_always" &&
+          !String(o.kind ?? "").startsWith("reject"),
+      );
+
+    if (options.onApprovalRequest) {
+      const permClass = classifyPermission(rawKind, title);
+      const approvalKind = toApprovalKind(permClass);
+      const toolName = title || rawKind || "tool";
+      const rawInput = toolCall.rawInput !== undefined ? toolCall.rawInput : cachedTool?.rawInput;
+      const command = extractCommandFromRawInput(rawInput) ?? cachedTool?.command;
+      const paths = Array.from(
+        new Set([
+          ...extractTouchedFiles(toolName, rawInput).all,
+          ...extractLocations(toolCall.locations),
+          ...(cachedTool?.files ?? []),
+        ]),
+      );
+
+      let result: ApprovalEvaluationResult;
+      try {
+        result = await options.onApprovalRequest({
+          protocol: "acp",
+          kind: approvalKind,
+          toolName,
+          title,
+          ...(command ? { command } : {}),
+          ...(paths.length > 0 ? { paths } : {}),
+          ...(rawInput !== undefined ? { rawInput } : {}),
+        });
+      } catch {
+        result = {
+          allowed: false,
+          tier: "L2",
+          resolution: "auto_denied",
+          ruleKey: "deny:broker_error",
+        };
+      }
+
+      if (closed || cancelled) return;
+
+      if (result.allowed) {
+        const allowOpt = selectAllowOption();
+        if (allowOpt && typeof allowOpt.optionId === "string") {
+          writeJsonLine({
+            jsonrpc: "2.0",
+            id,
+            result: { outcome: { outcome: "selected", optionId: allowOpt.optionId } },
+          });
+        } else {
+          writeJsonLine({ jsonrpc: "2.0", id, result: { outcome: { outcome: "cancelled" } } });
+        }
+        return;
+      }
+
+      if (result.reason) {
+        pendingSteers.push({ steerId: `approval-${String(id)}`, text: `审批拒绝理由：${result.reason}` });
+      }
+      const rejectOpt = opts.find((o) => o?.kind === "reject_once" && typeof o.optionId === "string");
+      if (!cancelled && rejectOpt && typeof rejectOpt.optionId === "string") {
+        writeJsonLine({
+          jsonrpc: "2.0",
+          id,
+          result: { outcome: { outcome: "selected", optionId: rejectOpt.optionId } },
+        });
+      } else {
+        writeJsonLine({ jsonrpc: "2.0", id, result: { outcome: { outcome: "cancelled" } } });
+      }
+      return;
+    }
+
+    if (isDeniedByPolicy(policy, classifyPermission(rawKind, title))) {
       writeJsonLine({ jsonrpc: "2.0", id, result: { outcome: { outcome: "cancelled" } } });
       return;
     }
 
     const allowOpt =
-      opts.find((o) => o?.kind === "allow_once" && typeof o.optionId === "string") ??
-      opts.find((o) => o?.kind === "allow_always" && typeof o.optionId === "string") ??
+      selectAllowOption() ??
       opts.find((o) => typeof o?.optionId === "string" && !String(o.kind ?? "").startsWith("reject"));
 
     if (allowOpt && typeof allowOpt.optionId === "string") {
@@ -360,6 +466,8 @@ export function driveAcpProcess(
         summary,
         startedAt: Date.now(),
         files,
+        rawInput,
+        command: extractCommandFromRawInput(rawInput),
         wbCommand,
         ended: false,
       });
@@ -405,6 +513,8 @@ export function driveAcpProcess(
           summary,
           startedAt: Date.now(),
           files,
+          rawInput,
+          command: extractCommandFromRawInput(rawInput),
           wbCommand,
           ended: false,
         };
@@ -497,7 +607,7 @@ export function driveAcpProcess(
     if (hasId && hasMethod) {
       const params = (msg.params && typeof msg.params === "object" ? msg.params : {}) as Record<string, unknown>;
       if (msg.method === "session/request_permission") {
-        handlePermissionRequest(msg.id, params);
+        void handlePermissionRequest(msg.id, params);
       } else {
         writeJsonLine({
           jsonrpc: "2.0",
@@ -879,7 +989,7 @@ export function driveAcpProcess(
 
 const ACP_CAPABILITIES: DriverCapabilities = {
   steerMode: "cancel_and_continue",
-  interactiveApproval: false,
+  interactiveApproval: true,
   tokenStreaming: true,
   nativeResume: true,
 };
@@ -958,5 +1068,6 @@ function mapAcpAttachOptions(options: DriverAttachOptions): AcpSessionOptions {
     onReplyText: options.onReplyText,
     onDisplayText: options.onDisplayText,
     onWarning: options.onWarning,
+    ...(options.onApprovalRequest ? { onApprovalRequest: options.onApprovalRequest } : {}),
   };
 }

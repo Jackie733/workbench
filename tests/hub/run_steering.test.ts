@@ -134,6 +134,18 @@ describe("REQ-050: three-tier driver steering & HTTP/WS control plane", () => {
       rl.on("line", (line) => {
         if (!line.trim()) return;
         const msg = JSON.parse(line);
+        // 模拟 Codex 对运行内审批钩子的加载状态。
+        if (msg.params?.config?.hooks) globalThis.__approvalHooks = msg.params.config.hooks;
+        if (msg.method === "hooks/list") {
+          const h = globalThis.__approvalHooks;
+          const state = Object.values(h?.state || {})[0];
+          process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { data: [{ hooks: [{
+            command: h?.PreToolUse[0].hooks[0].command, enabled: true,
+            trustStatus: "trusted", currentHash: state?.trusted_hash,
+          }] }] } }) + "\\n");
+          return;
+        }
+
         record(msg);
         if (msg.method === "initialize") {
           send({ jsonrpc: "2.0", id: msg.id, result: { userAgent: "mock-codex" } });
@@ -478,6 +490,18 @@ describe("REQ-050: three-tier driver steering & HTTP/WS control plane", () => {
       rl.on("line", (line) => {
         if (!line.trim()) return;
         const msg = JSON.parse(line);
+        // 模拟 Codex 对运行内审批钩子的加载状态。
+        if (msg.params?.config?.hooks) globalThis.__approvalHooks = msg.params.config.hooks;
+        if (msg.method === "hooks/list") {
+          const h = globalThis.__approvalHooks;
+          const state = Object.values(h?.state || {})[0];
+          process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { data: [{ hooks: [{
+            command: h?.PreToolUse[0].hooks[0].command, enabled: true,
+            trustStatus: "trusted", currentHash: state?.trusted_hash,
+          }] }] } }) + "\\n");
+          return;
+        }
+
         if (msg.method === "initialize") send({ jsonrpc: "2.0", id: msg.id, result: {} });
         else if (msg.method === "thread/start" || msg.method === "thread/resume") send({ jsonrpc: "2.0", id: msg.id, result: { thread: { id: "thr-silent" } } });
         else if (msg.method === "turn/start") {

@@ -1,5 +1,6 @@
 import { useMemo } from "react";
-import { api, type RunTraceResponse } from "../api.ts";
+import type { ApprovalDecision, PendingApprovalItem } from "../../core/types.ts";
+import { ApiClientError, api, type RunTraceResponse } from "../api.ts";
 import {
   findActiveAskRun,
   findActiveThreadRun,
@@ -283,6 +284,50 @@ export async function steerRequirementRunAction(
     await api.steerRequirementRun(reqId, runId, clean, requestProjectId);
     return { ok: true };
   } catch (err) {
+    useUiStore.getState().showToastError(err);
+    return { ok: false };
+  }
+}
+
+export async function hydratePendingApprovals(): Promise<void> {
+  const snapshotStartedAt = Date.now();
+  try {
+    const res = await api.listPendingApprovals({ scope: "all" });
+    useStreamStore.getState().syncPendingApprovals(res.approvals, snapshotStartedAt);
+  } catch {
+    // 审批快照拉取失败不清空已有实时状态，等待下次同步。
+  }
+}
+
+export async function resolveRunApprovalAction(
+  item: Pick<PendingApprovalItem, "approvalId" | "runId" | "ruleKey" | "projectId">,
+  decision: ApprovalDecision,
+  reason?: string,
+): Promise<{ ok: boolean; conflict?: boolean }> {
+  const trimmedReason = reason?.trim();
+  try {
+    const res = await api.resolveRunApproval(
+      item.runId,
+      item.approvalId,
+      { decision, ...(trimmedReason ? { reason: trimmedReason } : {}) },
+      item.projectId,
+    );
+    const stream = useStreamStore.getState();
+    const resolvedIds =
+      Array.isArray(res.resolvedApprovalIds) && res.resolvedApprovalIds.length > 0
+        ? res.resolvedApprovalIds
+        : [item.approvalId];
+    for (const resolvedId of resolvedIds) {
+      stream.resolvePendingApproval(item.runId, resolvedId);
+    }
+    return { ok: true };
+  } catch (err) {
+    if (err instanceof ApiClientError && err.code === "revision_conflict") {
+      useStreamStore.getState().resolvePendingApproval(item.runId, item.approvalId);
+      void hydratePendingApprovals();
+      useUiStore.getState().showToastError(err);
+      return { ok: false, conflict: true };
+    }
     useUiStore.getState().showToastError(err);
     return { ok: false };
   }

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Lock } from "lucide-react";
+import { Lock, ShieldAlert } from "lucide-react";
 import type { AgentRunRecord, DriverCapabilities, RequirementDetail, ReviewVerifiedCheck, Stage } from "../../../core/types.ts";
 import { t } from "../../i18n.ts";
 import { cancelRun } from "../../queries.ts";
@@ -201,6 +201,7 @@ export function LiveAgentRows({ run, headline }: { run: AgentRunRecord & { capab
   const selectedId = useUiStore((s) => s.selectedId);
   const latestOutput = useStreamStore((s) => latestOutputLine(s.liveRunLogs[run.id] ?? ""));
   const liveSteerMode = useStreamStore((s) => s.activeRuns[run.id]?.capabilities?.steerMode);
+  const pendingApprovalCount = useStreamStore((s) => s.pendingApprovalsByRun[run.id]?.length ?? 0);
   const steerMode = run.capabilities?.steerMode ?? liveSteerMode;
   const canSteer = steerMode === "native_mid_turn" || steerMode === "cancel_and_continue";
 
@@ -227,6 +228,24 @@ export function LiveAgentRows({ run, headline }: { run: AgentRunRecord & { capab
         </div>
         <div className="ws-inline-actions">
           <LiveTimer startedAt={run.startedAt} />
+          {pendingApprovalCount > 0 && (
+            <Button
+              size="sm"
+              variant="destructive"
+              type="button"
+              data-testid="banner-approval-btn"
+              onClick={() => {
+                if (selectedId) {
+                  useStreamStore.getState().setSelectedRunForReq(selectedId, run.id);
+                }
+                setDrawerOpen(true);
+                setDrawerTab("console");
+              }}
+            >
+              <Icon icon={ShieldAlert} size={14} />
+              <span>{t(language, "approval.bannerWaiting", { count: pendingApprovalCount })}</span>
+            </Button>
+          )}
           {canSteer && (
             <Button
               size="sm"

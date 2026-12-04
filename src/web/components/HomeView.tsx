@@ -256,6 +256,7 @@ export function HomeView() {
 
   const busy = useUiStore((s) => s.busy);
   const activeRuns = useStreamStore((s) => s.activeRuns);
+  const pendingApprovalsByRun = useStreamStore((s) => s.pendingApprovalsByRun);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const scrollTopRef = useRef(0);
   const prevProjectRef = useRef(activeProjectId);
@@ -269,6 +270,18 @@ export function HomeView() {
   const mergeOrder = sandboxesData?.mergeOrder ?? null;
   const activeSandboxes = useMemo(() => sandboxesData?.sandboxes ?? [], [sandboxesData]);
   const activeRunList = useMemo(() => Object.values(activeRuns), [activeRuns]);
+  const approvalCountByReq = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const list of Object.values(pendingApprovalsByRun)) {
+      for (const item of list) {
+        if (!item.requirementId) continue;
+        if (activeProjectId && item.projectId && item.projectId !== activeProjectId) continue;
+        if (project?.root && item.root && item.root !== project.root) continue;
+        counts.set(item.requirementId, (counts.get(item.requirementId) ?? 0) + 1);
+      }
+    }
+    return counts;
+  }, [pendingApprovalsByRun, activeProjectId, project?.root]);
 
   const { items: listSource, pendingIdSet } = useMemo(() => orderUnifiedRequirements({
     allItems: allBaseItems,
@@ -445,6 +458,7 @@ export function HomeView() {
                 const meta = STAGE_META[item.stage];
                 const detail = progressDetail(item, language);
                 const activeReqRun = findActiveRequirementRun(activeRunList, item.id, activeProjectId);
+                const reqApprovalCount = approvalCountByReq.get(item.id) ?? 0;
                 const isSelected = selectedId === item.id;
                 const isPendingDecision = pendingIdSet.has(item.id);
                 const isBlockingDecision = isPendingDecision && isBlockingDecisionRequirement(item);
@@ -496,6 +510,11 @@ export function HomeView() {
                       <div className="sb-req-item-head">
                         <div className="sb-req-item-id-group">
                           <span className="req-id">{item.id}</span>
+                          {reqApprovalCount > 0 && (
+                            <Badge variant="error" size="sm" data-testid={`req-approval-badge-${item.id}`}>
+                              {t(language, "approval.reqBadge", { count: reqApprovalCount })}
+                            </Badge>
+                          )}
                           {item.kind === "bug" && (
                             <Badge variant="error" size="sm" data-testid={`req-bug-badge-${item.id}`}>
                               <Icon icon={Bug} size={14} /> {t(language, "kind.bugBadge")}

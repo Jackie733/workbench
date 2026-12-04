@@ -41,14 +41,14 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
 
 const ACP_CAPABILITIES: DriverCapabilities = {
   steerMode: "cancel_and_continue",
-  interactiveApproval: false,
+  interactiveApproval: true,
   tokenStreaming: true,
   nativeResume: true,
 };
 
 const CODEX_CAPABILITIES: DriverCapabilities = {
   steerMode: "native_mid_turn",
-  interactiveApproval: false,
+  interactiveApproval: true,
   tokenStreaming: true,
   nativeResume: true,
 };
@@ -443,6 +443,8 @@ interface CodexScenarioResult {
   exitCode: number | null;
   handshakeFailed?: boolean;
   sandbox: string;
+  approvalPolicy: string;
+  turnApprovalPolicy: string;
   commandDecision: string;
   fileDecision: string;
   reply: string;
@@ -452,7 +454,13 @@ interface CodexScenarioResult {
 async function runCodexScenario(options: CodexScenarioOptions = {}): Promise<CodexScenarioResult> {
   const action = options.action ?? "ask";
   const policy = options.permissionPolicy ?? permissionPolicyFor(action, false);
-  const captured = { sandbox: "", commandDecision: "pending", fileDecision: "pending" };
+  const captured = {
+    sandbox: "",
+    approvalPolicy: "",
+    turnApprovalPolicy: "",
+    commandDecision: "pending",
+    fileDecision: "pending",
+  };
   const contextUsages: Array<{ contextTokens?: number; usage?: RunTokenUsage }> = [];
 
   let closeChild: (code: number) => void = () => {};
@@ -479,6 +487,7 @@ async function runCodexScenario(options: CodexScenarioOptions = {}): Promise<Cod
           return;
         }
         captured.sandbox = String((msg.params ?? {}).sandbox ?? "");
+        captured.approvalPolicy = String((msg.params ?? {}).approvalPolicy ?? "");
         reply({ jsonrpc: "2.0", id: msg.id, result: { thread: { id: "thr-fake" } } });
         return;
       case "turn/start": {
@@ -486,6 +495,7 @@ async function runCodexScenario(options: CodexScenarioOptions = {}): Promise<Cod
           reply({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: "turn/start failed" } });
           return;
         }
+        captured.turnApprovalPolicy = String((msg.params ?? {}).approvalPolicy ?? "");
         reply({ jsonrpc: "2.0", id: msg.id, result: { turn: { id: "turn-fake" } } });
         reply({ jsonrpc: "2.0", method: "turn/started", params: { threadId: "thr-fake", turn: { id: "turn-fake" } } });
         reply({
@@ -575,6 +585,8 @@ async function runCodexScenario(options: CodexScenarioOptions = {}): Promise<Cod
     exitCode: result.exitCode,
     ...(result.handshakeFailed !== undefined ? { handshakeFailed: result.handshakeFailed } : {}),
     sandbox: captured.sandbox,
+    approvalPolicy: captured.approvalPolicy,
+    turnApprovalPolicy: captured.turnApprovalPolicy,
     commandDecision: captured.commandDecision,
     fileDecision: captured.fileDecision,
     reply,
@@ -619,12 +631,14 @@ describe("hub/protocol_parity", () => {
       expect(scenario.reply).toContain("sandbox=");
       expect(scenario.reply).toContain("cmd=");
       expect(scenario.reply).toContain("file=");
-      const expectedSandbox = action === "ask" || action === "review" ? "read-only" : "danger-full-access";
+      const expectedSandbox = action === "ask" ? "read-only" : "workspace-write";
+      expect(scenario.approvalPolicy).toBe("on-request");
+      expect(scenario.turnApprovalPolicy).toBe("on-request");
       if (action === "ask") {
         expect(scenario.sandbox).toBe("read-only");
       } else if (action === "review") {
         // 主动审查可执行命令取证，但文件变更仍拒绝。
-        expect(scenario.sandbox).toBe("danger-full-access");
+        expect(scenario.sandbox).toBe("workspace-write");
         expect(scenario.commandDecision).toBe("accept");
         expect(scenario.fileDecision).toBe("decline");
       } else {
@@ -741,16 +755,22 @@ describe("hub/protocol_parity", () => {
   test("gate 4 Codex permissions follow sandbox and approval matrix", async () => {
     const readOnly = await runCodexScenario({ action: "ask", permissionPolicy: "read_only" });
     expect(readOnly.sandbox).toBe("read-only");
+    expect(readOnly.approvalPolicy).toBe("on-request");
+    expect(readOnly.turnApprovalPolicy).toBe("on-request");
     expect(readOnly.commandDecision).toBe("decline");
     expect(readOnly.fileDecision).toBe("decline");
 
     const activeReview = await runCodexScenario({ action: "review", permissionPolicy: "active_review" });
-    expect(activeReview.sandbox).toBe("danger-full-access");
+    expect(activeReview.sandbox).toBe("workspace-write");
+    expect(activeReview.approvalPolicy).toBe("on-request");
+    expect(activeReview.turnApprovalPolicy).toBe("on-request");
     expect(activeReview.commandDecision).toBe("accept");
     expect(activeReview.fileDecision).toBe("decline");
 
     const write = await runCodexScenario({ action: "implement", permissionPolicy: "write" });
-    expect(write.sandbox).toBe("danger-full-access");
+    expect(write.sandbox).toBe("workspace-write");
+    expect(write.approvalPolicy).toBe("on-request");
+    expect(write.turnApprovalPolicy).toBe("on-request");
     expect(write.commandDecision).toBe("accept");
     expect(write.fileDecision).toBe("accept");
   });

@@ -132,9 +132,15 @@ export function attentionStageMessageKey(stage: Stage): MessageKey {
   }
 }
 
-/** Total pending decisions across Hub projects. */
-export function countHubAttention(projects: readonly { decisionCount?: number }[]): number {
-  return projects.reduce((total, project) => total + Math.max(0, project.decisionCount ?? 0), 0);
+/** Total pending decisions and approval requests across Hub projects. */
+export function countHubAttention(
+  projects: readonly { decisionCount?: number; waitingApprovalCount?: number }[],
+): number {
+  return projects.reduce(
+    (total, project) =>
+      total + Math.max(0, project.decisionCount ?? 0) + Math.max(0, project.waitingApprovalCount ?? 0),
+    0,
+  );
 }
 
 export function formatAttentionDocumentTitle(count: number, language: UiLanguage): string {

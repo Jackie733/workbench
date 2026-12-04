@@ -13,11 +13,13 @@ import { t } from "../i18n.ts";
 import { useCollapsePhase } from "../lib/utils.ts";
 import { useActiveThreadId, useHubStateQuery, useProjectQuery, useRequirementQuery } from "../queries.ts";
 import { getPendingRefineAnnotations } from "../state.ts";
+import { useStreamStore } from "../stores/streamStore.ts";
 import { DEFAULT_DRAWER_WIDTH, MIN_DRAWER_WIDTH, useUiStore } from "../stores/uiStore.ts";
 import { Icon } from "./Icon.tsx";
 import { DrawerConsolePane } from "./right-drawer/DrawerConsolePane.tsx";
 import { DrawerDiscussionPane } from "./right-drawer/DrawerDiscussionPane.tsx";
 import { useDrawerRunIds } from "./right-drawer/streamHooks.ts";
+import { Badge } from "./ui/badge.tsx";
 import { Button } from "./ui/button.tsx";
 import { ScrollArea } from "./ui/scroll-area.tsx";
 import { Tabs, TabsList, TabsTab } from "./ui/tabs.tsx";
@@ -59,6 +61,21 @@ export const RightDrawer = memo(function RightDrawer({ workspaceRef }: { workspa
     effectiveProjectId,
   );
   const activeDiscussRunId = threadRunId ?? askRunId;
+  const pendingApprovalsByRun = useStreamStore((s) => s.pendingApprovalsByRun);
+  const consoleApprovalCount = useMemo(() => {
+    if (!d) return 0;
+    let total = 0;
+    for (const list of Object.values(pendingApprovalsByRun)) {
+      for (const item of list) {
+        if (item.requirementId !== d.state.id) continue;
+        if (effectiveProjectId && item.projectId && item.projectId !== effectiveProjectId) continue;
+        if (project?.root && item.root && item.root !== project.root) continue;
+        total += 1;
+      }
+    }
+    return total;
+  }, [d, effectiveProjectId, pendingApprovalsByRun, project?.root]);
+  const discussApprovalCount = activeDiscussRunId ? (pendingApprovalsByRun[activeDiscussRunId]?.length ?? 0) : 0;
   const effectiveDrawerTab = d ? drawerTab : "discuss";
   const discussions = d?.state.discussions;
   const pendingAnnotations = useMemo(() => getPendingRefineAnnotations(discussions), [discussions]);
@@ -244,6 +261,11 @@ export const RightDrawer = memo(function RightDrawer({ workspaceRef }: { workspa
                   {activeDiscussRunId && (
                     <span className="pulse-dot" role="img" aria-label={t(language, "drawer.askRunning")} />
                   )}
+                  {discussApprovalCount > 0 && (
+                    <Badge size="sm" variant="error" data-testid="drawer-discuss-approval-badge">
+                      {discussApprovalCount}
+                    </Badge>
+                  )}
                 </TabsTab>
                 {d && (
                   <>
@@ -257,6 +279,11 @@ export const RightDrawer = memo(function RightDrawer({ workspaceRef }: { workspa
                       <Icon icon={Terminal} size={14} /> {t(language, "drawer.tab.console")}
                       {taskRunId && (
                         <span className="pulse-dot" role="img" aria-label={t(language, "drawer.running")} />
+                      )}
+                      {consoleApprovalCount > 0 && (
+                        <Badge size="sm" variant="error" data-testid="drawer-console-approval-badge">
+                          {consoleApprovalCount}
+                        </Badge>
                       )}
                     </TabsTab>
                     <TabsTab

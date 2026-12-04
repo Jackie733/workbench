@@ -1,4 +1,5 @@
 import { handleProjectRoutes } from "./project_api/project_routes.ts";
+import { handleRunApprovalRoutes } from "./project_api/run_approval_routes.ts";
 import { handleRequirementDeliveryRoutes } from "./project_api/requirement_delivery_routes.ts";
 import { handleRequirementDetailRoutes } from "./project_api/requirement_detail_routes.ts";
 import { handleRequirementExecutionRoutes } from "./project_api/requirement_execution_routes.ts";
@@ -30,6 +31,9 @@ export function createProjectApiHandler(deps: ProjectApiDeps) {
 
     const projectRes = await handleProjectRoutes(req, url, method, pathname, base, ctx);
     if (projectRes) return projectRes;
+
+    const approvalRes = await handleRunApprovalRoutes(req, url, method, pathname, base, ctx);
+    if (approvalRes) return approvalRes;
 
     const threadRes = await handleThreadRoutes(req, url, method, pathname, base, ctx);
     if (threadRes) return threadRes;

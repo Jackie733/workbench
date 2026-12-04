@@ -92,6 +92,8 @@ export async function finalizeRequirementRun({
   let bugPausedReason: string | null = null;
   let unrelatedTimeoutFiles: string[] | undefined;
 
+  host.approvalBroker.clearRun(runId, "任务已结束");
+
   try {
     flushOutput();
 
@@ -562,10 +564,7 @@ export async function finalizeRequirementRun({
         if (cursorRes.applied) postRunDetail = cursorRes.detail;
       }
     }
-    host.activeJobs.delete(runId);
-    globalActiveRunIds.delete(runId);
-
-    if (!host.getActiveRuns(base).some((r) => r.requirementId === id && r.action !== "ask")) {
+    if (!host.getActiveRuns(base).some((r) => r.id !== runId && r.requirementId === id && r.action !== "ask")) {
       const lastRunObj = (finishedDetail.state.agentRuns ?? []).find((r) => r.id === runId) ?? null;
       await synthesizeHandoffPacket(base, id, {
         action: input.action,

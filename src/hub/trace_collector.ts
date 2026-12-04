@@ -63,6 +63,8 @@ type TraceInitOrHandoffOrEnd =
   | Omit<Extract<RunTraceEvent, { type: "run.init" }>, "seq" | "ts">
   | Omit<Extract<RunTraceEvent, { type: "handoff.snapshot" }>, "seq" | "ts">
   | Omit<Extract<RunTraceEvent, { type: "user.steer" }>, "seq" | "ts">
+  | Omit<Extract<RunTraceEvent, { type: "approval.requested" }>, "seq" | "ts">
+  | Omit<Extract<RunTraceEvent, { type: "approval.resolved" }>, "seq" | "ts">
   | Omit<Extract<RunTraceEvent, { type: "run.end" }>, "seq" | "ts">;
 
 export type CollectorAppendInput = PartialTraceEvent | TraceInitOrHandoffOrEnd;
@@ -310,6 +312,8 @@ export class RunTraceCollector {
       input.type === "turn.start" ||
       input.type === "turn.end" ||
       input.type === "user.steer" ||
+      input.type === "approval.requested" ||
+      input.type === "approval.resolved" ||
       input.type === "context.compaction" ||
       input.type === "run.error" ||
       input.type === "run.end";
