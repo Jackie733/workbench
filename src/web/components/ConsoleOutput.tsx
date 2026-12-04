@@ -1,10 +1,13 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   AlertTriangle,
   ArrowDown,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  ChevronsUpDown,
+  Copy,
   FileText,
   Info,
   Layers,
@@ -56,6 +59,8 @@ export interface ConsoleOutputProps {
   emptyText?: string;
   language?: UiLanguage;
   defaultViewMode?: "structured" | "raw";
+  compact?: boolean;
+  trailingActions?: ReactNode;
 }
 
 
@@ -90,6 +95,8 @@ export function ConsoleOutput({
   emptyText,
   language: languageProp,
   defaultViewMode = "structured",
+  compact = false,
+  trailingActions,
 }: ConsoleOutputProps) {
   const storeLanguage = useUiStore((s) => s.language);
   const language = languageProp ?? storeLanguage;
@@ -237,83 +244,151 @@ export function ConsoleOutput({
   const isLegacyWithoutTrace = traceHydrated && hasTrace === false && !hasStructuredTrace;
   const toolPairsInView = traceItems.filter((i) => i.kind === "tool_pair" || i.kind === "tool_group");
 
+  const effectiveViewMode = compact ? "structured" : viewMode;
+
   return (
     <>
-      <div className="console-controls-bar" data-testid="console-controls-bar">
-        <SegmentedControl
-          size="sm"
-          render={
-            <RadioGroupPrimitive
-              aria-label={t(language, "console.modeAria")}
-              className="flex items-center"
-              value={viewMode}
-              onValueChange={(next) => next && setViewMode(next as "structured" | "raw")}
-            />
-          }
-        >
-          <SegmentedControlItem
-            render={<RadioPrimitive.Root value="structured" data-testid="console-mode-structured" />}
-          >
-            <Icon icon={Layers} size={14} /> {t(language, "console.modeStructured")}
-          </SegmentedControlItem>
-          <SegmentedControlItem
-            render={<RadioPrimitive.Root value="raw" data-testid="console-mode-raw" />}
-          >
-            <Icon icon={Terminal} size={14} /> {t(language, "console.modeRaw")}
-          </SegmentedControlItem>
-        </SegmentedControl>
+      {compact ? (
+        <div className="console-compact-toolbar" data-testid="console-controls-bar">
+          {hasStructuredTrace ? (
+            <div className="trace-filter-bar is-inline" data-testid="trace-filter-bar">
+              {(["all", "tools", "thinking", "replies", "errors", "wb"] as const).map((f) => (
+                <button
+                  key={f}
+                  type="button"
+                  className={`trace-filter-pill ${traceFilter === f ? "active" : ""}`}
+                  data-testid={`trace-filter-${f}`}
+                  onClick={() => setTraceFilter(f)}
+                >
+                  {t(language, `console.filter.${f}`)}
+                </button>
+              ))}
+            </div>
+          ) : (
+            <span />
+          )}
 
-        <div className="console-controls-actions">
-          {viewMode === "structured" && hasStructuredTrace && toolPairsInView.length > 0 && (
+          <div className="console-controls-actions">
+            {hasStructuredTrace && toolPairsInView.length > 0 && (
+              <Button
+                type="button"
+                size="icon-xs"
+                variant="ghost"
+                data-testid="trace-toggle-tools-btn"
+                title={t(language, "console.toggleTools")}
+                aria-label={t(language, "console.toggleTools")}
+                onClick={toggleAllTraceCards}
+              >
+                <Icon icon={ChevronsUpDown} size={14} />
+              </Button>
+            )}
+            {!hasStructuredTrace && secondaryBlocks.length > 0 && (
+              <Button
+                type="button"
+                size="icon-xs"
+                variant="ghost"
+                data-testid="console-toggle-secondary-btn"
+                title={t(language, hasCollapsedSecondary ? "console.expandAll" : "console.collapseSecondary")}
+                aria-label={t(language, hasCollapsedSecondary ? "console.expandAll" : "console.collapseSecondary")}
+                onClick={toggleAllSecondary}
+              >
+                <Icon icon={ChevronsUpDown} size={14} />
+              </Button>
+            )}
             <Button
               type="button"
-              size="xs"
+              size="icon-xs"
               variant="ghost"
-              data-testid="trace-toggle-tools-btn"
-              onClick={toggleAllTraceCards}
+              data-testid="console-copy-btn"
+              title={t(language, copied ? "console.copied" : "console.copy")}
+              aria-label={t(language, copied ? "console.copied" : "console.copy")}
+              disabled={!rawLog && !hasStructuredTrace}
+              onClick={() => void handleCopy()}
             >
-              {t(language, "console.toggleTools")}
+              <Icon icon={copied ? Check : Copy} size={14} />
             </Button>
-          )}
-          {viewMode === "structured" && !hasStructuredTrace && secondaryBlocks.length > 0 && (
-            <Button
-              type="button"
-              size="xs"
-              variant="ghost"
-              data-testid="console-toggle-secondary-btn"
-              onClick={toggleAllSecondary}
-            >
-              <Icon icon={hasCollapsedSecondary ? ChevronRight : ChevronDown} size={14} />{" "}
-              {t(language, hasCollapsedSecondary ? "console.expandAll" : "console.collapseSecondary")}
-            </Button>
-          )}
-          <Button
-            type="button"
-            size="xs"
-            variant="ghost"
-            data-testid="console-copy-btn"
-            disabled={!rawLog && !hasStructuredTrace}
-            onClick={() => void handleCopy()}
-          >
-            {t(language, copied ? "console.copied" : "console.copy")}
-          </Button>
+            {trailingActions}
+          </div>
         </div>
-      </div>
+      ) : (
+        <>
+          <div className="console-controls-bar" data-testid="console-controls-bar">
+            <SegmentedControl
+              size="sm"
+              render={
+                <RadioGroupPrimitive
+                  aria-label={t(language, "console.modeAria")}
+                  className="flex items-center"
+                  value={viewMode}
+                  onValueChange={(next) => next && setViewMode(next as "structured" | "raw")}
+                />
+              }
+            >
+              <SegmentedControlItem
+                render={<RadioPrimitive.Root value="structured" data-testid="console-mode-structured" />}
+              >
+                <Icon icon={Layers} size={14} /> {t(language, "console.modeStructured")}
+              </SegmentedControlItem>
+              <SegmentedControlItem
+                render={<RadioPrimitive.Root value="raw" data-testid="console-mode-raw" />}
+              >
+                <Icon icon={Terminal} size={14} /> {t(language, "console.modeRaw")}
+              </SegmentedControlItem>
+            </SegmentedControl>
 
-      {viewMode === "structured" && hasStructuredTrace && (
-        <div className="trace-filter-bar" data-testid="trace-filter-bar">
-          {(["all", "tools", "thinking", "replies", "errors", "wb"] as const).map((f) => (
-            <button
-              key={f}
-              type="button"
-              className={`trace-filter-pill ${traceFilter === f ? "active" : ""}`}
-              data-testid={`trace-filter-${f}`}
-              onClick={() => setTraceFilter(f)}
-            >
-              {t(language, `console.filter.${f}`)}
-            </button>
-          ))}
-        </div>
+            <div className="console-controls-actions">
+              {viewMode === "structured" && hasStructuredTrace && toolPairsInView.length > 0 && (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  data-testid="trace-toggle-tools-btn"
+                  onClick={toggleAllTraceCards}
+                >
+                  {t(language, "console.toggleTools")}
+                </Button>
+              )}
+              {viewMode === "structured" && !hasStructuredTrace && secondaryBlocks.length > 0 && (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  data-testid="console-toggle-secondary-btn"
+                  onClick={toggleAllSecondary}
+                >
+                  <Icon icon={hasCollapsedSecondary ? ChevronRight : ChevronDown} size={14} />{" "}
+                  {t(language, hasCollapsedSecondary ? "console.expandAll" : "console.collapseSecondary")}
+                </Button>
+              )}
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                data-testid="console-copy-btn"
+                disabled={!rawLog && !hasStructuredTrace}
+                onClick={() => void handleCopy()}
+              >
+                {t(language, copied ? "console.copied" : "console.copy")}
+              </Button>
+            </div>
+          </div>
+
+          {viewMode === "structured" && hasStructuredTrace && (
+            <div className="trace-filter-bar" data-testid="trace-filter-bar">
+              {(["all", "tools", "thinking", "replies", "errors", "wb"] as const).map((f) => (
+                <button
+                  key={f}
+                  type="button"
+                  className={`trace-filter-pill ${traceFilter === f ? "active" : ""}`}
+                  data-testid={`trace-filter-${f}`}
+                  onClick={() => setTraceFilter(f)}
+                >
+                  {t(language, `console.filter.${f}`)}
+                </button>
+              ))}
+            </div>
+          )}
+        </>
       )}
 
       {isLegacyWithoutTrace && rawLog && (
@@ -323,7 +398,7 @@ export function ConsoleOutput({
         </Alert>
       )}
 
-      <div className="console-shell">
+      <div className={`console-shell ${compact ? "is-compact" : ""}`}>
         <ScrollArea
           className="console-log h-auto"
           viewportProps={{
@@ -332,7 +407,7 @@ export function ConsoleOutput({
             onScroll: handleScroll,
           }}
         >
-          {viewMode === "raw" ? (
+          {effectiveViewMode === "raw" ? (
             !rawLog ? (
               <div className="console-empty">
                 {isRunning ? (emptyText ?? t(language, "console.waiting")) : t(language, "console.empty")}

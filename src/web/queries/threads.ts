@@ -74,9 +74,11 @@ function resolveCurrentThreadIdForProject(projectId: string | null): string | nu
 export function startNewProjectThread(): void {
   const ui = useUiStore.getState();
   const scope = resolveRunScope();
+  ui.setMainView("workspace");
+  ui.setSelectedId(null);
+  ui.setSuppressDefaultSelection(true);
+  ui.setThreadFocusMode(true);
   ui.setActiveThreadId(scope.projectId, null);
-  ui.setDrawerOpen(true);
-  ui.setDrawerTab("discuss");
 }
 
 export async function cancelThreadRunAction(threadId: string, runId: string): Promise<void> {

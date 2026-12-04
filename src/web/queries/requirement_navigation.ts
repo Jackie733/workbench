@@ -223,8 +223,7 @@ export async function openRunConsole(reqId: string, runId: string): Promise<void
   const ui = useUiStore.getState();
   const stream = useStreamStore.getState();
   stream.setSelectedRunForReq(reqId, runId);
-  ui.setDrawerOpen(true);
-  ui.setDrawerTab("console");
+  ui.focusRunTrack(runId);
   await Promise.all([
     hydrateRunTrace(reqId, runId, false),
     hydrateRunLog(reqId, runId, false),
@@ -239,6 +238,7 @@ export async function openRunAudit(reqId: string, runId: string): Promise<void> 
   const latestUi = useUiStore.getState();
   latestUi.setMainView("workspace");
   latestUi.setWorkspaceTab("audit");
+  latestUi.setDrawerOpen(true);
   latestUi.setInspectedRunId(runId);
   void hydrateRunTrace(reqId, runId, false);
   void hydrateRunLog(reqId, runId, false);

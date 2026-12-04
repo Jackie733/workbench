@@ -43,11 +43,13 @@ export function SpecDesignTab({
   d,
   runLocked,
   confirmApproval,
+  hideDecisionCard = false,
 }: {
   activeProjectId: string | null;
   d: RequirementDetail;
   runLocked: boolean;
   confirmApproval: ConfirmApproval;
+  hideDecisionCard?: boolean;
 }) {
   const language = useUiStore((s) => s.language);
   const busy = useUiStore((s) => s.busy);
@@ -402,7 +404,7 @@ export function SpecDesignTab({
         </section>
       )}
 
-      {!isArchived && <InlineDecisionCard d={d} runLocked={runLocked} confirmApproval={confirmApproval} />}
+      {!isArchived && !hideDecisionCard && <InlineDecisionCard d={d} runLocked={runLocked} confirmApproval={confirmApproval} />}
 
       {s.humanDecisions && s.humanDecisions.length > 0 && (
         <section className="adopted-decisions-bar" data-testid="adopted-decisions-card">

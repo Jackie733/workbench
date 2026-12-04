@@ -78,7 +78,8 @@ function initialDrawerWidth(): number {
   if (Number.isFinite(raw) && raw >= MIN_DRAWER_WIDTH) {
     return Math.round(raw);
   }
-  return DEFAULT_DRAWER_WIDTH;
+  // 0 表示默认 50:50 均分，由 RightInspector 按工作区宽度实时计算。
+  return 0;
 }
 
 export interface UiStoreState {
@@ -122,6 +123,8 @@ export interface UiStoreState {
   drawerOpen: boolean;
   drawerWidth: number;
   drawerTab: DrawerTab;
+  threadFocusMode: boolean;
+  focusedRunTrack: { runId: string; nonce: number } | null;
   consoleSteerFocusNonce: number;
   activeThreadIdByProject: Record<string, string | null | undefined>;
   highlightedAnchor: { anchor: string; nonce: number } | null;
@@ -165,7 +168,10 @@ export interface UiStoreState {
   clearExpandedLogs: () => void;
   setDrawerOpen: (open: boolean) => void;
   setDrawerWidth: (width: number) => void;
+  resetDrawerWidth: () => void;
   setDrawerTab: (tab: DrawerTab) => void;
+  setThreadFocusMode: (focus: boolean) => void;
+  focusRunTrack: (runId: string) => void;
   focusConsoleSteer: () => void;
   setActiveThreadId: (projectId: string | null, threadId: string | null) => void;
   triggerAnchorHighlight: (anchor: string) => void;
@@ -215,9 +221,11 @@ export const useUiStore = create<UiStoreState>((set) => ({
   designCompareText: null,
 
   expandedLogs: {},
-  drawerOpen: false,
+  drawerOpen: true,
   drawerWidth: initialDrawerWidth(),
   drawerTab: "discuss",
+  threadFocusMode: false,
+  focusedRunTrack: null,
   consoleSteerFocusNonce: 0,
   activeThreadIdByProject: {},
   highlightedAnchor: null,
@@ -263,7 +271,7 @@ export const useUiStore = create<UiStoreState>((set) => ({
     set({ projectsCollapsed });
   },
   setActiveProjectId: (activeProjectId) =>
-    set({ activeProjectId, suppressDefaultSelection: false }),
+    set({ activeProjectId, suppressDefaultSelection: false, threadFocusMode: false }),
   setInitPrivacy: (initPrivacy) => set({ initPrivacy }),
   setInitName: (initName) => set({ initName }),
   setInitOutputLanguage: (initOutputLanguage) => set({ initOutputLanguage }),
@@ -277,7 +285,7 @@ export const useUiStore = create<UiStoreState>((set) => ({
       selectedId,
       inspectedRunId: null,
       diffFileQuery: "",
-      ...(selectedId !== null ? { suppressDefaultSelection: false } : {}),
+      ...(selectedId !== null ? { suppressDefaultSelection: false, threadFocusMode: false } : {}),
     }),
   setMainView: (mainView) => set({ mainView }),
   setWorkspaceTab: (workspaceTab) => set({ workspaceTab }),
@@ -302,11 +310,18 @@ export const useUiStore = create<UiStoreState>((set) => ({
     writeStorageItem("wb-drawer-width", String(rounded));
     set({ drawerWidth: rounded });
   },
+  resetDrawerWidth: () => {
+    writeStorageItem("wb-drawer-width", "0");
+    set({ drawerWidth: 0 });
+  },
   setDrawerTab: (drawerTab) => set({ drawerTab }),
+  setThreadFocusMode: (threadFocusMode) => set({ threadFocusMode }),
+  focusRunTrack: (runId) =>
+    set((s) => ({
+      focusedRunTrack: { runId, nonce: (s.focusedRunTrack?.nonce ?? 0) + 1 },
+    })),
   focusConsoleSteer: () =>
     set((s) => ({
-      drawerOpen: true,
-      drawerTab: "console",
       consoleSteerFocusNonce: s.consoleSteerFocusNonce + 1,
     })),
   setActiveThreadId: (projectId, threadId) =>

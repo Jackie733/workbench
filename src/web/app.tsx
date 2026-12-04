@@ -9,12 +9,12 @@ import {
   InitCard,
   RequirementListHomeCard,
 } from "./components/HomeView.tsx";
+import { CenterStage } from "./components/CenterStage.tsx";
 import { HubSidebar } from "./components/HubSidebar.tsx";
 import { LoginView } from "./components/LoginView.tsx";
 import { Modals } from "./components/Modals.tsx";
-import { RightDrawer } from "./components/RightDrawer.tsx";
+import { RightInspector } from "./components/RightInspector.tsx";
 import { Topbar } from "./components/Topbar.tsx";
-import { WorkspaceView } from "./components/WorkspaceView.tsx";
 import { WorkspaceLoadingState } from "./components/WorkspaceLoadingState.tsx";
 import { InsightsView } from "./components/InsightsView.tsx";
 import { ScrollArea } from "./components/ui/scroll-area.tsx";
@@ -94,6 +94,7 @@ function WorkbenchShell() {
   const activeProjectId = useUiStore((s) => s.activeProjectId);
   const mainView = useUiStore((s) => s.mainView);
   const selectedId = useUiStore((s) => s.selectedId);
+  const threadFocusMode = useUiStore((s) => s.threadFocusMode);
   const suppressDefaultSelection = useUiStore((s) => s.suppressDefaultSelection);
   const scope = useUiStore((s) => s.scope);
   const drawerOpen = useUiStore((s) => s.drawerOpen);
@@ -166,7 +167,7 @@ function WorkbenchShell() {
   // Reserve the final workspace geometry before project data arrives.
   const workspaceLayout = projectReady || (mainView !== "insights" && workspacePending);
   const showSidebar = Boolean(hub?.hubMode || project?.initialized || (mainView !== "insights" && workspacePending));
-  const canShowDrawer = Boolean(workspaceLayout && mainView !== "insights");
+  const canShowDrawer = Boolean(projectReady && mainView !== "insights" && selectedId);
   const showDrawer = canShowDrawer && drawerOpen;
   const shellWide = mainView === "insights";
 
@@ -182,6 +183,12 @@ function WorkbenchShell() {
   );
   const selectedReqNotFound = selectedReqIsError && isRequirementNotFoundError(selectedReqError);
   const selectedReqLoadError = selectedReqIsError && !selectedReqNotFound;
+  const showCenterStage = Boolean(
+    mainView !== "insights" &&
+      projectReady &&
+      !workspacePending &&
+      ((selectedId && Boolean(selectedReqData?.detail)) || threadFocusMode),
+  );
 
   const attentionCount = hub?.hubMode
     ? countHubAttention(hub.projects ?? [])
@@ -246,49 +253,54 @@ function WorkbenchShell() {
           {showSidebar && <HubSidebar layoutRef={layoutRef} />}
           <div className="hub-workspace" ref={workspaceRef}>
             <div className="main-stage">
-              <ScrollArea
-                className={`shell-scroll ${mainView === "insights" || !workspaceLayout ? "is-page-scroll" : ""}`}
-                overscrollContain
-                fill={mainView !== "insights" && workspaceLayout}
-              >
-              <div className={`shell ${shellWide ? "shell-wide" : ""}`}>
-                <QueryRefreshNotice projectId={activeProjectId} />
-                {mainView === "insights" ? (
-                  <InsightsView />
-                ) : workspacePending || (projectReady && selectedId && !selectedReqData?.detail) ? (
-                  <WorkspaceLoadingState
-                    selectedId={selectedId}
-                    language={language}
-                    isError={selectedReqLoadError}
-                    errorMessage={selectedReqLoadError ? describeClientError(language, selectedReqError) : undefined}
-                    onRetry={selectedReqLoadError ? () => refetchSelectedReq() : undefined}
-                  />
-                ) : noHubProject ? (
-                  <EmptyHubCard />
-                ) : !project?.initialized ? (
-                  <InitCard />
-                ) : selectedId ? (
-                  <WorkspaceView />
-                ) : suppressDefaultSelection ? (
-                  <RequirementListHomeCard />
-                ) : !allReqList || defaultId ? (
-                  reqListError && !allReqList ? (
-                    <p className="muted" role="alert">
-                      {t(language, "home.loadFailed")}
-                    </p>
-                  ) : (
-                    <WorkspaceLoadingState
-                      selectedId={null}
-                      language={language}
-                    />
-                  )
-                ) : (
-                  <EmptyRequirementsCard hasHistory={allReqList.items.length > 0} />
-                )}
-              </div>
-              </ScrollArea>
+              {showCenterStage ? (
+                <>
+                  <QueryRefreshNotice projectId={activeProjectId} />
+                  <CenterStage />
+                </>
+              ) : (
+                <ScrollArea
+                  className={`shell-scroll ${mainView === "insights" || !workspaceLayout ? "is-page-scroll" : ""}`}
+                  overscrollContain
+                  fill={mainView !== "insights" && workspaceLayout}
+                >
+                  <div className={`shell ${shellWide ? "shell-wide" : ""}`}>
+                    <QueryRefreshNotice projectId={activeProjectId} />
+                    {mainView === "insights" ? (
+                      <InsightsView />
+                    ) : workspacePending || (projectReady && selectedId && !selectedReqData?.detail) ? (
+                      <WorkspaceLoadingState
+                        selectedId={selectedId}
+                        language={language}
+                        isError={selectedReqLoadError}
+                        errorMessage={selectedReqLoadError ? describeClientError(language, selectedReqError) : undefined}
+                        onRetry={selectedReqLoadError ? () => refetchSelectedReq() : undefined}
+                      />
+                    ) : noHubProject ? (
+                      <EmptyHubCard />
+                    ) : !project?.initialized ? (
+                      <InitCard />
+                    ) : suppressDefaultSelection ? (
+                      <RequirementListHomeCard />
+                    ) : !allReqList || defaultId ? (
+                      reqListError && !allReqList ? (
+                        <p className="muted" role="alert">
+                          {t(language, "home.loadFailed")}
+                        </p>
+                      ) : (
+                        <WorkspaceLoadingState
+                          selectedId={null}
+                          language={language}
+                        />
+                      )
+                    ) : (
+                      <EmptyRequirementsCard hasHistory={allReqList.items.length > 0} />
+                    )}
+                  </div>
+                </ScrollArea>
+              )}
             </div>
-            {canShowDrawer && <RightDrawer workspaceRef={workspaceRef} />}
+            {canShowDrawer && <RightInspector workspaceRef={workspaceRef} />}
           </div>
         </div>
       </div>

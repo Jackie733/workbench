@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useMemo } from "react";
 import {
   Bug,
   CircleAlert,
@@ -6,7 +6,7 @@ import {
   FolderPlus,
   GitPullRequest,
   Link2,
-  Search,
+  MessageSquare,
 } from "lucide-react";
 import type { OutputLanguage } from "../../core/types.ts";
 import { t, translateRef } from "../i18n.ts";
@@ -16,41 +16,35 @@ import {
   openAddProjectModal,
   openRequirement,
   startNewProjectThread,
+  switchProject,
   syncSandboxBaseAction,
-  useHubStateQuery,
   useProjectQuery,
   useProjectSandboxesQuery,
   useRequirementsQuery,
+  useThreadsQuery,
 } from "../queries.ts";
 import {
   filteredItems,
-  filterRequirementsByScope,
   findActiveRequirementRun,
   isBlockingDecisionRequirement,
-  partitionPendingDecisions,
   orderUnifiedRequirements,
   progressDetail,
   relativeTime,
-  type Scope,
   STAGE_META,
 } from "../state.ts";
 import { useStreamStore } from "../stores/streamStore.ts";
 import { useUiStore } from "../stores/uiStore.ts";
 import { Icon } from "./Icon.tsx";
 import { RequirementListLoadingState } from "./RequirementListLoadingState.tsx";
-import { Alert, AlertDescription } from "./ui/alert.tsx";
 import { AsyncButton } from "./ui/async-button.tsx";
 import { Badge } from "./ui/badge.tsx";
 import { Button } from "./ui/button.tsx";
 import { Card, CardDescription, CardFooter, CardHeader, CardPanel, CardTitle } from "./ui/card.tsx";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "./ui/empty.tsx";
 import { Input } from "./ui/input.tsx";
-import { InputGroup, InputGroupAddon, InputGroupInput } from "./ui/input-group.tsx";
 import { Label } from "./ui/label.tsx";
-import { Radio, RadioGroup, RadioGroupPrimitive, RadioPrimitive } from "./ui/radio-group.tsx";
-import { SegmentedControl, SegmentedControlItem } from "./ui/segmented-control.tsx";
+import { Radio, RadioGroup } from "./ui/radio-group.tsx";
 import { SimpleSelect } from "./ui/select.tsx";
-import { ScrollArea } from "./ui/scroll-area.tsx";
 
 
 export function EmptyHubCard() {
@@ -244,29 +238,39 @@ export function InitCard() {
   );
 }
 
-export function HomeView() {
+export interface HomeViewProps {
+  projectId?: string | null;
+  projectRoot?: string | null;
+  initialized?: boolean;
+  isActiveProject?: boolean;
+}
+
+export function HomeView(props: HomeViewProps = {}) {
   const language = useUiStore((s) => s.language);
   const activeProjectId = useUiStore((s) => s.activeProjectId);
   const selectedId = useUiStore((s) => s.selectedId);
+  const threadFocusMode = useUiStore((s) => s.threadFocusMode);
   const scope = useUiStore((s) => s.scope);
   const query = useUiStore((s) => s.query);
-  const setScope = useUiStore((s) => s.setScope);
   const setQuery = useUiStore((s) => s.setQuery);
-  const setModal = useUiStore((s) => s.setModal);
 
   const busy = useUiStore((s) => s.busy);
   const activeRuns = useStreamStore((s) => s.activeRuns);
   const pendingApprovalsByRun = useStreamStore((s) => s.pendingApprovalsByRun);
-  const scrollRef = useRef<HTMLDivElement | null>(null);
-  const scrollTopRef = useRef(0);
-  const prevProjectRef = useRef(activeProjectId);
 
-  const { data: project } = useProjectQuery(activeProjectId);
-  const { data: allReqList, isError: reqListError } = useRequirementsQuery(activeProjectId, "all", Boolean(project?.initialized));
-  const { data: sandboxesData } = useProjectSandboxesQuery(activeProjectId, Boolean(project?.initialized));
+  const isActiveProject = props.isActiveProject ?? true;
+  const targetProjectId = props.projectId !== undefined ? props.projectId : activeProjectId;
+  const projectKey = targetProjectId ?? "local";
+  const activeThreadId = useUiStore((s) => s.activeThreadIdByProject[targetProjectId || "__local__"]);
+  const { data: project } = useProjectQuery(isActiveProject ? activeProjectId : targetProjectId);
+  const targetProjectRoot = props.projectRoot !== undefined ? props.projectRoot : project?.root ?? null;
+  const isInitialized = props.initialized !== undefined ? props.initialized : Boolean(project?.initialized);
+
+  const { data: allReqList, isError: reqListError } = useRequirementsQuery(targetProjectId, "all", isInitialized);
+  const { data: sandboxesData } = useProjectSandboxesQuery(targetProjectId, isInitialized);
+  const { data: threadsData } = useThreadsQuery(targetProjectId, isInitialized);
 
   const allBaseItems = useMemo(() => allReqList?.items ?? [], [allReqList]);
-  const activeBaseItems = filterRequirementsByScope(allBaseItems, "active");
   const mergeOrder = sandboxesData?.mergeOrder ?? null;
   const activeSandboxes = useMemo(() => sandboxesData?.sandboxes ?? [], [sandboxesData]);
   const activeRunList = useMemo(() => Object.values(activeRuns), [activeRuns]);
@@ -275,30 +279,20 @@ export function HomeView() {
     for (const list of Object.values(pendingApprovalsByRun)) {
       for (const item of list) {
         if (!item.requirementId) continue;
-        if (activeProjectId && item.projectId && item.projectId !== activeProjectId) continue;
-        if (project?.root && item.root && item.root !== project.root) continue;
+        if (targetProjectId && item.projectId && item.projectId !== targetProjectId) continue;
+        if (targetProjectRoot && item.root && item.root !== targetProjectRoot) continue;
         counts.set(item.requirementId, (counts.get(item.requirementId) ?? 0) + 1);
       }
     }
     return counts;
-  }, [pendingApprovalsByRun, activeProjectId, project?.root]);
+  }, [pendingApprovalsByRun, targetProjectId, targetProjectRoot]);
 
   const { items: listSource, pendingIdSet } = useMemo(() => orderUnifiedRequirements({
     allItems: allBaseItems,
     scope,
     runs: activeRunList,
-    projectId: activeProjectId,
-  }), [allBaseItems, scope, activeRunList, activeProjectId]);
-
-  const activeCnt = activeBaseItems.length;
-  const decisionCnt = partitionPendingDecisions(activeBaseItems, activeRunList, activeProjectId).humanPending.length;
-  const doneCnt = filterRequirementsByScope(allBaseItems, "done").length;
-  const scopeCounts = {
-    active: activeCnt,
-    decisions: decisionCnt,
-    done: doneCnt,
-    all: allBaseItems.length,
-  } as const;
+    projectId: targetProjectId,
+  }), [allBaseItems, scope, activeRunList, targetProjectId]);
 
   const mergeEntryMap = new Map<string, { entry: NonNullable<typeof mergeOrder>["ordered"][number]; rank: number }>();
   (mergeOrder?.ordered ?? []).forEach((entry, idx) => {
@@ -307,314 +301,313 @@ export function HomeView() {
   const sandboxMap = new Map(activeSandboxes.map((s) => [s.requirementId, s]));
 
   const visible = filteredItems(listSource, query, language);
+  const visibleThreads = useMemo(() => {
+    const rawThreads = threadsData?.threads ?? [];
+    if (scope === "decisions" || scope === "done") return [];
+    const q = query.trim().toLowerCase();
+    if (!q) return rawThreads;
+    return rawThreads.filter((thr) => {
+      const hay = `${thr.title ?? ""} ${thr.relatedReqIds.join(" ")}`.toLowerCase();
+      return hay.includes(q);
+    });
+  }, [threadsData?.threads, scope, query]);
 
-  useLayoutEffect(() => {
-    if (prevProjectRef.current !== activeProjectId) {
-      prevProjectRef.current = activeProjectId;
-      scrollTopRef.current = 0;
-      if (scrollRef.current) scrollRef.current.scrollTop = 0;
-      return;
+  const handleOpenRequirement = async (reqId: string) => {
+    if (!isActiveProject && targetProjectId) {
+      await switchProject(targetProjectId);
     }
-    if (scrollRef.current && scrollTopRef.current > 0 && Math.abs(scrollRef.current.scrollTop - scrollTopRef.current) > 2) {
-      scrollRef.current.scrollTop = scrollTopRef.current;
+    await openRequirement(reqId);
+  };
+
+  const handleOpenThread = async (threadId: string) => {
+    if (!isActiveProject && targetProjectId) {
+      await switchProject(targetProjectId);
     }
-  }, [activeProjectId, listSource.length, scope]);
+    const ui = useUiStore.getState();
+    ui.setMainView("workspace");
+    ui.setSelectedId(null);
+    ui.setSuppressDefaultSelection(true);
+    ui.setThreadFocusMode(true);
+    ui.setActiveThreadId(targetProjectId, threadId);
+    ui.setSidebarOpen(false);
+  };
 
   return (
-    <div className="sb-req-panel" data-testid="home-view">
-      <div className="sb-req-top">
-        <div className="sb-head" style={{ padding: "0 2px" }}>
-          <span>{t(language, "sidebar.requirementsTitle")}</span>
-          <Button
-            size="xs"
-            type="button"
-            data-action="open-new-req"
-            data-testid="new-req-btn"
-            onClick={() => setModal({ kind: "new_req", goal: "" })}
-          >
-            {t(language, "home.newRequirement")}
-          </Button>
-        </div>
-
-        <InputGroup>
-          <InputGroupAddon>
-            <Icon icon={Search} size={14} />
-          </InputGroupAddon>
-          <InputGroupInput
-            id="search-input"
-            data-testid="search-input"
-            size="sm"
-            type="search"
-            value={query}
-            placeholder={t(language, "home.searchPlaceholder")}
-            onChange={(e) => setQuery(e.target.value)}
-          />
-        </InputGroup>
-
-        <SegmentedControl
-          size="sm"
-          className="sb-scope-tabs w-full"
-          data-testid="scope-tabs"
-          render={
-            <RadioGroupPrimitive
-              aria-label={t(language, "sidebar.requirementsTitle")}
-              value={scope}
-              onValueChange={(next) => {
-                if (next) {
-                  setScope(next as Scope);
-                }
-              }}
-            />
-          }
-        >
-          {(["active", "decisions", "done", "all"] as const).map((sc) => (
-            <SegmentedControlItem
-              key={sc}
-              className="grow min-w-0 px-1.5 text-xs"
-              render={
-                <RadioPrimitive.Root
-                  value={sc}
-                  data-action="set-scope"
-                  data-value={sc}
-                />
-              }
-            >
-              <span className="sb-scope-tab">
-                <span className="truncate">
-                  {sc === "active"
-                    ? t(language, "home.scope.active")
-                    : sc === "decisions"
-                      ? t(language, "home.scope.decisions")
-                      : sc === "done"
-                        ? t(language, "home.scope.done")
-                        : t(language, "home.scope.all")}
-                </span>
-                {allReqList && (
-                  <span className="sb-scope-count" data-testid={`scope-count-${sc}`}>
-                    {scopeCounts[sc]}
-                  </span>
-                )}
-                {sc === "decisions" && decisionCnt > 0 && (
-                  <span className="sb-scope-alert-dot" data-testid="scope-decisions-alert" aria-hidden="true" />
-                )}
-              </span>
-            </SegmentedControlItem>
-          ))}
-        </SegmentedControl>
-      </div>
-
-      <ScrollArea
-        className="sb-req-scroll-area"
-        overscrollContain
-        scrollbarGutter
-        viewportProps={{
-          id: "home-content",
-          ref: scrollRef,
-          className: "sb-req-scroll",
-          onScroll: (e) => {
-            scrollTopRef.current = e.currentTarget.scrollTop;
-          },
-        }}
-      >
-        <div id="home-body">
-          {!allReqList ? (
-            reqListError ? (
-              <p className="muted xs" role="alert">
-                {t(language, "home.loadFailed")}
-              </p>
-            ) : (
-              <RequirementListLoadingState language={language} />
-            )
-          ) : listSource.length === 0 ? (
-            <div className="sb-empty-box py-6 px-3 text-center" data-testid="sb-empty-state">
-              <p className="muted xs" style={{ margin: "0 0 10px" }}>
-                {allBaseItems.length === 0
-                  ? t(language, "home.emptyTitle")
-                  : scope === "decisions"
-                    ? t(language, "home.emptyDecisions")
-                    : scope === "done"
-                      ? t(language, "home.emptyDone")
-                      : t(language, "home.emptyActive")}
-              </p>
-            </div>
-          ) : visible.length === 0 ? (
-            <div className="sb-empty-box py-6 px-3 text-center" data-testid="sb-empty-search">
-              <p className="muted xs" style={{ margin: "0 0 10px" }}>
-                {t(language, "home.noMatch", { query })}
-              </p>
-              <Button
-                size="xs"
-                type="button"
-                variant="outline"
-                data-action="clear-search"
-                onClick={() => setQuery("")}
-              >
-                {t(language, "home.clearSearch")}
-              </Button>
-            </div>
+    <div
+      className="sb-tree-req-group"
+      data-testid={isActiveProject ? "home-view" : `project-home-${projectKey}`}
+    >
+      <div id={isActiveProject ? "home-body" : `project-home-body-${projectKey}`}>
+        {!allReqList ? (
+          reqListError ? (
+            <p className="muted xs" role="alert">
+              {t(language, "home.loadFailed")}
+            </p>
           ) : (
-            <div className="req-list" data-testid="req-list">
-              {visible.map((item) => {
-                const meta = STAGE_META[item.stage];
-                const detail = progressDetail(item, language);
-                const activeReqRun = findActiveRequirementRun(activeRunList, item.id, activeProjectId);
-                const reqApprovalCount = approvalCountByReq.get(item.id) ?? 0;
-                const isSelected = selectedId === item.id;
-                const isPendingDecision = pendingIdSet.has(item.id);
-                const isBlockingDecision = isPendingDecision && isBlockingDecisionRequirement(item);
-                const mergeInfo = mergeEntryMap.get(item.id);
-                const sbItem = sandboxMap.get(item.id);
-                const wrappingUp = item.completion?.status === "pending_wrapup" ||
-                  (item.stage === "done" && item.github?.pr?.state === "merged");
-                const canAutoSync = !item.archivedAt && !wrappingUp && Boolean(sbItem?.drift?.canAutoSync);
-                const reasonKey = mergeInfo ? (`home.orderReason.${mergeInfo.entry.reason}` as const) : null;
-                const reasonTone = mergeInfo
-                  ? mergeInfo.entry.reason === "main_conflict"
-                    ? "error"
-                    : mergeInfo.entry.reason === "sibling_conflict"
-                      ? "warning"
-                      : mergeInfo.entry.reason === "auto_mergeable"
-                        ? "info"
-                        : "success"
-                  : null;
-                const stageDotTone =
-                  meta.tone === "danger"
-                    ? "error"
-                    : meta.tone === "warning"
-                      ? "warning"
-                      : meta.tone === "success"
-                        ? "success"
-                        : meta.tone === "info"
+            <RequirementListLoadingState language={language} />
+          )
+        ) : listSource.length === 0 && visibleThreads.length === 0 ? (
+          <div
+            className="sb-empty-box py-3 px-2 text-center"
+            data-testid={isActiveProject ? "sb-empty-state" : `project-empty-${projectKey}`}
+          >
+            <p className="muted xs" style={{ margin: 0 }}>
+              {allBaseItems.length === 0
+                ? t(language, "home.emptyTitle")
+                : scope === "decisions"
+                  ? t(language, "home.emptyDecisions")
+                  : scope === "done"
+                    ? t(language, "home.emptyDone")
+                    : t(language, "home.emptyActive")}
+            </p>
+          </div>
+        ) : visible.length === 0 && visibleThreads.length === 0 ? (
+          <div
+            className="sb-empty-box py-3 px-2 text-center"
+            data-testid={isActiveProject ? "sb-empty-search" : `project-empty-search-${projectKey}`}
+          >
+            <p className="muted xs" style={{ margin: "0 0 8px" }}>
+              {t(language, "home.noMatch", { query })}
+            </p>
+            <Button
+              size="xs"
+              type="button"
+              variant="outline"
+              data-action="clear-search"
+              onClick={() => setQuery("")}
+            >
+              {t(language, "home.clearSearch")}
+            </Button>
+          </div>
+        ) : (
+          <>
+            {visible.length > 0 && (
+              <div
+                className="req-list"
+                data-testid={isActiveProject ? "req-list" : `project-req-list-${projectKey}`}
+              >
+                {visible.map((item) => {
+                  const meta = STAGE_META[item.stage];
+                  const detail = progressDetail(item, language);
+                  const activeReqRun = findActiveRequirementRun(activeRunList, item.id, targetProjectId);
+                  const reqApprovalCount = approvalCountByReq.get(item.id) ?? 0;
+                  const isSelected = isActiveProject && !threadFocusMode && selectedId === item.id;
+                  const isPendingDecision = pendingIdSet.has(item.id);
+                  const isBlockingDecision = isPendingDecision && isBlockingDecisionRequirement(item);
+                  const mergeInfo = mergeEntryMap.get(item.id);
+                  const sbItem = sandboxMap.get(item.id);
+                  const wrappingUp = item.completion?.status === "pending_wrapup" ||
+                    (item.stage === "done" && item.github?.pr?.state === "merged");
+                  const canAutoSync = !item.archivedAt && !wrappingUp && Boolean(sbItem?.drift?.canAutoSync);
+                  const reasonKey = mergeInfo ? (`home.orderReason.${mergeInfo.entry.reason}` as const) : null;
+                  const reasonTone = mergeInfo
+                    ? mergeInfo.entry.reason === "main_conflict"
+                      ? "error"
+                      : mergeInfo.entry.reason === "sibling_conflict"
+                        ? "warning"
+                        : mergeInfo.entry.reason === "auto_mergeable"
                           ? "info"
-                          : "";
-                return (
-                  <div
-                    key={item.id}
-                    className={`req-row ${isSelected ? "active" : ""} ${isBlockingDecision ? "is-blocking" : isPendingDecision ? "is-decision" : ""}`}
-                    data-action="open-req"
-                    data-id={item.id}
-                    data-testid={`req-row-${item.id}`}
-                    data-pending-decision={isPendingDecision ? "true" : undefined}
-                    data-merge-rank={mergeInfo ? String(mergeInfo.rank) : undefined}
-                    aria-current={isSelected ? "true" : undefined}
-                    tabIndex={0}
-                    onClick={() => void openRequirement(item.id)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" || e.key === " ") {
-                        e.preventDefault();
-                        void openRequirement(item.id);
-                      }
-                    }}
-                  >
-                    <div data-testid={`req-card-${item.id}`} className="sb-req-item-body">
-                      <div className="sb-req-item-head">
-                        <div className="sb-req-item-id-group">
-                          <span className="req-id">{item.id}</span>
-                          {reqApprovalCount > 0 && (
-                            <Badge variant="error" size="sm" data-testid={`req-approval-badge-${item.id}`}>
-                              {t(language, "approval.reqBadge", { count: reqApprovalCount })}
-                            </Badge>
-                          )}
-                          {item.kind === "bug" && (
-                            <Badge variant="error" size="sm" data-testid={`req-bug-badge-${item.id}`}>
-                              <Icon icon={Bug} size={14} /> {t(language, "kind.bugBadge")}
-                            </Badge>
-                          )}
-                          {isPendingDecision && (
-                            <Badge
-                              size="sm"
-                              variant={isBlockingDecision ? "error" : "warning"}
-                              data-testid={`req-decision-badge-${item.id}`}
-                            >
-                              <Icon icon={isBlockingDecision ? CircleAlert : Clock} size={14} />{" "}
-                              {translateRef(
-                                language,
-                                item.decisionReasonKey,
-                                item.decisionReason ?? t(language, "home.decisionFallback"),
-                                item.decisionReasonParams,
-                              )}
-                            </Badge>
-                          )}
-                        </div>
-                        <span className="req-time">{relativeTime(item.updatedAt, language)}</span>
-                      </div>
-                      <div className="req-title">{item.title}</div>
-                      <div className="req-sub">
-                        <span className="inline-flex items-center gap-1 text-foreground/80">
-                          <span className={`status-dot ${stageDotTone}`} aria-hidden="true" />
-                          <span>{meta.labels[language]}</span>
-                        </span>
-                        {item.github?.issue && (
-                          <span className="inline-flex items-center gap-0.5 font-mono text-xs text-muted-foreground">
-                            <Icon icon={Link2} size={14} /> #{item.github.issue.number}
-                          </span>
-                        )}
-                        {item.github?.pr && (
-                          <span
-                            className={`inline-flex items-center gap-0.5 font-mono text-xs ${
-                              item.github.pr.state === "merged" ? "text-success-foreground" : "text-info-foreground"
-                            }`}
-                          >
-                            <Icon icon={GitPullRequest} size={14} /> #{item.github.pr.number}
-                          </span>
-                        )}
-                        {activeReqRun && (
-                          <span className="inline-flex items-center gap-1 text-xs font-medium text-info-foreground">
-                            <span className="pulse-dot" />
-                            <span className="truncate max-w-[140px]">
-                              {t(language, "home.running", {
-                                harness: activeReqRun.harness,
-                                model: activeReqRun.model,
-                              })}
-                            </span>
-                          </span>
-                        )}
-                        {detail && <span className="truncate" data-testid={`req-completion-${item.id}`} title={item.completion?.reason ?? undefined}>{detail}</span>}
-                      </div>
-                      {(mergeInfo || sbItem) && (
-                        <div className="req-sandbox-strip" data-testid={`req-sandbox-strip-${item.id}`}>
-                          <div className="req-sandbox-badges">
-                            {wrappingUp ? (
-                              <Badge variant="warning">{progressDetail(item, language)}</Badge>
-                            ) : mergeInfo && reasonKey && reasonTone ? (
-                              <>
-                                <Badge variant="secondary" data-testid={`merge-order-rank-${item.id}`}>
-                                  #{mergeInfo.rank}
-                                </Badge>
-                                <Badge variant={reasonTone}>{t(language, reasonKey)}</Badge>
-                                {mergeInfo.entry.behindCount > 0 && (
-                                  <Badge variant={mergeInfo.entry.conflictFiles.length > 0 ? "error" : "warning"}>
-                                    -{mergeInfo.entry.behindCount}
-                                  </Badge>
+                          : "success"
+                    : null;
+                  const reqDotTone =
+                    reqApprovalCount > 0 || isBlockingDecision
+                      ? "approval-pending"
+                      : activeReqRun
+                        ? "running"
+                        : isPendingDecision
+                          ? "warn"
+                          : item.stage === "done"
+                            ? "ready"
+                            : item.stage === "planning" || item.stage === "coding"
+                              ? "info"
+                              : "";
+                  const hasExtraMeta = Boolean(
+                    item.github?.issue || item.github?.pr || activeReqRun || detail,
+                  );
+                  return (
+                    <div
+                      key={item.id}
+                      className={`req-row ${isSelected ? "active" : ""} ${isBlockingDecision ? "is-blocking" : isPendingDecision ? "is-decision" : ""}`}
+                      data-action="open-req"
+                      data-id={item.id}
+                      data-testid={isActiveProject ? `req-row-${item.id}` : `project-req-row-${projectKey}-${item.id}`}
+                      data-pending-decision={isPendingDecision ? "true" : undefined}
+                      data-merge-rank={mergeInfo ? String(mergeInfo.rank) : undefined}
+                      aria-current={isSelected ? "true" : undefined}
+                      tabIndex={0}
+                      onClick={() => void handleOpenRequirement(item.id)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          void handleOpenRequirement(item.id);
+                        }
+                      }}
+                    >
+                      <div
+                        data-testid={isActiveProject ? `req-card-${item.id}` : `project-req-card-${projectKey}-${item.id}`}
+                        className="sb-req-item-body"
+                      >
+                        <div className="sb-req-item-head">
+                          <div className="sb-req-item-id-group">
+                            <span className={`sb-dot ${reqDotTone}`} aria-hidden="true" />
+                            <span className="req-id">{item.id}</span>
+                            {!hasExtraMeta && !isPendingDecision && reqApprovalCount === 0 && item.kind !== "bug" && (
+                              <span className="req-sub sb-req-stage-inline">{meta.labels[language]}</span>
+                            )}
+                            {reqApprovalCount > 0 && (
+                              <Badge
+                                variant="error"
+                                size="sm"
+                                data-testid={isActiveProject ? `req-approval-badge-${item.id}` : `project-req-approval-badge-${projectKey}-${item.id}`}
+                              >
+                                {t(language, "approval.reqBadge", { count: reqApprovalCount })}
+                              </Badge>
+                            )}
+                            {item.kind === "bug" && (
+                              <Badge
+                                variant="error"
+                                size="sm"
+                                data-testid={isActiveProject ? `req-bug-badge-${item.id}` : `project-req-bug-badge-${projectKey}-${item.id}`}
+                              >
+                                <Icon icon={Bug} size={14} /> {t(language, "kind.bugBadge")}
+                              </Badge>
+                            )}
+                            {isPendingDecision && (
+                              <Badge
+                                size="sm"
+                                variant={isBlockingDecision ? "error" : "warning"}
+                                data-testid={isActiveProject ? `req-decision-badge-${item.id}` : `project-req-decision-badge-${projectKey}-${item.id}`}
+                              >
+                                <Icon icon={isBlockingDecision ? CircleAlert : Clock} size={14} />{" "}
+                                {translateRef(
+                                  language,
+                                  item.decisionReasonKey,
+                                  item.decisionReason ?? t(language, "home.decisionFallback"),
+                                  item.decisionReasonParams,
                                 )}
-                              </>
-                            ) : null}
+                              </Badge>
+                            )}
                           </div>
-                          {canAutoSync && (
-                            <AsyncButton
-                              size="xs"
-                              type="button"
-                              variant="outline"
-                              data-testid={`req-sync-sandbox-btn-${item.id}`}
-                              disabled={busy}
-                              onAction={(event) => {
-                                event.stopPropagation();
-                                return syncSandboxBaseAction(item.id);
-                              }}
-                            >
-                              {t(language, "ws.sandboxDrift.sync")}
-                            </AsyncButton>
-                          )}
+                          <span className="req-time">{relativeTime(item.updatedAt, language)}</span>
                         </div>
-                      )}
+                        <div className="req-title" title={item.title}>{item.title}</div>
+                        {(hasExtraMeta || isPendingDecision || reqApprovalCount > 0 || item.kind === "bug") && (
+                          <div className="req-sub">
+                            <span>{meta.labels[language]}</span>
+                            {item.github?.issue && (
+                              <span className="inline-flex items-center gap-0.5 font-mono text-xs text-muted-foreground">
+                                <Icon icon={Link2} size={14} /> #{item.github.issue.number}
+                              </span>
+                            )}
+                            {item.github?.pr && (
+                              <span
+                                className={`inline-flex items-center gap-0.5 font-mono text-xs ${
+                                  item.github.pr.state === "merged" ? "text-success-foreground" : "text-info-foreground"
+                                }`}
+                              >
+                                <Icon icon={GitPullRequest} size={14} /> #{item.github.pr.number}
+                              </span>
+                            )}
+                            {activeReqRun && (
+                              <span className="inline-flex items-center gap-1 text-xs font-medium text-info-foreground">
+                                <span className="pulse-dot" />
+                                <span className="truncate max-w-[140px]">
+                                  {t(language, "home.running", {
+                                    harness: activeReqRun.harness,
+                                    model: activeReqRun.model,
+                                  })}
+                                </span>
+                              </span>
+                            )}
+                            {detail && (
+                              <span
+                                className="truncate"
+                                data-testid={isActiveProject ? `req-completion-${item.id}` : `project-req-completion-${projectKey}-${item.id}`}
+                                title={item.completion?.reason ?? undefined}
+                              >
+                                {detail}
+                              </span>
+                            )}
+                          </div>
+                        )}
+                        {(mergeInfo || sbItem) && (
+                          <div
+                            className="req-sandbox-strip"
+                            data-testid={isActiveProject ? `req-sandbox-strip-${item.id}` : `project-req-sandbox-strip-${projectKey}-${item.id}`}
+                          >
+                            <div className="req-sandbox-badges">
+                              {wrappingUp ? (
+                                <Badge variant="warning">{progressDetail(item, language)}</Badge>
+                              ) : mergeInfo && reasonKey && reasonTone ? (
+                                <>
+                                  <Badge
+                                    variant="secondary"
+                                    data-testid={isActiveProject ? `merge-order-rank-${item.id}` : `project-merge-order-rank-${projectKey}-${item.id}`}
+                                  >
+                                    #{mergeInfo.rank}
+                                  </Badge>
+                                  <Badge variant={reasonTone}>{t(language, reasonKey)}</Badge>
+                                  {mergeInfo.entry.behindCount > 0 && (
+                                    <Badge variant={mergeInfo.entry.conflictFiles.length > 0 ? "error" : "warning"}>
+                                      -{mergeInfo.entry.behindCount}
+                                    </Badge>
+                                  )}
+                                </>
+                              ) : null}
+                            </div>
+                            {canAutoSync && (
+                              <AsyncButton
+                                size="xs"
+                                type="button"
+                                variant="outline"
+                                data-testid={`req-sync-sandbox-btn-${item.id}`}
+                                disabled={busy}
+                                onAction={async (event) => {
+                                  event.stopPropagation();
+                                  if (!isActiveProject && targetProjectId) {
+                                    await switchProject(targetProjectId);
+                                  }
+                                  return syncSandboxBaseAction(item.id);
+                                }}
+                              >
+                                {t(language, "ws.sandboxDrift.sync")}
+                              </AsyncButton>
+                            )}
+                          </div>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      </ScrollArea>
+                  );
+                })}
+              </div>
+            )}
+
+            {visibleThreads.length > 0 && (
+              <div className="sb-thread-list" data-testid={isActiveProject ? "sidebar-thread-list" : `project-thread-list-${projectKey}`}>
+                {visibleThreads.map((thr) => {
+                  const isThreadSelected = isActiveProject && threadFocusMode && activeThreadId === thr.id;
+                  const label = thr.title || t(language, "sidebar.threadFallback");
+                  return (
+                    <button
+                      key={thr.id}
+                      type="button"
+                      className={`sb-thread-row ${isThreadSelected ? "active" : ""}`}
+                      data-testid={isActiveProject ? `sidebar-thread-${thr.id}` : `project-thread-${projectKey}-${thr.id}`}
+                      aria-current={isThreadSelected ? "true" : undefined}
+                      title={label}
+                      onClick={() => void handleOpenThread(thr.id)}
+                    >
+                      <Icon icon={MessageSquare} size={14} className="sb-thread-icon" />
+                      <span className="sb-thread-title">{label}</span>
+                      <span className="req-time">{relativeTime(thr.updatedAt, language)}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </>
+        )}
+      </div>
     </div>
   );
 }

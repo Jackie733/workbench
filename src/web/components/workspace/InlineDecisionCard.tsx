@@ -21,10 +21,12 @@ export function InlineDecisionCard({
   d,
   runLocked,
   confirmApproval,
+  compact = false,
 }: {
   d: RequirementDetail;
   runLocked: boolean;
   confirmApproval: ConfirmApproval;
+  compact?: boolean;
 }) {
   const language = useUiStore((s) => s.language);
   const busy = useUiStore((s) => s.busy);
@@ -33,6 +35,7 @@ export function InlineDecisionCard({
 
   const dirtyCustomRef = useRef<Set<string>>(new Set());
   const lastReqIdRef = useRef<string>(s.id);
+  const [activeIdx, setActiveIdx] = useState(0);
 
   const [drafts, setDrafts] = useState<
     Record<string, { selectedOptionId: string | null; customAnswer: string }>
@@ -52,6 +55,7 @@ export function InlineDecisionCard({
     if (isNewReq) {
       lastReqIdRef.current = s.id;
       dirtyCustomRef.current.clear();
+      setActiveIdx(0);
     }
     setDrafts((prev) => {
       const next: Record<string, { selectedOptionId: string | null; customAnswer: string }> = {};
@@ -153,17 +157,44 @@ export function InlineDecisionCard({
 
   const unresolvedRefineCount = (s.discussions ?? []).filter((disc) => disc.mode === "refine" && !disc.resolved).length;
 
+  const safeActiveIdx = Math.min(activeIdx, Math.max(0, pending.length - 1));
+  const visiblePending = compact && pending.length > 1 ? [pending[safeActiveIdx]!] : pending;
+
   return (
-    <section className="decision-panel" data-testid="decision-card">
-      <div className="doc-section-head mb-2">
-        <div>
-          <h3>{t(language, "decisions.cardTitle", { count: pending.length })}</h3>
-          <div className="muted xs mt-0.5">{t(language, "decisions.cardSubtitle")}</div>
+    <section className={`decision-panel ${compact ? "is-compact" : ""}`} data-testid="decision-card">
+      {!compact && (
+        <div className="doc-section-head mb-2">
+          <div>
+            <h3>{t(language, "decisions.cardTitle", { count: pending.length })}</h3>
+            <div className="muted xs mt-0.5">{t(language, "decisions.cardSubtitle")}</div>
+          </div>
         </div>
-      </div>
+      )}
+
+      {compact && pending.length > 1 && (
+        <div className="tray-q-tabs" role="tablist">
+          {pending.map((item, idx) => {
+            const cur = drafts[item.id];
+            const answered = Boolean(cur?.selectedOptionId || cur?.customAnswer?.trim());
+            return (
+              <button
+                key={item.id}
+                type="button"
+                role="tab"
+                aria-selected={idx === safeActiveIdx}
+                className={`tray-q-tab ${idx === safeActiveIdx ? "active" : ""}`}
+                onClick={() => setActiveIdx(idx)}
+              >
+                <span>{item.id}</span>
+                {answered && <Icon icon={Check} size={14} className="text-success-foreground" />}
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       <div>
-        {pending.map((item) => {
+        {visiblePending.map((item) => {
           const cur = drafts[item.id] ?? { selectedOptionId: null, customAnswer: "" };
           const hasCustom = cur.customAnswer.trim().length > 0;
           return (

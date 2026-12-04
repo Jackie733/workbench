@@ -231,6 +231,7 @@ export async function openRequirement(id: string): Promise<void> {
     ui.setHomeScrollY(scrollEl.scrollTop);
   }
   ui.setMainView("workspace");
+  ui.setThreadFocusMode(false);
   ui.setSelectedId(id);
   ui.setInspectedRunId(null);
   ui.setSidebarOpen(false);
