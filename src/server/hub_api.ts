@@ -148,7 +148,7 @@ export function createHubApiHandler(context: HubApiContext) {
       projects.map((p) => [p.id, p.initialized, p.isGitRepo, p.activeCount, p.decisionCount, p.routing ?? null]),
     );
 
-  const buildHubProjectsSnapshot = async (opts: { stats: boolean; onlyStale?: boolean }) => {
+  const buildHubProjectsSnapshot = async (opts: { stats: boolean }) => {
     const cfg = readHubConfig();
     if (!hubMode) {
       return { cfg, projects: [] };
@@ -157,28 +157,20 @@ export function createHubApiHandler(context: HubApiContext) {
       return { cfg, projects: buildHubProjectsFast(cfg) };
     }
 
-    const isStale = (root: string): boolean => {
-      if (!opts.onlyStale) return true;
-      const cached = projectSnapshotCache.get(root);
-      return !cached || Date.now() - cached.at > PROJECT_SNAPSHOT_TTL_MS;
-    };
-
-    const localTask = Promise.all(
-      cfg.projects
-        .filter((entry) => isStale(entry.root))
-        .map(async (entry) => {
-          try {
-            const snapshot = await buildLocalProjectSnapshot(entry.root, executor);
-            projectSnapshotCache.set(entry.root, { snapshot, at: Date.now() });
-          } catch (error) {
-            console.warn(
-              `[workbench] 项目统计刷新失败 ${entry.root}: ${error instanceof Error ? error.message : String(error)}`,
-            );
-          }
-        }),
+    // 刷新请求代表磁盘数据可能已变化：必须重建全部项目，不能按缓存年龄跳过，
+    // 否则时间上仍“新鲜”但内容已过期的快照会继续返回旧计数。
+    await Promise.all(
+      cfg.projects.map(async (entry) => {
+        try {
+          const snapshot = await buildLocalProjectSnapshot(entry.root, executor);
+          projectSnapshotCache.set(entry.root, { snapshot, at: Date.now() });
+        } catch (error) {
+          console.warn(
+            `[workbench] 项目统计刷新失败 ${entry.root}: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
+      }),
     );
-
-    await localTask;
     return { cfg, projects: buildHubProjectsFast(cfg) };
   };
 
@@ -209,7 +201,7 @@ export function createHubApiHandler(context: HubApiContext) {
     statsRefreshRequested = false;
     statsRefresh = (async () => {
       try {
-        const { projects } = await buildHubProjectsSnapshot({ stats: true, onlyStale: true });
+        const { projects } = await buildHubProjectsSnapshot({ stats: true });
         const signature = projectStatsSignature(projects);
         if (!stopped && signature !== statsSignature) {
           statsSignature = signature;

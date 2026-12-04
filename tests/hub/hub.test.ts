@@ -2667,4 +2667,67 @@ describe("Hub fast state", () => {
       uiWs.close();
     }
   }, 20_000);
+
+  test("rebuilds counts for a fresh-but-outdated snapshot when stats are requested", async () => {
+    const repoA = makeGitRepo("stats-a");
+    const repoB = makeGitRepo("stats-b");
+    await initProject(repoA, { name: "StatsAlpha", privacyMode: "local" });
+    await initProject(repoB, { name: "StatsBeta", privacyMode: "local" });
+    await createRequirement(repoA, { goal: "alpha task" });
+    await createRequirement(repoB, { goal: "beta task" });
+    const server = await startWorkbenchServer({ root: repoA, port: 0, writeDiscovery: false, hubMode: true });
+    servers.push(server);
+
+    const statsEvents: number[] = [];
+    const uiWs = new WebSocket(`${server.url.replace("http", "ws")}/ws?role=ui`);
+    await new Promise<void>((resolve) => {
+      uiWs.addEventListener("open", () => resolve());
+    });
+    uiWs.addEventListener("message", (ev) => {
+      const event = JSON.parse(String(ev.data)) as Record<string, unknown>;
+      if (event.type === "hub.updated" && event.reason === "projects.stats") statsEvents.push(Date.now());
+    });
+    const waitForStats = async (count: number, timeoutMs: number): Promise<void> => {
+      const deadline = Date.now() + timeoutMs;
+      while (statsEvents.length < count && Date.now() < deadline) {
+        const { promise, resolve } = Promise.withResolvers<void>();
+        setTimeout(resolve, 10);
+        await promise;
+      }
+    };
+    const projectsOf = (payload: { projects: Array<{ name: string; activeCount: number }> }, name: string) =>
+      payload.projects.find((p) => p.name === name);
+
+    try {
+      // 第一轮统计刷新：只有 Alpha 已注册，快照时间戳成为后续“旧缓存”一侧。
+      await (await fetch(`${server.url}/api/hub/state?stats=0`)).json();
+      await waitForStats(1, 5_000);
+      expect(statsEvents.length).toBe(1);
+
+      // 第二轮注册 Beta 并请求统计：Beta 缺少快照会触发重建，Alpha 仍处于缓存期内被保留，
+      // 两个项目快照时间戳因此拉开，暴露出“缓存新鲜但内容已过期”的窗口。
+      registerHubProject(repoB);
+      await (await fetch(`${server.url}/api/hub/state?stats=0`)).json();
+      await waitForStats(2, 5_000);
+      expect(statsEvents.length).toBe(2);
+
+      // 在 Beta 快照刚生成后直接写盘新增需求：缓存仍新鲜，但计数已经变化。
+      await createRequirement(repoB, { goal: "beta task added inside cache ttl" });
+      const fastAfterMutation = (await (await fetch(`${server.url}/api/hub/state?stats=0`)).json()) as {
+        projects: Array<{ name: string; activeCount: number }>;
+      };
+      expect(projectsOf(fastAfterMutation, "StatsBeta")?.activeCount).toBe(1);
+
+      // 请求触发的后台刷新必须重建全部项目，而不是以“缓存未过期”为由跳过 Beta；
+      // 修复前刷新链在这里终止，侧边栏会长期停留在陈旧的 1。
+      await waitForStats(3, 6_000);
+      const refreshed = (await (await fetch(`${server.url}/api/hub/state?stats=0`)).json()) as {
+        projects: Array<{ name: string; activeCount: number }>;
+      };
+      expect(projectsOf(refreshed, "StatsBeta")?.activeCount).toBe(2);
+      expect(projectsOf(refreshed, "StatsAlpha")?.activeCount).toBe(1);
+    } finally {
+      uiWs.close();
+    }
+  }, 20_000);
 });
