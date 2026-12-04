@@ -89,6 +89,7 @@ export const messages = {
   "live.heading": "Agent 正在执行 · {action}",
   "live.fallback": "降级·实际 {model}",
   "live.previewHint": "点击查看实时终端流",
+  "live.steer": "引导",
   "live.stop": "终止",
   "review.title": "跨模型 Code Review",
   "review.currentValid": "当前快照有效",

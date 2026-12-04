@@ -19,6 +19,7 @@ export {
   hydrateRunLog,
   hydrateRunTrace,
   hydrateThreadRunTrace,
+  steerRequirementRunAction,
 } from "./queries/runs.ts";
 export {
   useAuthStatusQuery,
@@ -92,6 +93,7 @@ export {
   useActiveThreadId,
   startNewProjectThread,
   cancelThreadRunAction,
+  steerThreadRunAction,
   renameProjectThread,
   deleteProjectThreadAction,
   sendProjectThreadMessage,

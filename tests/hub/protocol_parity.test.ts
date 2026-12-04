@@ -40,7 +40,14 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
 }
 
 const ACP_CAPABILITIES: DriverCapabilities = {
-  steerMode: "none",
+  steerMode: "cancel_and_continue",
+  interactiveApproval: false,
+  tokenStreaming: true,
+  nativeResume: true,
+};
+
+const CODEX_CAPABILITIES: DriverCapabilities = {
+  steerMode: "native_mid_turn",
   interactiveApproval: false,
   tokenStreaming: true,
   nativeResume: true,
@@ -546,7 +553,7 @@ async function runCodexScenario(options: CodexScenarioOptions = {}): Promise<Cod
     ...(options.resumedSessionId ? { resumedSessionId: options.resumedSessionId } : {}),
   });
   expect(plan.driver.id).toBe("codex_app_server");
-  expect(plan.capabilities).toEqual({ ...ACP_CAPABILITIES, nativeResume: true });
+  expect(plan.capabilities).toEqual(CODEX_CAPABILITIES);
 
   const session = plan.driver.attach(
     fake.child,

@@ -15,7 +15,7 @@ export function resolveEventProject(event: Record<string, unknown>, hub?: HubSta
 
 export function eventQueryImpact(event: Record<string, unknown>, hub?: HubStateResponse): QueryImpact | null {
   const type = String(event.type ?? "");
-  if (["agent.run.output", "agent.run.delta", "agent.run.event", "agent.run.metrics"].includes(type)) return null;
+  if (["agent.run.output", "agent.run.delta", "agent.run.event", "agent.run.steered", "agent.run.metrics"].includes(type)) return null;
   const reason = String(event.reason ?? "");
   const projectId = resolveEventProject(event, hub);
   const id = typeof event.requirementId === "string" ? event.requirementId : typeof event.id === "string" ? event.id : undefined;

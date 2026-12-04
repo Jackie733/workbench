@@ -287,6 +287,12 @@ export async function synthesizeHandoffPacket(
       ? "- **Output Language Policy**：`English (en)`"
       : "- **输出语言规范**：`简体中文 (zh-CN)`",
   ];
+  if ((state.discussions ?? []).some((d) => d.kind === "steer")) {
+    const ledgerPath = path.join(root, WORKBENCH_DIR, "items", state.id, "state.json");
+    headerLines.push(outputLanguage === "en"
+      ? `- Read all in-flight steering verbatim (including line breaks) from \`${ledgerPath}\`, discussions with kind="steer"; summaries may be incomplete.`
+      : `- **运行中引导原文**：请从 \`${ledgerPath}\` 的 discussions 中完整读取 kind="steer" 的记录（保留换行）；摘要可能省略内容。`);
+  }
   if (state.parentId) {
     headerLines.push(
       `- **父架构需求**：\`${state.parentId}\`（父方案参考：\`${WORKBENCH_DIR}/items/${state.parentId}/design.md\`）`,
@@ -345,9 +351,10 @@ export async function synthesizeHandoffPacket(
   );
   const instructionTrimmed = options.humanInstruction?.trim() ?? "";
   const recentAskNotes = allDiscussions
-    .filter((d) => d.mode === "ask")
+    .filter((d) => d.mode === "ask" && d.kind !== "steer")
     .filter((d) => !(options.action === "ask" && instructionTrimmed && d.actor === "human" && d.message.trim() === instructionTrimmed))
     .slice(-4);
+  const recentSteerNotes = allDiscussions.filter((d) => d.kind === "steer").slice(-6);
   const pendingIds = new Set([...unresolvedRefineNotes.slice(-10), ...recentAskNotes].map((d) => d.id));
   const pendingNotes = allDiscussions.filter((d) => pendingIds.has(d.id));
   const review = state.reviewReport;
@@ -368,6 +375,7 @@ export async function synthesizeHandoffPacket(
     includeReReviewPriorChecklist ||
     Boolean(revisePlanDiffSection) ||
     pendingNotes.length > 0 ||
+    recentSteerNotes.length > 0 ||
     Boolean(state.lastFeedback) ||
     Boolean(options.humanInstruction?.trim());
 
@@ -483,7 +491,7 @@ export async function synthesizeHandoffPacket(
         Boolean(instructionText) &&
         !isDuplicateText(instructionText, showFeedback ? feedbackText : null) &&
         !(includeReviewDetail && review && isDuplicateText(instructionText, review.summary));
-      if (!showFeedback && !showInstruction && pendingNotes.length === 0) return [];
+      if (!showFeedback && !showInstruction && pendingNotes.length === 0 && recentSteerNotes.length === 0) return [];
       const out: string[] = [
         prioritizeHumanOverStaleReview ? "### 人类最新指令与未解决批注（当前最高优先级）" : "### 人类最新指令与未解决批注",
       ];
@@ -496,6 +504,12 @@ export async function synthesizeHandoffPacket(
       for (const d of pendingNotes.slice(-10)) {
         const anchor = d.anchor ? `[${d.anchor}] ` : "";
         out.push(`- (${d.actor}/${d.mode}) ${anchor}${sanitizeOutput(d.message, 500).text}`);
+      }
+      if (recentSteerNotes.length > 0) {
+        out.push("- **近期运行中引导（Steering）**：");
+        for (const d of recentSteerNotes) {
+          out.push(`  - (${d.actor}/steer) ${sanitizeOutput(d.message, 500).text}`);
+        }
       }
       out.push("");
       return out;

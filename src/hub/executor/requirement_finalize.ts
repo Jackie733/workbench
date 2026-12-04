@@ -12,7 +12,7 @@ import type { RunLedgerEntry } from "../ledger.ts";
 import { normalizeReviewVerdictForManualCriteria, parseReviewOutput, runCodingPostGate, syncDesignRunResult } from "../post_run.ts";
 import type { resolveQuotaPool } from "../pricing.ts";
 import { detectModelUnavailableError, detectRateLimitOrQuotaError } from "../routing.ts";
-import { isUnsupportedJsonFlagError, stripCliNoise } from "../stream_adapters.ts";
+import { isUnsupportedJsonFlagError } from "../stream_adapters.ts";
 import type { RunTraceCollector } from "../trace_collector.ts";
 import type { ModelTarget } from "../types.ts";
 import { extractNativeSessionIdFromLog } from "./helpers.ts";
@@ -23,7 +23,7 @@ import { globalActiveRunIds, MAX_RESUME_CONTEXT_TOKENS, type ActiveJob, type Exe
 export async function finalizeRequirementRun({
   host, input, base, id, codeRoot, target, job, poolInfo, startedAt, runId,
   canResumeSameHarness, useRpcStdio, structuredJsonEnabled, snapshotBefore, isDesignReview,
-  cleanReplyParts, readReplyTail, readSessionId, flushOutput, maxDurationMs, idleTimeoutMs,
+  cleanReplyParts, readReplyTail, readSessionId, flushOutput, readDiagnosticLog, maxDurationMs, idleTimeoutMs,
   emitCleanChunk, preSpecMarkdown, preDesignMarkdown, projectContext, specHashBefore,
   collector, handoffMode, traceRelPath, contextRelPath, currentDetail, dispatchReason,
   composition, tier, isAskTrack, providerSessionKey, dispatchSeq, resumedSessionId,
@@ -47,6 +47,7 @@ export async function finalizeRequirementRun({
   readReplyTail: () => string;
   readSessionId: () => string | undefined;
   flushOutput: () => void;
+  readDiagnosticLog: () => string;
   maxDurationMs: number;
   idleTimeoutMs: number;
   emitCleanChunk: (line: string) => void;
@@ -103,15 +104,16 @@ export async function finalizeRequirementRun({
         : assembledLog;
     host.runLogs.set(runId, rawLog);
 
-    rateLimited = !job.cancelled && !job.timedOut && detectRateLimitOrQuotaError(rawLog, exitCode);
-    modelUnavailable = !job.cancelled && !job.timedOut && detectModelUnavailableError(rawLog, exitCode);
+    const diagnosticLog = [readDiagnosticLog(), spawnErr, rpcOpts?.errorMessage].filter(Boolean).join("\n");
+    rateLimited = !job.cancelled && !job.timedOut && detectRateLimitOrQuotaError(diagnosticLog, exitCode);
+    modelUnavailable = !job.cancelled && !job.timedOut && detectModelUnavailableError(diagnosticLog, exitCode);
     sessionExpired =
       canResumeSameHarness &&
       !input.forceFreshSession &&
       !job.cancelled &&
       !job.timedOut &&
       !spawnErr &&
-      isSessionExpiredError(rawLog, exitCode);
+      isSessionExpiredError(diagnosticLog, exitCode);
     shouldFallbackFromRpc = shouldFallbackToHeadless({
       rpcStdio: useRpcStdio,
       disableRpcStdio: input.disableRpcStdio,
@@ -133,7 +135,7 @@ export async function finalizeRequirementRun({
       !spawnErr &&
       exitCode !== 0 &&
       durationMs < 5000 &&
-      isUnsupportedJsonFlagError(rawLog);
+      isUnsupportedJsonFlagError(diagnosticLog);
     if (shouldRetryPlainText) {
       host.plainTextFallbackHarnesses.add(target.harness);
     }
@@ -161,7 +163,7 @@ export async function finalizeRequirementRun({
       !spawnErr &&
       !rateLimited &&
       !modelUnavailable &&
-      NON_FATAL_FORM_CANCEL_RE.test(rawLog.slice(-4096)) &&
+      NON_FATAL_FORM_CANCEL_RE.test(diagnosticLog.slice(-4096)) &&
       latestReq &&
       latestReq.state.stage === "coding" &&
       latestReq.validity.acceptanceGate.ok &&
@@ -173,10 +175,10 @@ export async function finalizeRequirementRun({
       host.runLogs.set(runId, rawLog);
     }
 
+    // 展示日志包含人类引导与宿主提示；回复只消费驱动识别的 Agent 输出。
     const replySource =
       cleanReplyParts.join("\n\n").trim() ||
-      readReplyTail().trim() ||
-      stripCliNoise(rawLog.replace(/^\$ .*\n/, ""));
+      readReplyTail().trim();
     parsedReview =
       status === "succeeded" && input.action === "review" ? parseReviewOutput(replySource) : null;
     if (parsedReview && !isDesignReview && latestReq) {
@@ -194,7 +196,7 @@ export async function finalizeRequirementRun({
     reviewParseFailed = status === "succeeded" && input.action === "review" && parsedReview === null;
     if (reviewParseFailed) status = "failed";
 
-    nativeSessionId = readSessionId() ?? extractNativeSessionIdFromLog(rawLog);
+    nativeSessionId = readSessionId() ?? extractNativeSessionIdFromLog(diagnosticLog);
     canRescueReviewFormat =
       reviewParseFailed &&
       !input.reviewFormatRescue &&
@@ -223,7 +225,7 @@ export async function finalizeRequirementRun({
                       ? `${target.harness}/${target.model} 疑似额度不足或触发限流，建议切换备援模型接力重试`
                       : (spawnErr ||
                           rpcOpts?.errorMessage ||
-                          rawLog.trim().split(/\r?\n/).slice(-3).join(" | ").slice(0, 300) ||
+                          diagnosticLog.trim().split(/\r?\n/).slice(-3).join(" | ").slice(0, 300) ||
                           `退出码 ${exitCode}`)
         : undefined;
     codeChanged = (snap?.fingerprint ?? null) !== (snapshotBefore?.fingerprint ?? null);
@@ -272,8 +274,7 @@ export async function finalizeRequirementRun({
       !rateLimited &&
       !modelUnavailable
     ) {
-      const combinedText = `${cleanReplyParts.join("\n")}\n${readReplyTail()}\n${rawLog.slice(-4000)}`;
-      const pauseMatch = /```workbench-pause\s*\n([\s\S]*?)\n```/i.exec(combinedText);
+      const pauseMatch = /```workbench-pause\s*\n([\s\S]*?)\n```/i.exec(replySource);
       if (pauseMatch) {
         const blockBody = pauseMatch[1]!.trim();
         try {
@@ -396,11 +397,25 @@ export async function finalizeRequirementRun({
 
   let postRunDetail: RequirementDetail | null = null;
   try {
+    if (job.steers.length > 0) {
+      for (const steer of job.steers) {
+        await addDiscussion(base, id, {
+          actor: "human",
+          mode: input.action === "ask" ? "ask" : "refine",
+          kind: "steer",
+          message: steer.text,
+          at: Math.min(steer.at, endedAt),
+          runId,
+          resolved: true,
+          currentCodeSnapshotHash: snap?.fingerprint ?? null,
+        });
+      }
+    }
+
     if (status === "succeeded" && input.action === "ask") {
       const cleanAnswer =
         cleanReplyParts.join("\n\n").trim() ||
-        readReplyTail().trim() ||
-        stripCliNoise(rawLog.replace(/^\$ .*\n/, "")).trim();
+        readReplyTail().trim();
       const answerText = cleanAnswer.slice(0, 24 * 1024);
       if (answerText) {
         await addDiscussion(base, id, {

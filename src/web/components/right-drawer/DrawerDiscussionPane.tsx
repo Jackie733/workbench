@@ -22,6 +22,8 @@ import {
   runRefineFromDrawer,
   sendProjectThreadMessage,
   startNewProjectThread,
+  steerRequirementRunAction,
+  steerThreadRunAction,
   useActiveThreadId,
   useRequirementAskError,
   useRequirementsQuery,
@@ -89,6 +91,8 @@ export function DrawerDiscussionPane({
   const setThreadDraft = useDraftStore((s) => s.setThreadDraft);
   const setThreadAnchor = useDraftStore((s) => s.setThreadAnchor);
   const setThreadAttachments = useDraftStore((s) => s.setThreadAttachments);
+  const consoleSteerDraft = useDraftStore((s) => s.consoleSteerDraftByReq[reqId] ?? "");
+  const setConsoleSteerDraft = useDraftStore((s) => s.setConsoleSteerDraft);
   const setDiscussDraft = useDraftStore((s) => s.setDiscussDraft);
   const setDiscussAnchor = useDraftStore((s) => s.setDiscussAnchor);
 
@@ -110,6 +114,41 @@ export function DrawerDiscussionPane({
   const setLastAskError = useStreamStore((s) => s.setLastAskError);
 
   const activeStreamRunId = activeThreadRunId ?? activeAskRunId;
+  const activeStreamRun = useDrawerStream(
+    open && Boolean(activeStreamRunId),
+    (s) => (activeStreamRunId ? s.activeRuns[activeStreamRunId] : undefined),
+  );
+  const canSteerStream = Boolean(
+    activeStreamRun?.capabilities && activeStreamRun.capabilities.steerMode !== "none",
+  );
+  const [steerSending, setSteerSending] = useState(false);
+
+  const handleSteerActiveStream = async () => {
+    const text = threadDraft.trim();
+    if (!text || !activeStreamRunId || !canSteerStream || steerSending) return;
+    setSteerSending(true);
+    try {
+      const res =
+        activeThreadRunId && activeThreadId
+          ? await steerThreadRunAction(activeThreadId, activeThreadRunId, text, activeProjectId)
+          : activeAskRunId && reqId
+            ? await steerRequirementRunAction(reqId, activeAskRunId, text, activeProjectId)
+            : { ok: false };
+      if (res.ok) {
+        // 响应只清理提交时的原稿；等待期间的编辑必须完整保留。
+        useDraftStore.setState((s) => ({
+          threadDraftByProject: (s.threadDraftByProject[projKey] ?? "") === threadDraft
+            ? { ...s.threadDraftByProject, [projKey]: "" }
+            : s.threadDraftByProject,
+          discussDraftByReq: reqId && s.discussDraftByReq[reqId] === threadDraft
+            ? { ...s.discussDraftByReq, [reqId]: "" }
+            : s.discussDraftByReq,
+        }));
+      }
+    } finally {
+      setSteerSending(false);
+    }
+  };
 
   const stopActiveStream = () => {
     if (activeThreadRunId && activeThreadId) {
@@ -250,6 +289,7 @@ export function DrawerDiscussionPane({
   };
 
   const handleComposerPaste = (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    if (activeStreamRunId) return;
     const files = extractClipboardFiles(event.clipboardData, language);
     if (files.length === 0) return;
     event.preventDefault();
@@ -528,6 +568,23 @@ export function DrawerDiscussionPane({
       composer={
         projectReady && selected && (
           <div className="shrink-0 pt-1">
+            {consoleSteerDraft && (
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                className="mb-2"
+                data-testid="restore-console-steer-draft"
+                onClick={() => {
+                  const restored = threadDraft ? `${threadDraft}\n\n${consoleSteerDraft}` : consoleSteerDraft;
+                  setThreadDraft(activeProjectId, restored);
+                  setDiscussDraft(reqId, restored);
+                  setConsoleSteerDraft(reqId, "");
+                }}
+              >
+                {t(language, "drawer.restoreSteerDraft")}
+              </Button>
+            )}
             <Composer
               allowEmpty
               value={threadDraft}
@@ -558,9 +615,16 @@ export function DrawerDiscussionPane({
                 event.preventDefault();
                 dragDepthRef.current = 0;
                 setDragOver(false);
+                if (activeStreamRunId) return;
                 void addThreadAttachments(Array.from(event.dataTransfer.files ?? []));
               }}
               onSubmit={() => {
+                if (activeStreamRunId) {
+                  if (canSteerStream && !steerSending && threadDraft.trim()) {
+                    void handleSteerActiveStream();
+                  }
+                  return;
+                }
                 if (canSendComposer) {
                   void sendProjectThreadMessage({ focusedReqId: reqId || null });
                 }
@@ -673,11 +737,13 @@ export function DrawerDiscussionPane({
                 onPaste={handleComposerPaste}
                 placeholder={t(
                   language,
-                  !d
-                    ? "drawer.placeholderProject"
-                    : isImplOrAccept
-                      ? "drawer.placeholderFix"
-                      : "drawer.placeholder",
+                  activeStreamRunId && canSteerStream
+                    ? "drawer.steerComposerPlaceholder"
+                    : !d
+                      ? "drawer.placeholderProject"
+                      : isImplOrAccept
+                        ? "drawer.placeholderFix"
+                        : "drawer.placeholder",
                 )}
               />
 
@@ -707,7 +773,7 @@ export function DrawerDiscussionPane({
                     data-testid="composer-attach-btn"
                     aria-label={t(language, "attachment.addAria")}
                     title={t(language, "attachment.addAria")}
-                    disabled={busy || attachmentUploading}
+                    disabled={busy || attachmentUploading || Boolean(activeStreamRunId)}
                     onClick={() => attachmentInputRef.current?.click()}
                   >
                     <Icon icon={attachmentUploading ? Loader2 : Paperclip} size={14} className={attachmentUploading ? "spin" : undefined} />
@@ -730,18 +796,40 @@ export function DrawerDiscussionPane({
                     </AsyncButton>
                   )}
                   {activeStreamRunId ? (
-                    <AsyncButton
-                      size="icon-sm"
-                      type="button"
-                      variant="destructive"
-                      data-action="stop-ask"
-                      data-testid="stop-ask-btn"
-                      aria-label={t(language, "drawer.stopAsk")}
-                      title={t(language, "drawer.stopAsk")}
-                      onAction={stopActiveStream}
-                    >
-                      <Icon icon={Square} size={14} />
-                    </AsyncButton>
+                    <>
+                      {canSteerStream && (
+                        <Button
+                          size="sm"
+                          type="button"
+                          variant="default"
+                          data-action="steer-ask"
+                          data-testid="steer-ask-btn"
+                          aria-label={t(language, "drawer.steerSendAria")}
+                          title={t(language, "drawer.steerSendAria")}
+                          disabled={steerSending || !threadDraft.trim()}
+                          onClick={() => void handleSteerActiveStream()}
+                        >
+                          <Icon
+                            icon={steerSending ? Loader2 : ArrowUp}
+                            size={14}
+                            className={steerSending ? "spin" : undefined}
+                          />
+                          <span>{t(language, "drawer.steerSend")}</span>
+                        </Button>
+                      )}
+                      <AsyncButton
+                        size="icon-sm"
+                        type="button"
+                        variant="destructive"
+                        data-action="stop-ask"
+                        data-testid="stop-ask-btn"
+                        aria-label={t(language, "drawer.stopAsk")}
+                        title={t(language, "drawer.stopAsk")}
+                        onAction={stopActiveStream}
+                      >
+                        <Icon icon={Square} size={14} />
+                      </AsyncButton>
+                    </>
                   ) : (
                     <AsyncButton
                       size="icon-sm"
@@ -782,7 +870,14 @@ export function DrawerDiscussionPane({
                   {legacyItems.map((old) => (
                     <div key={old.id} className="flex flex-col gap-1 border-b border-border/60 pb-1.5 last:border-0 last:pb-0">
                       <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
-                        <span>{old.actor === "human" ? t(language, "drawer.me") : `${old.harness ?? "Agent"}${old.model ? ` · ${old.model}` : ""}`}</span>
+                        <span className="flex items-center gap-1.5">
+                          <span>{old.actor === "human" ? t(language, "drawer.me") : `${old.harness ?? "Agent"}${old.model ? ` · ${old.model}` : ""}`}</span>
+                          {old.kind === "steer" && (
+                            <Badge variant="info" size="sm" data-testid="req-discussion-steer-badge">
+                              {t(language, "drawer.steerBadge")}
+                            </Badge>
+                          )}
+                        </span>
                         <span>{formatDateTime(old.at, language)}</span>
                       </div>
                       <ConsoleMarkdown text={old.message} language={language} />
@@ -820,8 +915,13 @@ export function DrawerDiscussionPane({
                     }
                   >
                     <div className="flex flex-col gap-1.5">
-                      {(item.focusedReqId || item.anchor) && (
+                      {(item.source === "steer" || item.focusedReqId || item.anchor) && (
                         <div className="flex flex-wrap items-center gap-1.5">
+                          {item.source === "steer" && (
+                            <Badge variant="info" size="sm" data-testid="thread-message-steer-badge">
+                              {t(language, "drawer.steerBadge")}
+                            </Badge>
+                          )}
                           {item.focusedReqId && (
                             <Badge variant="secondary" size="sm">
                               {item.focusedReqId}

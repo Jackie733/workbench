@@ -23,6 +23,7 @@ export async function addDiscussion(
     durationMs?: number;
     toolCallsCount?: number;
     handoffMode?: DiscussionEntry["handoffMode"];
+    at?: number;
     expectedRevision?: number;
     currentCodeSnapshotHash?: string | null;
   },
@@ -31,9 +32,13 @@ export async function addDiscussion(
   if (!isSafeText(message, 32 * 1024)) {
     throw new WorkbenchError("invalid_input", "讨论或批注内容不能为空或超过长度上限");
   }
+  if (input.at !== undefined && (!Number.isSafeInteger(input.at) || input.at <= 0)) {
+    throw new WorkbenchError("invalid_input", "讨论或批注时间戳必须是正整数");
+  }
+  const at = input.at ?? Date.now();
   const entry: DiscussionEntry = {
-    id: `D-${Date.now()}-${randomUUID().slice(0, 6)}`,
-    at: Date.now(),
+    id: `D-${at}-${randomUUID().slice(0, 6)}`,
+    at,
     actor: input.actor,
     mode: input.mode,
     ...(input.kind ? { kind: input.kind } : {}),
@@ -58,7 +63,12 @@ export async function addDiscussion(
     const prev = state.discussions ?? [];
     const next = [...prev, entry].slice(-MAX_DISCUSSIONS);
     const label = entry.anchor ? `[${entry.anchor}] ` : "";
-    const prefix = input.actor === "human" ? (input.mode === "ask" ? "提问探讨" : "添加批注") : "Agent 回复";
+    const prefix =
+      input.kind === "steer"
+        ? "运行中引导"
+        : input.actor === "human"
+          ? (input.mode === "ask" ? "提问探讨" : "添加批注")
+          : "Agent 回复";
     return {
       state: {
         ...state,

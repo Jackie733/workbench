@@ -1,7 +1,7 @@
 import type { ChildProcess } from "node:child_process";
 import type { RunTokenUsage } from "../core/types.ts";
 import { sanitizeOutput } from "../core/validate.ts";
-import type { RunPermissionPolicy } from "./drivers/types.ts";
+import type { RunPermissionPolicy, SteerResult } from "./drivers/types.ts";
 import {
   classifyToolName,
   extractTouchedFiles,
@@ -36,6 +36,7 @@ export interface CodexAppServerOptions {
 export interface CodexAppServerHandle {
   done: Promise<{ exitCode: number; sessionId?: string; errorMessage?: string; handshakeFailed?: boolean }>;
   cancel: () => void;
+  steer: (input: { text: string; steerId: string }) => Promise<SteerResult>;
 }
 
 interface PendingRpc {
@@ -117,6 +118,8 @@ export function driveCodexAppServerProcess(
   let closed = false;
   let cancelled = false;
   let turnDispatched = false;
+  let turnActive = false;
+  let turnCompleted = false;
   const policy = resolvePermissionPolicy(options);
   let turnIndex = 0;
   let lineBuf = "";
@@ -138,6 +141,9 @@ export function driveCodexAppServerProcess(
   });
   // Prevent unhandled rejection if child exits or is cancelled before turnCompletionPromise is awaited.
   turnCompletionPromise.catch(() => {});
+
+  // Ignore async EPIPE/broken-pipe errors when writing to a concurrently exiting child stdin.
+  child.stdin?.on("error", () => {});
 
   const writeJsonLine = (payload: Record<string, unknown>) => {
     if (closed || !child.stdin || child.stdin.destroyed || !child.stdin.writable) return;
@@ -430,6 +436,9 @@ export function driveCodexAppServerProcess(
       turnIndex += 1;
       const tObj = params.turn && typeof params.turn === "object" ? (params.turn as Record<string, unknown>) : null;
       if (tObj && typeof tObj.id === "string") turnId = tObj.id;
+      if (!turnCompleted && !cancelled && !closed) {
+        turnActive = true;
+      }
       options.onTraceEvent?.({ type: "turn.start", turnIndex });
       return;
     }
@@ -487,6 +496,8 @@ export function driveCodexAppServerProcess(
     }
 
     if (method === "turn/completed") {
+      turnCompleted = true;
+      turnActive = false;
       const tObj = (params.turn && typeof params.turn === "object" ? params.turn : {}) as Record<string, unknown>;
       resolveTurnCompletion?.(tObj);
       return;
@@ -569,10 +580,14 @@ export function driveCodexAppServerProcess(
 
   const onExitOrClose = (code: number | null) => {
     closed = true;
+    turnActive = false;
+    turnCompleted = true;
     rejectAllPending(new Error(`codex app-server exited unexpectedly (code=${code ?? "null"})`));
   };
   const onChildError = (err: Error) => {
     closed = true;
+    turnActive = false;
+    turnCompleted = true;
     rejectAllPending(err);
   };
   child.once("close", onExitOrClose);
@@ -580,6 +595,12 @@ export function driveCodexAppServerProcess(
 
   const cleanupChild = () => {
     closed = true;
+    turnActive = false;
+    turnCompleted = true;
+    for (const req of pending.values()) {
+      req.reject(new Error("codex app-server session finished"));
+    }
+    pending.clear();
     child.stdout?.off("data", onStdoutData);
     child.off("close", onExitOrClose);
     child.off("error", onChildError);
@@ -660,7 +681,12 @@ export function driveCodexAppServerProcess(
       const startedTurnObj = (turnRes?.turn && typeof turnRes.turn === "object"
         ? turnRes.turn
         : {}) as Record<string, unknown>;
-      if (typeof startedTurnObj.id === "string") turnId = startedTurnObj.id;
+      if (typeof startedTurnObj.id === "string") {
+        turnId = startedTurnObj.id;
+        if (!turnCompleted && !cancelled && !closed) {
+          turnActive = true;
+        }
+      }
 
       const completedTurn = await turnCompletionPromise;
       if (lineBuf.trim()) {
@@ -749,10 +775,45 @@ export function driveCodexAppServerProcess(
     }
   };
 
+  const steer = async (input: { text: string; steerId: string }): Promise<SteerResult> => {
+    if (closed || cancelled) {
+      return { accepted: false, mode: "native_mid_turn", reason: "not_running" };
+    }
+    if (!turnDispatched || ((!threadId || !turnId) && !turnCompleted)) {
+      return { accepted: false, mode: "native_mid_turn", reason: "initializing" };
+    }
+    if (!turnActive || turnCompleted || !threadId || !turnId) {
+      return { accepted: false, mode: "native_mid_turn", reason: "turn_completed" };
+    }
+    try {
+      await sendRequest("turn/steer", {
+        threadId,
+        expectedTurnId: turnId,
+        clientUserMessageId: input.steerId,
+        input: [{ type: "text", text: input.text }],
+      });
+      return {
+        accepted: true,
+        mode: "native_mid_turn",
+        turnIndex: Math.max(1, turnIndex),
+      };
+    } catch (err) {
+      return {
+        accepted: false,
+        mode: "native_mid_turn",
+        reason: closed || cancelled ? "not_running" : "turn_completed",
+        detail: err instanceof Error ? err.message : String(err),
+      };
+    }
+  };
+
   return {
     done: runProtocol(),
+    steer,
     cancel: () => {
       cancelled = true;
+      turnActive = false;
+      turnCompleted = true;
       if (threadId && turnId) {
         const id = nextId++;
         writeJsonLine({

@@ -18,7 +18,7 @@ import { estimateTokens, resolveModelSpec, resolveQuotaPool } from "../pricing.t
 import { readHubConfig } from "../registry.ts";
 import { resolveRouteCandidates } from "../routing.ts";
 import { attachRunDriverSession } from "../drivers/session.ts";
-import type { DriverAttachOptions, RunPermissionPolicy } from "../drivers/types.ts";
+import type { DriverAttachOptions, DriverCapabilities, RunPermissionPolicy } from "../drivers/types.ts";
 import { isModelCoolingDown } from "../telemetry.ts";
 import { RunTraceCollector } from "../trace_collector.ts";
 import type { HarnessId, ModelTarget } from "../types.ts";
@@ -30,7 +30,7 @@ import { type ActiveJob, type ExecutorHost, globalActiveRunIds, type StartRunInp
 export async function executeRequirementRun(
   host: ExecutorHost,
   input: StartRunInput,
-): Promise<{ run: AgentRunRecord; detail: RequirementDetail; target: ModelTarget }> {
+): Promise<{ run: AgentRunRecord; detail: RequirementDetail; target: ModelTarget; capabilities: DriverCapabilities }> {
   const base = canonicalRoot(input.root);
   const id = input.requirementId;
 
@@ -499,6 +499,7 @@ export async function executeRequirementRun(
     timeoutReason: null,
     lockLease: codeRootLockLease,
     attentionBeforeSignature,
+    steers: [],
   };
   host.activeJobs.set(runId, job);
   globalActiveRunIds.add(runId);
@@ -542,6 +543,7 @@ export async function executeRequirementRun(
 
   const cleanReplyParts: string[] = [];
   let capturedSessionId: string | undefined;
+  let diagnosticLog = "";
 
   const emitCleanChunk = (rawChunk: string) => {
     const text = sanitizeOutput(rawChunk, 64 * 1024).text;
@@ -563,6 +565,17 @@ export async function executeRequirementRun(
     });
   };
   emitWarningChunk = emitCleanChunk;
+
+  // 故障归因仅消费驱动输出；人类引导、命令展示与宿主提示只进入展示日志。
+  const emitDriverChunk = (rawChunk: string) => {
+    const text = sanitizeOutput(rawChunk, 64 * 1024).text;
+    if (!text) return;
+    const next = diagnosticLog + text;
+    diagnosticLog = Buffer.byteLength(next, "utf8") > MAX_RUN_LOG_BYTES
+      ? clipHeadTailUtf8(next, 1_500_000, 2_500_000).text
+      : next;
+    emitCleanChunk(text);
+  };
 
   const attachOptions: DriverAttachOptions = {
     harness: target.harness,
@@ -599,8 +612,8 @@ export async function executeRequirementRun(
     onReplyText: (text: string) => {
       cleanReplyParts.push(text);
     },
-    onDisplayText: (text: string) => emitCleanChunk(text),
-    onWarning: (line: string) => emitCleanChunk(line),
+    onDisplayText: emitDriverChunk,
+    onWarning: emitDriverChunk,
     onEffectiveModel: (update) => {
       if (update.model) job.effectiveModel = update.model;
       if (update.fallback) job.modelFallback = true;
@@ -614,13 +627,16 @@ export async function executeRequirementRun(
         stream: "stderr",
         text: sanitizeOutput(cleaned, 8192).text,
       });
-      emitCleanChunk(cleaned);
+      emitDriverChunk(cleaned);
     },
   });
 
   if (plan.spawn.stdioPipe) {
     job.onCancel = session.cancel;
   }
+  job.onSteer = session.steer;
+  job.onActivity = resetIdleTimer;
+  job.onDisplayNote = emitCleanChunk;
 
   const finalize = async (
     exitCode: number | null,
@@ -657,6 +673,7 @@ export async function executeRequirementRun(
       canResumeSameHarness, useRpcStdio: plan.spawn.stdioPipe, structuredJsonEnabled, snapshotBefore, isDesignReview,
       cleanReplyParts, readReplyTail: () => session.readReplyTail(), readSessionId: () => capturedSessionId,
       flushOutput: () => session.flush(),
+      readDiagnosticLog: () => diagnosticLog,
       maxDurationMs, idleTimeoutMs, emitCleanChunk, preSpecMarkdown, preDesignMarkdown,
       projectContext, specHashBefore, collector, handoffMode, traceRelPath, contextRelPath,
       currentDetail, dispatchReason, composition, tier, isAskTrack,
@@ -693,7 +710,7 @@ export async function executeRequirementRun(
     void finalize(code);
   });
 
-  return { run: record, detail, target };
+  return { run: record, detail, target, capabilities: plan.capabilities };
   } catch (err) {
     codeRootLockLease?.release();
     throw err;

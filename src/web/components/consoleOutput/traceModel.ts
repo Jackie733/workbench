@@ -232,7 +232,7 @@ export function pairTraceEvents(events: RunTraceEvent[], filter: TraceFilter): S
     if (item.kind !== "event") return false;
     const tType = item.event.type;
     if (filter === "thinking") return tType === "thinking";
-    if (filter === "replies") return tType === "assistant.message" || tType === "run.end";
+    if (filter === "replies") return tType === "assistant.message" || tType === "user.steer" || tType === "run.end";
     if (filter === "errors") return tType === "run.error" || (tType === "run.end" && item.event.status === "failed");
     return false;
   });

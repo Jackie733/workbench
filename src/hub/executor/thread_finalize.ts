@@ -6,7 +6,7 @@ import { shouldFallbackToHeadless } from "../drivers/headless_driver.ts";
 import type { RunLedgerEntry } from "../ledger.ts";
 import { resolveQuotaPool } from "../pricing.ts";
 import { detectModelUnavailableError, detectRateLimitOrQuotaError, resolveRouteCandidates } from "../routing.ts";
-import { isUnsupportedJsonFlagError, stripCliNoise } from "../stream_adapters.ts";
+import { isUnsupportedJsonFlagError } from "../stream_adapters.ts";
 import type { RunTraceCollector } from "../trace_collector.ts";
 import type { ModelTarget } from "../types.ts";
 import { extractNativeSessionIdFromLog } from "./helpers.ts";
@@ -15,7 +15,7 @@ import { globalActiveRunIds, MAX_AUTO_FALLBACK_ATTEMPTS, MAX_RESUME_CONTEXT_TOKE
 export async function finalizeThreadRun({
   host, input, base, threadId, runId, target, job, poolInfo, startedAt,
   canResumeSameHarness, useRpcStdio, structuredJsonEnabled, cleanReplyParts,
-  readReplyTail, readSessionId, flushOutput, maxDurationMs, idleTimeoutMs,
+  readReplyTail, readSessionId, flushOutput, readDiagnosticLog, maxDurationMs, idleTimeoutMs,
   collector, handoffMode, record, focusedReq, dispatchReason, tier,
   targetKey, dispatchSeq, resumedSessionId, currentMessageId, updateThread,
 }: Readonly<{
@@ -35,6 +35,7 @@ export async function finalizeThreadRun({
   readReplyTail: () => string;
   readSessionId: () => string | undefined;
   flushOutput: () => void;
+  readDiagnosticLog: () => string;
   maxDurationMs: number;
   idleTimeoutMs: number;
   collector: RunTraceCollector;
@@ -73,15 +74,16 @@ export async function finalizeThreadRun({
         : assembledLog;
     host.runLogs.set(runId, rawLog);
 
-    rateLimited = !job.cancelled && !job.timedOut && detectRateLimitOrQuotaError(rawLog, exitCode);
-    modelUnavailable = !job.cancelled && !job.timedOut && detectModelUnavailableError(rawLog, exitCode);
+    const diagnosticLog = [readDiagnosticLog(), spawnErr, rpcOpts?.errorMessage].filter(Boolean).join("\n");
+    rateLimited = !job.cancelled && !job.timedOut && detectRateLimitOrQuotaError(diagnosticLog, exitCode);
+    modelUnavailable = !job.cancelled && !job.timedOut && detectModelUnavailableError(diagnosticLog, exitCode);
     sessionExpired =
       canResumeSameHarness &&
       !input.forceFreshSession &&
       !job.cancelled &&
       !job.timedOut &&
       !spawnErr &&
-      isSessionExpiredError(rawLog, exitCode);
+      isSessionExpiredError(diagnosticLog, exitCode);
     shouldFallbackFromRpc = shouldFallbackToHeadless({
       rpcStdio: useRpcStdio,
       disableRpcStdio: input.disableRpcStdio,
@@ -103,7 +105,7 @@ export async function finalizeThreadRun({
       !spawnErr &&
       exitCode !== 0 &&
       durationMs < 5000 &&
-      isUnsupportedJsonFlagError(rawLog);
+      isUnsupportedJsonFlagError(diagnosticLog);
     if (shouldRetryPlainText) {
       host.plainTextFallbackHarnesses.add(target.harness);
     }
@@ -114,7 +116,7 @@ export async function finalizeThreadRun({
         ? "succeeded"
         : "failed";
 
-    nativeSessionId = readSessionId() ?? extractNativeSessionIdFromLog(rawLog);
+    nativeSessionId = readSessionId() ?? extractNativeSessionIdFromLog(diagnosticLog);
     errorSummary =
       status === "failed"
         ? shouldFallbackFromRpc
@@ -133,7 +135,7 @@ export async function finalizeThreadRun({
                     ? `${target.harness}/${target.model} 疑似额度不足或触发限流，建议切换备援模型重试`
                     : (spawnErr ||
                         rpcOpts?.errorMessage ||
-                        rawLog.trim().split(/\r?\n/).slice(-3).join(" | ").slice(0, 300) ||
+                        diagnosticLog.trim().split(/\r?\n/).slice(-3).join(" | ").slice(0, 300) ||
                         `退出码 ${exitCode}`)
         : undefined;
   } catch (err) {
@@ -151,11 +153,27 @@ export async function finalizeThreadRun({
 
   let syncedMessageId: string | undefined;
   try {
+    if (job.steers.length > 0) {
+      for (const steer of job.steers) {
+        const appendedSteer = await appendThreadMessage(base, threadId, {
+          actor: "human",
+          message: steer.text,
+          source: "steer",
+          steerId: steer.steerId,
+          at: Math.min(steer.at, endedAt),
+          focusedReqId: focusedReq?.state.id,
+          runId,
+        });
+        syncedMessageId = appendedSteer.message.id;
+        updateThread(appendedSteer.thread);
+      }
+    }
+
     if (status === "succeeded") {
+      // 展示日志包含人类引导与宿主提示；回复只消费驱动识别的 Agent 输出。
       const cleanAnswer =
         cleanReplyParts.join("\n\n").trim() ||
-        readReplyTail().trim() ||
-        stripCliNoise(rawLog.replace(/^\$ .*\n/, "")).trim();
+        readReplyTail().trim();
       if (cleanAnswer) {
         const extracted = extractThreadActions(cleanAnswer);
         const boundedMarkdown = extracted.cleanMarkdown.slice(0, 32 * 1024);

@@ -12,7 +12,7 @@ import { validateScreenshotBatches } from "./screenshots.ts";
 import { SCHEMA_VERSION, MAX_SPEC_BYTES, MAX_TIMELINE, MAX_DISCUSSIONS, MAX_AGENT_RUNS } from "../types/shared.ts";
 import { normalizeAttachments } from "../attachments.ts";
 
-const DISCUSSION_KINDS = ["chat", "annotation", "refine_summary"] as const;
+const DISCUSSION_KINDS = ["chat", "annotation", "refine_summary", "steer"] as const;
 
 function validateDiscussionEntry(raw: unknown): DiscussionEntry {
   if (!isRecord(raw)) throw new WorkbenchError("corrupt_record", "discussion 字段无效");

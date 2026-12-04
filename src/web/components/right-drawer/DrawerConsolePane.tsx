@@ -1,9 +1,11 @@
-import { useEffect, useMemo } from "react";
-import { AlertTriangle, Check, Loader2, X } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { AlertTriangle, Check, CornerDownLeft, Loader2, X } from "lucide-react";
 import type { AgentRunRecord } from "../../../core/types.ts";
 import { formatAgentActionLabel, formatAgentStatusLabel, t, type UiLanguage } from "../../i18n.ts";
-import { cancelRun, hydrateRunLog, hydrateRunTrace, openHandoff, openRunConsole, triggerActiveRun } from "../../queries.ts";
+import { cancelRun, hydrateRunLog, hydrateRunTrace, openHandoff, openRunConsole, steerRequirementRunAction, triggerActiveRun } from "../../queries.ts";
 import { AGENT_RUN_TONE, formatDurationHuman, formatPercent, formatTokenCount, formatUsd } from "../../state.ts";
+import { useDraftStore } from "../../stores/draftStore.ts";
+import { useUiStore } from "../../stores/uiStore.ts";
 import { ConsoleOutput } from "../ConsoleOutput.tsx";
 import { Icon } from "../Icon.tsx";
 import { LiveTimer } from "../Primitives.tsx";
@@ -20,11 +22,13 @@ export function DrawerConsolePane({
   taskRunId,
   askRunId,
   open,
+  focusReady = true,
   language,
 }: DrawerRunIds & {
   reqId: string;
   agentRuns?: readonly AgentRunRecord[];
   open: boolean;
+  focusReady?: boolean;
   language: UiLanguage;
 }) {
   const runs = useMemo(() => agentRuns ? [...agentRuns].reverse() : [], [agentRuns]);
@@ -40,6 +44,39 @@ export function DrawerConsolePane({
   const liveMetrics = useDrawerStream(open, (s) => currentRunId ? s.liveRunMetrics[currentRunId] : undefined);
   const baseRun = liveRun ?? runs.find((r) => r.id === currentRunId);
   const currentRun = baseRun ? (liveMetrics ? { ...baseRun, ...liveMetrics } : baseRun) : null;
+  const steerMode = liveRun?.capabilities?.steerMode;
+  const canSteer = Boolean(
+    currentRun?.status === "running" &&
+      (steerMode === "native_mid_turn" || steerMode === "cancel_and_continue"),
+  );
+  const steerDraft = useDraftStore((s) => s.consoleSteerDraftByReq[reqId] ?? "");
+  const setConsoleSteerDraft = useDraftStore((s) => s.setConsoleSteerDraft);
+  const setSteerDraft = (text: string) => setConsoleSteerDraft(reqId, text);
+  const [steerSending, setSteerSending] = useState(false);
+  const steerInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const consoleSteerFocusNonce = useUiStore((s) => s.consoleSteerFocusNonce);
+
+  useEffect(() => {
+    if (!open || !focusReady || !canSteer || consoleSteerFocusNonce === 0) return;
+    const frame = requestAnimationFrame(() => {
+      steerInputRef.current?.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [open, focusReady, canSteer, consoleSteerFocusNonce]);
+
+  const handleSteerSubmit = async () => {
+    const text = steerDraft.trim();
+    if (!currentRun || !canSteer || steerSending || !text) return;
+    setSteerSending(true);
+    try {
+      const res = await steerRequirementRunAction(reqId, currentRun.id, text);
+      if (res.ok) {
+        setSteerDraft("");
+      }
+    } finally {
+      setSteerSending(false);
+    }
+  };
 
   return (
     <div className="drawer-body" data-testid="console-pane">
@@ -199,6 +236,52 @@ export function DrawerConsolePane({
             isRunning={currentRun.status === "running"}
             emptyText={t(language, "drawer.waiting")}
           />
+          {canSteer && (
+            <form
+              className="console-steer-bar"
+              data-testid="console-steer-bar"
+              data-steer-mode={steerMode}
+              onSubmit={(e) => {
+                e.preventDefault();
+                void handleSteerSubmit();
+              }}
+            >
+              <div className="console-steer-input-wrap">
+                <textarea
+                  ref={steerInputRef}
+                  rows={1}
+                  className="console-steer-input"
+                  data-testid="console-steer-input"
+                  value={steerDraft}
+                  disabled={steerSending}
+                  placeholder={t(language, "drawer.steerPlaceholder")}
+                  onChange={(e) => setSteerDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                    if (e.key === "Enter" && !e.shiftKey && !e.altKey) {
+                      e.preventDefault();
+                      void handleSteerSubmit();
+                    }
+                  }}
+                />
+                <Button
+                  size="sm"
+                  type="submit"
+                  variant="default"
+                  className="console-steer-submit"
+                  data-testid="console-steer-submit-btn"
+                  disabled={steerSending || !steerDraft.trim()}
+                >
+                  <Icon
+                    icon={steerSending ? Loader2 : CornerDownLeft}
+                    size={14}
+                    className={steerSending ? "spin" : undefined}
+                  />
+                  <span>{t(language, "drawer.steerSend")}</span>
+                </Button>
+              </div>
+            </form>
+          )}
         </>
       ) : (
         <div className="py-8 text-center text-xs text-muted-foreground">

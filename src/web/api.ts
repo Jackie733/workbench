@@ -9,6 +9,7 @@ import type {
   DeliveryPreview,
   DeliveryRecord,
   DiscussionEntry,
+  DriverCapabilities,
   GitRemoteProvider,
   MergeOrderRecommendation,
   OutputLanguage,
@@ -34,6 +35,7 @@ import type {
   ScreenshotCaptureResult,
   ScreenshotPhase,
   Stage,
+  SteerMode,
   ThreadActionPayload,
   ThreadActionProposal,
   ThreadSummary,
@@ -67,6 +69,15 @@ export interface SandboxPreviewResponse {
   previewCommand: string | null;
   localOnly?: boolean;
   preview: SandboxPreviewInfo;
+}
+
+export interface SteerRunResponse {
+  accepted: true;
+  runId: string;
+  steerId: string;
+  mode: Exclude<SteerMode, "none">;
+  turnIndex: number;
+  at: number;
 }
 
 export interface RunTraceResponse {
@@ -133,7 +144,7 @@ export interface HubStateResponse {
   harnesses: HarnessInfo[];
   routing: RoutingConfig | null;
   outputLanguage?: OutputLanguage;
-  activeRuns: Array<AgentRunRecord & { requirementId: string; root?: string; projectId?: string }>;
+  activeRuns: Array<AgentRunRecord & { requirementId: string; threadId?: string; root?: string; projectId?: string; capabilities?: DriverCapabilities }>;
   cooldownCount?: number;
 }
 
@@ -654,9 +665,14 @@ export const api = {
       resolveConflict?: boolean;
     }, projectId?: string | null
   ) =>
-    requestJson<{ run: AgentRunRecord; detail: RequirementDetail; summary?: RequirementSummary; target: ModelTarget }>(
+    requestJson<{ run: AgentRunRecord; detail: RequirementDetail; summary?: RequirementSummary; target: ModelTarget; capabilities?: DriverCapabilities }>(
       withProjectParam(`/api/requirements/${encodeURIComponent(id)}/run`, projectId),
       { method: "POST", body: JSON.stringify(input) },
+    ),
+  steerRequirementRun: (id: string, runId: string, text: string, projectId?: string | null) =>
+    requestJson<SteerRunResponse>(
+      withProjectParam(`/api/requirements/${encodeURIComponent(id)}/runs/${encodeURIComponent(runId)}/steer`, projectId),
+      { method: "POST", body: JSON.stringify({ text }) },
     ),
   cancelAgentRun: (id: string, runId: string, projectId?: string | null) =>
     requestJson<{ cancelled: boolean; runId: string }>(
@@ -950,7 +966,7 @@ export const api = {
       attachmentIds?: string[];
     }, projectId?: string | null
   ) =>
-    requestJson<{ run: AgentRunRecord; thread: ProjectThread; target: ModelTarget }>(
+    requestJson<{ run: AgentRunRecord; thread: ProjectThread; target: ModelTarget; capabilities?: DriverCapabilities }>(
       withProjectParam(`/api/project/threads/${encodeURIComponent(threadId)}/messages`, projectId),
       { method: "POST", body: JSON.stringify(input) },
     ),
@@ -1011,6 +1027,13 @@ export const api = {
         `/api/project/threads/${encodeURIComponent(threadId)}/actions/${encodeURIComponent(actionId)}/dismiss`, projectId
       ),
       { method: "POST", body: JSON.stringify(input) },
+    ),
+  steerThreadRun: (threadId: string, runId: string, text: string, projectId?: string | null) =>
+    requestJson<SteerRunResponse>(
+      withProjectParam(
+        `/api/project/threads/${encodeURIComponent(threadId)}/runs/${encodeURIComponent(runId)}/steer`, projectId
+      ),
+      { method: "POST", body: JSON.stringify({ text }) },
     ),
   cancelThreadRun: (threadId: string, runId: string, projectId?: string | null) =>
     requestJson<{ cancelled: boolean; runId: string }>(

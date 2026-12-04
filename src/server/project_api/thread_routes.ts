@@ -269,6 +269,21 @@ export async function handleThreadRoutes(req: Request, url: URL, method: string,
       });
     }
 
+    const threadRunSteerMatch = /^runs\/([^/]+)\/steer$/.exec(sub);
+    if (method === "POST" && threadRunSteerMatch) {
+      assertThreadId(threadId);
+      const runId = decodeURIComponent(threadRunSteerMatch[1]!);
+      const body = await readBody(req);
+      const text = typeof body.text === "string" ? body.text : "";
+      const result = await deps.executor.steerRun({
+        root: base,
+        threadId,
+        runId,
+        text,
+      });
+      return jsonResponse(result);
+    }
+
     const threadRunCancelMatch = /^runs\/([^/]+)\/cancel$/.exec(sub);
     if (method === "POST" && threadRunCancelMatch) {
       assertThreadId(threadId);

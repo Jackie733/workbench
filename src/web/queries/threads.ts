@@ -90,6 +90,24 @@ export async function cancelThreadRunAction(threadId: string, runId: string): Pr
   }
 }
 
+export async function steerThreadRunAction(
+  threadId: string,
+  runId: string,
+  text: string,
+  projectId?: string | null,
+): Promise<{ ok: boolean }> {
+  const clean = text.trim();
+  if (!threadId || !runId || !clean) return { ok: false };
+  const requestProjectId = projectId !== undefined ? projectId : useUiStore.getState().activeProjectId;
+  try {
+    await api.steerThreadRun(threadId, runId, clean, requestProjectId);
+    return { ok: true };
+  } catch (err) {
+    useUiStore.getState().showToastError(err);
+    return { ok: false };
+  }
+}
+
 export async function renameProjectThread(
   threadId: string,
   title: string,
@@ -232,6 +250,7 @@ export async function sendProjectThreadMessage(opts?: {
       threadId: resolvedThreadId,
       ...(scope.projectId ? { projectId: scope.projectId } : {}),
       ...(scope.projectRoot ? { root: scope.projectRoot } : {}),
+      ...(res.capabilities ? { capabilities: res.capabilities } : {}),
     },
     requestStartedAt,
   );

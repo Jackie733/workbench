@@ -11,14 +11,40 @@ import {
   type RunDispatchReason,
   type RunHandoffMode,
   type RunTraceEvent,
+  type SteerMode,
 } from "../../core/types.ts";
 import { type CustomCommandBuilder, type TimeoutReason } from "../harness_cmd.ts";
-import type { DriverCapabilities, DriverResolveContext, RunDriverId } from "../drivers/types.ts";
+import type { DriverCapabilities, DriverResolveContext, RunDriverId, SteerResult } from "../drivers/types.ts";
 import type { RunDriverPlan } from "../drivers/registry.ts";
 import { type RunLedgerEntry } from "../ledger.ts";
 import { recordModelRunOutcome } from "../telemetry.ts";
 import { RunTraceCollector } from "../trace_collector.ts";
 import type { HarnessId, HarnessInfo, HubObservabilityConfig, ModelTarget, RoutingConfig } from "../types.ts";
+
+export interface RunSteerRecord {
+  steerId: string;
+  text: string;
+  mode: Exclude<SteerMode, "none">;
+  turnIndex: number;
+  at: number;
+}
+
+export interface SteerRunInput {
+  root: string;
+  runId: string;
+  requirementId?: string;
+  threadId?: string;
+  text: string;
+}
+
+export interface SteerRunOutput {
+  accepted: true;
+  runId: string;
+  steerId: string;
+  mode: Exclude<SteerMode, "none">;
+  turnIndex: number;
+  at: number;
+}
 
 export interface RunExecutorEvent {
   type:
@@ -26,6 +52,7 @@ export interface RunExecutorEvent {
     | "agent.run.output"
     | "agent.run.delta"
     | "agent.run.event"
+    | "agent.run.steered"
     | "agent.run.metrics"
     | "agent.run.finished"
     | "requirement.attention"
@@ -58,6 +85,10 @@ export interface RunExecutorEvent {
   channel?: "text" | "thinking";
   delta?: string;
   event?: RunTraceEvent;
+  steerId?: string;
+  steerText?: string;
+  steerMode?: Exclude<SteerMode, "none">;
+  turnIndex?: number;
   metrics?: Partial<AgentRunRecord>;
   status?: AgentRunRecord["status"];
   rateLimited?: boolean;
@@ -159,7 +190,11 @@ export interface ActiveJob {
   lockLease?: CodeRootLockLease;
   /** Attention signature at the start of this automatic chain (in-memory). */
   attentionBeforeSignature?: string | null;
+  steers: RunSteerRecord[];
   onCancel?: () => void;
+  onSteer?: (input: { text: string; steerId: string }) => Promise<SteerResult>;
+  onActivity?: () => void;
+  onDisplayNote?: (line: string) => void;
 }
 
 export const ORPHAN_LEGACY_GRACE_MS = 5_000;
@@ -203,6 +238,6 @@ export interface ExecutorHost {
     }
   >;
   killProcessGroup(job: ActiveJob): void;
-  startRun(input: StartRunInput): Promise<{ run: AgentRunRecord; detail: RequirementDetail; target: ModelTarget }>;
-  startThreadRun(input: StartThreadRunInput): Promise<{ run: AgentRunRecord; thread: ProjectThread; target: ModelTarget }>;
+  startRun(input: StartRunInput): Promise<{ run: AgentRunRecord; detail: RequirementDetail; target: ModelTarget; capabilities: DriverCapabilities }>;
+  startThreadRun(input: StartThreadRunInput): Promise<{ run: AgentRunRecord; thread: ProjectThread; target: ModelTarget; capabilities: DriverCapabilities }>;
 }

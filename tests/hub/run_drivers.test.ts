@@ -296,7 +296,7 @@ describe("hub/run_drivers", () => {
   test("capability declarations stay honest for each driver", () => {
     const acpCaps = registry.resolve(makeContext()).capabilities;
     expect(acpCaps).toEqual({
-      steerMode: "none",
+      steerMode: "cancel_and_continue",
       interactiveApproval: false,
       tokenStreaming: true,
       nativeResume: true,
@@ -305,7 +305,7 @@ describe("hub/run_drivers", () => {
     const codexCaps = registry.resolve(makeContext({ target: { harness: "codex", model: "gpt-5.4" } }))
       .capabilities;
     expect(codexCaps).toEqual({
-      steerMode: "none",
+      steerMode: "native_mid_turn",
       interactiveApproval: false,
       tokenStreaming: true,
       nativeResume: true,

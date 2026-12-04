@@ -182,7 +182,7 @@ export type TimelineEventKind =
   | "requirement_archived"
   | "requirement_restored";
 
-export type DiscussionKind = "chat" | "annotation" | "refine_summary";
+export type DiscussionKind = "chat" | "annotation" | "refine_summary" | "steer";
 
 export interface DiscussionEntry {
   id: string;

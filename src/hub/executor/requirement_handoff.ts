@@ -263,7 +263,12 @@ export async function prepareRequirementHandoff({
       if (scope === "design") return r.action === "design" || r.action === "review";
       return r.action === "ask";
     });
-    const deltaDisc = (currentDetail.state.discussions ?? []).filter((d) => d.at > syncAnchorAt);
+    const deltaRunIds = new Set(deltaRuns.map((r) => r.id));
+    const deltaDisc = (currentDetail.state.discussions ?? []).filter(
+      (d) =>
+        (!storedCursor.lastSyncedRunId || d.runId !== storedCursor.lastSyncedRunId) &&
+        (d.at > syncAnchorAt || (Boolean(d.runId) && deltaRunIds.has(d.runId!))),
+    );
     const pendingIds =
       input.action === "ask"
         ? new Set<string>()

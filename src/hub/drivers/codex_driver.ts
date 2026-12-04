@@ -8,7 +8,7 @@ import type {
 } from "./types.ts";
 
 const CODEX_CAPABILITIES: DriverCapabilities = {
-  steerMode: "none",
+  steerMode: "native_mid_turn",
   interactiveApproval: false,
   tokenStreaming: true,
   nativeResume: true,
@@ -36,6 +36,7 @@ export const codexAppServerDriver: HarnessRunDriver = {
       capabilities: CODEX_CAPABILITIES,
       done: handle.done,
       cancel: handle.cancel,
+      steer: handle.steer,
       flush: () => {},
       readReplyTail: () => "",
     };

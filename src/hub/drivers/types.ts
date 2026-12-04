@@ -1,19 +1,22 @@
 import type { ChildProcess } from "node:child_process";
-import type { AgentAction, HarnessId, RunTokenUsage } from "../../core/types.ts";
+import type { AgentAction, DriverCapabilities, HarnessId, RunTokenUsage, SteerMode } from "../../core/types.ts";
 import type { BuiltCommand } from "../harness_cmd.ts";
 import type { PartialTraceEvent } from "../stream_adapters.ts";
 import type { DiscoveredModel, HarnessInfo, ModelTarget } from "../types.ts";
 
-export type SteerMode = "native_mid_turn" | "cancel_and_continue" | "none";
+export type { DriverCapabilities, SteerMode };
+
+export type SteerRejectReason = "unsupported" | "initializing" | "turn_completed" | "not_running";
+
+export interface SteerResult {
+  accepted: boolean;
+  mode: SteerMode;
+  turnIndex?: number;
+  reason?: SteerRejectReason;
+  detail?: string;
+}
 
 export type RunPermissionPolicy = "read_only" | "active_review" | "write";
-
-export interface DriverCapabilities {
-  steerMode: SteerMode;
-  interactiveApproval: boolean;
-  tokenStreaming: boolean;
-  nativeResume: boolean;
-}
 
 export type RunDriverId = "codex_app_server" | "acp" | "headless_cli";
 
@@ -88,8 +91,8 @@ export interface RunDriverSession {
   flush(): void;
   /** headless 模式用于 finalize 兜底回复文本；协议驱动返回空串。 */
   readReplyTail(): string;
-  /** 本轮只预留契约，不实现运行中引导。 */
-  steer?(input: { text: string; steerId: string }): Promise<{ accepted: boolean; mode: SteerMode }>;
+  /** 向运行中的协议会话注入实时纠偏引导。 */
+  steer?(input: { text: string; steerId: string }): Promise<SteerResult>;
 }
 
 export interface HarnessRunDriver {

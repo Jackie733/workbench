@@ -300,6 +300,7 @@ export const RightDrawer = memo(function RightDrawer({ workspaceRef }: { workspa
               agentRuns={d.state.agentRuns}
               language={language}
               open={drawerOpen}
+              focusReady={phase === "opening" || phase === "open"}
               taskRunId={taskRunId}
               askRunId={askRunId}
               threadRunId={null}

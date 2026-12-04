@@ -1,14 +1,18 @@
 import type { ChildProcess } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import * as path from "node:path";
 import { getProjectStatus } from "../core/engine.ts";
 import { WorkbenchError } from "../core/errors.ts";
+import { canonicalRoot } from "../core/fs.ts";
 import type {
   AgentRunRecord,
   OutputLanguage,
   ProjectThread,
   RequirementDetail,
   RunTraceEvent,
+  SteerMode,
 } from "../core/types.ts";
+import { isSafeText } from "../core/validate.ts";
 import { discoverHarnesses, discoverHarnessesQuick, getLocalCatalogFingerprint } from "./discovery.ts";
 import type { DriverCapabilities, DriverResolveContext } from "./drivers/types.ts";
 import { DEFAULT_RUN_DRIVERS, RunDriverRegistry, type RunDriverPlan } from "./drivers/registry.ts";
@@ -25,15 +29,21 @@ import {
   type ActiveJob,
   type ExecutorHost,
   type RunExecutorEvent,
+  type RunSteerRecord,
   type StartRunInput,
   type StartThreadRunInput,
+  type SteerRunInput,
+  type SteerRunOutput,
   type TelemetryOutcomeInput,
 } from "./executor/types.ts";
 
 export {
   type RunExecutorEvent,
+  type RunSteerRecord,
   type StartRunInput,
   type StartThreadRunInput,
+  type SteerRunInput,
+  type SteerRunOutput,
   type TelemetryOutcomeInput,
 } from "./executor/types.ts";
 export { buildExecutionPrompt, buildProjectThreadPrompt } from "./prompt.ts";
@@ -360,7 +370,9 @@ export class HubExecutor {
     };
   }
 
-  async startRun(input: StartRunInput): Promise<{ run: AgentRunRecord; detail: RequirementDetail; target: ModelTarget }> {
+  async startRun(
+    input: StartRunInput,
+  ): Promise<{ run: AgentRunRecord; detail: RequirementDetail; target: ModelTarget; capabilities: DriverCapabilities }> {
     return executeRequirementRun(this.getHost(), input);
   }
 
@@ -370,8 +382,128 @@ export class HubExecutor {
    */
   async startThreadRun(
     input: StartThreadRunInput,
-  ): Promise<{ run: AgentRunRecord; thread: ProjectThread; target: ModelTarget }> {
+  ): Promise<{ run: AgentRunRecord; thread: ProjectThread; target: ModelTarget; capabilities: DriverCapabilities }> {
     return executeThreadRun(this.getHost(), input);
+  }
+
+  async steerRun(input: SteerRunInput): Promise<SteerRunOutput> {
+    const text = typeof input.text === "string" ? input.text.trim() : "";
+    if (!text || !isSafeText(text, 8000)) {
+      throw new WorkbenchError("invalid_input", "运行中引导内容不能为空或超过长度上限");
+    }
+    const base = canonicalRoot(input.root);
+    const job = this.activeJobs.get(input.runId);
+    if (!job) {
+      throw new WorkbenchError("revision_conflict", "当前任务已结束，本次引导未注入；草稿已保留", {
+        reason: "not_running",
+        messageKey: "steer.errNotRunning",
+        runId: input.runId,
+      });
+    }
+    if (job.root !== base) {
+      throw new WorkbenchError("not_found", `未找到属于当前项目的运行任务: ${input.runId}`, {
+        runId: input.runId,
+      });
+    }
+    if (input.threadId !== undefined && job.threadId !== input.threadId) {
+      throw new WorkbenchError("not_found", `未找到属于当前话题的运行任务: ${input.runId}`, {
+        runId: input.runId,
+        threadId: input.threadId,
+      });
+    }
+    if (input.requirementId !== undefined && job.requirementId !== input.requirementId) {
+      throw new WorkbenchError("not_found", `未找到属于当前需求的运行任务: ${input.runId}`, {
+        runId: input.runId,
+        requirementId: input.requirementId,
+      });
+    }
+    if (job.cancelled || job.timedOut) {
+      throw new WorkbenchError("revision_conflict", "当前任务已结束，本次引导未注入；草稿已保留", {
+        reason: "not_running",
+        messageKey: "steer.errNotRunning",
+        runId: input.runId,
+      });
+    }
+    if (job.capabilities.steerMode === "none" || !job.onSteer) {
+      throw new WorkbenchError("capability_unsupported", "当前运行模式不支持运行中引导", {
+        reason: "unsupported",
+        messageKey: "steer.errUnsupported",
+        steerMode: job.capabilities.steerMode,
+        runId: input.runId,
+      });
+    }
+
+    const steerId = `STR-${Date.now()}-${randomUUID().slice(0, 6)}`;
+    const res = await job.onSteer({ text, steerId });
+    if (!res.accepted) {
+      const reason = res.reason ?? "turn_completed";
+      if (reason === "unsupported") {
+        throw new WorkbenchError("capability_unsupported", "当前运行模式不支持运行中引导", {
+          reason,
+          messageKey: "steer.errUnsupported",
+          ...(res.detail ? { detail: res.detail } : {}),
+          runId: input.runId,
+        });
+      }
+      const message =
+        reason === "initializing"
+          ? "Agent 正在初始化连接，本次引导未注入；草稿已保留"
+          : reason === "turn_completed"
+            ? "当前回合刚刚结束，本次引导未注入；草稿已保留"
+            : "当前任务已结束，本次引导未注入；草稿已保留";
+      const messageKey =
+        reason === "initializing"
+          ? "steer.errInitializing"
+          : reason === "turn_completed"
+            ? "steer.errTurnCompleted"
+            : "steer.errNotRunning";
+      throw new WorkbenchError("revision_conflict", message, {
+        reason,
+        messageKey,
+        ...(res.detail ? { detail: res.detail } : {}),
+        runId: input.runId,
+      });
+    }
+
+    const mode = (
+      res.mode === "native_mid_turn" || res.mode === "cancel_and_continue"
+        ? res.mode
+        : job.capabilities.steerMode
+    ) as Exclude<SteerMode, "none">;
+    const turnIndex = Math.max(1, res.turnIndex ?? 1);
+    const at = Date.now();
+
+    job.onActivity?.();
+    job.steers.push({ steerId, text, mode, turnIndex, at });
+    this.traceCollectors.get(input.runId)?.append({
+      type: "user.steer",
+      steerId,
+      text,
+      mode,
+      turnIndex,
+    });
+    job.onDisplayNote?.(`[workbench] 🎯 运行中引导 (${mode}): ${text}\n`);
+    this.emit({
+      type: "agent.run.steered",
+      root: job.root,
+      requirementId: job.requirementId,
+      ...(job.threadId ? { threadId: job.threadId } : {}),
+      runId: job.runId,
+      steerId,
+      steerText: text,
+      steerMode: mode,
+      turnIndex,
+      at,
+    });
+
+    return {
+      accepted: true,
+      runId: job.runId,
+      steerId,
+      mode,
+      turnIndex,
+      at,
+    };
   }
 
   private killProcessGroup(job: ActiveJob): void {

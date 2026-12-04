@@ -122,6 +122,7 @@ export interface UiStoreState {
   drawerOpen: boolean;
   drawerWidth: number;
   drawerTab: DrawerTab;
+  consoleSteerFocusNonce: number;
   activeThreadIdByProject: Record<string, string | null | undefined>;
   highlightedAnchor: { anchor: string; nonce: number } | null;
   moreMenuOpen: boolean;
@@ -165,6 +166,7 @@ export interface UiStoreState {
   setDrawerOpen: (open: boolean) => void;
   setDrawerWidth: (width: number) => void;
   setDrawerTab: (tab: DrawerTab) => void;
+  focusConsoleSteer: () => void;
   setActiveThreadId: (projectId: string | null, threadId: string | null) => void;
   triggerAnchorHighlight: (anchor: string) => void;
   clearAnchorHighlight: () => void;
@@ -216,6 +218,7 @@ export const useUiStore = create<UiStoreState>((set) => ({
   drawerOpen: false,
   drawerWidth: initialDrawerWidth(),
   drawerTab: "discuss",
+  consoleSteerFocusNonce: 0,
   activeThreadIdByProject: {},
   highlightedAnchor: null,
   moreMenuOpen: false,
@@ -300,6 +303,12 @@ export const useUiStore = create<UiStoreState>((set) => ({
     set({ drawerWidth: rounded });
   },
   setDrawerTab: (drawerTab) => set({ drawerTab }),
+  focusConsoleSteer: () =>
+    set((s) => ({
+      drawerOpen: true,
+      drawerTab: "console",
+      consoleSteerFocusNonce: s.consoleSteerFocusNonce + 1,
+    })),
   setActiveThreadId: (projectId, threadId) =>
     set((s) => ({
       activeThreadIdByProject: {

@@ -269,3 +269,21 @@ export async function hydrateThreadRunTrace(threadId: string, runId: string, inc
     () => true,
   );
 }
+
+export async function steerRequirementRunAction(
+  reqId: string,
+  runId: string,
+  text: string,
+  projectId?: string | null,
+): Promise<{ ok: boolean }> {
+  const clean = text.trim();
+  if (!reqId || !runId || !clean) return { ok: false };
+  const requestProjectId = resolveRequestProjectId(projectId);
+  try {
+    await api.steerRequirementRun(reqId, runId, clean, requestProjectId);
+    return { ok: true };
+  } catch (err) {
+    useUiStore.getState().showToastError(err);
+    return { ok: false };
+  }
+}

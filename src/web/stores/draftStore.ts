@@ -69,6 +69,7 @@ export interface DraftStoreState {
   editingDesign: boolean;
   designDraftBody: string;
 
+  consoleSteerDraftByReq: Record<string, string>;
   discussDraftByReq: Record<string, string>;
   discussAnchorByReq: Record<string, string | null>;
   discussFreshSessionByReq: Record<string, boolean>;
@@ -90,6 +91,7 @@ export interface DraftStoreState {
   cancelEditDesign: () => void;
   setDesignDraftBody: (body: string) => void;
 
+  setConsoleSteerDraft: (reqId: string, draft: string) => void;
   setDiscussDraft: (reqId: string, draft: string) => void;
   setDiscussAnchor: (reqId: string, anchor: string | null) => void;
   setDiscussFreshSession: (reqId: string, fresh: boolean) => void;
@@ -115,6 +117,7 @@ export const useDraftStore = create<DraftStoreState>((set) => ({
   editingDesign: false,
   designDraftBody: "",
 
+  consoleSteerDraftByReq: {},
   discussDraftByReq: {},
   discussAnchorByReq: {},
   discussFreshSessionByReq: {},
@@ -130,6 +133,7 @@ export const useDraftStore = create<DraftStoreState>((set) => ({
         runnerOverrides: loadRunnerOverrides(projectScopeId),
         selectedRunnerKey: "",
         selectedEffort: "",
+        consoleSteerDraftByReq: {},
         discussDraftByReq: {},
         discussAnchorByReq: {},
         discussFreshSessionByReq: {},
@@ -194,6 +198,10 @@ export const useDraftStore = create<DraftStoreState>((set) => ({
   cancelEditDesign: () => set({ editingDesign: false }),
   setDesignDraftBody: (designDraftBody) => set({ designDraftBody }),
 
+  setConsoleSteerDraft: (reqId, draft) =>
+    set((s) => ({
+      consoleSteerDraftByReq: { ...s.consoleSteerDraftByReq, [reqId]: draft },
+    })),
   setDiscussDraft: (reqId, draft) =>
     set((s) => ({
       discussDraftByReq: { ...s.discussDraftByReq, [reqId]: draft },

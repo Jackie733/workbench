@@ -8,6 +8,15 @@ export type RunCostSource = "reported" | "estimated" | "free" | "unknown";
 
 export type RunHandoffMode = "first_run" | "native_resume" | "fresh_handoff";
 
+export type SteerMode = "native_mid_turn" | "cancel_and_continue" | "none";
+
+export interface DriverCapabilities {
+  steerMode: SteerMode;
+  interactiveApproval: boolean;
+  tokenStreaming: boolean;
+  nativeResume: boolean;
+}
+
 export type RunDispatchReason =
   | "user"
   | "route_primary"
@@ -200,6 +209,15 @@ export type RunTraceEvent =
       turnIndex: number;
       text: string;
       truncated?: boolean;
+    }
+  | {
+      seq: number;
+      ts: number;
+      type: "user.steer";
+      steerId: string;
+      text: string;
+      mode: Exclude<SteerMode, "none">;
+      turnIndex: number;
     }
   | {
       seq: number;

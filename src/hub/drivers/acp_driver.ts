@@ -22,6 +22,7 @@ import type {
   HarnessRunDriver,
   RunDriverSession,
   RunPermissionPolicy,
+  SteerResult,
 } from "./types.ts";
 
 export interface AcpSessionOptions {
@@ -47,6 +48,7 @@ export interface AcpSessionOptions {
 export interface AcpHandle {
   done: Promise<{ exitCode: number; sessionId?: string; errorMessage?: string; handshakeFailed?: boolean }>;
   cancel: () => void;
+  steer: (input: { text: string; steerId: string }) => Promise<SteerResult>;
 }
 
 interface PendingRpc {
@@ -148,6 +150,35 @@ function normalizeAcpUsage(raw: Record<string, unknown>): RunTokenUsage | undefi
   };
 }
 
+function addAcpUsage(acc: RunTokenUsage | undefined, next: RunTokenUsage | undefined): RunTokenUsage | undefined {
+  if (!next) return acc;
+  if (!acc) return { ...next };
+  const inputTokens = acc.inputTokens + next.inputTokens;
+  const uncachedInputTokens = acc.uncachedInputTokens + next.uncachedInputTokens;
+  const cacheReadTokens = acc.cacheReadTokens + next.cacheReadTokens;
+  const cacheWriteTokens = acc.cacheWriteTokens + next.cacheWriteTokens;
+  const outputTokens = acc.outputTokens + next.outputTokens;
+  const reasoningTokens = acc.reasoningTokens + next.reasoningTokens;
+  const totalTokens = Math.max(acc.totalTokens + next.totalTokens, inputTokens + outputTokens + reasoningTokens);
+  return {
+    inputTokens,
+    uncachedInputTokens,
+    cacheReadTokens,
+    cacheWriteTokens,
+    outputTokens,
+    reasoningTokens,
+    totalTokens,
+  };
+}
+
+function isSteerCancelError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const rpcCode = (err as { rpcCode?: unknown }).rpcCode;
+  if (rpcCode === -32800) return true;
+  const msg = err instanceof Error ? err.message : String(err);
+  return /cancel|abort|interrupt|-32800/i.test(msg);
+}
+
 /**
  * 通用 ACP JSON-RPC 2.0 引擎：按 harness profile 驱动会话，
  * 实时发出 token 级文本/思考增量与结构化工具/回合追踪事件。
@@ -162,15 +193,21 @@ export function driveAcpProcess(
   let closed = false;
   let cancelled = false;
   let promptDispatched = false;
+  let runFinished = false;
+  let promptActive = false;
+  let steerCancelInFlight = false;
   let turnIndex = 0;
   let turnOpen = false;
   let lineBuf = "";
   let thinkingBuf = "";
   let textBuf = "";
   let latestContextTokens: number | undefined;
-  let latestUsage: RunTokenUsage | undefined;
+  let roundUsage: RunTokenUsage | undefined;
+  let accumulatedUsage: RunTokenUsage | undefined;
+  let previousRoundReply = "";
   const policy = resolvePermissionPolicy(options);
   const replySegments: string[] = [];
+  const pendingSteers: Array<{ steerId: string; text: string }> = [];
   const pending = new Map<number, PendingRpc>();
   const activeTools = new Map<string, ActiveToolState>();
 
@@ -210,6 +247,9 @@ export function driveAcpProcess(
     }
     textBuf = "";
   };
+
+  // Ignore async EPIPE/broken-pipe errors when writing to a concurrently exiting child stdin.
+  child.stdin?.on("error", () => {});
 
   const writeJsonLine = (payload: Record<string, unknown>) => {
     if (closed || !child.stdin || child.stdin.destroyed || !child.stdin.writable) return;
@@ -428,7 +468,7 @@ export function driveAcpProcess(
       const rawUsage =
         update.usage && typeof update.usage === "object" ? (update.usage as Record<string, unknown>) : update;
       const normalized = normalizeAcpUsage(rawUsage);
-      if (normalized) latestUsage = normalized;
+      if (normalized) roundUsage = normalized;
       if (used > 0 || normalized) {
         options.onContextUsage?.({
           ...(used > 0 ? { contextTokens: used } : {}),
@@ -477,7 +517,9 @@ export function driveAcpProcess(
       if (msg.error && typeof msg.error === "object") {
         const errRec = msg.error as Record<string, unknown>;
         const errMsg = typeof errRec.message === "string" ? errRec.message : JSON.stringify(msg.error);
-        req.reject(new Error(`${req.method}: ${errMsg}`));
+        const rpcErr = new Error(`${req.method}: ${errMsg}`) as Error & { rpcCode?: unknown };
+        if (typeof errRec.code === "number") rpcErr.rpcCode = errRec.code;
+        req.reject(rpcErr);
       } else {
         req.resolve(msg.result);
       }
@@ -512,10 +554,14 @@ export function driveAcpProcess(
 
   const onExitOrClose = (code: number | null) => {
     closed = true;
+    runFinished = true;
+    promptActive = false;
     rejectAllPending(new Error(`${profile.logName} exited unexpectedly (code=${code ?? "null"})`));
   };
   const onChildError = (err: Error) => {
     closed = true;
+    runFinished = true;
+    promptActive = false;
     rejectAllPending(err);
   };
   child.once("close", onExitOrClose);
@@ -523,6 +569,8 @@ export function driveAcpProcess(
 
   const cleanupChild = () => {
     closed = true;
+    runFinished = true;
+    promptActive = false;
     child.stdout?.off("data", onStdoutData);
     child.off("close", onExitOrClose);
     child.off("error", onChildError);
@@ -665,39 +713,102 @@ export function driveAcpProcess(
       );
 
       promptDispatched = true;
-      const promptRes = (await sendRequest("session/prompt", {
-        sessionId,
-        prompt: [{ type: "text", text: options.prompt }],
-      })) as Record<string, unknown> | null;
+      let currentPromptText = options.prompt;
 
-      if (lineBuf.trim()) {
-        handleLine(lineBuf);
-        lineBuf = "";
-      }
-      flushBuffers();
+      while (true) {
+        roundUsage = undefined;
+        promptActive = true;
+        let promptRes: Record<string, unknown> | null = null;
+        let promptErr: unknown = null;
+        try {
+          promptRes = (await sendRequest("session/prompt", {
+            sessionId,
+            prompt: [{ type: "text", text: currentPromptText }],
+          })) as Record<string, unknown> | null;
+        } catch (err) {
+          promptErr = err;
+        } finally {
+          promptActive = false;
+        }
 
-      const fullReply = replySegments.join("\n\n").trim();
-      if (fullReply) {
-        options.onReplyText?.(fullReply);
+        if (lineBuf.trim()) {
+          handleLine(lineBuf);
+          lineBuf = "";
+        }
+        flushBuffers();
+
+        if (steerCancelInFlight) {
+          const nowTs = Date.now();
+          for (const tool of activeTools.values()) {
+            if (tool.ended) continue;
+            tool.ended = true;
+            options.onTraceEvent?.({
+              type: "tool.end",
+              turnIndex: Math.max(1, turnIndex),
+              callId: tool.callId,
+              toolName: tool.toolName,
+              category: tool.category,
+              summary: tool.summary,
+              output: "cancelled_for_steer",
+              isError: true,
+              durationMs: Math.max(0, nowTs - tool.startedAt),
+              ...(tool.files.length > 0 ? { filesTouched: tool.files } : {}),
+              ...(tool.wbCommand ? { wbCommand: tool.wbCommand } : {}),
+            });
+          }
+          activeTools.clear();
+        }
+
+        const promptUsage =
+          promptRes?.usage && typeof promptRes.usage === "object"
+            ? normalizeAcpUsage(promptRes.usage as Record<string, unknown>)
+            : undefined;
+        const usageForRound = promptUsage ?? roundUsage;
+        accumulatedUsage = addAcpUsage(accumulatedUsage, usageForRound);
+        const contextTokens = latestContextTokens ?? usageForRound?.inputTokens;
+        if (turnOpen || usageForRound || contextTokens !== undefined) {
+          options.onTraceEvent?.({
+            type: "turn.end",
+            turnIndex: Math.max(1, turnIndex),
+            ...(contextTokens !== undefined ? { contextTokens } : {}),
+            ...(usageForRound ? { usage: usageForRound } : {}),
+          });
+          turnOpen = false;
+        }
+
+        const canContinueForSteer =
+          pendingSteers.length > 0 &&
+          !cancelled &&
+          !closed &&
+          (!promptErr || (steerCancelInFlight && isSteerCancelError(promptErr)));
+
+        if (canContinueForSteer) {
+          const batch = pendingSteers.splice(0);
+          steerCancelInFlight = false;
+          activeTools.clear();
+          const roundReply = replySegments.join("\n\n").trim();
+          if (roundReply) {
+            previousRoundReply = roundReply;
+          }
+          replySegments.length = 0;
+          currentPromptText = batch.length === 1 ? batch[0]!.text : batch.map((item) => item.text).join("\n\n");
+          continue;
+        }
+
+        steerCancelInFlight = false;
+        if (promptErr) {
+          throw promptErr;
+        }
+        runFinished = true;
+        break;
       }
 
-      const promptUsage =
-        promptRes?.usage && typeof promptRes.usage === "object"
-          ? normalizeAcpUsage(promptRes.usage as Record<string, unknown>)
-          : undefined;
-      const usage = promptUsage ?? latestUsage;
-      if (usage) {
-        options.onUsage?.(usage, Math.max(1, turnIndex));
+      const finalReply = replySegments.join("\n\n").trim() || previousRoundReply;
+      if (finalReply) {
+        options.onReplyText?.(finalReply);
       }
-      const contextTokens = latestContextTokens ?? usage?.inputTokens;
-      if (turnOpen || usage || contextTokens !== undefined) {
-        options.onTraceEvent?.({
-          type: "turn.end",
-          turnIndex: Math.max(1, turnIndex),
-          ...(contextTokens !== undefined ? { contextTokens } : {}),
-          ...(usage ? { usage } : {}),
-        });
-        turnOpen = false;
+      if (accumulatedUsage) {
+        options.onUsage?.(accumulatedUsage, Math.max(1, turnIndex));
       }
 
       cleanupChild();
@@ -719,10 +830,41 @@ export function driveAcpProcess(
     }
   };
 
+  const steer = async (input: { text: string; steerId: string }): Promise<SteerResult> => {
+    if (closed || cancelled || runFinished) {
+      return { accepted: false, mode: "cancel_and_continue", reason: "not_running" };
+    }
+    if (!promptDispatched || !sessionId) {
+      return { accepted: false, mode: "cancel_and_continue", reason: "initializing" };
+    }
+    if (!promptActive && !steerCancelInFlight) {
+      return { accepted: false, mode: "cancel_and_continue", reason: "turn_completed" };
+    }
+    pendingSteers.push({ steerId: input.steerId, text: input.text });
+    if (!steerCancelInFlight && promptActive) {
+      steerCancelInFlight = true;
+      writeJsonLine({
+        jsonrpc: "2.0",
+        method: "session/cancel",
+        params: { sessionId },
+      });
+    }
+    return {
+      accepted: true,
+      mode: "cancel_and_continue",
+      turnIndex: Math.max(1, turnIndex),
+    };
+  };
+
   return {
     done: runProtocol(),
+    steer,
     cancel: () => {
       cancelled = true;
+      runFinished = true;
+      promptActive = false;
+      steerCancelInFlight = false;
+      pendingSteers.length = 0;
       if (sessionId) {
         writeJsonLine({
           jsonrpc: "2.0",
@@ -736,7 +878,7 @@ export function driveAcpProcess(
 }
 
 const ACP_CAPABILITIES: DriverCapabilities = {
-  steerMode: "none",
+  steerMode: "cancel_and_continue",
   interactiveApproval: false,
   tokenStreaming: true,
   nativeResume: true,
@@ -788,6 +930,7 @@ export function createAcpDriver(profile: AcpHarnessProfile): HarnessRunDriver {
         capabilities: ACP_CAPABILITIES,
         done: handle.done,
         cancel: handle.cancel,
+        steer: handle.steer,
         flush: () => {},
         readReplyTail: () => "",
       };

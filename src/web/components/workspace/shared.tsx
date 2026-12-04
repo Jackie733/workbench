@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Lock } from "lucide-react";
-import type { AgentRunRecord, RequirementDetail, ReviewVerifiedCheck, Stage } from "../../../core/types.ts";
+import type { AgentRunRecord, DriverCapabilities, RequirementDetail, ReviewVerifiedCheck, Stage } from "../../../core/types.ts";
 import { t } from "../../i18n.ts";
 import { cancelRun } from "../../queries.ts";
 import { STAGE_META } from "../../state.ts";
@@ -193,12 +193,16 @@ export function ApprovalConfirmation({
   );
 }
 
-export function LiveAgentRows({ run, headline }: { run: AgentRunRecord; headline: string }) {
+export function LiveAgentRows({ run, headline }: { run: AgentRunRecord & { capabilities?: DriverCapabilities }; headline: string }) {
   const language = useUiStore((s) => s.language);
   const setDrawerTab = useUiStore((s) => s.setDrawerTab);
   const setDrawerOpen = useUiStore((s) => s.setDrawerOpen);
+  const focusConsoleSteer = useUiStore((s) => s.focusConsoleSteer);
   const selectedId = useUiStore((s) => s.selectedId);
   const latestOutput = useStreamStore((s) => latestOutputLine(s.liveRunLogs[run.id] ?? ""));
+  const liveSteerMode = useStreamStore((s) => s.activeRuns[run.id]?.capabilities?.steerMode);
+  const steerMode = run.capabilities?.steerMode ?? liveSteerMode;
+  const canSteer = steerMode === "native_mid_turn" || steerMode === "cancel_and_continue";
 
   const actionLabels: Record<string, string> = {
     design: t(language, "live.action.design"),
@@ -223,6 +227,22 @@ export function LiveAgentRows({ run, headline }: { run: AgentRunRecord; headline
         </div>
         <div className="ws-inline-actions">
           <LiveTimer startedAt={run.startedAt} />
+          {canSteer && (
+            <Button
+              size="sm"
+              variant="outline"
+              type="button"
+              data-testid="banner-steer-btn"
+              onClick={() => {
+                if (selectedId) {
+                  useStreamStore.getState().setSelectedRunForReq(selectedId, run.id);
+                }
+                focusConsoleSteer();
+              }}
+            >
+              {t(language, "live.steer")}
+            </Button>
+          )}
           <Button
             size="sm"
             variant="destructive"

@@ -17,8 +17,10 @@ import {
   updateRequirementProviderSession,
 } from "../../src/core/engine.ts";
 import { observeGitSnapshot } from "../../src/core/git.ts";
+import { createProjectThread, getProjectThread } from "../../src/core/threads.ts";
 import { validateProjectThread, validateRequirementState } from "../../src/core/validate.ts";
 import { applyProviderSessionCursor, reserveProviderSessionCursor } from "../../src/core/validate/runs.ts";
+import { evaluateApproval } from "../../src/core/validity.ts";
 import { HubExecutor } from "../../src/hub/executor.ts";
 import type { HarnessInfo } from "../../src/hub/types.ts";
 
@@ -453,5 +455,368 @@ describe("WB-26: requirement dual-layer context handoff & dispatch fencing", () 
       healthy: true,
     });
     expect(mismatched.applied).toBe(false);
+  }, 30_000);
+
+  test("REQ-050: in-flight steers sync to WB-26 dual-layer ledgers for threads & requirements without self-replay or approval invalidation", async () => {
+    const hubDir = makeTempDir("wb-dl-steer-hub-");
+    process.env.WORKBENCH_HUB_DIR = hubDir;
+    const repo = makeGitRepo();
+    await initProject(repo, {
+      name: "DualLayerSteerRepo",
+      privacyMode: "local",
+      routing: {
+        defaultLead: { primary: { harness: "codex", model: "gpt-steer" }, fallbacks: [] },
+        sotaLead: { primary: { harness: "opencode", model: "acp-steer" }, fallbacks: [] },
+        reviewer: { primary: { harness: "opencode", model: "acp-steer" }, fallbacks: [] },
+        autoReview: false,
+        autoHeal: false,
+      },
+    });
+    await createRequirement(repo, {
+      title: "双层总账 Steer 同步",
+      goal: "验证 Thread 与 Requirement 运行中 Steer 落盘、跨模型 Delta 与不作废审批",
+    });
+    await propose(repo, "REQ-001", {
+      designMarkdown: "# 方案\n\n## 人类速览\n- 验证双层总账\n",
+      criteria: [{ id: "AC-1", description: "ok", required: true, command: "echo ok" }],
+      actor: "agent",
+    });
+    const baseline = await observeGitSnapshot(repo);
+    await approveDesign(repo, "REQ-001", { baseline });
+    expect(evaluateApproval(getRequirement(repo, "REQ-001").state).valid).toBe(true);
+
+    const writeExec = (name: string, body: string) => {
+      const jsPath = path.join(hubDir, `${name}.js`);
+      const shPath = path.join(hubDir, name);
+      fs.writeFileSync(jsPath, body, "utf8");
+      fs.writeFileSync(shPath, `#!/usr/bin/env bash\nexec "${process.execPath}" "${jsPath}" "$@"\n`, { mode: 0o755 });
+      return shPath;
+    };
+
+    const codexReady = path.join(hubDir, "codex-ready");
+    const codexWaitFlag = path.join(hubDir, "codex-wait-steer");
+    const codexPromptsLog = path.join(hubDir, "codex-prompts.jsonl");
+    const mockCodex = writeExec(
+      "mock-codex-dl.sh",
+      `
+      const fs = require("node:fs");
+      const readline = require("node:readline");
+      const rl = readline.createInterface({ input: process.stdin });
+      const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+      let activeThreadId = "thr-codex-a";
+      let steered = [];
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        const reply = "CODEX_DONE" + (steered.length ? ":" + steered.join("|") : "");
+        send({ jsonrpc: "2.0", method: "item/completed", params: { threadId: activeThreadId, turnId: "t1", item: { id: "m1", type: "agentMessage", text: reply } } });
+        send({ jsonrpc: "2.0", method: "turn/completed", params: { threadId: activeThreadId, turn: { id: "t1", status: "completed" } } });
+      };
+      rl.on("line", (line) => {
+        if (!line.trim()) return;
+        const msg = JSON.parse(line);
+        if (msg.method === "initialize") send({ jsonrpc: "2.0", id: msg.id, result: {} });
+        else if (msg.method === "thread/resume") {
+          activeThreadId = msg.params?.threadId || "thr-codex-a";
+          send({ jsonrpc: "2.0", id: msg.id, result: { thread: { id: activeThreadId } } });
+        } else if (msg.method === "thread/start") {
+          activeThreadId = "thr-codex-" + Date.now() + "-" + Math.random().toString(16).slice(2, 6);
+          send({ jsonrpc: "2.0", id: msg.id, result: { thread: { id: activeThreadId } } });
+        } else if (msg.method === "turn/start") {
+          const prompt = msg.params?.input?.[0]?.text || "";
+          fs.appendFileSync(${JSON.stringify(codexPromptsLog)}, JSON.stringify({ threadId: activeThreadId, prompt }) + "\\n");
+          send({ jsonrpc: "2.0", id: msg.id, result: { turn: { id: "t1" } } });
+          send({ jsonrpc: "2.0", method: "turn/started", params: { threadId: activeThreadId, turn: { id: "t1" } } });
+          fs.writeFileSync(${JSON.stringify(codexReady)}, "1");
+          if (!fs.existsSync(${JSON.stringify(codexWaitFlag)})) {
+            setTimeout(finish, 20);
+          }
+        } else if (msg.method === "turn/steer") {
+          steered.push(msg.params?.input?.[0]?.text || "");
+          send({ jsonrpc: "2.0", id: msg.id, result: { turnId: "t1" } });
+          setTimeout(finish, 20);
+        }
+      });
+      `,
+    );
+
+    const acpReady = path.join(hubDir, "acp-ready");
+    const acpWaitFlag = path.join(hubDir, "acp-wait-steer");
+    const acpPromptsLog = path.join(hubDir, "acp-prompts.jsonl");
+    const mockAcp = writeExec(
+      "mock-acp-dl.sh",
+      `
+      const fs = require("node:fs");
+      const readline = require("node:readline");
+      const rl = readline.createInterface({ input: process.stdin });
+      const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+      let sid = "ses-acp-b";
+      let activeId = null;
+      let round = 0;
+      rl.on("line", (line) => {
+        if (!line.trim()) return;
+        const msg = JSON.parse(line);
+        if (msg.method === "initialize") send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } });
+        else if (msg.method === "session/resume") {
+          sid = msg.params?.sessionId || sid;
+          send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: sid, configOptions: [] } });
+        } else if (msg.method === "session/new") {
+          sid = "ses-acp-" + Date.now() + "-" + Math.random().toString(16).slice(2, 6);
+          send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: sid, configOptions: [] } });
+        } else if (msg.method === "session/set_config_option") {
+          send({ jsonrpc: "2.0", id: msg.id, result: {} });
+        } else if (msg.method === "session/prompt") {
+          round += 1;
+          activeId = msg.id;
+          const prompt = msg.params?.prompt?.[0]?.text || "";
+          fs.appendFileSync(${JSON.stringify(acpPromptsLog)}, JSON.stringify({ sessionId: sid, round, prompt }) + "\\n");
+          if (round === 1 && fs.existsSync(${JSON.stringify(acpWaitFlag)})) {
+            send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "ACP_PARTIAL" } } } });
+            fs.writeFileSync(${JSON.stringify(acpReady)}, "1");
+          } else {
+            send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "ACP_DONE:" + prompt.slice(0, 60) } } } });
+            send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+          }
+        } else if (msg.method === "session/cancel") {
+          if (activeId !== null) {
+            const id = activeId;
+            activeId = null;
+            send({ jsonrpc: "2.0", id, error: { code: -32800, message: "cancelled" } });
+          }
+        }
+      });
+      `,
+    );
+
+    const executor = new HubExecutor({
+      initialHarnesses: [
+        { ...makeHarness("codex", "gpt-steer"), executable: mockCodex },
+        { ...makeHarness("opencode", "acp-steer"), executable: mockAcp },
+      ],
+    });
+
+    const finishedRunIds = new Set<string>();
+    const unsubscribe = executor.subscribe((ev) => {
+      if (ev.type === "agent.run.finished" && ev.runId) {
+        finishedRunIds.add(ev.runId);
+      }
+    });
+    const waitMarker = async (p: string) => {
+      for (let i = 0; i < 200; i++) {
+        if (fs.existsSync(p)) return;
+        await delay(15);
+      }
+      throw new Error(`Timed out waiting for ${p}`);
+    };
+    const waitFinished = async (runId: string) => {
+      for (let i = 0; i < 300; i++) {
+        if (finishedRunIds.has(runId) && !executor.getActiveRuns(repo).some((r) => r.id === runId)) {
+          return;
+        }
+        await delay(20);
+      }
+      throw new Error(`Timed out waiting for run ${runId}`);
+    };
+    const readJsonl = (p: string) =>
+      fs.existsSync(p)
+        ? fs.readFileSync(p, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l) as Record<string, string>)
+        : [];
+
+    // ===== Part 1: Thread WB-26 Steering Sync (A with steer -> A resume no self-replay -> B with steer -> A resume gets B steer delta) =====
+    const thread = await createProjectThread(repo, { title: "WB-26 Steer Thread" });
+
+    // 1.1 Model A starts & receives in-flight steer
+    fs.rmSync(codexReady, { force: true });
+    fs.writeFileSync(codexWaitFlag, "1");
+    const tRunA1 = await executor.startThreadRun({
+      root: repo,
+      threadId: thread.id,
+      message: "话题第一问",
+      harness: "codex",
+      model: "gpt-steer",
+    });
+    await waitMarker(codexReady);
+    await executor.steerRun({
+      root: repo,
+      threadId: thread.id,
+      runId: tRunA1.run.id,
+      text: "THREAD_STEER_ON_MODEL_A",
+    });
+    await waitFinished(tRunA1.run.id);
+
+    const thrAfterA1 = validateProjectThread(getProjectThread(repo, thread.id), thread.id);
+    const idxSteerA = thrAfterA1.messages.findIndex((m) => m.source === "steer" && m.message === "THREAD_STEER_ON_MODEL_A");
+    const idxReplyA = thrAfterA1.messages.findIndex((m) => m.actor === "agent" && m.message.includes("CODEX_DONE:THREAD_STEER_ON_MODEL_A"));
+    expect(idxSteerA).toBeGreaterThanOrEqual(0);
+    expect(idxReplyA).toBeGreaterThan(idxSteerA);
+
+    // 1.2 Same Model A resumes -> must NOT self-replay THREAD_STEER_ON_MODEL_A in delta
+    fs.rmSync(codexWaitFlag, { force: true });
+    fs.rmSync(codexReady, { force: true });
+    const tRunA2 = await executor.startThreadRun({
+      root: repo,
+      threadId: thread.id,
+      message: "话题第二问同模型",
+      harness: "codex",
+      model: "gpt-steer",
+    });
+    await waitFinished(tRunA2.run.id);
+    const codexThreadPromptsAfterA2 = readJsonl(codexPromptsLog);
+    expect(codexThreadPromptsAfterA2[1]!.prompt).not.toContain("THREAD_STEER_ON_MODEL_A");
+
+    const threadSteerB = "THREAD_STEER_ON_MODEL_B\n" + "x".repeat(750) + "\nTHREAD_TAIL_B";
+    // 1.3 Switch to Model B (ACP) & inject in-flight steer
+    fs.rmSync(acpReady, { force: true });
+    fs.writeFileSync(acpWaitFlag, "1");
+    const tRunB1 = await executor.startThreadRun({
+      root: repo,
+      threadId: thread.id,
+      message: "切到模型 B 讨论",
+      harness: "opencode",
+      model: "acp-steer",
+    });
+    await waitMarker(acpReady);
+    await executor.steerRun({
+      root: repo,
+      threadId: thread.id,
+      runId: tRunB1.run.id,
+      text: threadSteerB,
+    });
+    await waitFinished(tRunB1.run.id);
+    const thrAfterB1 = getProjectThread(repo, thread.id);
+    expect(thrAfterB1.messages.some((m) => m.source === "steer" && m.message === threadSteerB)).toBe(true);
+
+    // 1.4 Switch back to Model A -> native_resume Delta MUST include THREAD_STEER_ON_MODEL_B with [运行中引导]
+    fs.rmSync(codexWaitFlag, { force: true });
+    const tRunA3 = await executor.startThreadRun({
+      root: repo,
+      threadId: thread.id,
+      message: "切回模型 A 继续",
+      harness: "codex",
+      model: "gpt-steer",
+    });
+    await waitFinished(tRunA3.run.id);
+    const codexThreadPromptsAfterA3 = readJsonl(codexPromptsLog);
+    const promptA3 = codexThreadPromptsAfterA3[2]!.prompt!;
+    expect(promptA3).toContain("自你上次运行以来的跨模型对话增量");
+    expect(promptA3).toContain("运行中引导");
+    expect(promptA3).toContain(threadSteerB);
+    expect(promptA3).not.toContain("THREAD_STEER_ON_MODEL_A");
+
+    // ===== Part 2: Requirement Coding WB-26 Steering Sync =====
+    fs.rmSync(codexPromptsLog, { force: true });
+    fs.rmSync(acpPromptsLog, { force: true });
+
+    // 2.1 Coding run on Model A with in-flight steer
+    fs.rmSync(codexReady, { force: true });
+    fs.writeFileSync(codexWaitFlag, "1");
+    const rRunA1 = await executor.startRun({
+      root: repo,
+      requirementId: "REQ-001",
+      action: "implement",
+      harness: "codex",
+      model: "gpt-steer",
+    });
+    await waitMarker(codexReady);
+    await executor.steerRun({
+      root: repo,
+      requirementId: "REQ-001",
+      runId: rRunA1.run.id,
+      text: "CODING_STEER_ON_MODEL_A",
+    });
+    await waitFinished(rRunA1.run.id);
+
+    const reqAfterA1 = getRequirement(repo, "REQ-001");
+    validateRequirementState(reqAfterA1.state, "REQ-001");
+    expect(reqAfterA1.state.stage).toBe("coding");
+    // Approval must NOT be invalidated by coding-phase in-flight steer!
+    expect(evaluateApproval(reqAfterA1.state).valid).toBe(true);
+    expect(reqAfterA1.state.discussions?.some((d) => d.kind === "steer" && d.message === "CODING_STEER_ON_MODEL_A")).toBe(true);
+    expect(reqAfterA1.handoffMarkdown).toContain("CODING_STEER_ON_MODEL_A");
+
+    // 2.2 Same Model A continues coding (`fix`) -> must NOT self-replay CODING_STEER_ON_MODEL_A
+    fs.rmSync(codexWaitFlag, { force: true });
+    const rRunA2 = await executor.startRun({
+      root: repo,
+      requirementId: "REQ-001",
+      action: "fix",
+      harness: "codex",
+      model: "gpt-steer",
+      message: "继续同模型修复",
+    });
+    await waitFinished(rRunA2.run.id);
+    const reqCodexPrompts2 = readJsonl(codexPromptsLog);
+    expect(reqCodexPrompts2[1]!.prompt).not.toContain("CODING_STEER_ON_MODEL_A");
+
+    const codingSteerB = "CODING_STEER_ON_MODEL_B\n" + "x".repeat(750) + "\nCODING_TAIL_B";
+    // 2.3 Switch to Model B (`fix`) -> fresh_handoff sees CODING_STEER_ON_MODEL_A in handoff, and receives new steer
+    fs.rmSync(acpReady, { force: true });
+    fs.writeFileSync(acpWaitFlag, "1");
+    const rRunB1 = await executor.startRun({
+      root: repo,
+      requirementId: "REQ-001",
+      action: "fix",
+      harness: "opencode",
+      model: "acp-steer",
+      message: "切换模型 B 修复",
+    });
+    await waitMarker(acpReady);
+    await executor.steerRun({
+      root: repo,
+      requirementId: "REQ-001",
+      runId: rRunB1.run.id,
+      text: codingSteerB,
+    });
+    await waitFinished(rRunB1.run.id);
+
+    const reqAcpPrompts = readJsonl(acpPromptsLog);
+    expect(reqAcpPrompts[0]!.prompt).toContain("CODING_STEER_ON_MODEL_A");
+
+    // 2.4 Switch back to Model A (`fix`) -> native_resume Delta carries (human/steer) CODING_STEER_ON_MODEL_B, NOT CODING_STEER_ON_MODEL_A
+    fs.rmSync(codexWaitFlag, { force: true });
+    const rRunA3 = await executor.startRun({
+      root: repo,
+      requirementId: "REQ-001",
+      action: "fix",
+      harness: "codex",
+      model: "gpt-steer",
+      message: "切回模型 A 最终收尾",
+    });
+    await waitFinished(rRunA3.run.id);
+    const reqCodexPrompts3 = readJsonl(codexPromptsLog);
+    const reqPromptA3 = reqCodexPrompts3[2]!.prompt!;
+    expect(reqPromptA3).toContain("自你上次运行以来的跨模型执行增量");
+    expect(reqPromptA3).toContain("(human/steer)");
+    expect(reqPromptA3).toContain(codingSteerB);
+    expect(reqPromptA3).not.toContain("CODING_STEER_ON_MODEL_A");
+    expect(evaluateApproval(getRequirement(repo, "REQ-001").state).valid).toBe(true);
+    // 超预算时，需求与话题均退回完整交接，并提供真实可读的总账原文路径。
+    for (const scope of ["thread", "requirement"] as const) {
+      const oversizedSteer = `${scope}_LONG_START\n${"长引导".repeat(700)}\n${scope}_LONG_TAIL`;
+      fs.rmSync(acpReady, { force: true });
+      const runB = scope === "thread"
+        ? await executor.startThreadRun({ root: repo, threadId: thread.id, message: "超预算引导", harness: "opencode", model: "acp-steer" })
+        : await executor.startRun({ root: repo, requirementId: "REQ-001", action: "fix", harness: "opencode", model: "acp-steer" });
+      await waitMarker(acpReady);
+      await executor.steerRun({ root: repo, runId: runB.run.id, text: oversizedSteer,
+        ...(scope === "thread" ? { threadId: thread.id } : { requirementId: "REQ-001" }) });
+      await waitFinished(runB.run.id);
+      const runA = scope === "thread"
+        ? await executor.startThreadRun({ root: repo, threadId: thread.id, message: "读取完整引导", harness: "codex", model: "gpt-steer" })
+        : await executor.startRun({ root: repo, requirementId: "REQ-001", action: "fix", harness: "codex", model: "gpt-steer" });
+      await waitFinished(runA.run.id);
+      const prompt = readJsonl(codexPromptsLog).at(-1)!.prompt!;
+      expect(runA.run.handoffMode).toBe("fresh_handoff");
+      const ledgerPath = scope === "thread"
+        ? path.join(repo, ".workbench", "threads", thread.id, "thread.json")
+        : path.join(repo, ".workbench", "items", "REQ-001", "state.json");
+      expect(prompt).toContain(ledgerPath);
+      expect(prompt).toContain("完整读取");
+      const ledger = JSON.parse(fs.readFileSync(ledgerPath, "utf8"));
+      const entries = scope === "thread" ? ledger.messages : ledger.discussions;
+      expect(entries.some((entry: { message: string }) => entry.message === oversizedSteer)).toBe(true);
+    }
+    unsubscribe();
   }, 30_000);
 });

@@ -1,7 +1,7 @@
 import { compensateConnection, refreshForEvent, resolveEventProject } from "./event_updates.ts";
 import { queryRefreshQueue } from "./updates.ts";
 import { useEffect } from "react";
-import type { AgentAction, AgentRunRecord, RunTraceEvent } from "../../core/types.ts";
+import type { AgentAction, AgentRunRecord, DriverCapabilities, RunTraceEvent, SteerMode } from "../../core/types.ts";
 import { connectUiWebSocket, type HubStateResponse } from "../api.ts";
 import {
   isAttentionRequirementVisible,
@@ -22,6 +22,21 @@ import { useUiStore } from "../stores/uiStore.ts";
 import { queryClient, queryKeys } from "./client.ts";
 import { cacheProjectActivation, refreshHubStateAfterConnect } from "./hub.ts";
 import { hydrateRunLog, hydrateRunTrace, hydrateThreadRunTrace } from "./runs.ts";
+
+function parseDriverCapabilities(raw: unknown): DriverCapabilities | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const rec = raw as Record<string, unknown>;
+  const steerMode = rec.steerMode;
+  if (steerMode !== "native_mid_turn" && steerMode !== "cancel_and_continue" && steerMode !== "none") {
+    return undefined;
+  }
+  return {
+    steerMode: steerMode as SteerMode,
+    interactiveApproval: rec.interactiveApproval === true,
+    tokenStreaming: rec.tokenStreaming === true,
+    nativeResume: rec.nativeResume === true,
+  };
+}
 
 export type ReloadUiAction = "reload-now" | "defer";
 
@@ -133,12 +148,20 @@ export function useWorkbenchWsSync(enabled = true): void {
           const reqId = typeof ev.requirementId === "string" ? ev.requirementId : "";
           const threadId = typeof ev.threadId === "string" ? ev.threadId : "";
           if (!runId) return;
-          const rec: AgentRunRecord & { requirementId: string; threadId?: string; root?: string; projectId?: string } = {
+          const capabilities = parseDriverCapabilities(ev.capabilities);
+          const rec: AgentRunRecord & {
+            requirementId: string;
+            threadId?: string;
+            root?: string;
+            projectId?: string;
+            capabilities?: DriverCapabilities;
+          } = {
             id: runId,
             requirementId: reqId,
             ...(threadId ? { threadId } : {}),
             ...(typeof ev.root === "string" ? { root: ev.root } : {}),
             ...(typeof ev.projectId === "string" ? { projectId: ev.projectId } : {}),
+            ...(capabilities ? { capabilities } : {}),
             action: (ev.action as AgentAction) ?? "design",
             harness: String(ev.harness ?? ""),
             model: String(ev.model ?? ""),
@@ -151,6 +174,11 @@ export function useWorkbenchWsSync(enabled = true): void {
           };
           useStreamStore.getState().setRunStarted(rec);
           refreshForEvent(ev);
+          return;
+        }
+
+        if (type === "agent.run.steered") {
+          // Trace bubble is driven uniformly by ordered `agent.run.event` (`user.steer`).
           return;
         }
 

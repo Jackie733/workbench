@@ -31,7 +31,7 @@ import { readHubConfig } from "../registry.ts";
 import { resolveRouteCandidates } from "../routing.ts";
 import { attachRunDriverSession } from "../drivers/session.ts";
 import type { RunDriverPlan } from "../drivers/registry.ts";
-import type { DriverAttachOptions, RunPermissionPolicy } from "../drivers/types.ts";
+import type { DriverAttachOptions, DriverCapabilities, RunPermissionPolicy } from "../drivers/types.ts";
 import { RunTraceCollector } from "../trace_collector.ts";
 import type { HarnessId, ModelTarget } from "../types.ts";
 import { isHealthyForNativeResume } from "./helpers.ts";
@@ -41,7 +41,7 @@ import { finalizeThreadRun } from "./thread_finalize.ts";
 export async function executeThreadRun(
   host: ExecutorHost,
   input: StartThreadRunInput,
-): Promise<{ run: AgentRunRecord; thread: ProjectThread; target: ModelTarget }> {
+): Promise<{ run: AgentRunRecord; thread: ProjectThread; target: ModelTarget; capabilities: DriverCapabilities }> {
   const base = canonicalRoot(input.root);
   const threadId = assertThreadId(input.threadId);
   const message = (input.message ?? "").trim();
@@ -484,6 +484,7 @@ export async function executeThreadRun(
       cancelled: false,
       timedOut: false,
       timeoutReason: null,
+      steers: [],
     };
     host.activeJobs.set(runId, job);
     globalActiveRunIds.add(runId);
@@ -559,6 +560,7 @@ export async function executeThreadRun(
 
   const cleanReplyParts: string[] = [];
   let capturedSessionId: string | undefined;
+  let diagnosticLog = "";
 
   const emitCleanChunk = (rawChunk: string) => {
     const text = sanitizeOutput(rawChunk, 64 * 1024).text;
@@ -581,6 +583,17 @@ export async function executeThreadRun(
     });
   };
   emitWarningChunk = emitCleanChunk;
+
+  // 故障归因仅消费驱动输出；人类引导、命令展示与宿主提示只进入展示日志。
+  const emitDriverChunk = (rawChunk: string) => {
+    const text = sanitizeOutput(rawChunk, 64 * 1024).text;
+    if (!text) return;
+    const next = diagnosticLog + text;
+    diagnosticLog = Buffer.byteLength(next, "utf8") > MAX_RUN_LOG_BYTES
+      ? clipHeadTailUtf8(next, 1_500_000, 2_500_000).text
+      : next;
+    emitCleanChunk(text);
+  };
 
   const permissionPolicy: RunPermissionPolicy = "read_only";
   const attachOptions: DriverAttachOptions = {
@@ -619,8 +632,8 @@ export async function executeThreadRun(
     onReplyText: (text: string) => {
       cleanReplyParts.push(text);
     },
-    onDisplayText: (text: string) => emitCleanChunk(text),
-    onWarning: (line: string) => emitCleanChunk(line),
+    onDisplayText: emitDriverChunk,
+    onWarning: emitDriverChunk,
     onEffectiveModel: (update) => {
       if (update.model) job.effectiveModel = update.model;
       if (update.fallback) job.modelFallback = true;
@@ -634,13 +647,16 @@ export async function executeThreadRun(
         stream: "stderr",
         text: sanitizeOutput(cleaned, 8192).text,
       });
-      emitCleanChunk(cleaned);
+      emitDriverChunk(cleaned);
     },
   });
 
   if (plan.spawn.stdioPipe) {
     job.onCancel = session.cancel;
   }
+  job.onSteer = session.steer;
+  job.onActivity = resetIdleTimer;
+  job.onDisplayNote = emitCleanChunk;
 
   const finalize = async (
     exitCode: number | null,
@@ -657,6 +673,7 @@ export async function executeThreadRun(
       canResumeSameHarness, useRpcStdio: plan.spawn.stdioPipe, structuredJsonEnabled, cleanReplyParts,
       readReplyTail: () => session.readReplyTail(), readSessionId: () => capturedSessionId,
       flushOutput: () => session.flush(),
+      readDiagnosticLog: () => diagnosticLog,
       maxDurationMs, idleTimeoutMs, collector, handoffMode, record, focusedReq, dispatchReason, tier,
       targetKey, dispatchSeq, resumedSessionId, currentMessageId: currentMessage?.id,
       updateThread: (thread) => {
@@ -692,7 +709,7 @@ export async function executeThreadRun(
     void finalize(code);
   });
 
-  return { run: record, thread: currentThread, target };
+  return { run: record, thread: currentThread, target, capabilities: plan.capabilities };
   } finally {
     host.startingThreads.delete(threadKey);
   }

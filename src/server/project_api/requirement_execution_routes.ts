@@ -352,6 +352,20 @@ export async function handleRequirementExecutionRoutes(req: Request, url: URL, m
     return jsonResponse({ runs: merged });
   }
 
+  const runSteerMatch = /^runs\/([^/]+)\/steer$/.exec(sub);
+  if (method === "POST" && runSteerMatch) {
+    const runId = decodeURIComponent(runSteerMatch[1]!);
+    const body = await readBody(req);
+    const text = typeof body.text === "string" ? body.text : "";
+    const result = await deps.executor.steerRun({
+      root: base,
+      requirementId: id,
+      runId,
+      text,
+    });
+    return jsonResponse(result);
+  }
+
   const runCancelMatch = /^runs\/([^/]+)\/cancel$/.exec(sub);
   if (method === "POST" && runCancelMatch) {
     const runId = decodeURIComponent(runCancelMatch[1]!);

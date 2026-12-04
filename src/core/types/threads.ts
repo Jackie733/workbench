@@ -69,6 +69,8 @@ export interface ThreadMessage {
   at: number;
   actor: "human" | "agent";
   message: string;
+  source?: "chat" | "steer";
+  steerId?: string;
   focusedReqId?: string;
   anchor?: string;
   harness?: string;

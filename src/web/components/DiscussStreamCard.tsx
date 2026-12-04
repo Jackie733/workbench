@@ -65,12 +65,20 @@ export function DiscussStreamCard({
     const toolIndexById = new Map<string, number>();
     const thinkingBlocks: string[] = [];
     const assistantMessages: string[] = [];
+    const timelineSegments: Array<
+      | { kind: "assistant"; key: string; text: string }
+      | { kind: "steer"; key: string; text: string; mode: string }
+    > = [];
 
     for (const ev of traceEvents ?? []) {
       if (ev.type === "thinking" && ev.text.trim()) {
         thinkingBlocks.push(ev.text.trim());
       } else if (ev.type === "assistant.message" && ev.text.trim()) {
-        assistantMessages.push(ev.text.trim());
+        const clean = ev.text.trim();
+        assistantMessages.push(clean);
+        timelineSegments.push({ kind: "assistant", key: `asst-${ev.seq}`, text: clean });
+      } else if (ev.type === "user.steer" && ev.text.trim()) {
+        timelineSegments.push({ kind: "steer", key: `steer-${ev.seq}`, text: ev.text.trim(), mode: ev.mode });
       } else if (ev.type === "tool.start") {
         const idx = tools.length;
         toolIndexById.set(ev.callId, idx);
@@ -108,9 +116,10 @@ export function DiscussStreamCard({
 
     const liveText = liveDelta?.text ?? "";
     const structuredAnswer = [...assistantMessages, ...(liveText ? [liveText] : [])].join("\n\n").trim();
+    const hasSteer = timelineSegments.some((seg) => seg.kind === "steer");
 
     const hasStructuredActivity =
-      tools.length > 0 || allThinking.length > 0 || structuredAnswer.length > 0;
+      tools.length > 0 || allThinking.length > 0 || timelineSegments.length > 0 || structuredAnswer.length > 0;
     const fallbackText = !hasStructuredActivity ? stripCommandHeader(rawLog) : "";
     const answerMarkdown = structuredAnswer || fallbackText;
 
@@ -119,6 +128,9 @@ export function DiscussStreamCard({
     return {
       tools,
       allThinking,
+      timelineSegments,
+      hasSteer,
+      liveText,
       answerMarkdown,
       runningTool,
       isStreamingThinking: Boolean(liveThinking) && !liveText,
@@ -226,7 +238,39 @@ export function DiscussStreamCard({
           )}
 
           <div className="w-full min-w-0" data-testid="discuss-stream-output">
-            {derived.answerMarkdown ? (
+            {derived.hasSteer ? (
+              <div className="flex w-full min-w-0 flex-col gap-2">
+                {derived.timelineSegments.map((seg) =>
+                  seg.kind === "steer" ? (
+                    <div
+                      key={seg.key}
+                      className="discuss-stream-steer"
+                      data-testid="discuss-stream-steer"
+                      data-steer-mode={seg.mode}
+                    >
+                      <Badge size="sm" variant="info">{t(language, "drawer.steerBadge")}</Badge>
+                      <div className="discuss-stream-steer-text">{seg.text}</div>
+                    </div>
+                  ) : (
+                    <ChatBubble key={seg.key} align="start" variant="plain" className="w-full">
+                      <div className="discuss-ai-body">
+                        <ConsoleMarkdown text={seg.text} language={language} />
+                      </div>
+                    </ChatBubble>
+                  ),
+                )}
+                {derived.liveText ? (
+                  <ChatBubble align="start" variant="plain" className="w-full">
+                    <div className="discuss-ai-body">
+                      <ConsoleMarkdown text={derived.liveText} language={language} />
+                      <span className="discuss-stream-cursor" aria-hidden="true" />
+                    </div>
+                  </ChatBubble>
+                ) : (
+                  <ChatTypingIndicator label={t(language, "drawer.generatingLive")} />
+                )}
+              </div>
+            ) : derived.answerMarkdown ? (
               <ChatBubble align="start" variant="plain" className="w-full">
                 <div className="discuss-ai-body">
                   <ConsoleMarkdown text={derived.answerMarkdown} language={language} />

@@ -1,7 +1,13 @@
 import { create } from "zustand";
-import type { AgentRunRecord, RunTraceEvent } from "../../core/types.ts";
+import type { AgentRunRecord, DriverCapabilities, RunTraceEvent } from "../../core/types.ts";
 
-export type ActiveRunItem = AgentRunRecord & { requirementId: string; threadId?: string; root?: string; projectId?: string };
+export type ActiveRunItem = AgentRunRecord & {
+  requirementId: string;
+  threadId?: string;
+  root?: string;
+  projectId?: string;
+  capabilities?: DriverCapabilities;
+};
 
 export interface RunTraceState {
   events: RunTraceEvent[];
@@ -164,7 +170,9 @@ export const useStreamStore = create<StreamStoreState>((set) => ({
         // 旧快照可能仍包含已经结束的运行，结束标记优先于快照。
         if (s.finishedRuns[r.id]) continue;
         const liveMetrics = s.liveRunMetrics[r.id];
-        nextActive[r.id] = liveMetrics ? { ...r, ...liveMetrics } : r;
+        const prevCaps = s.activeRuns[r.id]?.capabilities;
+        const withCaps = !r.capabilities && prevCaps ? { ...r, capabilities: prevCaps } : r;
+        nextActive[r.id] = liveMetrics ? { ...withCaps, ...liveMetrics } : withCaps;
       }
       const nextLocallyStarted: Record<string, number> = {};
       for (const [id, run] of Object.entries(s.activeRuns)) {
@@ -197,8 +205,10 @@ export const useStreamStore = create<StreamStoreState>((set) => ({
             Object.values(s.activeRuns).some((r) => r.requirementId === run.requirementId && r.action !== "ask")),
       );
       const shouldSelectRun = Boolean(run.requirementId) && (run.action !== "ask" || !hasPrimarySelected);
+      const existingCaps = s.activeRuns[run.id]?.capabilities;
+      const mergedRun: ActiveRunItem = !run.capabilities && existingCaps ? { ...run, capabilities: existingCaps } : run;
       return {
-        activeRuns: { ...s.activeRuns, [run.id]: run },
+        activeRuns: { ...s.activeRuns, [run.id]: mergedRun },
         locallyStartedRuns: { ...s.locallyStartedRuns, [run.id]: Date.now() },
         liveRunLogs: { ...s.liveRunLogs, [run.id]: s.liveRunLogs[run.id] ?? "" },
         liveStreamDeltas: {

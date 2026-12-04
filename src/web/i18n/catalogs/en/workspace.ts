@@ -91,6 +91,7 @@ export const messages: Record<keyof typeof zhCN, string> = {
   "live.heading": "Agent running · {action}",
   "live.fallback": "Fallback · actual {model}",
   "live.previewHint": "Click to open the live terminal",
+  "live.steer": "Steer",
   "live.stop": "Stop",
   "review.title": "Cross-model code review",
   "review.currentValid": "Valid for current snapshot",

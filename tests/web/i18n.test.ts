@@ -490,10 +490,10 @@ describe("status and error messages", () => {
         tokenConfigured: false,
         authenticated: false,
         repo: null,
-        reason: "尚未配置 Gitee 私人令牌",
+        reason: "尚未配置 Gitee 企业访问令牌",
         reasonCode: "token_missing",
       }),
-    ).toContain("Gitee Access Token is not configured yet");
+    ).toContain("Gitee enterprise access token is not configured");
     expect(
       formatGiteeStatusReason("zh-CN", {
         tokenConfigured: false,
@@ -501,7 +501,7 @@ describe("status and error messages", () => {
         repo: null,
         reason: null,
       }),
-    ).toContain("尚未配置 Gitee 私人令牌");
+    ).toContain("尚未配置 Gitee 企业访问令牌");
 
     expect(
       formatGiteeStatusReason("en", {
@@ -513,7 +513,7 @@ describe("status and error messages", () => {
         httpStatus: 401,
         reasonDetail: "Unauthorized",
       }),
-    ).toBe("Gitee Access Token verification failed (HTTP 401): Unauthorized");
+    ).toBe("Gitee enterprise access token verification failed (HTTP 401): Unauthorized");
     expect(
       formatGiteeStatusReason("zh-CN", {
         tokenConfigured: true,
@@ -524,7 +524,7 @@ describe("status and error messages", () => {
         httpStatus: 401,
         reasonDetail: "Unauthorized",
       }),
-    ).toBe("Gitee 私人令牌验证失败 (HTTP 401)：Unauthorized");
+    ).toBe("Gitee 企业访问令牌验证失败 (HTTP 401)：Unauthorized");
     expect(
       formatGiteeStatusReason("en", {
         tokenConfigured: true,
@@ -542,7 +542,7 @@ describe("status and error messages", () => {
         repo: null,
         reason: "Upstream auth rejected",
       }),
-    ).toBe("Gitee Access Token verification failed: Upstream auth rejected");
+    ).toBe("Gitee enterprise access token verification failed: Upstream auth rejected");
     expect(
       describeClientError(
         "en",
@@ -687,7 +687,7 @@ describe("status and error messages", () => {
     });
     expect(
       describeClientError("en", new ApiClientError("execution_failed", "Gitee API 请求失败 (401): Unauthorized", giteeAuthDetails)),
-    ).toBe("Gitee Access Token verification failed (HTTP 401): Unauthorized");
+    ).toBe("Gitee enterprise access token verification failed (HTTP 401): Unauthorized");
     const giteeNetDetails = buildGiteeReasonMessageDetails({
       tokenConfigured: true,
       authenticated: false,

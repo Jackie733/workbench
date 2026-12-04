@@ -110,6 +110,7 @@ export function ConsoleOutput({
         ev.type === "tool.start" ||
         ev.type === "tool.end" ||
         ev.type === "assistant.message" ||
+        ev.type === "user.steer" ||
         ev.type === "turn.end" ||
         ev.type === "context.compaction",
     ),
@@ -563,6 +564,30 @@ export function ConsoleOutput({
                         <ScrollArea className="console-block-body h-auto">
                           <ConsoleMarkdown text={ev.text} language={language} />
                         </ScrollArea>
+                      </div>
+                    );
+                  }
+
+                  if (ev.type === "user.steer") {
+                    return (
+                      <div
+                        key={`steer-${ev.seq}`}
+                        className="console-block trace-user-steer"
+                        data-testid="trace-user-steer"
+                        data-steer-mode={ev.mode}
+                      >
+                        <div className="trace-user-steer-head">
+                          <Badge size="sm" variant="info">{t(language, "console.userSteer")}</Badge>
+                          <span className="trace-user-steer-meta">
+                            {t(
+                              language,
+                              ev.mode === "native_mid_turn"
+                                ? "console.steerModeNative"
+                                : "console.steerModeContinue",
+                            )}
+                          </span>
+                        </div>
+                        <div className="trace-user-steer-body">{ev.text}</div>
                       </div>
                     );
                   }

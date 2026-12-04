@@ -1,5 +1,5 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
-import type { AgentAction, AgentRunRecord, CascadeSyncItemResult, RequirementDetail, RequirementTier, SandboxDriftInfo } from "../../core/types.ts";
+import type { AgentAction, AgentRunRecord, CascadeSyncItemResult, DriverCapabilities, RequirementDetail, RequirementTier, SandboxDriftInfo } from "../../core/types.ts";
 import type { ModelTarget } from "../../hub/types.ts";
 import { api, ApiClientError, type HubStateResponse, type ProjectInfoResponse } from "../api.ts";
 import { activeRunnerChoice, formatReviewFixFeedback, getModelEffortCapability, type Scope } from "../state.ts";
@@ -19,7 +19,7 @@ export function recordStartedRun(
   run: AgentRunRecord,
   target: ModelTarget,
   action: AgentAction,
-  opts: { projectId?: string | null; requestStartedAt?: number; openDrawer?: boolean } = {},
+  opts: { projectId?: string | null; requestStartedAt?: number; openDrawer?: boolean; capabilities?: DriverCapabilities } = {},
 ): void {
   const requestProjectId = opts.projectId !== undefined ? opts.projectId : useUiStore.getState().activeProjectId;
   const scope = resolveRunScope(requestProjectId);
@@ -30,6 +30,7 @@ export function recordStartedRun(
       // 使用发起请求时的项目作用域，避免响应到达前切换项目导致归属漂移。
       ...(scope.projectId ? { projectId: scope.projectId } : {}),
       ...(scope.projectRoot ? { root: scope.projectRoot } : {}),
+      ...(opts.capabilities ? { capabilities: opts.capabilities } : {}),
     },
     opts.requestStartedAt,
   );
@@ -244,6 +245,7 @@ export async function triggerActiveRun(
       projectId: requestProjectId,
       requestStartedAt,
       openDrawer: opts?.openDrawer,
+      capabilities: res.capabilities,
     });
     if (isAsk && opts?.message?.trim()) {
       useStreamStore.getState().recordAskPrompt(res.run.id, {

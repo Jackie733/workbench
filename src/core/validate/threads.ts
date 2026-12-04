@@ -124,6 +124,8 @@ export function validateThreadMessage(raw: unknown): ThreadMessage {
     !isSafeInt(raw.at, 0) ||
     (raw.actor !== "human" && raw.actor !== "agent") ||
     !isSafeText(raw.message, 64 * 1024, true) ||
+    (raw.source !== undefined && raw.source !== "chat" && raw.source !== "steer") ||
+    (raw.steerId !== undefined && (typeof raw.steerId !== "string" || !TOKEN_ID_RE.test(raw.steerId))) ||
     (raw.focusedReqId !== undefined && (typeof raw.focusedReqId !== "string" || !REQUIREMENT_ID_RE.test(raw.focusedReqId))) ||
     (raw.anchor !== undefined && !isSafeText(raw.anchor, 200, true)) ||
     (raw.harness !== undefined && !isSafeText(raw.harness, 64, true)) ||

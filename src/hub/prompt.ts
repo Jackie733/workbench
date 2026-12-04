@@ -61,9 +61,11 @@ export function formatRequirementDeltaBlock(
   }
   for (const d of safeDiscussions) {
     const anchor = d.anchor ? `[${d.anchor}] ` : "";
-    deltaLines.push(
-      `- (${d.actor}/${d.mode}) ${anchor}${sanitizeOutput(d.message.replace(/\s+/g, " ").trim(), 220).text}`,
-    );
+    const modeTag = d.kind === "steer" ? "steer" : d.mode;
+    const body = d.kind === "steer"
+      ? d.message
+      : sanitizeOutput(d.message.replace(/\s+/g, " ").trim(), 220).text;
+    deltaLines.push(`- (${d.actor}/${modeTag}) ${anchor}${body}`);
   }
   const text = deltaLines.join("\n");
   const fits =
@@ -671,9 +673,20 @@ function buildCompactProjectOverview(
 }
 
 function formatThreadHistoryLine(m: ProjectThread["messages"][number], isEn: boolean): string {
-  const role = m.actor === "human" ? (isEn ? "User" : "用户") : `${m.harness ?? "Agent"}${m.model ? `/${m.model}` : ""}`;
+  const role =
+    m.actor === "human"
+      ? m.source === "steer"
+        ? isEn
+          ? "User [in-flight steer]"
+          : "用户 [运行中引导]"
+        : isEn
+          ? "User"
+          : "用户"
+      : `${m.harness ?? "Agent"}${m.model ? `/${m.model}` : ""}`;
   const focus = m.focusedReqId ? ` [${m.focusedReqId}]` : "";
-  const body = m.message.replace(/\s+/g, " ").trim().slice(0, 600);
+  const body = m.source === "steer"
+    ? m.message
+    : m.message.replace(/\s+/g, " ").trim().slice(0, 600);
   const attachmentNames = (m.attachments ?? []).map((a) => a.name);
   const attachmentPart =
     attachmentNames.length > 0
@@ -796,6 +809,13 @@ function buildThreadHistorySummary(
         ? "**Prior Conversation Summary (model handoff)**:"
         : "**历史对话上下文摘要（切换模型接力）**：",
   ];
+  // 摘要可能因条数或字节预算省略引导，原文引用必须位于预算循环之外。
+  if (!isDelta && options.root && options.threadId && messages.some((m) => m.source === "steer")) {
+    const ledgerPath = path.join(options.root, WORKBENCH_DIR, "threads", options.threadId, "thread.json");
+    lines.push(isEn
+      ? `Read all in-flight steering verbatim (including line breaks) from \`${ledgerPath}\`, messages with source="steer"; the summary below may be incomplete.`
+      : `请从 \`${ledgerPath}\` 的 messages 中完整读取 source="steer" 的运行中引导原文（保留换行）；下方摘要可能省略内容。`);
+  }
   const included: ProjectThread["messages"] = [];
   let usedBytes = 0;
   for (const m of recent) {

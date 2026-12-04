@@ -432,7 +432,20 @@ export async function appendThreadMessage(
 
   return withProjectWriteLock(base, () => {
     const current = readThreadFromDisk(base, threadId);
-    const now = entry.at ?? Date.now();
+    const now =
+      typeof entry.at === "number" && Number.isSafeInteger(entry.at) && entry.at > 0
+        ? entry.at
+        : Date.now();
+    if (entry.at !== undefined && (!Number.isSafeInteger(entry.at) || entry.at <= 0)) {
+      throw new WorkbenchError("invalid_input", "对话消息时间戳必须是正整数");
+    }
+    if (entry.source !== undefined && entry.source !== "chat" && entry.source !== "steer") {
+      throw new WorkbenchError("invalid_input", `不支持的消息来源: ${String(entry.source)}`);
+    }
+    const steerId = entry.steerId?.trim() || undefined;
+    if (steerId && !RUN_TOKEN_RE.test(steerId)) {
+      throw new WorkbenchError("invalid_input", `非法运行引导编号: ${steerId}`);
+    }
     const explicitId = entry.id?.trim();
     if (explicitId && !RUN_TOKEN_RE.test(explicitId)) {
       throw new WorkbenchError("invalid_input", `非法消息编号: ${explicitId}`);
@@ -458,6 +471,8 @@ export async function appendThreadMessage(
       at: now,
       actor: entry.actor,
       message: safeMessage,
+      ...(entry.source ? { source: entry.source } : {}),
+      ...(steerId ? { steerId } : {}),
       ...(focusedReqId ? { focusedReqId } : {}),
       ...(anchor ? { anchor } : {}),
       ...(entry.harness?.trim() ? { harness: entry.harness.trim().slice(0, 64) } : {}),
@@ -495,7 +510,7 @@ export async function appendThreadMessage(
       ...current,
       title: nextTitle,
       revision: current.revision + 1,
-      updatedAt: now,
+      updatedAt: Math.max(current.updatedAt, now),
       relatedReqIds: nextRelated,
       messages: kept,
     };
