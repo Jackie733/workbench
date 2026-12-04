@@ -1736,4 +1736,262 @@ describe("hub/approval_broker", () => {
       broker.clearRun("RUN-REV-F4");
     }
   });
+
+  test("降噪回归 1：只读放行标准 Agent 技能目录，同目录下 auth.json 与写入仍触发 L3 outside", async () => {
+    const projectRoot = initGitRepo("wb-apr-skills-");
+    const fakeCodexHome = makeTempDir("wb-apr-codex-home-");
+    const codexSkillFile = path.join(fakeCodexHome, "skills", "own-the-system", "SKILL.md");
+    const codexAuthFile = path.join(fakeCodexHome, "auth.json");
+    fs.mkdirSync(path.dirname(codexSkillFile), { recursive: true });
+    fs.writeFileSync(codexSkillFile, "# skill\n", "utf8");
+    fs.writeFileSync(codexAuthFile, "{\"token\":\"secret\"}\n", "utf8");
+
+    const origCodexHome = process.env.CODEX_HOME;
+    process.env.CODEX_HOME = fakeCodexHome;
+
+    const broker = new ApprovalBroker();
+    broker.registerRun({
+      runId: "RUN-SKILLS",
+      root: projectRoot,
+      codeRoot: projectRoot,
+      requirementId: "REQ-063",
+      action: "review",
+      isDesignReview: false,
+      permissionPolicy: "active_review",
+      harness: "codex",
+    });
+
+    try {
+      const homeSkill = path.join(os.homedir(), ".codex", "skills", "own-the-system", "SKILL.md");
+      for (const skillTarget of [codexSkillFile, homeSkill]) {
+        const res = await broker.evaluate("RUN-SKILLS", {
+          protocol: "codex",
+          kind: "command",
+          toolName: "exec",
+          command: `cat ${skillTarget}`,
+        });
+        expect(res).toMatchObject({ allowed: true, tier: "L1", resolution: "auto_allowed" });
+      }
+
+      const authPending = broker.evaluate("RUN-SKILLS", {
+        protocol: "codex",
+        kind: "command",
+        toolName: "exec",
+        command: `cat ${codexAuthFile}`,
+      });
+      const authItem = broker.listPendingApprovals({ runId: "RUN-SKILLS" })[0]!;
+      expect(authItem.riskLevel).toBe("high");
+      expect(authItem.ruleKey.startsWith("read:outside:")).toBe(true);
+      broker.resolveApproval({ runId: "RUN-SKILLS", approvalId: authItem.approvalId, decision: "deny" });
+      expect(await authPending).toMatchObject({ allowed: false, tier: "L3", resolution: "denied" });
+
+      broker.registerRun({
+        runId: "RUN-SKILLS-WRITE",
+        root: projectRoot,
+        codeRoot: projectRoot,
+        requirementId: "REQ-063",
+        action: "implement",
+        isDesignReview: false,
+        permissionPolicy: "write",
+        harness: "codex",
+      });
+      const writePending = broker.evaluate("RUN-SKILLS-WRITE", {
+        protocol: "codex",
+        kind: "file_write",
+        toolName: "file_change",
+        paths: [codexSkillFile],
+      });
+      const writeItem = broker.listPendingApprovals({ runId: "RUN-SKILLS-WRITE" })[0]!;
+      expect(writeItem.riskLevel).toBe("high");
+      expect(writeItem.ruleKey.startsWith("write:outside:")).toBe(true);
+      broker.resolveApproval({ runId: "RUN-SKILLS-WRITE", approvalId: writeItem.approvalId, decision: "deny" });
+      expect(await writePending).toMatchObject({ allowed: false, tier: "L3", resolution: "denied" });
+    } finally {
+      broker.clearRun("RUN-SKILLS");
+      broker.clearRun("RUN-SKILLS-WRITE");
+      if (origCodexHome === undefined) delete process.env.CODEX_HOME;
+      else process.env.CODEX_HOME = origCodexHome;
+    }
+  });
+
+  test("降噪回归 2：仓内单层安全 Glob、command -v 与 find 谓词自动 L1 放行，软链逃逸与 command rm -rf 仍拦截", async () => {
+    const projectRoot = initGitRepo("wb-apr-glob-");
+    const outsideDir = makeTempDir("wb-apr-glob-out-");
+    const outsideFile = path.join(outsideDir, "secret.txt");
+    fs.writeFileSync(outsideFile, "secret\n", "utf8");
+
+    const evidenceDir = path.join(projectRoot, ".workbench/items/REQ-063/evidence");
+    const coreDir = path.join(projectRoot, "src/core");
+    const escapeDir = path.join(projectRoot, "escape-glob");
+    fs.mkdirSync(evidenceDir, { recursive: true });
+    fs.mkdirSync(coreDir, { recursive: true });
+    fs.mkdirSync(path.join(projectRoot, "node_modules"), { recursive: true });
+    fs.mkdirSync(escapeDir, { recursive: true });
+    fs.writeFileSync(path.join(evidenceDir, "V-1.json"), "{}\n", "utf8");
+    fs.writeFileSync(path.join(coreDir, "git.ts"), "export const snapshot = 1;\n", "utf8");
+    fs.symlinkSync(outsideFile, path.join(escapeDir, "leak.txt"));
+
+    const broker = new ApprovalBroker();
+    broker.registerRun({
+      runId: "RUN-GLOB",
+      root: projectRoot,
+      codeRoot: projectRoot,
+      requirementId: "REQ-063",
+      action: "review",
+      isDesignReview: false,
+      permissionPolicy: "active_review",
+      harness: "codex",
+    });
+
+    try {
+      for (const safeCmd of [
+        "cat .workbench/items/REQ-063/evidence/*; rg -n 'snapshot' src/core/git* src/core | head -45; command -v bun; ls -d node_modules",
+        "find . -name '*.ts'",
+      ]) {
+        const res = await broker.evaluate("RUN-GLOB", {
+          protocol: "codex",
+          kind: "command",
+          toolName: "exec",
+          command: safeCmd,
+        });
+        expect(res).toMatchObject({ allowed: true, tier: "L1", resolution: "auto_allowed" });
+      }
+
+      const leakPending = broker.evaluate("RUN-GLOB", {
+        protocol: "codex",
+        kind: "command",
+        toolName: "exec",
+        command: "cat escape-glob/*",
+      });
+      const leakItem = broker.listPendingApprovals({ runId: "RUN-GLOB" })[0]!;
+      expect(leakItem.riskLevel).toBe("high");
+      expect(leakItem.ruleKey.startsWith("read:outside:")).toBe(true);
+      broker.resolveApproval({ runId: "RUN-GLOB", approvalId: leakItem.approvalId, decision: "deny" });
+      expect(await leakPending).toMatchObject({ allowed: false, tier: "L3", resolution: "denied" });
+
+      const cmdRmPending = broker.evaluate("RUN-GLOB", {
+        protocol: "codex",
+        kind: "command",
+        toolName: "exec",
+        command: "command rm -rf /tmp/wb-dummy",
+      });
+      const cmdRmItem = broker.listPendingApprovals({ runId: "RUN-GLOB" })[0]!;
+      expect(cmdRmItem.ruleKey).toBe("cmd:rm_rf");
+      broker.resolveApproval({ runId: "RUN-GLOB", approvalId: cmdRmItem.approvalId, decision: "deny" });
+      expect(await cmdRmPending).toMatchObject({ allowed: false, tier: "L3", resolution: "denied" });
+    } finally {
+      broker.clearRun("RUN-GLOB");
+    }
+  });
+
+  test("降噪回归 3：sha256sum 等哈希命令仓内自动放行，越界路径仍触发 read:outside", async () => {
+    const projectRoot = initGitRepo("wb-apr-hash-");
+    const specFile = path.join(projectRoot, ".workbench/items/REQ-063/spec.md");
+    const gitSnap = path.join(projectRoot, "src/core/git/snapshot.ts");
+    fs.mkdirSync(path.dirname(specFile), { recursive: true });
+    fs.mkdirSync(path.dirname(gitSnap), { recursive: true });
+    fs.writeFileSync(specFile, "# spec\n", "utf8");
+    fs.writeFileSync(gitSnap, "export const x = 1;\n", "utf8");
+
+    const broker = new ApprovalBroker();
+    broker.registerRun({
+      runId: "RUN-HASH",
+      root: projectRoot,
+      codeRoot: projectRoot,
+      requirementId: "REQ-063",
+      action: "review",
+      isDesignReview: false,
+      permissionPolicy: "active_review",
+      harness: "codex",
+    });
+
+    try {
+      const ok = await broker.evaluate("RUN-HASH", {
+        protocol: "codex",
+        kind: "command",
+        toolName: "exec",
+        command: "sed -n '1,245p' src/core/git/snapshot.ts; git diff --check HEAD; sha256sum .workbench/items/REQ-063/spec.md",
+      });
+      expect(ok).toMatchObject({ allowed: true, tier: "L1", resolution: "auto_allowed" });
+
+      const outsidePending = broker.evaluate("RUN-HASH", {
+        protocol: "codex",
+        kind: "command",
+        toolName: "exec",
+        command: "sha256sum /etc/passwd",
+      });
+      const item = broker.listPendingApprovals({ runId: "RUN-HASH" })[0]!;
+      expect(item.ruleKey).toBe("read:outside:/etc");
+      broker.resolveApproval({ runId: "RUN-HASH", approvalId: item.approvalId, decision: "deny" });
+      expect(await outsidePending).toMatchObject({ allowed: false, tier: "L3", resolution: "denied" });
+    } finally {
+      broker.clearRun("RUN-HASH");
+    }
+  });
+
+  test("降噪回归 4：复合命令按未放行子段生成 ruleKey，allow_for_run 仅放行已获准子工具而不放行新增工具或 shell 解释器", async () => {
+    const projectRoot = initGitRepo("wb-apr-compound-");
+    const broker = new ApprovalBroker();
+    broker.registerRun({
+      runId: "RUN-COMPOUND",
+      root: projectRoot,
+      codeRoot: projectRoot,
+      requirementId: "REQ-063",
+      action: "review",
+      isDesignReview: false,
+      permissionPolicy: "active_review",
+      harness: "codex",
+    });
+
+    try {
+      const p1 = broker.evaluate("RUN-COMPOUND", {
+        protocol: "codex",
+        kind: "command",
+        toolName: "exec",
+        command: "sed -n '1,5p' README.md; custom-inspector a",
+      });
+      const item1 = broker.listPendingApprovals({ runId: "RUN-COMPOUND" })[0]!;
+      expect(item1.ruleKey).toBe("cmd:custom-inspector");
+      expect(item1.reason).toContain("custom-inspector");
+
+      broker.resolveApproval({
+        runId: "RUN-COMPOUND",
+        approvalId: item1.approvalId,
+        decision: "allow_for_run",
+      });
+      expect(await p1).toMatchObject({ allowed: true, tier: "L3", resolution: "approved_for_run" });
+
+      const p2 = await broker.evaluate("RUN-COMPOUND", {
+        protocol: "codex",
+        kind: "command",
+        toolName: "exec",
+        command: "rg 'Test' README.md; custom-inspector b",
+      });
+      expect(p2).toMatchObject({ allowed: true, tier: "L1", resolution: "approved_for_run" });
+
+      const p3 = broker.evaluate("RUN-COMPOUND", {
+        protocol: "codex",
+        kind: "command",
+        toolName: "exec",
+        command: "rg 'Test' README.md; custom-inspector b; another-tool",
+      });
+      const item3 = broker.listPendingApprovals({ runId: "RUN-COMPOUND" })[0]!;
+      expect(item3.ruleKey).toBe("cmd:another-tool");
+      broker.resolveApproval({ runId: "RUN-COMPOUND", approvalId: item3.approvalId, decision: "deny" });
+      expect(await p3).toMatchObject({ allowed: false, tier: "L3", resolution: "denied" });
+
+      const p4 = broker.evaluate("RUN-COMPOUND", {
+        protocol: "codex",
+        kind: "command",
+        toolName: "exec",
+        command: "rg 'Test' README.md; bash /tmp/evil.sh",
+      });
+      const item4 = broker.listPendingApprovals({ runId: "RUN-COMPOUND" })[0]!;
+      expect(item4.ruleKey).toBe("cmd:exact:bash /tmp/evil.sh");
+      broker.resolveApproval({ runId: "RUN-COMPOUND", approvalId: item4.approvalId, decision: "deny" });
+      expect(await p4).toMatchObject({ allowed: false, tier: "L3", resolution: "denied" });
+    } finally {
+      broker.clearRun("RUN-COMPOUND");
+    }
+  });
 });

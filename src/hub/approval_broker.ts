@@ -161,6 +161,7 @@ const SAFE_READONLY_BINS = new Set([
   "stat",
   "file",
   "which",
+  "type",
   "echo",
   "printf",
   "env",
@@ -169,6 +170,7 @@ const SAFE_READONLY_BINS = new Set([
   "basename",
   "dirname",
   "realpath",
+  "readlink",
   "date",
   "uname",
   "id",
@@ -180,9 +182,67 @@ const SAFE_READONLY_BINS = new Set([
   "awk",
   "diff",
   "jq",
+  "nl",
+  "tac",
+  "rev",
+  "comm",
+  "paste",
+  "column",
+  "strings",
+  "hexdump",
+  "od",
+  "sha256sum",
+  "sha1sum",
+  "sha512sum",
+  "md5sum",
+  "shasum",
+  "cksum",
   "test",
   "[",
 ]);
+
+const EXACT_FALLBACK_BINS = new Set([
+  "sh",
+  "bash",
+  "zsh",
+  "dash",
+  "ksh",
+  "fish",
+  "eval",
+  "exec",
+  "python",
+  "python3",
+  "node",
+  "bun",
+  "deno",
+  "perl",
+  "ruby",
+  "php",
+]);
+
+const FIND_READONLY_VALUE_PREDICATES = new Set([
+  "-name",
+  "-iname",
+  "-path",
+  "-ipath",
+  "-wholename",
+  "-iwholename",
+  "-regex",
+  "-iregex",
+  "-type",
+  "-maxdepth",
+  "-mindepth",
+  "-size",
+  "-mtime",
+  "-ctime",
+  "-atime",
+  "-mmin",
+  "-perm",
+  "-user",
+  "-group",
+]);
+
+const MAX_GLOB_EXPANSION = 256;
 
 const SAFE_GIT_READ_SUBCOMMANDS = new Set([
   "status",
@@ -578,6 +638,17 @@ export function unwrapSingleShellWrapper(command: string): string | null {
   return null;
 }
 
+function isCommandLookupTokens(tokens: string[]): boolean {
+  if (tokens.length === 0 || baseCommandName(tokens[0]!) !== "command") return false;
+  for (let i = 1; i < tokens.length; i += 1) {
+    const arg = tokens[i]!;
+    if (arg === "--") break;
+    if (!arg.startsWith("-")) break;
+    if (/^-[a-zA-Z]*[vV][a-zA-Z]*$/.test(arg)) return true;
+  }
+  return false;
+}
+
 /** 剥离前置 `FOO=1` 环境变量与 `timeout`/`env`/`nice`/`nohup`/`command` 等包装前缀。 */
 function stripCommandPrefixes(tokens: string[]): string[] {
   let idx = 0;
@@ -589,6 +660,9 @@ function stripCommandPrefixes(tokens: string[]): string[] {
     }
     const bin = baseCommandName(tok);
     if (!SHELL_WRAPPERS.has(bin)) break;
+    if (bin === "command" && isCommandLookupTokens(tokens.slice(idx))) {
+      break;
+    }
     idx += 1;
     if (bin === "env") {
       while (idx < tokens.length) {
@@ -2047,6 +2121,10 @@ function isSafeCommandSegment(
     return true;
   }
 
+  if (isCommandLookupTokens(tokens)) {
+    return true;
+  }
+
   const bin = baseCommandName(tokens[0]!);
   if (SAFE_READONLY_BINS.has(bin)) return true;
 
@@ -2123,10 +2201,86 @@ function getAllowedWriteRoots(ctx: NormalizedRunContext): string[] {
   return [];
 }
 
+function getAgentSkillReadRoots(): string[] {
+  const home = os.homedir();
+  const candidates = [
+    path.join(home, ".codex", "skills"),
+    ...(process.env.CODEX_HOME?.trim() ? [path.join(process.env.CODEX_HOME.trim(), "skills")] : []),
+    path.join(home, ".agents", "skills"),
+    path.join(home, ".claude", "skills"),
+    path.join(home, ".opencode", "skills"),
+  ];
+  return Array.from(new Set(candidates.map((dir) => canonicalizeTargetPath(dir, dir))));
+}
+
 function getAllowedReadRoots(ctx: NormalizedRunContext): string[] {
-  const roots = [ctx.canonCodeRoot, ctx.canonRoot];
+  const roots = [ctx.canonCodeRoot, ctx.canonRoot, ...getAgentSkillReadRoots()];
   if (ctx.canonScreenshotOutDir) roots.push(ctx.canonScreenshotOutDir);
   return roots;
+}
+
+function compileSingleLevelGlobRegex(pattern: string): RegExp {
+  let regexStr = "^";
+  for (let i = 0; i < pattern.length; i += 1) {
+    const ch = pattern[i]!;
+    if (ch === "*") {
+      regexStr += ".*";
+    } else if (ch === "?") {
+      regexStr += ".";
+    } else {
+      regexStr += ch.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+    }
+  }
+  regexStr += "$";
+  return new RegExp(regexStr);
+}
+
+function resolveSafeReadTarget(
+  target: string,
+  executionCwd: string,
+  allowedReadRoots: string[],
+  canonCodeRoot: string,
+): { paths: string[]; uncertain: boolean } {
+  if (!/[$`*?{}]/.test(target)) {
+    return { paths: [canonicalizeTargetPath(target, executionCwd)], uncertain: false };
+  }
+  if (/[$`{}]/.test(target)) {
+    return { paths: [canonicalizeTargetPath(target, executionCwd)], uncertain: true };
+  }
+  const dirPart = path.dirname(target);
+  const basePattern = path.basename(target);
+  if (/[$`*?{}]/.test(dirPart)) {
+    return { paths: [canonicalizeTargetPath(target, executionCwd)], uncertain: true };
+  }
+  const canonDir = canonicalizeTargetPath(dirPart, executionCwd);
+  if (!allowedReadRoots.some((root) => isPathWithin(canonDir, root, canonCodeRoot))) {
+    return { paths: [canonDir], uncertain: false };
+  }
+  let entries: string[];
+  try {
+    const stat = fs.statSync(canonDir);
+    if (!stat.isDirectory()) {
+      return { paths: [canonicalizeTargetPath(target, executionCwd)], uncertain: true };
+    }
+    entries = fs.readdirSync(canonDir);
+  } catch {
+    return { paths: [canonicalizeTargetPath(target, executionCwd)], uncertain: true };
+  }
+  const regex = compileSingleLevelGlobRegex(basePattern);
+  const includeHidden = basePattern.startsWith(".");
+  const matched: string[] = [];
+  for (const name of entries) {
+    if (!includeHidden && name.startsWith(".")) continue;
+    if (!regex.test(name)) continue;
+    matched.push(canonicalizeTargetPath(path.join(canonDir, name), executionCwd));
+    if (matched.length > MAX_GLOB_EXPANSION) {
+      return { paths: [canonicalizeTargetPath(target, executionCwd)], uncertain: true };
+    }
+  }
+  if (matched.length === 0) {
+    return { paths: [canonicalizeTargetPath(target, executionCwd)], uncertain: true };
+  }
+  return { paths: matched, uncertain: false };
 }
 
 function isReadOnlyOtherTool(req: ApprovalRequestInput): boolean {
@@ -2150,6 +2304,52 @@ function dedupePaths(paths: string[] | undefined): string[] {
     out.push(trimmed);
   }
   return out;
+}
+
+function computeFallbackRuleKeys(
+  req: ApprovalRequestInput,
+  parsedSegments: Array<{
+    raw: string;
+    tokens: string[];
+    hasUncertainWrite: boolean;
+    hasMutatingFlag: boolean;
+    hasUnsafeOption: boolean;
+  }>,
+  ctx: NormalizedRunContext,
+): { ruleKeys: string[]; unknownBins: string[] } {
+  if (req.kind !== "command" || parsedSegments.length === 0) {
+    return { ruleKeys: [computeFallbackRuleKey(req)], unknownBins: [] };
+  }
+  const unsafeSegments = parsedSegments.filter((seg) => !isSafeCommandSegment(seg.raw, seg.tokens, ctx, seg));
+  if (unsafeSegments.length === 0) {
+    return { ruleKeys: [computeFallbackRuleKey(req)], unknownBins: [] };
+  }
+  if (parsedSegments.length === 1) {
+    const seg = unsafeSegments[0]!;
+    if (!seg.hasUnsafeOption && !seg.hasUncertainWrite && !seg.hasMutatingFlag) {
+      const bin = baseCommandName(seg.tokens[0] ?? "") || "shell";
+      return { ruleKeys: [`cmd:${bin}`], unknownBins: [bin] };
+    }
+  }
+  const ruleKeys: string[] = [];
+  const unknownBins: string[] = [];
+  for (const seg of unsafeSegments) {
+    if (seg.hasUnsafeOption || seg.hasUncertainWrite || seg.hasMutatingFlag) {
+      ruleKeys.push(`cmd:unsafe:${seg.raw}`);
+      continue;
+    }
+    const bin = baseCommandName(seg.tokens[0] ?? "") || "shell";
+    if (EXACT_FALLBACK_BINS.has(bin)) {
+      ruleKeys.push(`cmd:exact:${seg.raw}`);
+    } else {
+      ruleKeys.push(`cmd:${bin}`);
+      unknownBins.push(bin);
+    }
+  }
+  return {
+    ruleKeys: Array.from(new Set(ruleKeys)),
+    unknownBins: Array.from(new Set(unknownBins)),
+  };
 }
 
 function computeFallbackRuleKey(req: ApprovalRequestInput): string {
@@ -2330,8 +2530,10 @@ export class ApprovalBroker {
       }
     }
     // 文件参数必须先归一化再应用命令白名单；无法解释的动态目标交由人工审批。
+    const allowedReadRoots = getAllowedReadRoots(ctx);
     let uncertainReadTargets = false;
     for (const seg of parsedSegments) {
+      if (isCommandLookupTokens(seg.tokens)) continue;
       const bin = baseCommandName(seg.tokens[0] ?? "");
       if (bin === "git") {
         for (let i = 1; i < seg.tokens.length; i++) {
@@ -2346,30 +2548,34 @@ export class ApprovalBroker {
         }
       }
       if (!SAFE_READONLY_BINS.has(bin) && bin !== "sed") continue;
-      if (["echo", "printf", "pwd", "true", "false", "date", "uname", "id", "whoami", "which"].includes(bin)) continue;
+      if (["echo", "printf", "pwd", "true", "false", "date", "uname", "id", "whoami", "which", "type"].includes(bin)) continue;
       const args = seg.tokens.slice(1);
       if (args.some((arg) => ["-exec", "-execdir", "-ok", "-okdir"].includes(arg))) uncertainReadTargets = true;
       if (["rg", "grep", "egrep", "fgrep"].includes(bin)) {
         const readTargets = extractSearchReadTargets(bin, args);
         uncertainReadTargets ||= readTargets.uncertain;
         for (const target of readTargets.paths) {
-          if (/[$`*?{}]/.test(target)) uncertainReadTargets = true;
-          paths.push(canonicalizeTargetPath(target, executionCwd));
+          const resolved = resolveSafeReadTarget(target, executionCwd, allowedReadRoots, ctx.canonCodeRoot);
+          uncertainReadTargets ||= resolved.uncertain;
+          paths.push(...resolved.paths);
         }
       } else if (bin === "sort" || bin === "uniq" || bin === "sed") {
         const analysis = seg.special!;
         uncertainReadTargets ||= analysis.uncertainRead;
         for (const target of analysis.readTargets) {
-          if (/[$`*?{}]/.test(target)) uncertainReadTargets = true;
-          paths.push(canonicalizeTargetPath(target, executionCwd));
+          const resolved = resolveSafeReadTarget(target, executionCwd, allowedReadRoots, ctx.canonCodeRoot);
+          uncertainReadTargets ||= resolved.uncertain;
+          paths.push(...resolved.paths);
         }
       } else {
         if (seg.special?.uncertainRead) uncertainReadTargets = true;
-        if (args.some((arg) => /[$`*?{}]/.test(arg))) uncertainReadTargets = true;
         let skippedExpression = false;
         let pathCount = 0;
         for (let i = 0; i < args.length; i += 1) {
           const arg = args[i]!;
+          if (bin === "find" && (arg === "(" || arg === ")" || arg === "!")) {
+            continue;
+          }
           if (arg.startsWith("-")) {
             if (bin === "tree" && arg === "-o") {
               i += 1;
@@ -2383,17 +2589,30 @@ export class ApprovalBroker {
               i += 2;
               continue;
             }
-            if (arg.includes("=")) uncertainReadTargets = true;
+            if (bin === "find" && FIND_READONLY_VALUE_PREDICATES.has(arg)) {
+              const val = args[++i];
+              if (!val || /[$`]/.test(val)) uncertainReadTargets = true;
+              continue;
+            }
+            if (/[$`]/.test(arg) || arg.includes("=")) uncertainReadTargets = true;
             continue;
           }
           if (["sed", "awk", "jq", "fd"].includes(bin) && !skippedExpression) {
             skippedExpression = true;
             const fileExpression = args.includes("-f") || args.includes("--file");
             if (!fileExpression && (bin === "fd" || (!arg.includes("/") && !arg.startsWith("~") &&
-                !fs.existsSync(path.resolve(executionCwd, arg))))) continue;
+                !fs.existsSync(path.resolve(executionCwd, arg))))) {
+              if (bin === "awk" && (/\bsystem\s*\(|\bgetline\b|[>|]/.test(arg) || /`/.test(arg))) {
+                uncertainReadTargets = true;
+              } else if (/`/.test(arg)) {
+                uncertainReadTargets = true;
+              }
+              continue;
+            }
           }
-          if (/[$`*?{}]/.test(arg)) uncertainReadTargets = true;
-          paths.push(canonicalizeTargetPath(arg, executionCwd));
+          const resolved = resolveSafeReadTarget(arg, executionCwd, allowedReadRoots, ctx.canonCodeRoot);
+          uncertainReadTargets ||= resolved.uncertain;
+          paths.push(...resolved.paths);
           pathCount++;
         }
         const findStart = args.find((arg) => !["-H", "-L", "-P"].includes(arg));
@@ -2570,25 +2789,31 @@ export class ApprovalBroker {
       }
     }
 
-    const fallbackRuleKey = computeFallbackRuleKey(req);
-    if (allowedForRun?.has(fallbackRuleKey)) {
+    const { ruleKeys: allFallbackRuleKeys, unknownBins } = computeFallbackRuleKeys(req, parsedSegments, ctx);
+    if (allFallbackRuleKeys.every((key) => allowedForRun?.has(key))) {
       return Promise.resolve({
         allowed: true,
         tier: "L1",
         resolution: "approved_for_run",
-        ruleKey: fallbackRuleKey,
+        ruleKey: allFallbackRuleKeys[0]!,
       });
     }
+    const pendingRuleKeys = allFallbackRuleKeys.filter((key) => !allowedForRun?.has(key));
+    const fallbackRuleKey = pendingRuleKeys[0] ?? allFallbackRuleKeys[0]!;
+    const pendingUnknownBins = unknownBins.filter((bin) => !allowedForRun?.has(`cmd:${bin}`));
 
     // --- Priority 4: 兜底 L3 Ask-Human ---
     const fallbackReason =
       req.kind === "command"
-        ? "未命中自动放行白名单的命令，需人类确认是否执行"
+        ? pendingUnknownBins.length > 0
+          ? `未命中自动放行白名单的命令（${pendingUnknownBins.join("、")}），需人类确认是否执行`
+          : "未命中自动放行白名单的命令，需人类确认是否执行"
         : req.kind === "file_write"
           ? "未携带明确目标路径的文件写操作，需人类确认"
           : `需人类确认执行工具操作：${toolName}`;
 
     return this.enqueuePendingApproval(ctx, req, {
+      ruleKeys: pendingRuleKeys.length > 0 ? pendingRuleKeys : allFallbackRuleKeys,
       ruleKey: fallbackRuleKey,
       riskLevel: "medium",
       reason: fallbackReason,
