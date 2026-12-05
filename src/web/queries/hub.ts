@@ -249,6 +249,9 @@ export async function openRequirement(id: string): Promise<void> {
 
 export function backHome(): void {
   const ui = useUiStore.getState();
+  ui.setSuppressDefaultSelection(true);
+  ui.setSelectedId(null);
+  ui.setMainView("workspace");
   const savedY = ui.homeScrollY;
   const isMobile = typeof window !== "undefined" && window.matchMedia("(max-width: 820px)").matches;
   if (isMobile) {

@@ -361,6 +361,10 @@ export function WorkspaceView() {
   const canSyncPr = s.stage === "done" && Boolean(s.github?.pr);
   const canApplySandbox = s.stage === "done" && !pendingWrapup && !mergedPr && Boolean(reqData?.sandbox);
   const deliveryOptions = canMerge || canSyncPr || canApplySandbox;
+  const pairedActionIsPrimary = Boolean(
+    !banner.primaryAction && pairedAction?.id === "reopen" &&
+    (s.stage === "cancelled" || (s.stage === "done" && !canDeliver && !canSyncCompletion)),
+  );
   const stageMenuLabel = t(
     language,
     deliveryOptions && filteredOtherActions.length === 0 ? "ws.deliveryOptions" : "ws.actionDetails",
@@ -788,16 +792,16 @@ export function WorkspaceView() {
               <BannerText text={headline} />
               <div className="ws-inline-actions">
                 {banner.primaryAction && renderBannerAction(banner.primaryAction, "default")}
-                {pairedAction && renderBannerAction(pairedAction, "outline")}
+                {pairedAction && renderBannerAction(pairedAction, pairedActionIsPrimary ? "default" : "outline")}
                 {canSyncCompletion && (
-                  <AsyncButton size="sm" type="button" data-testid="sync-wrapup-btn" disabled={busy} onAction={syncCompletion}>
+                  <AsyncButton size="sm" variant={!banner.primaryAction && !canDeliver ? "default" : "outline"} type="button" data-testid="sync-wrapup-btn" disabled={busy} onAction={syncCompletion}>
                     <span className="truncate">{t(language, !s.github?.pr && !canRetryLocalWrapup ? "ws.verifyDelivery" : pendingWrapup || canRetryLocalWrapup ? "ws.wrapupSync" : "ws.syncPr")}</span>
                   </AsyncButton>
                 )}
                 {canDeliver && (
                   <Button
                     size="sm"
-                    variant={s.delivery ? "outline" : "default"}
+                    variant={banner.primaryAction ? "outline" : "default"}
                     type="button"
                     data-testid="open-deliver-btn"
                     disabled={busy}
