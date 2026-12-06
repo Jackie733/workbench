@@ -56,12 +56,12 @@ flowchart TD
         Executor["主动式 CLI 任务调度器 (executor.ts)"]
     end
 
-    subgraph Harnesses["本地 Coding Agent Harnesses"]
-        Codex["codex exec / review (ChatGPT Plus)"]
-        Agy["agy -p (Antigravity / Gemini CLI)"]
-        Qoder["qodercn -p (QoderCN 订阅)"]
-        OpenCode["opencode run (OpenCode Go / Free)"]
-        OMP["omp -p"]
+    subgraph Harnesses["本地 Coding Agent Harnesses (Hybrid RunDriver)"]
+        Codex["codex app-server --stdio (ChatGPT Plus · 全阶段双向 + PreToolUse 审批)"]
+        Qoder["qodercn --acp (QoderCN 订阅 · 通用 ACP 全阶段双向)"]
+        OpenCode["opencode acp (OpenCode Go / Free · 通用 ACP 全阶段双向)"]
+        Agy["agy -p (Antigravity / Gemini CLI · Headless CLI)"]
+        OMP["omp -p (Headless CLI)"]
     end
 
     subgraph Core["Workbench Core (按项目隔离存储 .workbench/)"]
@@ -90,7 +90,7 @@ flowchart TD
    - **守护进程（`daemon.ts`）**：全局 `wb` 命令提供 `wb start | stop | restart | status | open`，在 `~/.workbench-hub/` 维护 `daemon.json`、`hub.log` 与 `hub.json`，默认监听 `127.0.0.1:4318`。
    - **多项目注册中心（`registry.ts`）**：维护已纳管本地 Git 项目列表与全局路由策略；提供安全的本地目录浏览接口（`/api/fs/browse`），支持在 Web UI 直接选择本地项目并完成初始化。
    - **自动探测引擎（`discovery.ts`）**：自动扫描本机可执行 CLI 路径及各客户端已缓存/认证的模型清单与默认角色。
-   - **分阶段路由器与执行器（`routing.ts` / `executor.ts`）**：按阶段配置主模型与备援链，在目标项目根目录异步拉起 CLI 子进程（注入内置 `wb` 可执行路径），通过 WebSocket 实时推流标准输出，支持随时终止、识别额度/限流失败并一键切换备援模型重试。
+   - **分阶段路由器、统一驱动层与运行期控制面（`routing.ts` / `executor.ts` / `drivers/` / `approval_broker.ts`）**：按阶段配置主模型与备援链，通过 `RunDriverRegistry`（Codex App Server → 通用 ACP [`opencode` / `qodercn`] → Headless CLI 安全网）在目标项目根目录异步拉起「1 Run = 1 隔离进程 + `-pgid` 进程组强杀」子进程。主力 CLI 在 `ask`/`design`/`implement`/`fix`/`review` 全阶段走双向协议，支持运行中实时 Steering（并同步写入 `WB-26` 双层总账）与 `ApprovalBroker` 三级权限分流（沙箱常规操作自动放行、只读/Active Reviewer 写源码事前硬拒绝、越界写与高危命令挂起内联非遮挡审批卡片；详见 [APPROVAL_BROKER.md](APPROVAL_BROKER.md)），握手失败自动单次降级至 Headless CLI。
 2. **核心引擎层（Workbench Core — `src/core/`）**
    - 保持按项目独立存储与验证：每个项目的规范（`spec.md`）、方案（`design.md`）、状态（`state.json`）、验证证据（`evidence/`）与人工审查/跨模型审查记录均保存在该项目根目录下 `.workbench/`，绝不混入其他项目。
 3. **通用工具与适配层（`src/mcp/`、`src/cli/`）**
@@ -105,9 +105,9 @@ flowchart TD
 
 | Harness | 对应订阅 / 来源 | 实测探测入口与本机已发现模型 | 非交互调度调用约定 |
 | :--- | :--- | :--- | :--- |
-| **`codex`** | **ChatGPT Plus** | 读取 `~/.codex/models_cache.json` & `~/.codex/config.toml`：<br>• **高推理/旗舰**：`gpt-6.1-sol`、`gpt-6-astra`、`gpt-6.1-terra`、`gpt-6-sol`、`gpt-6-luna`、`codex-auto-review`<br>• **轻量**：`gpt-5.6-sol`、`gpt-5.6-terra`、`gpt-5.6-luna` | 实施/设计：`codex exec -C <root> --full-auto -c model="<model>" -c model_reasoning_effort="<effort>" "<prompt>"`<br>审查：`codex exec review`（或带 Diff 提示词的 `codex exec`） |
-| **`qodercn`** | **QoderCN 订阅** | 执行 `qodercn --list-models`（及 `~/.qoder-cn/settings.json`）：<br>• **旗舰/强推理**：`DeepSeek-V4-Pro`、`Qwen4-Max`、`Kimi-K3.1-Pro`、`GLM-5.3`、`Qwen3.8-Max`、`Kimi-K2.8-Preview`、`Step-5-Preview`、`Auto`<br>• **高性价比/高速**：`Qwen3.8-Flash`、`DeepSeek-Flash`、`GLM-5.3-Flash`、`MiniMax-M3.1-Flash`、`Fast` | `qodercn -p -w <root> --permission-mode auto -m <model> [--reasoning-effort <level>] "<prompt>"` |
-| **`opencode`** | **OpenCode Go / Free & 已认证 Provider** | 执行 `opencode models` 及 `~/.local/share/opencode/auth.json`：<br>• **免费/高吞吐开源模型**：`opencode/deepseek-v4.1-flash-free`、`opencode/glm-5.3-flash-free`、`opencode/minimax-m3.1-flash-free`、`opencode/mimo-v2.6-flash-free`、`opencode/longcat-2.5-free`、`opencode/nemotron-3.5-lightning-free`、`opencode/nemotron-3.5-super-vl-free`、`opencode/flint-40b-free`、`opencode/big-pickle`<br>• **自定义**：支持补充绑定 `OpenCode Go` 付费主力模型 | `opencode run --model <model> --auto "<prompt>"`（在 `<root>` 目录执行） |
+| **`codex`** | **ChatGPT Plus** | 读取 `~/.codex/models_cache.json` & `~/.codex/config.toml`：<br>• **高推理/旗舰**：`gpt-6.1-sol`、`gpt-6-astra`、`gpt-6.1-terra`、`gpt-6-sol`、`gpt-6-luna`、`codex-auto-review`<br>• **轻量**：`gpt-5.6-sol`、`gpt-5.6-terra`、`gpt-5.6-luna` | 全阶段双向主力：`codex app-server --stdio`（原生 `turn/steer` + `PreToolUse` 审批钩子）；降级兜底：`codex exec -C <root> ...` |
+| **`qodercn`** | **QoderCN 订阅** | 执行 `qodercn --list-models`（及 `~/.qoder-cn/settings.json`）：<br>• **旗舰/强推理**：`DeepSeek-V4-Pro`、`Qwen4-Max`、`Kimi-K3.1-Pro`、`GLM-5.3`、`Qwen3.8-Max`、`Kimi-K2.8-Preview`、`Step-5-Preview`、`Auto`<br>• **高性价比/高速**：`Qwen3.8-Flash`、`DeepSeek-Flash`、`GLM-5.3-Flash`、`MiniMax-M3.1-Flash`、`Fast` | 全阶段双向主力：`qodercn --acp --setting-sources project,local [-m <model>] [--reasoning-effort <level>]`（通用 ACP 驱动，支持进程内软续接 Steering 与审批仲裁）；降级兜底：`qodercn -p -w <root> --permission-mode auto ...` |
+| **`opencode`** | **OpenCode Go / Free & 已认证 Provider** | 执行 `opencode models` 及 `~/.local/share/opencode/auth.json`：<br>• **免费/高吞吐开源模型**：`opencode/deepseek-v4.1-flash-free`、`opencode/glm-5.3-flash-free`、`opencode/minimax-m3.1-flash-free`、`opencode/mimo-v2.6-flash-free`、`opencode/longcat-2.5-free`、`opencode/nemotron-3.5-lightning-free`、`opencode/nemotron-3.5-super-vl-free`、`opencode/flint-40b-free`、`opencode/big-pickle`<br>• **自定义**：支持补充绑定 `OpenCode Go` 付费主力模型 | 全阶段双向主力：`opencode acp`（通用 ACP 驱动，支持进程内软续接 Steering 与审批仲裁）；降级兜底：`opencode run --model <model> --auto "<prompt>"` |
 | **`agy`** | **Antigravity / Gemini CLI** | 通过 `agy models` 与本机状态库自动探测可用 Gemini 模型目录（含 `gemini-4-*`、`gemini-3.8-flash-*` 等）与默认思考强度 | 问答/审查：`agy -p "<prompt>" --mode plan [--model <model>] [--effort <level>]`<br>设计/实施/修复：`agy -p "<prompt>" --dangerously-skip-permissions [--model <model>] [--effort <level>]`（省略 `--mode`，由 AGY 按当前配置与主机能力选择模式，避免无终端沙箱时的回退警告；均在 `<root>` 目录执行） |
 | **`omp`** | **oh-my-pi** | 读取 `~/.omp/agent/config.yml`（默认 `openai-codex/gpt-6.1-sol`） | 后台批处理：`omp -p --cwd=<root> --model=<model> "<prompt>"` |
 

@@ -420,8 +420,16 @@ export class HubExecutor {
         waitingApprovalCount?: number;
       }
     > = [];
+    let normalizedRoot = root;
+    if (root) {
+      try {
+        normalizedRoot = canonicalRoot(root);
+      } catch {
+        // Keep raw root when directory is missing or inaccessible so read queries never throw.
+      }
+    }
     for (const job of this.activeJobs.values()) {
-      if (root && job.root !== root) continue;
+      if (normalizedRoot && job.root !== normalizedRoot) continue;
       const liveMetrics = this.traceCollectors.get(job.runId)?.snapshotMetrics();
       out.push({
         id: job.runId,

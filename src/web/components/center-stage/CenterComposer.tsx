@@ -219,7 +219,7 @@ export function CenterComposer({
   };
 
   const addThreadAttachments = async (incoming: File[]) => {
-    if (incoming.length === 0 || attachmentUploading || busy) return;
+    if (incoming.length === 0 || attachmentUploading || busy || activeStreamRunId || canSteer) return;
     const requestProjectId = useUiStore.getState().activeProjectId;
     setAttachmentError(null);
     const existing = useDraftStore.getState().threadAttachmentsByProject[projKey] ?? [];
@@ -354,12 +354,14 @@ export function CenterComposer({
     <div
       className={`center-composer-dock ${dragOver ? "is-drag-over" : ""}`}
       onDragEnter={(event) => {
+        if (activeStreamRunId || canSteer) return;
         if (!event.dataTransfer?.types?.includes("Files")) return;
         event.preventDefault();
         dragDepthRef.current += 1;
         setDragOver(true);
       }}
       onDragOver={(event) => {
+        if (activeStreamRunId || canSteer) return;
         if (!event.dataTransfer?.types?.includes("Files")) return;
         event.preventDefault();
       }}
@@ -373,6 +375,7 @@ export function CenterComposer({
         event.preventDefault();
         dragDepthRef.current = 0;
         setDragOver(false);
+        if (activeStreamRunId || canSteer) return;
         const files = Array.from(event.dataTransfer?.files ?? []);
         if (files.length > 0) void addThreadAttachments(files);
       }}
@@ -677,7 +680,7 @@ export function CenterComposer({
                     : "drawer.placeholder",
             )}
             onPaste={(event) => {
-              if (activeStreamRunId) return;
+              if (activeStreamRunId || canSteer) return;
               const files = extractClipboardFiles(event.clipboardData, language);
               if (files.length === 0) return;
               event.preventDefault();
@@ -713,7 +716,7 @@ export function CenterComposer({
                 data-testid="composer-attach-btn"
                 aria-label={t(language, "attachment.addAria")}
                 title={t(language, "attachment.addAria")}
-                disabled={busy || attachmentUploading || Boolean(activeStreamRunId)}
+                disabled={busy || attachmentUploading || Boolean(activeStreamRunId || canSteer)}
                 onClick={() => attachmentInputRef.current?.click()}
               >
                 <Icon icon={attachmentUploading ? Loader2 : Paperclip} size={14} className={attachmentUploading ? "spin" : undefined} />

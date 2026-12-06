@@ -510,12 +510,12 @@ describe("REQ-050: three-tier driver steering & HTTP/WS control plane", () => {
           fs.writeFileSync(${JSON.stringify(silentReady)}, "1");
         } else if (msg.method === "turn/steer") {
           send({ jsonrpc: "2.0", id: msg.id, result: { turnId: "turn-silent" } });
-          // Wait another 220ms before completing (total elapsed > 400ms > 350ms idleTimeoutMs,
+          // Wait another 450ms before completing (total elapsed > 870ms > 700ms idleTimeoutMs,
           // so it ONLY succeeds if steer reset the idle timer!).
           setTimeout(() => {
             send({ jsonrpc: "2.0", method: "item/completed", params: { threadId: "thr-silent", turnId: "turn-silent", item: { id: "m1", type: "agentMessage", text: "IDLE_RESET_OK" } } });
             send({ jsonrpc: "2.0", method: "turn/completed", params: { threadId: "thr-silent", turn: { id: "turn-silent", status: "completed" } } });
-          }, 220);
+          }, 450);
         }
       });
       `,
@@ -532,10 +532,10 @@ describe("REQ-050: three-tier driver steering & HTTP/WS control plane", () => {
       harness: "codex",
       model: "gpt-mock",
       message: "长静默任务",
-      idleTimeoutMs: 350,
+      idleTimeoutMs: 700,
     });
     await waitForFile(silentReady);
-    await delay(210);
+    await delay(420);
     await idleExecutor.steerRun({
       root: repo,
       requirementId: "REQ-001",

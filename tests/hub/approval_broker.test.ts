@@ -569,8 +569,8 @@ describe("hub/approval_broker", () => {
       action: "implement",
       harness: "codex",
       model: "gpt-test",
-      idleTimeoutMs: 300,
-      timeoutMs: 10_000,
+      idleTimeoutMs: 800,
+      timeoutMs: 15_000,
     });
 
     // 等待审批进入挂起态
@@ -581,13 +581,13 @@ describe("hub/approval_broker", () => {
     );
     expect(pendingItem.ruleKey).toBe("cmd:rm_rf");
 
-    // 等待超过 2x idleTimeoutMs (650ms)，任务必须仍然存活且未被空闲超时杀掉
-    await delay(650);
+    // 等待超过 1.5x idleTimeoutMs (1200ms)，任务必须仍然存活且未被空闲超时杀掉
+    await delay(1200);
     expect(finishedEv).toBeNull();
     expect(executor.getActiveRuns(repo)).toHaveLength(1);
     expect(executor.getActiveRuns(repo)[0]?.waitingApprovalCount).toBe(1);
 
-    // 批准 allow_for_run 后，idleTimer 恢复并在约 300ms 后按时超时结束
+    // 批准 allow_for_run 后，idleTimer 恢复并在约 800ms 后按时超时结束
     executor.resolveRunApproval({
       runId: started.run.id,
       approvalId: pendingItem.approvalId,
@@ -609,7 +609,7 @@ describe("hub/approval_broker", () => {
     expect(captured.turnParams.approvalPolicy).toBe("on-request");
     // 绝不向 Codex 写回 acceptForSession
     expect(captured.decisions).toEqual(["accept"]);
-  });
+  }, 15_000);
 
   test("cancelRun, child crash exit, and stopAllRuns clear pending approvals and emit cancelled events; ACP never selects allow_always", async () => {
     const hubDir = makeTempDir("wb-apr-clear-hub-");
@@ -1921,7 +1921,7 @@ describe("hub/approval_broker", () => {
         command: "sha256sum /etc/passwd",
       });
       const item = broker.listPendingApprovals({ runId: "RUN-HASH" })[0]!;
-      expect(item.ruleKey).toBe("read:outside:/etc");
+      expect(item.ruleKey).toBe(`read:outside:${fs.realpathSync("/etc")}`);
       broker.resolveApproval({ runId: "RUN-HASH", approvalId: item.approvalId, decision: "deny" });
       expect(await outsidePending).toMatchObject({ allowed: false, tier: "L3", resolution: "denied" });
     } finally {

@@ -514,3 +514,20 @@
   - 更新 `src/web/{api,queries,queries/cache,queries/updates,queries/event_updates,queries/requirement_execution,queries/requirements,state/contracts}.ts`、`src/web/components/RoutingSettingsModal.tsx`、`src/web/components/workspace/AcceptanceSummaryPanel.tsx` 与双语字典 `src/web/i18n/catalogs/{zh-CN,en}/{collaboration,workspace}.ts`，打通项目配置持久化、WS 局部失效与验收页一键启停/打开预览体验。
   - 同步更新 `docs/FLOW.md`、`docs/DOMAIN_CONTRACT.md`，新增 `tests/hub/preview_manager.test.ts` 与 `tests/web/flow_phase3_browser.test.ts` 中的 `WB-28 UI` 真实 Chromium 回归用例。
   - 最终编辑后实测：`bun run typecheck` 通过（0 errors）；`tests/hub/preview_manager.test.ts`、`tests/hub/active_reviewer.test.ts`、`tests/hub/dual_layer_handoff.test.ts`、`tests/hub/flow_phase3.test.ts`、`tests/core/engine.test.ts`、`tests/web/i18n.test.ts`、`tests/web/typography_contract.test.ts`、`tests/server/delivery_silent_refresh.test.ts`、`tests/server/ui_update_contract.test.ts` 共 **74 pass, 0 fail**（2662 expects）；真实 Chromium 隔离运行 `tests/web/flow_phase3_browser.test.ts`（含 `WB-25` / `WB-27` / `WB-28` UI）共 **6 pass, 0 fail**（37 expects）。
+
+---
+
+## Hybrid 双向驱动架构与运行期控制面（REQ-047 总纲 · Issue #32）
+
+> 维持「1 Run = 1 隔离进程 + 原生 Session 续接 + `-pgid` 进程组强杀」边界；不做 A2A Mailbox / Swarm、不做常驻进程池、不做 Docker / Credential Proxy，`agy` / `omp` 暂保持 Headless CLI。
+
+### [x] REQ-048 – REQ-051（总纲 REQ-047）：RunDriver 解耦、全阶段 ACP/Codex、运行中 Steering 与 ApprovalBroker 审批流
+
+- **子需求交付**：
+  - **REQ-048（`8955539`）**：抽象统一 `src/hub/drivers/`（`RunDriverRegistry`、`codex_driver.ts`、`acp_driver.ts`、`acp_profiles.ts`、`headless_driver.ts`、`eligibility.ts`、`session.ts`），消除 `requirement_run.ts` 与 `thread_run.ts` 的重复进程/事件接线；旧 `opencode_acp.ts` 收敛为兼容门面。
+  - **REQ-049（`0e1b445`）**：通用 ACP 接入 `qodercn --acp` 与 `opencode acp`，放开 `codex` / `opencode` / `qodercn` 覆盖 `ask`/`design`/`implement`/`fix`/`review` 全五阶段双向协议，补齐 4 项对等门禁与握手失败单次降级至 Headless CLI。
+  - **REQ-050（`b71908f`、`00a6b8a`）**：实现全节点运行中 Steering（Codex 原生 `turn/steer`、ACP 同进程 `cancel_and_continue`、Headless 诚实隐藏），运行中引导同步写入 `WB-26` 双层总账，跨模型切换不丢失上下文。
+  - **REQ-051（`1bcbc55`、`3aa7460`）**：实现 `ApprovalBroker` 三级权限分流（L1 沙箱常规放行、L2 只读/Active Reviewer 事前硬拒绝、L3 越界写与高危命令挂起内联非遮挡审批卡片），接入 Codex `PreToolUse` 同步钩子 + `hooks/list` 校验（详见 [APPROVAL_BROKER.md](APPROVAL_BROKER.md)）与 ACP 权限请求仲裁。
+- **总纲验收收尾（2026-12-06）**：
+  - 修复 `HubExecutor.getActiveRuns(root)` 未做 `canonicalRoot` 规范化导致 macOS 软链路径返回空列表的问题，以及 `f142195` 新布局下 `CenterComposer` 在需求主任务 Steering 期间未禁用附件上传/粘贴/拖拽的问题。
+  - 同步更新 `tests/web/run_steering_browser.test.ts`（适配统一 `CenterStage`/`CenterComposer`/`RunTrackItem` 布局）、`tests/hub/approval_broker.test.ts`（macOS `/etc` 软链路径与空闲超时裕量）与 `tests/hub/trace_hydration.test.ts`（REQ-049 后三级降级链路），并补齐 `docs/DESIGN.md` 与 `docs/TASKS.md`。

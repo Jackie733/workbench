@@ -245,9 +245,9 @@ suite("REQ-050: Running Steering Dual-Entry Browser E2E", () => {
       await page.setViewport({ width: 1440, height: 900 });
       await page.goto(server.url, { waitUntil: "networkidle0" });
       await clickReady(page, '[data-testid="req-row-REQ-001"]');
-      await page.waitForSelector('[data-testid="stage-stepper"]', { timeout: 8000 });
+      await page.waitForSelector('[data-testid="workspace-detail"]', { timeout: 8000 });
 
-      // 1. Start a requirement design run via API so it runs in the background while drawer is closed
+      // 1. Start a requirement design run via API -> docked tray shows quick-focus steer button
       const startRes = await fetch(`${server.url}/api/requirements/REQ-001/run`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -256,24 +256,28 @@ suite("REQ-050: Running Steering Dual-Entry Browser E2E", () => {
       expect(startRes.status).toBe(202);
       await waitForFile(codexReady);
 
-      // Verify top banner quick-focus steer button appears
+      // Verify docked tray quick-focus steer button appears and focuses unified composer
       await page.waitForSelector('[data-testid="banner-steer-btn"]', { timeout: 8000 });
       await clickReady(page, '[data-testid="banner-steer-btn"]');
 
-      // Console drawer opens and focuses console-steer-input automatically
-      await page.waitForSelector('[data-testid="console-steer-bar"]', { timeout: 8000 });
+      await page.waitForSelector('[data-testid="steer-ask-btn"]', { timeout: 8000 });
       await page.waitForFunction(
-        () => document.activeElement === document.querySelector('[data-testid="console-steer-input"]'),
+        () => document.activeElement === document.querySelector("#discuss-input"),
         { timeout: 5000 },
       );
+      const taskAttachDisabled = await page.evaluate(() => {
+        const btn = document.querySelector('[data-testid="composer-attach-btn"]') as HTMLButtonElement | null;
+        return Boolean(btn?.disabled);
+      });
+      expect(taskAttachDisabled).toBe(true);
 
-      // 2. Send a valid steer from console bottom bar -> input clears & trace-user-steer bubble renders live
-      await page.type('[data-testid="console-steer-input"]', "控制台实时纠偏：补齐边界说明");
-      await clickReady(page, '[data-testid="console-steer-submit-btn"]');
+      // 2. Send a valid steer from unified composer -> input clears & trace-user-steer bubble renders live in RunTrackItem
+      await page.type("#discuss-input", "控制台实时纠偏：补齐边界说明");
+      await clickReady(page, '[data-testid="steer-ask-btn"]');
 
       await page.waitForFunction(
         () => {
-          const inp = document.querySelector('[data-testid="console-steer-input"]') as HTMLTextAreaElement | null;
+          const inp = document.querySelector("#discuss-input") as HTMLTextAreaElement | null;
           const bubble = document.querySelector('[data-testid="trace-user-steer"]');
           return Boolean(
             inp &&
@@ -288,12 +292,12 @@ suite("REQ-050: Running Steering Dual-Entry Browser E2E", () => {
 
       // 3. Simulate 409 revision_conflict -> draft MUST be preserved and error toast shown
       fs.writeFileSync(codexRejectSteer, "1");
-      await page.type('[data-testid="console-steer-input"]', "冲突时必须保留的草稿文本");
-      await clickReady(page, '[data-testid="console-steer-submit-btn"]');
+      await page.type("#discuss-input", "冲突时必须保留的草稿文本");
+      await clickReady(page, '[data-testid="steer-ask-btn"]');
 
       await page.waitForFunction(
         () => {
-          const inp = document.querySelector('[data-testid="console-steer-input"]') as HTMLTextAreaElement | null;
+          const inp = document.querySelector("#discuss-input") as HTMLTextAreaElement | null;
           const toastText = document.body.textContent ?? "";
           return Boolean(
             inp &&
@@ -304,37 +308,32 @@ suite("REQ-050: Running Steering Dual-Entry Browser E2E", () => {
         { timeout: 8000 },
       );
 
-      // F-1：请求在途时真实结束回合，之后跨 Tab 恢复为普通消息，保留已有研讨草稿。
+      // F-1：请求在途时真实结束回合，草稿原样保留在统一输入框并可直接作为普通消息发出。
       fs.writeFileSync(codexRejectSteer, "finish");
-      await clickReady(page, '[data-testid="console-steer-submit-btn"]');
+      await clickReady(page, '[data-testid="steer-ask-btn"]');
       await page.waitForFunction(
         () => !document.querySelector('[data-testid="live-agent-banner"]'),
         { timeout: 8000 },
       );
-
-      await clickReady(page, '[data-testid="drawer-tab-discuss"]');
-      await page.type("#discuss-input", "已有研讨草稿");
-      await clickReady(page, '[data-testid="drawer-tab-console"]');
-      await clickReady(page, '[data-testid="drawer-tab-discuss"]');
-      await clickReady(page, '[data-testid="restore-console-steer-draft"]');
-      const restoredDraft = "已有研讨草稿\n\n冲突时必须保留的草稿文本";
-      expect(await page.evaluate(() => (document.querySelector("#discuss-input") as HTMLTextAreaElement).value)).toBe(restoredDraft);
+      expect(await page.evaluate(() => (document.querySelector("#discuss-input") as HTMLTextAreaElement).value)).toBe(
+        "冲突时必须保留的草稿文本",
+      );
+      await page.type("#discuss-input", "，补充说明");
+      const restoredDraft = "冲突时必须保留的草稿文本，补充说明";
+      expect(await page.evaluate(() => (document.querySelector("#discuss-input") as HTMLTextAreaElement).value)).toBe(
+        restoredDraft,
+      );
       await clickReady(page, '[data-testid="run-ask-btn"]');
       await waitForFile(acpReady);
       const sentThread = getProjectThread(repo, listProjectThreads(repo)[0]!.id);
       expect(sentThread.messages.some((m) => m.actor === "human" && m.message === restoredDraft && m.source !== "steer")).toBe(true);
 
-      // 刷新后，已接受引导仍可从历史 Trace 回放。
+      // 刷新后，展开历史 RunTrack 仍可从持久化 Trace 回放已接受引导。
       await page.goto(server.url, { waitUntil: "networkidle0" });
       await clickReady(page, '[data-testid="req-row-REQ-001"]');
-      await page.waitForSelector('[data-testid="stage-stepper"]', { timeout: 8000 });
-      await page.waitForSelector('[data-testid="toggle-drawer-btn"]', { timeout: 8000 });
-      const drawerAlreadyOpen = await page.evaluate(() => Boolean(document.querySelector('[data-testid="right-drawer"].open')));
-      if (!drawerAlreadyOpen) {
-        await clickReady(page, '[data-testid="toggle-drawer-btn"]');
-        await page.waitForSelector('[data-testid="right-drawer"].open', { timeout: 8000 });
-      }
-      await clickReady(page, '[data-testid="drawer-tab-console"]');
+      await page.waitForSelector('[data-testid="workspace-detail"]', { timeout: 8000 });
+      await page.waitForSelector('.run-track-summary', { timeout: 8000 });
+      await clickReady(page, '.run-track-summary');
       await page.waitForFunction(
         () => {
           const bubble = document.querySelector('[data-testid="trace-user-steer"]');
@@ -343,11 +342,8 @@ suite("REQ-050: Running Steering Dual-Entry Browser E2E", () => {
         { timeout: 8000 },
       );
 
-      // 4. Project thread steering: open Discuss tab, send message, steer mid-run via Composer
-      await clickReady(page, '[data-testid="drawer-tab-discuss"]');
+      // 4. Project thread steering: composer remains editable during active ACP thread run, shows steer-ask-btn + stop-ask-btn, disables attachment button
       await page.waitForSelector("#discuss-input", { timeout: 5000 });
-
-      // Composer remains editable, shows steer-ask-btn + stop-ask-btn, disables attachment button
       await page.waitForSelector('[data-testid="steer-ask-btn"]', { timeout: 8000 });
       await page.waitForSelector('[data-testid="stop-ask-btn"]', { timeout: 5000 });
       const attachDisabled = await page.evaluate(() => {
@@ -392,9 +388,6 @@ suite("REQ-050: Running Steering Dual-Entry Browser E2E", () => {
         { timeout: 8000 },
       );
       const editedDraft = "话题实时引导：聚焦性能指标，以及尚未发送的新草稿";
-      expect(await page.evaluate(() => (document.querySelector("#discuss-input") as HTMLTextAreaElement).value)).toBe(editedDraft);
-      await clickReady(page, '[data-testid="drawer-tab-console"]');
-      await clickReady(page, '[data-testid="drawer-tab-discuss"]');
       expect(await page.evaluate(() => (document.querySelector("#discuss-input") as HTMLTextAreaElement).value)).toBe(editedDraft);
 
       // Live stream card renders discuss-stream-steer bubble immediately
@@ -494,9 +487,9 @@ suite("REQ-050: Running Steering Dual-Entry Browser E2E", () => {
       await page.setViewport({ width: 1440, height: 900 });
       await page.goto(server.url, { waitUntil: "networkidle0" });
       await clickReady(page, '[data-testid="req-row-REQ-001"]');
-      await page.waitForSelector('[data-testid="stage-stepper"]', { timeout: 8000 });
+      await page.waitForSelector('[data-testid="workspace-detail"]', { timeout: 8000 });
 
-      // 1. Start headless requirement run -> banner has stop button, NO banner-steer-btn, NO console-steer-bar
+      // 1. Start headless requirement run -> stop buttons appear, NO banner-steer-btn, NO steer-ask-btn
       const startRes = await fetch(`${server.url}/api/requirements/REQ-001/run`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -505,19 +498,15 @@ suite("REQ-050: Running Steering Dual-Entry Browser E2E", () => {
       expect(startRes.status).toBe(202);
 
       await page.waitForSelector('[data-testid="workspace-stop-run-btn"]', { timeout: 8000 });
-      await clickReady(page, '[data-testid="toggle-drawer-btn"]');
-      await page.waitForSelector('[data-testid="right-drawer"].open', { timeout: 8000 });
-      await clickReady(page, '[data-testid="drawer-tab-console"]');
       await page.waitForSelector('[data-testid="cancel-run-btn"]', { timeout: 8000 });
 
       const reqSteerUi = await page.evaluate(() => ({
         hasBannerSteer: Boolean(document.querySelector('[data-testid="banner-steer-btn"]')),
-        hasConsoleSteerBar: Boolean(document.querySelector('[data-testid="console-steer-bar"]')),
+        hasSteerAskBtn: Boolean(document.querySelector('[data-testid="steer-ask-btn"]')),
       }));
-      expect(reqSteerUi).toEqual({ hasBannerSteer: false, hasConsoleSteerBar: false });
+      expect(reqSteerUi).toEqual({ hasBannerSteer: false, hasSteerAskBtn: false });
 
       // 2. Start headless thread run -> composer shows stop-ask-btn, NO steer-ask-btn
-      await clickReady(page, '[data-testid="drawer-tab-discuss"]');
       await page.waitForSelector("#discuss-input", { timeout: 5000 });
       await page.type("#discuss-input", "Headless 话题测试");
       await clickReady(page, '[data-testid="run-ask-btn"]');

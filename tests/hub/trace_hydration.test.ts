@@ -305,12 +305,14 @@ echo "PLAIN_RETRY_OK"
     });
 
     await secondFinished;
-    expect(finishedEvents.length).toBeGreaterThanOrEqual(2);
+    expect(finishedEvents.length).toBeGreaterThanOrEqual(3);
     expect(finishedEvents[0]?.status).toBe("failed");
+    expect(finishedEvents[1]?.status).toBe("failed");
     expect(finishedEvents.at(-1)?.status).toBe("succeeded");
     const runs = getRequirement(repo, "REQ-001").state.agentRuns ?? [];
-    expect(runs.length).toBe(2);
-    expect(executor.getLiveLog(runs[1]!.id)).toContain("PLAIN_RETRY_OK");
+    // REQ-049 放开 design 双向协议后，自动降级链路为：App Server 握手失败 → Headless --json 失败 → Headless 纯文本成功。
+    expect(runs.length).toBe(3);
+    expect(executor.getLiveLog(runs[2]!.id)).toContain("PLAIN_RETRY_OK");
   }, { timeout: 15000 });
 
   test("prunes expired trace/context/log files while keeping run-*.json metadata intact", async () => {
