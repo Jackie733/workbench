@@ -36,6 +36,7 @@ import { RunTraceCollector } from "../trace_collector.ts";
 import type { HarnessId, ModelTarget } from "../types.ts";
 import { isHealthyForNativeResume } from "./helpers.ts";
 import { ActiveJob, ExecutorHost, globalActiveRunIds, StartThreadRunInput } from "./types.ts";
+import { createBufferedDiskAppender, pruneFinishedRunLogs } from "./helpers.ts";
 import { finalizeThreadRun } from "./thread_finalize.ts";
 
 export async function executeThreadRun(
@@ -320,6 +321,8 @@ export async function executeThreadRun(
     tracePath: traceRelPath,
   };
 
+  let diskLog: ReturnType<typeof createBufferedDiskAppender> | undefined;
+  let runLogBytes = 0;
   let persistedRunningRecord: AgentRunRecord | null = null;
   let emittedStarted = false;
   let collector!: RunTraceCollector;
@@ -441,20 +444,12 @@ export async function executeThreadRun(
     };
 
     const liveLogPath = resolveSafePath(base, `${WORKBENCH_DIR}/${logRelPath}`);
-    const appendDiskLog = (text: string) => {
-      if (!text) return;
-      try {
-        if (fs.existsSync(path.dirname(liveLogPath))) {
-          fs.appendFileSync(liveLogPath, text, "utf8");
-        }
-      } catch {
-        // Real-time disk flush is best-effort.
-      }
-    };
+    diskLog = createBufferedDiskAppender(liveLogPath);
 
     const initialCmdLine = `$ ${plan.spawn.displayCommand}\n`;
+    runLogBytes = Buffer.byteLength(initialCmdLine, "utf8");
     host.runLogs.set(runId, initialCmdLine);
-    appendDiskLog(initialCmdLine);
+    diskLog.append(initialCmdLine);
     child = spawn(plan.spawn.command, plan.spawn.args, {
       cwd: base,
       detached: process.platform !== "win32",
@@ -536,17 +531,7 @@ export async function executeThreadRun(
     throw startupErr;
   }
 
-  const liveLogPath = resolveSafePath(base, `${WORKBENCH_DIR}/${logRelPath}`);
-  const appendDiskLog = (text: string) => {
-    if (!text) return;
-    try {
-      if (fs.existsSync(path.dirname(liveLogPath))) {
-        fs.appendFileSync(liveLogPath, text, "utf8");
-      }
-    } catch {
-      // Real-time disk flush is best-effort.
-    }
-  };
+  const liveLog = diskLog ?? createBufferedDiskAppender(resolveSafePath(base, `${WORKBENCH_DIR}/${logRelPath}`));
 
   const { idleTimeoutMs, maxDurationMs } = resolveRunTimeouts("ask", {
     timeoutMs: input.timeoutMs,
@@ -565,17 +550,19 @@ export async function executeThreadRun(
   const cleanReplyParts: string[] = [];
   let capturedSessionId: string | undefined;
   let diagnosticLog = "";
+  let diagnosticLogBytes = 0;
 
-  const emitCleanChunk = (rawChunk: string) => {
-    const text = sanitizeOutput(rawChunk, 64 * 1024).text;
+  const appendSanitizedChunk = (text: string) => {
     if (!text) return;
-    const cur = (host.runLogs.get(runId) ?? "") + text;
-    const bounded =
-      Buffer.byteLength(cur, "utf8") > MAX_RUN_LOG_BYTES
-        ? clipHeadTailUtf8(cur, 1_500_000, 2_500_000).text
-        : cur;
-    host.runLogs.set(runId, bounded);
-    appendDiskLog(text);
+    const textBytes = Buffer.byteLength(text, "utf8");
+    let cur = (host.runLogs.get(runId) ?? "") + text;
+    runLogBytes += textBytes;
+    if (runLogBytes > MAX_RUN_LOG_BYTES) {
+      cur = clipHeadTailUtf8(cur, 1_500_000, 2_500_000, { alreadySanitized: true }).text;
+      runLogBytes = Buffer.byteLength(cur, "utf8");
+    }
+    host.runLogs.set(runId, cur);
+    liveLog.append(text);
     host.emit({
       type: "agent.run.output",
       root: base,
@@ -586,17 +573,24 @@ export async function executeThreadRun(
       at: Date.now(),
     });
   };
+
+  const emitCleanChunk = (rawChunk: string) => {
+    appendSanitizedChunk(sanitizeOutput(rawChunk, 64 * 1024).text);
+  };
   emitWarningChunk = emitCleanChunk;
 
   // 故障归因仅消费驱动输出；人类引导、命令展示与宿主提示只进入展示日志。
   const emitDriverChunk = (rawChunk: string) => {
     const text = sanitizeOutput(rawChunk, 64 * 1024).text;
     if (!text) return;
-    const next = diagnosticLog + text;
-    diagnosticLog = Buffer.byteLength(next, "utf8") > MAX_RUN_LOG_BYTES
-      ? clipHeadTailUtf8(next, 1_500_000, 2_500_000).text
-      : next;
-    emitCleanChunk(text);
+    const textBytes = Buffer.byteLength(text, "utf8");
+    diagnosticLog += text;
+    diagnosticLogBytes += textBytes;
+    if (diagnosticLogBytes > MAX_RUN_LOG_BYTES) {
+      diagnosticLog = clipHeadTailUtf8(diagnosticLog, 1_500_000, 2_500_000, { alreadySanitized: true }).text;
+      diagnosticLogBytes = Buffer.byteLength(diagnosticLog, "utf8");
+    }
+    appendSanitizedChunk(text);
   };
 
   const permissionPolicy: RunPermissionPolicy = "read_only";
@@ -686,18 +680,24 @@ export async function executeThreadRun(
     clearTimers();
     if (job.killTimer) clearTimeout(job.killTimer);
 
+    liveLog.flushSync();
     return finalizeThreadRun({
       host, input, base, threadId, runId, target, job, poolInfo, startedAt,
       canResumeSameHarness, useRpcStdio: plan.spawn.stdioPipe, structuredJsonEnabled, cleanReplyParts,
       readReplyTail: () => session.readReplyTail(), readSessionId: () => capturedSessionId,
-      flushOutput: () => session.flush(),
+      flushOutput: () => {
+        session.flush();
+        liveLog.flushSync();
+      },
       readDiagnosticLog: () => diagnosticLog,
       maxDurationMs, idleTimeoutMs, collector, handoffMode, record, focusedReq, dispatchReason, tier,
       targetKey, dispatchSeq, resumedSessionId, currentMessageId: currentMessage?.id,
       updateThread: (thread) => {
         currentThread = thread;
       },
-    }, exitCode, spawnErr, rpcOpts);
+    }, exitCode, spawnErr, rpcOpts).finally(() => {
+      pruneFinishedRunLogs(host.runLogs, host.activeJobs);
+    });
   };
 
   void session.done

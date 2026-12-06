@@ -9,18 +9,28 @@ const WEB_DIR = path.join(ROOT, "src/web");
 const FIXTURE_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "wb-icons-bundle-"));
 fs.symlinkSync(path.join(ROOT, "node_modules"), path.join(FIXTURE_DIR, "node_modules"), "dir");
 
-// Same browser build configuration as src/server/index.ts (Bun 1.3.14, esm/browser/minify:false).
-const BUILD_CONFIG = { target: "browser", format: "esm", minify: false } as const;
+// Same browser build configuration as src/server/web_assets.ts (esm/browser/splitting:true, minify:false for readable inspection).
+const BUILD_CONFIG = { target: "browser", format: "esm", minify: false, splitting: true } as const;
 const BASELINE = { bun: "1.3.14", raw: 1_285_575, gzip: 230_480 };
 
-async function build(entrypoint: string): Promise<{ raw: number; gzip: number; js: string }> {
+async function build(entrypoint: string): Promise<{ raw: number; entryRaw: number; gzip: number; js: string }> {
   const result = await Bun.build({ entrypoints: [entrypoint], ...BUILD_CONFIG });
   if (!result.success || result.outputs.length === 0) {
     throw new Error(result.logs.map((log) => log.message).join("; "));
   }
-  const js = await result.outputs[0]!.text();
-  const bytes = Buffer.from(js);
-  return { raw: bytes.byteLength, gzip: gzipSync(bytes).byteLength, js };
+  const parts: string[] = [];
+  let raw = 0;
+  let entryRaw = 0;
+  let gzip = 0;
+  for (const output of result.outputs) {
+    const text = await output.text();
+    parts.push(text);
+    const bytes = Buffer.from(text);
+    raw += bytes.byteLength;
+    gzip += gzipSync(bytes).byteLength;
+    if (output.kind === "entry-point") entryRaw = bytes.byteLength;
+  }
+  return { raw, entryRaw, gzip, js: parts.join("\n") };
 }
 
 function fixture(name: string, source: string): string {
@@ -76,21 +86,14 @@ describe("icon dependency and bundle contract", () => {
 
     console.log(
       `[REQ-001] bundle before raw=${BASELINE.raw} gzip=${BASELINE.gzip}; ` +
-        `after raw=${app.raw} gzip=${app.gzip} (Bun ${Bun.version}, esm/browser/minify:false)`,
+        `after entryRaw=${app.entryRaw} totalRaw=${app.raw} gzip=${app.gzip} (Bun ${Bun.version}, esm/browser/splitting:true/minify:false)`,
     );
 
-    // Bundle includes React 19, Zustand, TanStack Query, ReactMarkdown, jsdiff, coss UI (@base-ui/react), and tree-shaken Lucide icons.
-    // Ensure it stays well below adding the un-tree-shaken Lucide catalog on top.
-    // 2026-11 threshold raised from 2.7MB to 2.9MB after bilingual UI (REQ-003) and model favorites (REQ-002),
-    // to 3.2MB after adding execution observability, run audit inspector, and global InsightsView,
-    // to 3.8MB raw / 720KB gzip after replacing hand-drawn SVGs with modular tree-shaken chart.js (+~98KB gzip),
-    // and to 4.3MB raw / 820KB gzip after migrating all remaining UI controls to coss UI (@base-ui/react, including Select/Tabs/Checkbox/RadioGroup/AlertDialog/Tooltip),
-    // and to 4.4MB raw / 830KB gzip after FLOW v2 UI additions (worktree settings, setupScript banner, decision/stale-block/delivery controls),
-    // and to 4.55MB raw / 850KB gzip after dual-track streaming discuss UI and in-page attachment lightbox (REQ-025),
-    // and to 4.6MB raw / 865KB gzip after flat workbench UI & acceptance gate redesign;
-    // the un-tree-shaken catalog baseline (fixture raw ≈ 1.52MB) remains the real guard (~5.9MB if broken).
-    expect(app.raw).toBeLessThan(4_600_000);
-    expect(app.gzip).toBeLessThan(865_000);
+    // With code splitting enabled, the initial entry chunk stays well below the unsplit threshold
+    // while total split output stays well below pulling the un-tree-shaken Lucide catalog (~6.3MB if broken).
+    expect(app.entryRaw).toBeLessThan(2_500_000);
+    expect(app.raw).toBeLessThan(5_000_000);
+    expect(app.gzip).toBeLessThan(950_000);
   });
 
   test("static named imports tree-shake instead of pulling the whole catalog", async () => {

@@ -294,13 +294,16 @@ export function HomeView(props: HomeViewProps = {}) {
     projectId: targetProjectId,
   }), [allBaseItems, scope, activeRunList, targetProjectId]);
 
-  const mergeEntryMap = new Map<string, { entry: NonNullable<typeof mergeOrder>["ordered"][number]; rank: number }>();
-  (mergeOrder?.ordered ?? []).forEach((entry, idx) => {
-    mergeEntryMap.set(entry.requirementId, { entry, rank: idx + 1 });
-  });
-  const sandboxMap = new Map(activeSandboxes.map((s) => [s.requirementId, s]));
+  const mergeEntryMap = useMemo(() => {
+    const map = new Map<string, { entry: NonNullable<typeof mergeOrder>["ordered"][number]; rank: number }>();
+    (mergeOrder?.ordered ?? []).forEach((entry, idx) => {
+      map.set(entry.requirementId, { entry, rank: idx + 1 });
+    });
+    return map;
+  }, [mergeOrder]);
+  const sandboxMap = useMemo(() => new Map(activeSandboxes.map((s) => [s.requirementId, s])), [activeSandboxes]);
 
-  const visible = filteredItems(listSource, query, language);
+  const visible = useMemo(() => filteredItems(listSource, query, language), [listSource, query, language]);
   const visibleThreads = useMemo(() => {
     const rawThreads = threadsData?.threads ?? [];
     if (scope === "decisions" || scope === "done") return [];

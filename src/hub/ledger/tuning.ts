@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { getRequirement, listRequirements } from "../../core/engine.ts";
-import { canonicalRoot } from "../../core/fs.ts";
+import { canonicalRoot, resolveSafePath } from "../../core/fs.ts";
+import { listRequirementIds, readRequirementStateOnly } from "../../core/store.ts";
 import { WORKBENCH_DIR } from "../../core/types.ts";
 import { readHubConfig } from "../registry.ts";
 import { readRunLedger } from "./storage.ts";
@@ -303,16 +303,21 @@ export function computeTuningReport(options: { roots?: string[]; hubDir?: string
   const scannedProjects = Array.from(candidateRoots).sort();
 
   for (const root of scannedProjects) {
-    let summaries: ReturnType<typeof listRequirements> = [];
+    let ids: string[] = [];
+    let itemsDir: string;
     try {
-      summaries = listRequirements(root, { scope: "all" });
+      ids = listRequirementIds(root);
+      itemsDir = resolveSafePath(root, `${WORKBENCH_DIR}/items`);
     } catch {
       continue;
     }
-    for (const sum of summaries) {
+    for (const reqId of ids) {
       try {
-        const detail = getRequirement(root, sum.id);
-        const { state } = detail;
+        const state = readRequirementStateOnly(root, reqId, {
+          verifiedBase: root,
+          verifiedItemsDir: itemsDir,
+          skipProjectCheck: true,
+        });
         const bucket: TuningTrackBucket =
           state.kind === "bug" ? "bug" : state.track === "fast_track" ? "fast_track" : "plan_first";
 

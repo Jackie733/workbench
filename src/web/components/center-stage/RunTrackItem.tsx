@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { BarChart3, Check, ChevronDown, ChevronRight, Loader2, Square, X } from "lucide-react";
 import type { AgentRunRecord } from "../../../core/types.ts";
 import { formatAgentActionLabel, formatAgentStatusLabel, t, type UiLanguage } from "../../i18n.ts";
@@ -15,7 +15,7 @@ import { Button } from "../ui/button.tsx";
 
 const EMPTY_TRACE: never[] = [];
 
-export function RunTrackItem({
+export const RunTrackItem = memo(function RunTrackItem({
   reqId,
   run,
   index,
@@ -32,15 +32,14 @@ export function RunTrackItem({
 }) {
   const liveRun = useStreamStore((s) => s.activeRuns[run.id]);
   const liveMetrics = useStreamStore((s) => s.liveRunMetrics[run.id]);
-  const rawLog = useStreamStore((s) => s.liveRunLogs[run.id] ?? "");
-  const trace = useStreamStore((s) => s.runTraces[run.id]);
-  const traceEvents = trace?.events ?? EMPTY_TRACE;
-  const traceHydrated = Boolean(trace?.hydrated);
-  const logHydrated = useStreamStore((s) => Boolean(s.logHydrated[run.id]));
-
   const effectiveRun = liveRun ? (liveMetrics ? { ...liveRun, ...liveMetrics } : liveRun) : run;
   const isRunning = effectiveRun.status === "running";
   const [expanded, setExpanded] = useState(() => isRunning || effectiveRun.status === "failed");
+  const rawLog = useStreamStore((s) => (expanded ? (s.liveRunLogs[run.id] ?? "") : ""));
+  const trace = useStreamStore((s) => (expanded ? s.runTraces[run.id] : undefined));
+  const traceEvents = trace?.events ?? EMPTY_TRACE;
+  const traceHydrated = Boolean(trace?.hydrated);
+  const logHydrated = useStreamStore((s) => (expanded ? Boolean(s.logHydrated[run.id]) : false));
   const [flashing, setFlashing] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const handledFocusNonceRef = useRef(0);
@@ -191,4 +190,4 @@ export function RunTrackItem({
       )}
     </div>
   );
-}
+});

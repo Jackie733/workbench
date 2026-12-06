@@ -150,12 +150,23 @@ export function evaluateCriteriaCoverage(
   let optionalTotal = 0;
   let optionalPassed = 0;
   const manualChecksById = new Map((state.manualChecks ?? []).map((mc) => [mc.criterionId, mc]));
+  const verificationsByCriterion = new Map<string, EvaluatedVerification[]>();
+  for (const ev of evaluatedVerifications) {
+    for (const cid of ev.record.criterionIds) {
+      let bucket = verificationsByCriterion.get(cid);
+      if (!bucket) {
+        bucket = [];
+        verificationsByCriterion.set(cid, bucket);
+      }
+      bucket.push(ev);
+    }
+  }
 
   for (const criterion of state.criteria) {
     const isManual = isManualCriterion(criterion);
     const manualCheck = manualChecksById.get(criterion.id);
 
-    const matching = isManual ? [] : evaluatedVerifications.filter((ev) => ev.record.criterionIds.includes(criterion.id));
+    const matching = isManual ? [] : (verificationsByCriterion.get(criterion.id) ?? []);
     const verificationIds = matching.map((ev) => ev.record.id);
     const currentPass = matching.find((ev) => ev.effectiveState === "passed");
     const latest = matching.length > 0 ? matching[matching.length - 1]! : null;

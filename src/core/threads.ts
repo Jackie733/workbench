@@ -23,8 +23,10 @@ import {
   canonicalRoot,
   listDirSafe,
   readBoundedText,
+  readJsonlTraceIncremental,
   readJsonStrict,
   resolveSafePath,
+  resolveSafeSubpath,
   withProjectWriteLock,
 } from "./fs.ts";
 import { isProjectInitialized } from "./store.ts";
@@ -183,14 +185,54 @@ function rebuildThreadsIndexFromDisk(base: string): ThreadsIndex {
   };
 }
 
+interface ThreadsIndexCacheEntry {
+  sig: string;
+  index: ThreadsIndex;
+}
+
+interface ThreadFileCacheEntry {
+  sig: string;
+  thread: ProjectThread;
+}
+
+const THREADS_INDEX_CACHE_MAX = 64;
+const THREAD_FILE_CACHE_MAX = 64;
+const threadsIndexCache = new Map<string, ThreadsIndexCacheEntry>();
+const threadFileCache = new Map<string, ThreadFileCacheEntry>();
+
+function lruThreadSet<K, V>(map: Map<K, V>, key: K, value: V, max: number): void {
+  map.delete(key);
+  map.set(key, value);
+  if (map.size > max) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+}
+
 function readThreadsIndexSafe(base: string): ThreadsIndex {
   const idxPath = resolveSafePath(base, THREADS_INDEX_REL);
-  if (!fs.existsSync(idxPath)) {
+  let st: fs.Stats;
+  try {
+    st = fs.lstatSync(idxPath);
+  } catch {
+    threadsIndexCache.delete(idxPath);
     return rebuildThreadsIndexFromDisk(base);
   }
+  if (st.isSymbolicLink()) {
+    threadsIndexCache.delete(idxPath);
+    return rebuildThreadsIndexFromDisk(base);
+  }
+  const sig = `${st.dev}:${st.ino}:${st.mtimeMs}:${st.size}`;
+  const cached = threadsIndexCache.get(idxPath);
+  if (cached && cached.sig === sig) {
+    return cached.index;
+  }
   try {
-    return validateThreadsIndex(readJsonStrict<unknown>(idxPath, 1024 * 1024));
+    const index = validateThreadsIndex(readJsonStrict<unknown>(idxPath, 1024 * 1024));
+    lruThreadSet(threadsIndexCache, idxPath, { sig, index }, THREADS_INDEX_CACHE_MAX);
+    return index;
   } catch {
+    threadsIndexCache.delete(idxPath);
     return rebuildThreadsIndexFromDisk(base);
   }
 }
@@ -206,13 +248,63 @@ function writeThreadsIndexWithUpsert(base: string, summary: ThreadSummary | null
     threads: capped,
   };
   validateThreadsIndex(idx);
-  atomicWriteJson(resolveSafePath(base, THREADS_INDEX_REL), idx);
+  const idxPath = resolveSafePath(base, THREADS_INDEX_REL);
+  atomicWriteJson(idxPath, idx);
+  threadsIndexCache.delete(idxPath);
 }
 
 function readThreadFromDisk(base: string, threadId: string): ProjectThread {
   assertThreadId(threadId);
   const filePath = resolveSafePath(base, threadJsonRel(threadId));
-  return validateProjectThread(readJsonStrict<unknown>(filePath, MAX_THREAD_BYTES), threadId);
+  let st: fs.Stats;
+  try {
+    st = fs.lstatSync(filePath);
+  } catch (error) {
+    threadFileCache.delete(filePath);
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      throw new WorkbenchError("not_found", `文件不存在: ${path.basename(filePath)}`);
+    }
+    throw error;
+  }
+  if (st.isSymbolicLink()) {
+    threadFileCache.delete(filePath);
+    throw new WorkbenchError("symlink_not_allowed", `不允许读取符号链接: ${filePath}`);
+  }
+  const sig = `${st.dev}:${st.ino}:${st.mtimeMs}:${st.size}`;
+  const cached = threadFileCache.get(filePath);
+  if (cached && cached.sig === sig) {
+    return structuredClone(cached.thread);
+  }
+  const thread = validateProjectThread(readJsonStrict<unknown>(filePath, MAX_THREAD_BYTES), threadId);
+  lruThreadSet(threadFileCache, filePath, { sig, thread }, THREAD_FILE_CACHE_MAX);
+  return structuredClone(thread);
+}
+
+function readThreadFromDiskReadonly(base: string, threadId: string): ProjectThread {
+  assertThreadId(threadId);
+  const filePath = resolveSafePath(base, threadJsonRel(threadId));
+  let st: fs.Stats;
+  try {
+    st = fs.lstatSync(filePath);
+  } catch (error) {
+    threadFileCache.delete(filePath);
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      throw new WorkbenchError("not_found", `文件不存在: ${path.basename(filePath)}`);
+    }
+    throw error;
+  }
+  if (st.isSymbolicLink()) {
+    threadFileCache.delete(filePath);
+    throw new WorkbenchError("symlink_not_allowed", `不允许读取符号链接: ${filePath}`);
+  }
+  const sig = `${st.dev}:${st.ino}:${st.mtimeMs}:${st.size}`;
+  const cached = threadFileCache.get(filePath);
+  if (cached && cached.sig === sig) {
+    return cached.thread;
+  }
+  const thread = validateProjectThread(readJsonStrict<unknown>(filePath, MAX_THREAD_BYTES), threadId);
+  lruThreadSet(threadFileCache, filePath, { sig, thread }, THREAD_FILE_CACHE_MAX);
+  return thread;
 }
 
 function deriveThreadTitleFromMessage(message: string): string {
@@ -324,7 +416,7 @@ export function readThreadMessageAttachment(
   if (!RUN_TOKEN_RE.test(messageId) || !isAttachmentId(attachmentId)) {
     throw new WorkbenchError("not_found", "附件不存在");
   }
-  const thread = readThreadFromDisk(base, threadId);
+  const thread = readThreadFromDiskReadonly(base, threadId);
   const message = thread.messages.find((m) => m.id === messageId);
   const metas = normalizeAttachments(message?.attachments) ?? [];
   const meta = metas.find((m) => m.id === attachmentId);
@@ -691,8 +783,9 @@ export function getThreadRunTrace(
   assertInitialized(base);
   assertThreadId(threadId);
   assertValidRunId(runId);
-  const jsonPath = resolveSafePath(base, `${threadRunsRel(threadId)}/run-${runId}.json`);
-  const tracePath = resolveSafePath(base, `${threadRunsRel(threadId)}/run-${runId}.events.jsonl`);
+  const runsDir = resolveSafePath(base, threadRunsRel(threadId));
+  const jsonPath = resolveSafeSubpath(runsDir, base, `run-${runId}.json`);
+  const tracePath = resolveSafeSubpath(runsDir, base, `run-${runId}.events.jsonl`);
   const record = validateAgentRunRecord(readJsonStrict<unknown>(jsonPath, 256 * 1024));
   const afterSeq =
     typeof opts.afterSeq === "number" && Number.isFinite(opts.afterSeq) ? Math.max(0, Math.floor(opts.afterSeq)) : 0;
@@ -705,28 +798,13 @@ export function getThreadRunTrace(
     return { record, events: [], nextSeq: 0, totalEvents: 0, hasMore: false, traceAvailable: false };
   }
 
-  const raw = readBoundedText(tracePath, MAX_RUN_TRACE_BYTES + 1024 * 1024);
-  const parsed: RunTraceEvent[] = [];
-  for (const line of raw.split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    try {
-      const obj = JSON.parse(trimmed) as RunTraceEvent;
-      if (obj && typeof obj === "object" && typeof obj.seq === "number" && typeof obj.type === "string") {
-        parsed.push(obj);
-      }
-    } catch {
-      // Ignore partial trailing line while active process writes.
-    }
-  }
-
-  const totalEvents = parsed.length;
-  const filtered = parsed.filter((ev) => ev.seq > afterSeq);
-  const hasMore = filtered.length > limit;
-  const events = hasMore ? filtered.slice(0, limit) : filtered;
-  const lastAllSeq = parsed.length > 0 ? parsed[parsed.length - 1]!.seq : afterSeq;
-  const nextSeq = events.length > 0 ? events[events.length - 1]!.seq : Math.max(afterSeq, lastAllSeq);
-  return { record, events, nextSeq, totalEvents, hasMore, traceAvailable: true };
+  const res = readJsonlTraceIncremental<RunTraceEvent>(
+    tracePath,
+    MAX_RUN_TRACE_BYTES + 1024 * 1024,
+    afterSeq,
+    limit,
+  );
+  return { record, ...res, traceAvailable: true };
 }
 
 function tryParseJsonTolerant(raw: string): unknown {
@@ -929,7 +1007,7 @@ export async function applyThreadAction(
   try {
     // Phase 1: Validate thread, pending status, payload & target preconditions under lock.
     const prepared = await withProjectWriteLock(base, () => {
-      const thread = readThreadFromDisk(base, threadId);
+      const thread = readThreadFromDiskReadonly(base, threadId);
       const { action } = locateMessageAndAction(thread, input.messageId, input.actionId);
       if (action.status !== "pending") {
         throw new WorkbenchError("revision_conflict", `操作卡片 ${input.actionId} 已处于 ${action.status} 状态，不能重复执行`, {
@@ -1020,7 +1098,7 @@ export async function applyThreadAction(
 
     // Phase 3: Persist applied status onto thread.json & index.json atomically.
     return await withProjectWriteLock(base, () => {
-      const thread = readThreadFromDisk(base, threadId);
+      const thread = readThreadFromDiskReadonly(base, threadId);
       const { msgIdx, actIdx, message, action } = locateMessageAndAction(thread, input.messageId, input.actionId);
       if (action.status !== "pending") {
         throw new WorkbenchError("revision_conflict", `操作卡片 ${input.actionId} 状态已变化`);
@@ -1148,7 +1226,7 @@ export async function dismissThreadAction(
         actionId: input.actionId,
       });
     }
-    const thread = readThreadFromDisk(base, threadId);
+    const thread = readThreadFromDiskReadonly(base, threadId);
     const { msgIdx, actIdx, message, action } = locateMessageAndAction(thread, input.messageId, input.actionId);
     if (action.status !== "pending") {
       throw new WorkbenchError("revision_conflict", `操作卡片 ${input.actionId} 已处理`);

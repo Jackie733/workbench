@@ -29,6 +29,10 @@ export function eventQueryImpact(event: Record<string, unknown>, hub?: HubStateR
   const id = typeof event.requirementId === "string" ? event.requirementId : typeof event.id === "string" ? event.id : undefined;
   const threadId = typeof event.threadId === "string" ? event.threadId : undefined;
   const impact: QueryImpact = { projectId, ...(id ? { requirementIds: [id] } : {}), ...(threadId ? { threadIds: [threadId] } : {}) };
+  if (type === "agent.run.started") return {
+    ...impact,
+    areas: threadId ? ["thread", "threads", "hub"] : ["requirement", "requirements", "runs", "hub"],
+  };
   if (type.startsWith("agent.run.")) return {
     ...impact,
     areas: threadId ? ["thread", "threads", "hub", "insights"] : ["requirement", "requirements", "runs", "diff", "delivery", "hub", "insights"],

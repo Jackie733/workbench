@@ -22,7 +22,10 @@ export async function getRequirementDeliveryPreview(
   const sandboxActive = Boolean(sandbox);
   const codeRoot = sandbox ? sandbox.worktreePath : base;
   const codeRootKind = sandbox ? "sandbox" : "project";
-  const tree = await inspectWorkingTreeForDelivery(codeRoot);
+  const [tree, remoteProvider] = await Promise.all([
+    inspectWorkingTreeForDelivery(codeRoot),
+    resolveProjectRemoteProvider(base, projectMeta, deps),
+  ]);
   const acceptedSet = new Set((bundle.acceptanceSnapshot?.git.files ?? []).map((f) => f.path));
 
   const candidates: DeliveryCandidateFile[] = tree.files.map((f) => ({
@@ -33,7 +36,6 @@ export async function getRequirementDeliveryPreview(
     inAcceptedSnapshot: acceptedSet.has(f.path),
   }));
 
-  const remoteProvider = await resolveProjectRemoteProvider(base, projectMeta, deps);
   const explicitBaseBranch =
     remoteProvider === "gitee"
       ? projectMeta.gitee?.defaultBaseBranch?.trim() || undefined
@@ -62,10 +64,10 @@ export async function getRequirementDeliveryPreview(
     : tree.branch && tree.branch !== baseBranch
       ? baseBranch
       : null;
-  let effectiveAheadCount =
-    tree.isGitRepo && aheadRef ? await countCommitsBetween(codeRoot, aheadRef, "HEAD") : 0;
-  const wipCommitCount =
-    tree.isGitRepo && sandbox && aheadRef ? await countWipCommitsBetween(codeRoot, aheadRef, "HEAD") : 0;
+  let [effectiveAheadCount, wipCommitCount] = await Promise.all([
+    tree.isGitRepo && aheadRef ? countCommitsBetween(codeRoot, aheadRef, "HEAD") : Promise.resolve(0),
+    tree.isGitRepo && sandbox && aheadRef ? countWipCommitsBetween(codeRoot, aheadRef, "HEAD") : Promise.resolve(0),
+  ]);
 
   const isFeaturePrefix = /^(?:feat|fix|rsi|chore|hotfix|bugfix|refactor|docs|test)\//i;
   if (
@@ -122,7 +124,7 @@ export async function getRequirementDeliveryPreview(
 
   let treeMatchesAcceptance = true;
   let treeMismatchReason: string | null = null;
-  const currentSnap = tree.isGitRepo ? await observeGitSnapshot(codeRoot) : null;
+  const currentSnap = tree.isGitRepo ? (tree.snapshot ?? (await observeGitSnapshot(codeRoot))) : null;
   if (state.stage === "done" && state.acceptance && currentSnap?.fingerprint) {
     const snapshotMatch = matchesAcceptedOrCleanSyncSnapshot(
       currentSnap.fingerprint,

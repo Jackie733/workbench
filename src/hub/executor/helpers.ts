@@ -1,4 +1,6 @@
 import { execFileSync } from "node:child_process";
+import * as fs from "node:fs";
+import * as path from "node:path";
 import { extractMergeConflictContext } from "../../core/git.ts";
 import { isHeavyVerificationCommand } from "../../core/runner.ts";
 import { type AgentAction, type AgentRunRecord, type RequirementDetail } from "../../core/types.ts";
@@ -188,6 +190,99 @@ export async function buildConflictHandoffContext(
     conflictFiles: driftInfo.conflictFiles,
     ...(mainCommitsSummary ? { mainCommitsSummary } : {}),
     ...(conflictExcerpt ? { conflictExcerpt } : {}),
+  };
+}
+
+const MAX_RETAINED_FINISHED_RUN_LOGS = 16;
+
+/**
+ * Evicts finished run logs beyond a small LRU cap so long-running Hub daemons
+ * never leak hundreds of megabytes of historical logs while keeping recent handoff tails intact.
+ */
+export function pruneFinishedRunLogs(
+  runLogs: Map<string, string>,
+  activeJobs: ReadonlyMap<string, unknown>,
+): void {
+  let finishedCount = 0;
+  for (const runId of runLogs.keys()) {
+    if (!activeJobs.has(runId)) finishedCount += 1;
+  }
+  if (finishedCount <= MAX_RETAINED_FINISHED_RUN_LOGS) return;
+  let toDrop = finishedCount - MAX_RETAINED_FINISHED_RUN_LOGS;
+  for (const runId of runLogs.keys()) {
+    if (toDrop <= 0) break;
+    if (activeJobs.has(runId)) continue;
+    runLogs.delete(runId);
+    toDrop -= 1;
+  }
+}
+
+export interface BufferedDiskAppender {
+  append(text: string): void;
+  flushSync(): void;
+}
+
+/**
+ * Batches live `.log` appends (flushing every 40ms or 16 KB) instead of doing
+ * blocking `existsSync` + `appendFileSync` on every stdout chunk.
+ */
+export function createBufferedDiskAppender(filePath: string, flushIntervalMs = 40, flushBytes = 16 * 1024): BufferedDiskAppender {
+  const dir = path.dirname(filePath);
+  const dirExists = fs.existsSync(dir);
+  let chunks: string[] = [];
+  let pendingBytes = 0;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let writing = false;
+  let closed = false;
+
+  const drainAsync = () => {
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    if (writing || chunks.length === 0 || !dirExists) return;
+    const payload = chunks.join("");
+    chunks = [];
+    pendingBytes = 0;
+    writing = true;
+    fs.appendFile(filePath, payload, "utf8", () => {
+      writing = false;
+      if (!closed && chunks.length > 0) {
+        drainAsync();
+      }
+    });
+  };
+
+  return {
+    append(text: string) {
+      if (!text || !dirExists) return;
+      chunks.push(text);
+      pendingBytes += text.length;
+      if (pendingBytes >= flushBytes) {
+        drainAsync();
+      } else if (!timer) {
+        timer = setTimeout(drainAsync, flushIntervalMs);
+        timer.unref?.();
+      }
+    },
+    flushSync() {
+      closed = true;
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      if (!dirExists || chunks.length === 0) return;
+      const payload = chunks.join("");
+      chunks = [];
+      pendingBytes = 0;
+      try {
+        if (fs.existsSync(dir)) {
+          fs.appendFileSync(filePath, payload, "utf8");
+        }
+      } catch {
+        // Real-time disk flush is best-effort.
+      }
+    },
   };
 }
 

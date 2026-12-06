@@ -21,7 +21,12 @@ type WebAsset = {
   gzip: AssetRepresentation;
 };
 
-type WebBundle = { html: string; css: WebAsset; js: WebAsset };
+type WebBundle = {
+  html: string;
+  css: WebAsset;
+  js: WebAsset;
+  chunks: Map<string, WebAsset>;
+};
 
 export interface WebAssets {
   reloadWebBundle(opts?: { manual?: boolean; broadcast?: boolean }): Promise<{ reloaded: boolean }>;
@@ -60,11 +65,16 @@ function selectEncoding(header: string | null): "identity" | "gzip" | null {
   return identity > 0 ? "identity" : null;
 }
 
-function serveWebAsset(req: Request, asset: WebAsset, contentType: string): Response {
+function serveWebAsset(
+  req: Request,
+  asset: WebAsset,
+  contentType: string,
+  cacheControl = "no-cache",
+): Response {
   const encoding = selectEncoding(req.headers.get("Accept-Encoding"));
   const headers = new Headers({
     "Content-Type": contentType,
-    "Cache-Control": "no-cache",
+    "Cache-Control": cacheControl,
     Vary: "Accept-Encoding",
   });
   if (!encoding) return new Response(null, { status: 406, headers });
@@ -83,6 +93,37 @@ function serveWebAsset(req: Request, asset: WebAsset, contentType: string): Resp
   return new Response(method === "HEAD" ? null : representation.body, { headers });
 }
 
+// Fast recursive mtime+size signature for dev-mode rebuild deduplication (avoids 3x rebuild per page load).
+function computeWebDirSignature(webDir: string): string {
+  const parts: string[] = [];
+  const walk = (dir: string, relPrefix: string) => {
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (entry.name.startsWith(".") || entry.name === "node_modules") continue;
+      const full = path.join(dir, entry.name);
+      const rel = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) {
+        walk(full, rel);
+      } else if (entry.isFile()) {
+        try {
+          const st = fs.lstatSync(full);
+          parts.push(`${rel}:${st.mtimeMs}:${st.size}`);
+        } catch {
+          // ignore transient files
+        }
+      }
+    }
+  };
+  walk(webDir, "");
+  parts.sort();
+  return parts.join("|");
+}
+
 // Bun 1.3.14 在同进程重复 Bun.build 且相关模块已被运行时加载时会抛出 EBADF/EISDIR，
 // 因此非开发模式下同一 webDir 的初始构建结果在进程内共享；开发模式与显式 reload 仍每次重新构建。
 const initialWebBundles = new Map<string, Promise<WebBundle | null>>();
@@ -97,12 +138,26 @@ async function buildWebBundle(webDir: string, isDevWeb: boolean): Promise<WebBun
   const html = fs.readFileSync(htmlPath, "utf8");
   let css = fs.existsSync(cssPath) ? fs.readFileSync(cssPath, "utf8") : "";
   if (css.includes('@import "tailwindcss"') || css.includes("@import 'tailwindcss'")) {
-    const { compile } = await import("@tailwindcss/node");
+    const { compile, optimize } = await import("@tailwindcss/node");
     const { Scanner } = await import("@tailwindcss/oxide");
     const scanner = new Scanner({ sources: [{ base: webDir, pattern: "**/*", negated: false }] });
     const candidates = scanner.scan();
     const compiler = await compile(css, { base: webDir, onDependency() {} });
     css = compiler.build(candidates);
+    if (!isDevWeb) {
+      try {
+        css = optimize(css, { minify: true }).code;
+      } catch {
+        // Keep unminified Tailwind output if optimizer fails on unusual syntax.
+      }
+    }
+  } else if (!isDevWeb && css.trim().length > 0) {
+    try {
+      const { optimize } = await import("@tailwindcss/node");
+      css = optimize(css, { minify: true }).code;
+    } catch {
+      // Keep original CSS on non-Tailwind test fixtures if optimizer fails.
+    }
   }
   const buildCommit = readSourceRevision()?.slice(0, 12) ?? "";
   const buildTime = new Date().toISOString();
@@ -111,6 +166,12 @@ async function buildWebBundle(webDir: string, isDevWeb: boolean): Promise<WebBun
     target: "browser",
     format: "esm",
     minify: !isDevWeb,
+    splitting: true,
+    publicPath: "/",
+    naming: {
+      entry: "app.js",
+      chunk: "chunks/[name]-[hash].js",
+    },
     define: {
       "process.env.NODE_ENV": JSON.stringify(isDevWeb ? "development" : "production"),
       __WORKBENCH_BUILD_COMMIT__: JSON.stringify(buildCommit),
@@ -121,8 +182,21 @@ async function buildWebBundle(webDir: string, isDevWeb: boolean): Promise<WebBun
     const msgs = build.logs.map((l) => l.message).join("; ");
     throw new Error(`构建前端 Web UI 失败: ${msgs}`);
   }
-  const js = await build.outputs[0]!.text();
-  return { html, css: prepareWebAsset(css), js: prepareWebAsset(js) };
+  let entryJs = "";
+  const chunks = new Map<string, WebAsset>();
+  for (const output of build.outputs) {
+    const normalized = output.path.replace(/^\.\//, "").replace(/^\/+/, "");
+    const text = await output.text();
+    if (output.kind === "entry-point" || normalized === "app.js") {
+      entryJs = text;
+    } else {
+      chunks.set(`/${normalized}`, prepareWebAsset(text));
+    }
+  }
+  if (!entryJs) {
+    entryJs = await build.outputs[0]!.text();
+  }
+  return { html, css: prepareWebAsset(css), js: prepareWebAsset(entryJs), chunks };
 }
 
 export async function createWebAssets(
@@ -131,6 +205,10 @@ export async function createWebAssets(
   broadcastUi: (event: Record<string, unknown>) => void,
 ): Promise<WebAssets> {
   let cachedWeb: WebBundle | null;
+  let cachedDevSig = isDevWeb ? computeWebDirSignature(webDir) : "";
+  let inFlightDevBuild: Promise<WebBundle | null> | null = null;
+  const brandCache = new Map<string, { sig: string; body: ArrayBuffer }>();
+
   if (isDevWeb) {
     cachedWeb = await buildWebBundle(webDir, isDevWeb);
   } else {
@@ -145,13 +223,35 @@ export async function createWebAssets(
     cachedWeb = await initial;
   }
 
+  const ensureDevBundleFresh = async (): Promise<WebBundle | null> => {
+    const sig = computeWebDirSignature(webDir);
+    if (sig === cachedDevSig && cachedWeb !== undefined) {
+      return cachedWeb;
+    }
+    if (!inFlightDevBuild) {
+      const targetSig = sig;
+      inFlightDevBuild = buildWebBundle(webDir, true)
+        .then((built) => {
+          cachedWeb = built;
+          cachedDevSig = targetSig;
+          return built;
+        })
+        .finally(() => {
+          inFlightDevBuild = null;
+        });
+    }
+    return inFlightDevBuild;
+  };
+
   const reloadWebBundle = async (opts?: {
     manual?: boolean;
     broadcast?: boolean;
   }): Promise<{ reloaded: boolean }> => {
+    const nextSig = isDevWeb ? computeWebDirSignature(webDir) : "";
     const rebuilt = await buildWebBundle(webDir, isDevWeb);
     if (!rebuilt) return { reloaded: false };
     cachedWeb = rebuilt;
+    if (isDevWeb) cachedDevSig = nextSig;
     if (!isDevWeb) initialWebBundles.set(webDir, Promise.resolve(rebuilt));
     if (opts?.broadcast !== false) {
       broadcastUi({ type: "workbench.reload_ui", manual: opts?.manual === true, at: Date.now() });
@@ -171,12 +271,22 @@ export async function createWebAssets(
             headers: { Allow: "GET, HEAD", "Cache-Control": "no-store" },
           });
         }
+        const brandPath = path.join(webDir, "brand", brandAsset.file);
         let body: ArrayBuffer;
         try {
-          const file = fs.readFileSync(path.join(webDir, "brand", brandAsset.file));
-          body = new ArrayBuffer(file.byteLength);
-          new Uint8Array(body).set(file);
+          const st = fs.statSync(brandPath);
+          const sig = `${st.mtimeMs}:${st.size}`;
+          const hit = brandCache.get(brandPath);
+          if (hit && hit.sig === sig) {
+            body = hit.body;
+          } else {
+            const file = fs.readFileSync(brandPath);
+            body = new ArrayBuffer(file.byteLength);
+            new Uint8Array(body).set(file);
+            brandCache.set(brandPath, { sig, body });
+          }
         } catch {
+          brandCache.delete(brandPath);
           return new Response("Not Found", { status: 404, headers: { "Cache-Control": "no-store" } });
         }
         return new Response(method === "HEAD" ? null : body, {
@@ -189,7 +299,7 @@ export async function createWebAssets(
       }
 
       if (isDevWeb) {
-        cachedWeb = await buildWebBundle(webDir, isDevWeb);
+        cachedWeb = await ensureDevBundleFresh();
       }
 
       if (!cachedWeb) {
@@ -204,6 +314,15 @@ export async function createWebAssets(
       }
       if (url.pathname === "/app.js") {
         return serveWebAsset(req, cachedWeb.js, "application/javascript; charset=utf-8");
+      }
+      const chunkAsset = cachedWeb.chunks.get(url.pathname);
+      if (chunkAsset) {
+        return serveWebAsset(
+          req,
+          chunkAsset,
+          "application/javascript; charset=utf-8",
+          "public, max-age=31536000, immutable",
+        );
       }
       return new Response(req.method === "HEAD" ? null : cachedWeb.html, {
         headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" },

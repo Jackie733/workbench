@@ -289,14 +289,23 @@ export async function steerRequirementRunAction(
   }
 }
 
-export async function hydratePendingApprovals(): Promise<void> {
+let pendingApprovalsInFlight: Promise<void> | null = null;
+
+export function hydratePendingApprovals(): Promise<void> {
+  if (pendingApprovalsInFlight) return pendingApprovalsInFlight;
   const snapshotStartedAt = Date.now();
-  try {
-    const res = await api.listPendingApprovals({ scope: "all" });
-    useStreamStore.getState().syncPendingApprovals(res.approvals, snapshotStartedAt);
-  } catch {
-    // 审批快照拉取失败不清空已有实时状态，等待下次同步。
-  }
+  pendingApprovalsInFlight = api
+    .listPendingApprovals({ scope: "all" })
+    .then((res) => {
+      useStreamStore.getState().syncPendingApprovals(res.approvals, snapshotStartedAt);
+    })
+    .catch(() => {
+      // 审批快照拉取失败不清空已有实时状态，等待下次同步。
+    })
+    .finally(() => {
+      pendingApprovalsInFlight = null;
+    });
+  return pendingApprovalsInFlight;
 }
 
 export async function resolveRunApprovalAction(

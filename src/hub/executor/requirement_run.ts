@@ -28,6 +28,7 @@ import type { DriverAttachOptions, DriverCapabilities, RunPermissionPolicy } fro
 import { isModelCoolingDown } from "../telemetry.ts";
 import { RunTraceCollector } from "../trace_collector.ts";
 import type { HarnessId, ModelTarget } from "../types.ts";
+import { createBufferedDiskAppender, pruneFinishedRunLogs } from "./helpers.ts";
 import { finalizeRequirementRun } from "./requirement_finalize.ts";
 import { prepareRequirementHandoff } from "./requirement_handoff.ts";
 import { resolveChainStartSignature } from "./attention.ts";
@@ -515,18 +516,11 @@ export async function executeRequirementRun(
   };
 
   const liveLogPath = path.join(base, WORKBENCH_DIR, "items", id, "runs", `run-${runId}.log`);
-  const appendDiskLog = (text: string) => {
-    if (!text) return;
-    try {
-      if (fs.existsSync(path.dirname(liveLogPath))) {
-        fs.appendFileSync(liveLogPath, text, "utf8");
-      }
-    } catch {
-      // Real-time disk flush is best-effort.
-    }
-  };
+  const diskLog = createBufferedDiskAppender(liveLogPath);
+  const appendDiskLog = (text: string) => diskLog.append(text);
 
   const initialCmdLine = `$ ${plan.spawn.displayCommand}\n`;
+  let runLogBytes = Buffer.byteLength(initialCmdLine, "utf8");
   host.runLogs.set(runId, initialCmdLine);
   appendDiskLog(initialCmdLine);
   const child = spawn(plan.spawn.command, plan.spawn.args, {
@@ -607,16 +601,18 @@ export async function executeRequirementRun(
   const cleanReplyParts: string[] = [];
   let capturedSessionId: string | undefined;
   let diagnosticLog = "";
+  let diagnosticLogBytes = 0;
 
-  const emitCleanChunk = (rawChunk: string) => {
-    const text = sanitizeOutput(rawChunk, 64 * 1024).text;
+  const appendSanitizedChunk = (text: string) => {
     if (!text) return;
-    const cur = (host.runLogs.get(runId) ?? "") + text;
-    const bounded =
-      Buffer.byteLength(cur, "utf8") > MAX_RUN_LOG_BYTES
-        ? clipHeadTailUtf8(cur, 1_500_000, 2_500_000).text
-        : cur;
-    host.runLogs.set(runId, bounded);
+    const textBytes = Buffer.byteLength(text, "utf8");
+    let cur = (host.runLogs.get(runId) ?? "") + text;
+    runLogBytes += textBytes;
+    if (runLogBytes > MAX_RUN_LOG_BYTES) {
+      cur = clipHeadTailUtf8(cur, 1_500_000, 2_500_000, { alreadySanitized: true }).text;
+      runLogBytes = Buffer.byteLength(cur, "utf8");
+    }
+    host.runLogs.set(runId, cur);
     appendDiskLog(text);
     host.emit({
       type: "agent.run.output",
@@ -627,17 +623,24 @@ export async function executeRequirementRun(
       at: Date.now(),
     });
   };
+
+  const emitCleanChunk = (rawChunk: string) => {
+    appendSanitizedChunk(sanitizeOutput(rawChunk, 64 * 1024).text);
+  };
   emitWarningChunk = emitCleanChunk;
 
   // 故障归因仅消费驱动输出；人类引导、命令展示与宿主提示只进入展示日志。
   const emitDriverChunk = (rawChunk: string) => {
     const text = sanitizeOutput(rawChunk, 64 * 1024).text;
     if (!text) return;
-    const next = diagnosticLog + text;
-    diagnosticLog = Buffer.byteLength(next, "utf8") > MAX_RUN_LOG_BYTES
-      ? clipHeadTailUtf8(next, 1_500_000, 2_500_000).text
-      : next;
-    emitCleanChunk(text);
+    const textBytes = Buffer.byteLength(text, "utf8");
+    diagnosticLog += text;
+    diagnosticLogBytes += textBytes;
+    if (diagnosticLogBytes > MAX_RUN_LOG_BYTES) {
+      diagnosticLog = clipHeadTailUtf8(diagnosticLog, 1_500_000, 2_500_000, { alreadySanitized: true }).text;
+      diagnosticLogBytes = Buffer.byteLength(diagnosticLog, "utf8");
+    }
+    appendSanitizedChunk(text);
   };
 
   const projectMeta = getProjectStatus(base).project;
@@ -753,17 +756,23 @@ export async function executeRequirementRun(
       }
     }
 
+    diskLog.flushSync();
     return finalizeRequirementRun({
       host, input, base, id, codeRoot, target, job, poolInfo, startedAt, runId,
       canResumeSameHarness, useRpcStdio: plan.spawn.stdioPipe, structuredJsonEnabled, snapshotBefore, isDesignReview,
       cleanReplyParts, readReplyTail: () => session.readReplyTail(), readSessionId: () => capturedSessionId,
-      flushOutput: () => session.flush(),
+      flushOutput: () => {
+        session.flush();
+        diskLog.flushSync();
+      },
       readDiagnosticLog: () => diagnosticLog,
       maxDurationMs, idleTimeoutMs, emitCleanChunk, preSpecMarkdown, preDesignMarkdown,
       projectContext, specHashBefore, collector, handoffMode, traceRelPath, contextRelPath,
       currentDetail, dispatchReason, composition, tier, isAskTrack,
       providerSessionKey, dispatchSeq, resumedSessionId,
-    }, exitCode, spawnErr, rpcOpts);
+    }, exitCode, spawnErr, rpcOpts).finally(() => {
+      pruneFinishedRunLogs(host.runLogs, host.activeJobs);
+    });
   };
 
   void session.done

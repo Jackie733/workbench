@@ -13,6 +13,8 @@ import { HubExecutor } from "../hub/executor.ts";
 import { appendRunLedger, type RunLedgerEntry } from "../hub/ledger.ts";
 import { PreviewManager } from "../hub/preview.ts";
 import {
+  findHubProjectByRoot,
+  findHubProjectIdByRoot,
   isAutoRegistrableProjectRoot,
   readHubConfig,
   registerHubProject,
@@ -34,7 +36,7 @@ import {
   sessionCookieHeader,
   verifyLoginPassword,
 } from "./auth.ts";
-import { createHubApiHandler, findProjectId } from "./hub_api.ts";
+import { createHubApiHandler } from "./hub_api.ts";
 import { createProjectApiHandler, httpStatusForError, jsonResponse, readBody } from "./project_api.ts";
 import { removeServerDiscovery, writeServerDiscovery, type ServerRuntimeInfo } from "./runtime.ts";
 import { createWebAssets } from "./web_assets.ts";
@@ -68,9 +70,8 @@ export async function startWorkbenchServer(options: {
   const isAuthenticated = createSessionVerifier(hubDir);
   const webDir = options.webDir ?? path.resolve(import.meta.dir, "../web");
   const isDevWeb = process.env.WORKBENCH_DEV_WEB === "1";
-  const webAssets = await createWebAssets(webDir, isDevWeb, (event) => broadcastUi(event));
   const enrichLedgerEntry = (entry: RunLedgerEntry): RunLedgerEntry => {
-    const project = readHubConfig().projects.find((project) => project.root === entry.projectRoot);
+    const project = findHubProjectByRoot(entry.projectRoot);
     return { ...entry, ...(project ? { projectId: project.id, projectName: project.name } : {}) };
   };
   const executor =
@@ -95,17 +96,24 @@ export async function startWorkbenchServer(options: {
   const recoveryRoots = hubMode
     ? [defaultRoot, ...readHubConfig().projects.map((p) => p.root)]
     : [defaultRoot];
-  await executor.recoverOrphanedRuns(recoveryRoots).catch((err) => {
-    console.error(`[workbench] orphan run recovery warning: ${err instanceof Error ? err.message : String(err)}`);
-  });
+
+  // Parallelize web asset bundling with orphan run recovery to cut cold startup latency.
+  const [webAssets] = await Promise.all([
+    createWebAssets(webDir, isDevWeb, (event) => broadcastUi(event)),
+    executor.recoverOrphanedRuns(recoveryRoots).catch((err) => {
+      console.error(`[workbench] orphan run recovery warning: ${err instanceof Error ? err.message : String(err)}`);
+    }),
+  ]);
 
   const uiSockets = new Set<ServerWebSocket<WsClientData>>();
   const watchers = new Map<string, fs.FSWatcher>();
   const watchDebounces = new Map<string, ReturnType<typeof setTimeout>>();
 
-  const broadcastUi = (event: Record<string, unknown>) => {
-    const projectId = typeof event.root === "string" && hubMode ? findProjectId(readHubConfig(), event.root) : undefined;
-    const payload = JSON.stringify({ ...event, ...(projectId ? { projectId } : {}) });
+  const STREAM_BATCH_MS = 32;
+  const pendingStreamEvents = new Map<string, Record<string, unknown>>();
+  let streamFlushTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const sendPayloadToUi = (payload: string) => {
     for (const ws of uiSockets) {
       try {
         ws.send(payload);
@@ -115,12 +123,69 @@ export async function startWorkbenchServer(options: {
     }
   };
 
+  const flushPendingStreamEvents = () => {
+    if (streamFlushTimer) {
+      clearTimeout(streamFlushTimer);
+      streamFlushTimer = null;
+    }
+    if (pendingStreamEvents.size === 0) return;
+    if (uiSockets.size === 0) {
+      pendingStreamEvents.clear();
+      return;
+    }
+    for (const ev of pendingStreamEvents.values()) {
+      sendPayloadToUi(JSON.stringify(ev));
+    }
+    pendingStreamEvents.clear();
+  };
+
+  const broadcastUi = (event: Record<string, unknown>) => {
+    if (uiSockets.size === 0) return;
+    const hasProjectId = typeof event.projectId === "string" && event.projectId.length > 0;
+    const projectId = hasProjectId
+      ? (event.projectId as string)
+      : typeof event.root === "string" && hubMode
+        ? findHubProjectIdByRoot(event.root)
+        : undefined;
+    const enriched = !hasProjectId && projectId ? { ...event, projectId } : event;
+
+    const eventType = enriched.type;
+    if (
+      (eventType === "agent.run.delta" && typeof enriched.runId === "string" && typeof enriched.delta === "string") ||
+      (eventType === "agent.run.output" && typeof enriched.runId === "string" && typeof enriched.chunk === "string")
+    ) {
+      const channel = typeof enriched.channel === "string" ? enriched.channel : "";
+      const key = `${eventType}:${enriched.runId}:${channel}`;
+      const existing = pendingStreamEvents.get(key);
+      if (existing) {
+        if (eventType === "agent.run.delta") {
+          existing.delta = String(existing.delta ?? "") + enriched.delta;
+        } else {
+          existing.chunk = String(existing.chunk ?? "") + enriched.chunk;
+        }
+        existing.at = enriched.at;
+      } else {
+        pendingStreamEvents.set(key, { ...enriched });
+      }
+      if (!streamFlushTimer) {
+        streamFlushTimer = setTimeout(flushPendingStreamEvents, STREAM_BATCH_MS);
+      }
+      return;
+    }
+
+    // Flush buffered stream deltas before lifecycle/other events to preserve event ordering.
+    if (pendingStreamEvents.size > 0) {
+      flushPendingStreamEvents();
+    }
+    sendPayloadToUi(JSON.stringify(enriched));
+  };
+
 
   const { reloadWebBundle } = webAssets;
 
   const unsubExecutor = executor.subscribe((ev) => {
-    const cfg = hubMode ? readHubConfig() : null;
-    const projectId = cfg ? findProjectId(cfg, ev.root) : undefined;
+    if (uiSockets.size === 0) return;
+    const projectId = hubMode && ev.root ? findHubProjectIdByRoot(ev.root) : undefined;
     const payload: Record<string, unknown> = {
       ...(ev as unknown as Record<string, unknown>),
       ...(projectId ? { projectId } : {}),
@@ -322,7 +387,29 @@ export async function startWorkbenchServer(options: {
 
       if (url.pathname.startsWith("/api/")) {
         try {
-          return await handleApi(req, url);
+          const response = await handleApi(req, url);
+          // Thresholded gzip compression for JSON API payloads (>1 KB) when client accepts gzip.
+          const acceptEncoding = req.headers.get("accept-encoding") ?? "";
+          const contentType = response.headers.get("content-type") ?? "";
+          if (
+            response.status === 200 &&
+            req.method !== "HEAD" &&
+            /\bgzip\b/i.test(acceptEncoding) &&
+            contentType.startsWith("application/json") &&
+            !response.headers.has("content-encoding")
+          ) {
+            const rawBuf = new Uint8Array(await response.arrayBuffer());
+            if (rawBuf.byteLength >= 1024) {
+              const compressed = Bun.gzipSync(rawBuf);
+              const headers = new Headers(response.headers);
+              headers.set("Content-Encoding", "gzip");
+              headers.set("Vary", "Accept-Encoding");
+              headers.set("Content-Length", String(compressed.byteLength));
+              return new Response(compressed, { status: response.status, headers });
+            }
+            return new Response(rawBuf, { status: response.status, headers: response.headers });
+          }
+          return response;
         } catch (error) {
           if (error instanceof WorkbenchError) {
             return jsonResponse({ error: error.toJSON() }, httpStatusForError(error.code));
@@ -388,6 +475,11 @@ export async function startWorkbenchServer(options: {
       previewManager.stopAll();
       for (const timer of watchDebounces.values()) clearTimeout(timer);
       watchDebounces.clear();
+      if (streamFlushTimer) {
+        clearTimeout(streamFlushTimer);
+        streamFlushTimer = null;
+      }
+      pendingStreamEvents.clear();
       for (const w of watchers.values()) w.close();
       watchers.clear();
       if (options.writeDiscovery !== false) {

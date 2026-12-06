@@ -222,7 +222,7 @@ export async function assessDiffRiskForReview(
   const changedLines = countDiffChangedLines(gitChanges.diff);
   const highRiskPaths = filePaths.filter((p) => HIGH_RISK_PATH_RE.test(p));
   const tamperingSignals = detectTestTamperingSignals(gitChanges.files, gitChanges.diff);
-  const uiRelated = await isUiRelatedRequirement(detail.state, codeRoot);
+  const uiRelated = await isUiRelatedRequirement(detail.state, codeRoot, gitChanges.files);
 
   const hasDedicatedAutomatedTest =
     !detail.validity.baselineOnlyWarning &&

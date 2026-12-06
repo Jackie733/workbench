@@ -181,24 +181,94 @@ function createConsoleComponents(language: UiLanguage): Components {
   };
 }
 
+/**
+ * Splits long streaming markdown into independent top-level blocks outside fenced code blocks
+ * so React.memo skips re-parsing completed paragraphs on every incoming token (O(N) vs O(N^2)).
+ */
+function splitStreamingMarkdownBlocks(text: string): string[] {
+  if (text.length < 1200) return [text];
+  const lines = text.split("\n");
+  const blocks: string[] = [];
+  let current: string[] = [];
+  let inFence = false;
+  let fenceChar = "";
+
+  const flush = () => {
+    if (current.length > 0) {
+      const joined = current.join("\n").trim();
+      if (joined) blocks.push(joined);
+      current = [];
+    }
+  };
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    const trimmed = line.trimStart();
+    if (!inFence && (trimmed.startsWith("```") || trimmed.startsWith("~~~"))) {
+      inFence = true;
+      fenceChar = trimmed.slice(0, 3);
+      current.push(line);
+      continue;
+    }
+    if (inFence && trimmed.startsWith(fenceChar)) {
+      inFence = false;
+      fenceChar = "";
+      current.push(line);
+      continue;
+    }
+    if (!inFence && line.trim() === "") {
+      // Avoid splitting tables or consecutive list items prematurely; only split on clear paragraph boundaries.
+      const prev = current[current.length - 1]?.trimStart() ?? "";
+      const next = lines[i + 1]?.trimStart() ?? "";
+      const isTableBreak = prev.startsWith("|") && next.startsWith("|");
+      if (!isTableBreak && current.length >= 2) {
+        flush();
+        continue;
+      }
+    }
+    current.push(line);
+  }
+  flush();
+  return blocks.length > 0 ? blocks : [text];
+}
+
+const MemoizedMarkdownBlock = memo(function MemoizedMarkdownBlock({
+  content,
+  components,
+}: {
+  content: string;
+  components: ReturnType<typeof createConsoleComponents>;
+}) {
+  return (
+    <ReactMarkdown
+      remarkPlugins={REMARK_PLUGINS}
+      urlTransform={consoleUrlTransform}
+      components={components}
+    >
+      {content}
+    </ReactMarkdown>
+  );
+});
+
 export const ConsoleMarkdown = memo(function ConsoleMarkdown({
   text,
   language,
   variant = "message",
 }: ConsoleMarkdownProps) {
   const components = useMemo(() => createConsoleComponents(language), [language]);
-  const normalized = normalizeConsoleMarkdown(text);
+  const normalized = useMemo(() => normalizeConsoleMarkdown(text), [text]);
+  const blocks = useMemo(() => splitStreamingMarkdownBlocks(normalized), [normalized]);
   if (!normalized.trim()) return null;
 
   return (
     <div className={cn("console-msg-rich", variant === "thinking" && "is-thinking")}>
-      <ReactMarkdown
-        remarkPlugins={REMARK_PLUGINS}
-        urlTransform={consoleUrlTransform}
-        components={components}
-      >
-        {normalized}
-      </ReactMarkdown>
+      {blocks.length === 1 ? (
+        <MemoizedMarkdownBlock content={blocks[0]!} components={components} />
+      ) : (
+        blocks.map((block, idx) => (
+          <MemoizedMarkdownBlock key={idx} content={block} components={components} />
+        ))
+      )}
     </div>
   );
 });

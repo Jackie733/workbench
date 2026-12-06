@@ -1,9 +1,11 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { finishAgentRun, getRequirement, listRequirements } from "../../core/engine.ts";
-import { canonicalRoot, isProcessAlive, readBoundedText, resolveSafePath } from "../../core/fs.ts";
+import { finishAgentRun } from "../../core/engine.ts";
+import { deriveRequirementCompletion, matchesRequirementScope } from "../../core/completion.ts";
+import { canonicalRoot, isProcessAlive, listDirSafe, readBoundedText, resolveSafePath } from "../../core/fs.ts";
+import { listRequirementIds, readRequirementStateOnly } from "../../core/store.ts";
 import { getProjectThread, listProjectThreads, recordThreadAgentRun } from "../../core/threads.ts";
-import { MAX_RUN_LOG_BYTES, WORKBENCH_DIR, type ProjectThread, type RequirementDetail } from "../../core/types.ts";
+import { MAX_RUN_LOG_BYTES, WORKBENCH_DIR, type ProjectThread, type RequirementState } from "../../core/types.ts";
 import { globalActiveRunIds, ORPHAN_LEGACY_GRACE_MS, type ExecutorHost } from "./types.ts";
 
 export async function recoverOrphanedRunsInRoots(
@@ -24,21 +26,31 @@ export async function recoverOrphanedRunsInRoots(
     if (seenRoots.has(base)) continue;
     seenRoots.add(base);
 
-    let summaries: ReturnType<typeof listRequirements>;
+    let reqIds: string[];
+    let itemsDir: string;
     try {
-      summaries = listRequirements(base, { scope: "active" });
+      reqIds = listRequirementIds(base);
+      itemsDir = resolveSafePath(base, `${WORKBENCH_DIR}/items`);
     } catch {
       continue;
     }
 
-    for (const summary of summaries) {
-      let detail: RequirementDetail;
+    for (const reqId of reqIds) {
+      let state: RequirementState;
       try {
-        detail = getRequirement(base, summary.id);
+        state = readRequirementStateOnly(base, reqId, {
+          verifiedBase: base,
+          verifiedItemsDir: itemsDir,
+          skipProjectCheck: true,
+        });
       } catch {
         continue;
       }
-      const staleRuns = (detail.state.agentRuns ?? []).filter((run) => {
+      const completion = deriveRequirementCompletion(state);
+      if (!matchesRequirementScope({ stage: state.stage, completion, archivedAt: state.archivedAt }, "active")) {
+        continue;
+      }
+      const staleRuns = (state.agentRuns ?? []).filter((run) => {
         if (run.status !== "running") return false;
         if (host.activeJobs.has(run.id) || globalActiveRunIds.has(run.id)) return false;
         if (typeof run.hubPid === "number") {
@@ -48,7 +60,7 @@ export async function recoverOrphanedRunsInRoots(
       });
 
       for (const run of staleRuns) {
-        const logFile = path.join(base, WORKBENCH_DIR, "items", summary.id, run.logPath);
+        const logFile = path.join(base, WORKBENCH_DIR, "items", reqId, run.logPath);
         let existingLog = "";
         try {
           if (fs.existsSync(logFile)) {
@@ -64,7 +76,7 @@ export async function recoverOrphanedRunsInRoots(
         try {
           await finishAgentRun(
             base,
-            summary.id,
+            reqId,
             run.id,
             {
               status: "failed",
@@ -75,11 +87,11 @@ export async function recoverOrphanedRunsInRoots(
             },
             rawLog,
           );
-          recovered.push({ root: base, requirementId: summary.id, runId: run.id });
+          recovered.push({ root: base, requirementId: reqId, runId: run.id });
           host.emit({
             type: "agent.run.finished",
             root: base,
-            requirementId: summary.id,
+            requirementId: reqId,
             runId: run.id,
             action: run.action,
             harness: run.harness,
@@ -93,7 +105,7 @@ export async function recoverOrphanedRunsInRoots(
           host.emit({
             type: "workbench.updated",
             root: base,
-            requirementId: summary.id,
+            requirementId: reqId,
             runId: run.id,
             at: endedAt,
           });
@@ -111,6 +123,16 @@ export async function recoverOrphanedRunsInRoots(
       threadSummaries = [];
     }
     for (const ts of threadSummaries) {
+      // Skip parsing full thread.json when its runs/ directory has no run records.
+      try {
+        const runsDir = resolveSafePath(base, `${WORKBENCH_DIR}/threads/${ts.id}/runs`);
+        const runEntries = listDirSafe(runsDir);
+        if (!runEntries.some((e) => e.isFile() && e.name.startsWith("run-") && e.name.endsWith(".json"))) {
+          continue;
+        }
+      } catch {
+        continue;
+      }
       let thr: ProjectThread;
       try {
         thr = getProjectThread(base, ts.id);

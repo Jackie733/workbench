@@ -1,4 +1,4 @@
-import React from "react";
+import React, { memo, useMemo, useRef } from "react";
 import { Languages, Lock, MessageSquare } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -103,7 +103,44 @@ function extractNodeText(node: React.ReactNode): string {
   return "";
 }
 
-export function MarkdownView({
+const MD_REMARK_PLUGINS = [remarkGfm];
+const mdUrlTransform = (url: string) => (/^(https?:\/\/|\/|#)/i.test(url.trim()) ? url : "");
+
+function MdPre({ node: _node, ...props }: React.ComponentPropsWithoutRef<"pre"> & { node?: unknown }) {
+  return (
+    <ScrollArea className="md-code-scroll h-auto">
+      <pre {...props} />
+    </ScrollArea>
+  );
+}
+
+function MdTable({ node: _node, ...props }: React.ComponentPropsWithoutRef<"table"> & { node?: unknown }) {
+  return (
+    <ScrollArea className="md-table-scroll h-auto">
+      <table {...props} />
+    </ScrollArea>
+  );
+}
+
+function MdLink({ href, children }: { href?: string; children?: React.ReactNode }) {
+  return href ? (
+    <a href={href} target="_blank" rel="noopener noreferrer">
+      {children}
+    </a>
+  ) : (
+    <span>{children}</span>
+  );
+}
+
+interface HeadingAnnotContext {
+  annotatable: boolean;
+  docLabel: string;
+  onAnnotate?: (anchor: string) => void;
+  annotationCounts?: Record<string, number>;
+  language: UiLanguage;
+}
+
+export const MarkdownView = memo(function MarkdownView({
   markdown,
   annotatable = false,
   docLabel = "doc",
@@ -119,6 +156,65 @@ export function MarkdownView({
   className?: string;
 }) {
   const language = useUiStore((s) => s.language);
+  const annotRef = useRef<HeadingAnnotContext>({
+    annotatable,
+    docLabel,
+    onAnnotate,
+    annotationCounts,
+    language,
+  });
+  annotRef.current = { annotatable, docLabel, onAnnotate, annotationCounts, language };
+
+  const components = useMemo(() => {
+    const makeHeading = (Tag: "h1" | "h2" | "h3" | "h4" | "h5" | "h6") => {
+      return function MdHeading({ children }: { children?: React.ReactNode }) {
+        const ctx = annotRef.current;
+        if (!ctx.annotatable) return <Tag>{children}</Tag>;
+        const rawText = extractNodeText(children).trim().slice(0, 60);
+        const anchor = `${ctx.docLabel}#${rawText}`;
+        const count = ctx.annotationCounts?.[anchor] ?? 0;
+        return (
+          <div className="md-annot-row" data-anchor-target={anchor}>
+            <Tag>{children}</Tag>
+            <Button
+              className={`md-annot-btn ${count > 0 ? "has-count" : ""}`}
+              size="xs"
+              type="button"
+              variant="ghost"
+              data-action="annotate-anchor"
+              data-anchor={anchor}
+              title={t(ctx.language, "md.annotateTitle")}
+              aria-label={t(ctx.language, "md.annotateTitle")}
+              onClick={() => ctx.onAnnotate?.(anchor)}
+            >
+              <span className="md-annot-icon" data-icon-slot="annotate" aria-hidden="true">
+                <Icon icon={MessageSquare} size={14} />
+              </span>
+              {t(ctx.language, "md.annotate")}
+              {count > 0 && (
+                <span className="md-annot-count" data-testid="anchor-annot-count">
+                  {count}
+                </span>
+              )}
+            </Button>
+          </div>
+        );
+      };
+    };
+
+    return {
+      h1: makeHeading("h1"),
+      h2: makeHeading("h2"),
+      h3: makeHeading("h3"),
+      h4: makeHeading("h4"),
+      h5: makeHeading("h5"),
+      h6: makeHeading("h6"),
+      pre: MdPre,
+      table: MdTable,
+      a: MdLink,
+    };
+  }, []);
+
   const normalized = markdown.trim();
   if (!normalized) {
     return (
@@ -128,41 +224,6 @@ export function MarkdownView({
     );
   }
 
-  const renderHeading = (Tag: "h1" | "h2" | "h3" | "h4" | "h5" | "h6") => {
-    return ({ children }: { children?: React.ReactNode }) => {
-      if (!annotatable) return <Tag>{children}</Tag>;
-      const rawText = extractNodeText(children).trim().slice(0, 60);
-      const anchor = `${docLabel}#${rawText}`;
-      const count = annotationCounts?.[anchor] ?? 0;
-      return (
-        <div className="md-annot-row" data-anchor-target={anchor}>
-          <Tag>{children}</Tag>
-          <Button
-            className={`md-annot-btn ${count > 0 ? "has-count" : ""}`}
-            size="xs"
-            type="button"
-            variant="ghost"
-            data-action="annotate-anchor"
-            data-anchor={anchor}
-            title={t(language, "md.annotateTitle")}
-            aria-label={t(language, "md.annotateTitle")}
-            onClick={() => onAnnotate?.(anchor)}
-          >
-            <span className="md-annot-icon" data-icon-slot="annotate" aria-hidden="true">
-              <Icon icon={MessageSquare} size={14} />
-            </span>
-            {t(language, "md.annotate")}
-            {count > 0 && (
-              <span className="md-annot-count" data-testid="anchor-annot-count">
-                {count}
-              </span>
-            )}
-          </Button>
-        </div>
-      );
-    };
-  };
-
   return (
     <div
       className={className}
@@ -170,40 +231,15 @@ export function MarkdownView({
       data-anchor-target={annotatable ? docLabel : undefined}
     >
       <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
-        urlTransform={(url) => (/^(https?:\/\/|\/|#)/i.test(url.trim()) ? url : "")}
-        components={{
-          h1: renderHeading("h1"),
-          h2: renderHeading("h2"),
-          h3: renderHeading("h3"),
-          h4: renderHeading("h4"),
-          h5: renderHeading("h5"),
-          h6: renderHeading("h6"),
-          pre: ({ node: _node, ...props }) => (
-            <ScrollArea className="md-code-scroll h-auto">
-              <pre {...props} />
-            </ScrollArea>
-          ),
-          table: ({ node: _node, ...props }) => (
-            <ScrollArea className="md-table-scroll h-auto">
-              <table {...props} />
-            </ScrollArea>
-          ),
-          a: ({ href, children }) =>
-            href ? (
-              <a href={href} target="_blank" rel="noopener noreferrer">
-                {children}
-              </a>
-            ) : (
-              <span>{children}</span>
-            ),
-        }}
+        remarkPlugins={MD_REMARK_PLUGINS}
+        urlTransform={mdUrlTransform}
+        components={components}
       >
         {normalized}
       </ReactMarkdown>
     </div>
   );
-}
+});
 
 export function RunnerSelect({
   stageAction,

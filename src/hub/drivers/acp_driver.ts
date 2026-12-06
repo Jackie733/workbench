@@ -1,4 +1,5 @@
 import type { ChildProcess } from "node:child_process";
+import { StringDecoder } from "node:string_decoder";
 import type { ApprovalKind, ReasoningEffort, RunTokenUsage } from "../../core/types.ts";
 import { sanitizeOutput } from "../../core/validate.ts";
 import type { ApprovalEvaluationResult, ApprovalRequestInput } from "../approval_broker.ts";
@@ -643,13 +644,31 @@ export function driveAcpProcess(
     }
   };
 
+  const utf8Decoder = new StringDecoder("utf8");
   const onStdoutData = (buf: Buffer) => {
     if (buf.length > 0) options.onActivity?.();
-    lineBuf += buf.toString("utf8");
-    const lines = lineBuf.split(/\r?\n/);
-    lineBuf = lines.pop() ?? "";
-    for (const line of lines) {
+    const chunk = utf8Decoder.write(buf);
+    let nlIdx = chunk.indexOf("\n");
+    if (nlIdx === -1) {
+      lineBuf += chunk;
+      return;
+    }
+    let start = 0;
+    let first = true;
+    while (nlIdx !== -1) {
+      const piece = chunk.slice(start, nlIdx);
+      let line = first ? lineBuf + piece : piece;
+      if (first) {
+        lineBuf = "";
+        first = false;
+      }
+      if (line.endsWith("\r")) line = line.slice(0, -1);
       handleLine(line);
+      start = nlIdx + 1;
+      nlIdx = chunk.indexOf("\n", start);
+    }
+    if (start < chunk.length) {
+      lineBuf = chunk.slice(start);
     }
   };
 

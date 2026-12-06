@@ -10,8 +10,10 @@ import {
   listDirSafe,
   readBoundedBuffer,
   readBoundedText,
+  readJsonlTraceIncremental,
   readJsonStrict,
   resolveSafePath,
+  resolveSafeSubpath,
   withProjectWriteLock,
 } from "./fs.ts";
 import {
@@ -151,19 +153,137 @@ export async function initProject(
   });
 }
 
-export function readProject(root: string): ProjectMetadata {
-  const base = canonicalRoot(root);
+interface ProjectCacheEntry {
+  sig: string;
+  metadata: ProjectMetadata;
+}
+
+interface StateCacheEntry {
+  sig: string;
+  state: RequirementState;
+}
+
+interface AcceptanceSnapshotCacheEntry {
+  sig: string;
+  refCapturedAt: number;
+  refContentDigest: string;
+  snapshot: AcceptanceSnapshot;
+}
+
+interface AgentRunRecordCacheEntry {
+  sig: string;
+  record: AgentRunRecord;
+}
+
+interface ParentIndexCacheEntry {
+  dirSig: string;
+  childMap: Map<string, string[]>;
+}
+
+const PROJECT_CACHE_MAX = 128;
+const STATE_CACHE_MAX = 2000;
+const SNAPSHOT_CACHE_MAX = 256;
+const RUN_RECORD_CACHE_MAX = 1024;
+const PARENT_INDEX_CACHE_MAX = 64;
+
+const projectCache = new Map<string, ProjectCacheEntry>();
+const stateCache = new Map<string, StateCacheEntry>();
+const acceptanceSnapshotCache = new Map<string, AcceptanceSnapshotCacheEntry>();
+const agentRunRecordCache = new Map<string, AgentRunRecordCacheEntry>();
+const parentIndexCache = new Map<string, ParentIndexCacheEntry>();
+
+function lruSet<K, V>(map: Map<K, V>, key: K, value: V, max: number): void {
+  map.delete(key);
+  map.set(key, value);
+  if (map.size > max) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+}
+
+function statSig(st: fs.Stats): string {
+  return `${st.dev}:${st.ino}:${st.mtimeMs}:${st.size}`;
+}
+
+function readProjectCached(base: string): ProjectMetadata {
   const projectPath = resolveSafePath(base, `${WORKBENCH_DIR}/project.json`);
-  if (!fs.existsSync(projectPath)) {
-    throw new WorkbenchError("not_initialized", "项目尚未初始化 .workbench/，请先执行初始化");
+  let st: fs.Stats;
+  try {
+    st = fs.lstatSync(projectPath);
+  } catch (error) {
+    projectCache.delete(projectPath);
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      throw new WorkbenchError("not_initialized", "项目尚未初始化 .workbench/，请先执行初始化");
+    }
+    throw error;
+  }
+  if (st.isSymbolicLink()) {
+    projectCache.delete(projectPath);
+    throw new WorkbenchError("symlink_not_allowed", `不允许读取符号链接: ${projectPath}`);
+  }
+  const sig = statSig(st);
+  const cached = projectCache.get(projectPath);
+  if (cached && cached.sig === sig) {
+    return cached.metadata;
   }
   const raw = readJsonStrict<unknown>(projectPath, 64 * 1024);
-  return validateProjectMetadata(raw);
+  const metadata = validateProjectMetadata(raw);
+  lruSet(projectCache, projectPath, { sig, metadata }, PROJECT_CACHE_MAX);
+  return metadata;
+}
+
+export function readProject(root: string): ProjectMetadata {
+  const base = canonicalRoot(root);
+  return structuredClone(readProjectCached(base));
+}
+
+function readRequirementStateFromVerified(base: string, verifiedItemsDir: string, id: string): RequirementState {
+  const statePath = resolveSafeSubpath(verifiedItemsDir, base, id, "state.json");
+  let st: fs.Stats;
+  try {
+    st = fs.lstatSync(statePath);
+  } catch (error) {
+    stateCache.delete(statePath);
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      throw new WorkbenchError("not_found", `未找到需求 ${id}`);
+    }
+    throw error;
+  }
+  if (st.isSymbolicLink()) {
+    stateCache.delete(statePath);
+    throw new WorkbenchError("symlink_not_allowed", `不允许读取符号链接: ${statePath}`);
+  }
+  const sig = statSig(st);
+  const cached = stateCache.get(statePath);
+  if (cached && cached.sig === sig) {
+    return cached.state;
+  }
+  const state = validateRequirementState(readJsonStrict<unknown>(statePath, MAX_STATE_BYTES), id);
+  lruSet(stateCache, statePath, { sig, state }, STATE_CACHE_MAX);
+  return state;
+}
+
+/**
+ * Lightweight reader that loads and validates only `state.json` (using stat-validated cache),
+ * avoiding spec/design/handoff markdown, design history scans, and 2 MiB acceptance snapshots.
+ */
+export function readRequirementStateOnly(
+  root: string,
+  id: string,
+  options: { verifiedBase?: string; verifiedItemsDir?: string; skipProjectCheck?: boolean } = {},
+): RequirementState {
+  const base = options.verifiedBase ?? canonicalRoot(root);
+  assertRequirementId(id);
+  if (!options.skipProjectCheck) {
+    readProjectCached(base);
+  }
+  const itemsDir = options.verifiedItemsDir ?? resolveSafePath(base, `${WORKBENCH_DIR}/items`);
+  return readRequirementStateFromVerified(base, itemsDir, id);
 }
 
 export function listRequirementIds(root: string): string[] {
   const base = canonicalRoot(root);
-  readProject(base);
+  readProjectCached(base);
   const itemsDir = resolveSafePath(base, `${WORKBENCH_DIR}/items`);
   const entries = listDirSafe(itemsDir);
   return entries
@@ -172,25 +292,46 @@ export function listRequirementIds(root: string): string[] {
     .sort();
 }
 
-/** Finds direct children by reading only each record's state.json, not its full bundle. */
+/** Finds direct children via an in-memory parentId index validated against `.workbench/items` stat. */
 export function listChildRequirementIds(root: string, parentId: string): string[] {
   const base = canonicalRoot(root);
   const parent = assertRequirementId(parentId);
-  readProject(base);
+  readProjectCached(base);
   const itemsDir = resolveSafePath(base, `${WORKBENCH_DIR}/items`);
-  const ids: string[] = [];
+  let dirSt: fs.Stats;
+  try {
+    dirSt = fs.lstatSync(itemsDir);
+  } catch {
+    parentIndexCache.delete(itemsDir);
+    return [];
+  }
+  const dirSig = statSig(dirSt);
+  const cached = parentIndexCache.get(itemsDir);
+  if (cached && cached.dirSig === dirSig) {
+    return [...(cached.childMap.get(parent) ?? [])];
+  }
+  const childMap = new Map<string, string[]>();
   for (const entry of listDirSafe(itemsDir)) {
     if (!entry.isDirectory() || !REQUIREMENT_ID_RE.test(entry.name)) continue;
     try {
-      const statePath = resolveSafePath(base, `${WORKBENCH_DIR}/items/${entry.name}/state.json`);
-      if (!fs.existsSync(statePath)) continue;
-      const state = validateRequirementState(readJsonStrict<unknown>(statePath, MAX_STATE_BYTES), entry.name);
-      if (state.parentId === parent) ids.push(entry.name);
+      const state = readRequirementStateFromVerified(base, itemsDir, entry.name);
+      if (state.parentId) {
+        let bucket = childMap.get(state.parentId);
+        if (!bucket) {
+          bucket = [];
+          childMap.set(state.parentId, bucket);
+        }
+        bucket.push(entry.name);
+      }
     } catch {
       // Corrupt records are surfaced by listRequirements; ignore them for parent lookup.
     }
   }
-  return ids.sort();
+  for (const list of childMap.values()) {
+    list.sort();
+  }
+  lruSet(parentIndexCache, itemsDir, { dirSig, childMap }, PARENT_INDEX_CACHE_MAX);
+  return [...(childMap.get(parent) ?? [])];
 }
 
 function listDesignHistoryVersions(base: string, id: string): number[] {
@@ -231,12 +372,16 @@ export function sealAcceptanceSnapshot(snapshot: AcceptanceSnapshot): Acceptance
   return { ...snapshot, contentDigest: digest };
 }
 
-interface LoadedAcceptanceSnapshot {
+export interface LoadedAcceptanceSnapshot {
   snapshot: AcceptanceSnapshot | null;
   status: "none" | "available" | "missing" | "corrupt";
   reason: string | null;
   reasonKey?: string;
   reasonParams?: UiMessageParams;
+}
+
+export function loadAcceptanceSnapshotForState(base: string, state: RequirementState): LoadedAcceptanceSnapshot {
+  return loadAcceptanceSnapshot(base, state);
 }
 
 function loadAcceptanceSnapshot(base: string, state: RequirementState): LoadedAcceptanceSnapshot {
@@ -252,38 +397,94 @@ function loadAcceptanceSnapshot(base: string, state: RequirementState): LoadedAc
     };
   }
   const filePath = resolveSafePath(base, acceptanceSnapshotPath(state.id, ref.id));
-  if (!fs.existsSync(filePath)) {
+  let st: fs.Stats;
+  try {
+    st = fs.lstatSync(filePath);
+  } catch (error) {
+    acceptanceSnapshotCache.delete(filePath);
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      return {
+        snapshot: null,
+        status: "missing",
+        reason: "验收证据文件不存在，历史 Diff 不可用",
+        reasonKey: "core.evidence.fileMissing",
+      };
+    }
     return {
       snapshot: null,
-      status: "missing",
-      reason: "验收证据文件不存在，历史 Diff 不可用",
-      reasonKey: "core.evidence.fileMissing",
+      status: "corrupt",
+      reason: error instanceof WorkbenchError ? error.message : "验收证据文件无法解析",
+      reasonKey: "core.evidence.unreadable",
     };
   }
-  try {
-    const parsed = validateAcceptanceSnapshot(
-      readJsonStrict<unknown>(filePath, MAX_ACCEPTANCE_SNAPSHOT_BYTES),
-      state.id,
-    );
-    if (parsed.contentDigest !== computeAcceptanceSnapshotDigest(parsed)) {
+  if (st.isSymbolicLink()) {
+    acceptanceSnapshotCache.delete(filePath);
+    return {
+      snapshot: null,
+      status: "corrupt",
+      reason: `不允许读取符号链接: ${filePath}`,
+      reasonKey: "core.evidence.unreadable",
+    };
+  }
+  const sig = statSig(st);
+  const cached = acceptanceSnapshotCache.get(filePath);
+  let parsed: AcceptanceSnapshot;
+  if (
+    cached &&
+    cached.sig === sig &&
+    cached.refCapturedAt === ref.capturedAt &&
+    cached.refContentDigest === ref.contentDigest &&
+    cached.snapshot.requirementId === state.id
+  ) {
+    parsed = cached.snapshot;
+  } else {
+    try {
+      parsed = validateAcceptanceSnapshot(
+        readJsonStrict<unknown>(filePath, MAX_ACCEPTANCE_SNAPSHOT_BYTES),
+        state.id,
+      );
+      if (parsed.contentDigest !== computeAcceptanceSnapshotDigest(parsed)) {
+        acceptanceSnapshotCache.delete(filePath);
+        return {
+          snapshot: null,
+          status: "corrupt",
+          reason: "验收证据内容摘要校验失败",
+          reasonKey: "core.evidence.digestMismatch",
+        };
+      }
+      if (parsed.capturedAt !== ref.capturedAt || parsed.contentDigest !== ref.contentDigest) {
+        acceptanceSnapshotCache.delete(filePath);
+        return {
+          snapshot: null,
+          status: "corrupt",
+          reason: "验收证据与验收引用记录不一致",
+          reasonKey: "core.evidence.refMismatch",
+        };
+      }
+      lruSet(
+        acceptanceSnapshotCache,
+        filePath,
+        { sig, refCapturedAt: ref.capturedAt, refContentDigest: ref.contentDigest, snapshot: parsed },
+        SNAPSHOT_CACHE_MAX,
+      );
+    } catch (error) {
+      acceptanceSnapshotCache.delete(filePath);
+      const refMsg = extractMessageRef(error);
+      const message = error instanceof WorkbenchError ? error.message : "验收证据文件无法解析";
       return {
         snapshot: null,
         status: "corrupt",
-        reason: "验收证据内容摘要校验失败",
-        reasonKey: "core.evidence.digestMismatch",
+        reason: message,
+        reasonKey: refMsg?.key ?? "core.evidence.unreadable",
+        ...(refMsg?.params ? { reasonParams: refMsg.params } : {}),
       };
     }
-    if (parsed.capturedAt !== ref.capturedAt || parsed.contentDigest !== ref.contentDigest) {
-      return {
-        snapshot: null,
-        status: "corrupt",
-        reason: "验收证据与验收引用记录不一致",
-        reasonKey: "core.evidence.refMismatch",
-      };
-    }
-    for (const batch of parsed.screenshots ?? []) {
+  }
+  if (parsed.screenshots && parsed.screenshots.length > 0) {
+    const itemDir = resolveSafePath(base, `${WORKBENCH_DIR}/items/${state.id}`);
+    for (const batch of parsed.screenshots) {
       for (const shot of batch.shots) {
-        const shotPath = resolveSafePath(base, `${WORKBENCH_DIR}/items/${state.id}/${shot.path}`);
+        const shotPath = resolveSafeSubpath(itemDir, base, shot.path);
         if (!fs.existsSync(shotPath)) {
           return {
             snapshot: null,
@@ -295,40 +496,27 @@ function loadAcceptanceSnapshot(base: string, state: RequirementState): LoadedAc
         }
       }
     }
-    return { snapshot: parsed, status: "available", reason: null };
-  } catch (error) {
-    const refMsg = extractMessageRef(error);
-    const message = error instanceof WorkbenchError ? error.message : "验收证据文件无法解析";
-    return {
-      snapshot: null,
-      status: "corrupt",
-      reason: message,
-      reasonKey: refMsg?.key ?? "core.evidence.unreadable",
-      ...(refMsg?.params ? { reasonParams: refMsg.params } : {}),
-    };
   }
+  return { snapshot: parsed, status: "available", reason: null };
 }
 
 export function readRequirementBundle(root: string, id: string): RequirementBundle {
   const base = canonicalRoot(root);
   assertRequirementId(id);
-  readProject(base);
+  readProjectCached(base);
 
-  const itemRel = `${WORKBENCH_DIR}/items/${id}`;
-  const statePath = resolveSafePath(base, `${itemRel}/state.json`);
-  if (!fs.existsSync(statePath)) {
-    throw new WorkbenchError("not_found", `未找到需求 ${id}`);
-  }
-  const state = validateRequirementState(readJsonStrict<unknown>(statePath, MAX_STATE_BYTES), id);
-  const specPath = resolveSafePath(base, `${itemRel}/spec.md`);
+  const itemsDir = resolveSafePath(base, `${WORKBENCH_DIR}/items`);
+  const state = readRequirementStateFromVerified(base, itemsDir, id);
+  const itemDir = resolveSafeSubpath(itemsDir, base, id);
+  const specPath = resolveSafeSubpath(itemDir, base, "spec.md");
   const specMarkdown = fs.existsSync(specPath)
     ? validateMarkdownContent(readBoundedText(specPath, MAX_SPEC_BYTES), "spec", true)
     : "";
-  const designPath = resolveSafePath(base, `${itemRel}/design.md`);
+  const designPath = resolveSafeSubpath(itemDir, base, "design.md");
   const designMarkdown = fs.existsSync(designPath)
     ? validateMarkdownContent(readBoundedText(designPath, MAX_DESIGN_BYTES), "design", true)
     : "";
-  const handoffPath = resolveSafePath(base, `${itemRel}/handoff.md`);
+  const handoffPath = resolveSafeSubpath(itemDir, base, "handoff.md");
   const handoffMarkdown = fs.existsSync(handoffPath)
     ? validateMarkdownContent(readBoundedText(handoffPath, MAX_HANDOFF_BYTES), "handoff", true)
     : "";
@@ -389,8 +577,8 @@ export function readRequirementScreenshot(
   if (typeof shotId !== "string" || !/^S-[A-Za-z0-9-]{1,64}$/.test(shotId)) {
     throw new WorkbenchError("invalid_input", `无效的截图 ID: ${String(shotId)}`);
   }
-  const bundle = readRequirementBundle(base, id);
-  for (const batch of bundle.state.screenshotBatches ?? []) {
+  const state = readRequirementStateOnly(base, id, { verifiedBase: base });
+  for (const batch of state.screenshotBatches ?? []) {
     const shot = batch.shots.find((item) => item.id === shotId);
     if (!shot) continue;
     const validated = validateScreenshotShot(shot);
@@ -428,12 +616,28 @@ export function readAgentRun(
   return { record, log };
 }
 
+function readAgentRunRecordCached(filePath: string): AgentRunRecord {
+  const st = fs.lstatSync(filePath);
+  if (st.isSymbolicLink()) {
+    agentRunRecordCache.delete(filePath);
+    throw new WorkbenchError("symlink_not_allowed", `不允许读取符号链接: ${filePath}`);
+  }
+  const sig = statSig(st);
+  const cached = agentRunRecordCache.get(filePath);
+  if (cached && cached.sig === sig) {
+    return cached.record;
+  }
+  const rec = validateAgentRunRecord(readJsonStrict<unknown>(filePath, 256 * 1024));
+  lruSet(agentRunRecordCache, filePath, { sig, record: rec }, RUN_RECORD_CACHE_MAX);
+  return rec;
+}
+
 export function listAgentRuns(root: string, id: string, options: { strict?: boolean } = {}): AgentRunRecord[] {
   const base = canonicalRoot(root);
   assertRequirementId(id);
-  const bundle = readRequirementBundle(base, id);
+  const state = readRequirementStateOnly(base, id, { verifiedBase: base });
   const byId = new Map<string, AgentRunRecord>();
-  for (const r of bundle.state.agentRuns ?? []) {
+  for (const r of state.agentRuns ?? []) {
     byId.set(r.id, r);
   }
   const runsDir = resolveSafePath(base, `${WORKBENCH_DIR}/items/${id}/runs`);
@@ -450,8 +654,10 @@ export function listAgentRuns(root: string, id: string, options: { strict?: bool
     // Context snapshots share the directory, but are not run metadata.
     if (entry.name.endsWith(".context.json")) continue;
     try {
-      const filePath = resolveSafePath(base, `${WORKBENCH_DIR}/items/${id}/runs/${entry.name}`);
-      const rec = validateAgentRunRecord(readJsonStrict<unknown>(filePath, 256 * 1024));
+      const filePath = resolveSafeSubpath(runsDir, base, entry.name);
+      const rec = options.strict
+        ? validateAgentRunRecord(readJsonStrict<unknown>(filePath, 256 * 1024))
+        : readAgentRunRecordCached(filePath);
       if (options.strict && entry.name !== `run-${rec.id}.json`) {
         throw new WorkbenchError("corrupt_record", "运行文件名与记录 ID 不一致");
       }
@@ -488,9 +694,10 @@ export function readAgentRunTrace(
   const base = canonicalRoot(root);
   assertRequirementId(id);
   assertValidRunId(runId);
-  const jsonPath = resolveSafePath(base, `${WORKBENCH_DIR}/items/${id}/runs/run-${runId}.json`);
-  const tracePath = resolveSafePath(base, `${WORKBENCH_DIR}/items/${id}/runs/run-${runId}.events.jsonl`);
-  const record = validateAgentRunRecord(readJsonStrict<unknown>(jsonPath, 256 * 1024));
+  const runsDir = resolveSafePath(base, `${WORKBENCH_DIR}/items/${id}/runs`);
+  const jsonPath = resolveSafeSubpath(runsDir, base, `run-${runId}.json`);
+  const tracePath = resolveSafeSubpath(runsDir, base, `run-${runId}.events.jsonl`);
+  const record = readAgentRunRecordCached(jsonPath);
   const afterSeq = typeof opts.afterSeq === "number" && Number.isFinite(opts.afterSeq) ? Math.max(0, Math.floor(opts.afterSeq)) : 0;
   const limit = typeof opts.limit === "number" && Number.isFinite(opts.limit) && opts.limit > 0 ? Math.min(5000, Math.floor(opts.limit)) : 2000;
 
@@ -498,28 +705,13 @@ export function readAgentRunTrace(
     return { record, events: [], nextSeq: 0, totalEvents: 0, hasMore: false, traceAvailable: false };
   }
 
-  const raw = readBoundedText(tracePath, MAX_RUN_TRACE_BYTES + 1024 * 1024);
-  const parsed: RunTraceEvent[] = [];
-  for (const line of raw.split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    try {
-      const obj = JSON.parse(trimmed) as RunTraceEvent;
-      if (obj && typeof obj === "object" && typeof obj.seq === "number" && typeof obj.type === "string") {
-        parsed.push(obj);
-      }
-    } catch {
-      // Ignore partial trailing line while an active process is writing.
-    }
-  }
-
-  const totalEvents = parsed.length;
-  const filtered = parsed.filter((ev) => ev.seq > afterSeq);
-  const hasMore = filtered.length > limit;
-  const events = hasMore ? filtered.slice(0, limit) : filtered;
-  const lastAllSeq = parsed.length > 0 ? parsed[parsed.length - 1]!.seq : afterSeq;
-  const nextSeq = events.length > 0 ? events[events.length - 1]!.seq : Math.max(afterSeq, lastAllSeq);
-  return { record, events, nextSeq, totalEvents, hasMore, traceAvailable: true };
+  const res = readJsonlTraceIncremental<RunTraceEvent>(
+    tracePath,
+    MAX_RUN_TRACE_BYTES + 1024 * 1024,
+    afterSeq,
+    limit,
+  );
+  return { record, ...res, traceAvailable: true };
 }
 
 export function writeAgentRunContext(
@@ -638,7 +830,10 @@ export async function createRequirementFiles(
 
     atomicWriteFile(resolveSafePath(base, `${itemRel}/spec.md`), specMarkdown);
     atomicWriteFile(resolveSafePath(base, `${itemRel}/design.md`), designMarkdown);
-    atomicWriteJson(resolveSafePath(base, `${itemRel}/state.json`), state);
+    const writtenStatePath = resolveSafePath(base, `${itemRel}/state.json`);
+    atomicWriteJson(writtenStatePath, state);
+    stateCache.delete(writtenStatePath);
+    parentIndexCache.delete(resolveSafePath(base, `${WORKBENCH_DIR}/items`));
 
     const updatedProject: ProjectMetadata = {
       ...project,
@@ -646,6 +841,7 @@ export async function createRequirementFiles(
       updatedAt: now,
     };
     atomicWriteJson(projectPath, updatedProject);
+    projectCache.delete(projectPath);
 
     return {
       state,
@@ -870,7 +1066,12 @@ export async function mutateRequirement(
       sealedSnapshot = snapshot;
     }
 
-    atomicWriteJson(resolveSafePath(base, `${itemRel}/state.json`), publishedState);
+    const publishedStatePath = resolveSafePath(base, `${itemRel}/state.json`);
+    atomicWriteJson(publishedStatePath, publishedState);
+    stateCache.delete(publishedStatePath);
+    if (publishedState.parentId !== bundle.state.parentId) {
+      parentIndexCache.delete(resolveSafePath(base, `${WORKBENCH_DIR}/items`));
+    }
 
     return {
       state: publishedState,

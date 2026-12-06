@@ -6,6 +6,7 @@ import {
   getAgentRunTrace,
   getProjectStatus,
   getRequirement,
+  getRequirementState,
   getVerificationEvidence,
   saveHandoffMarkdown,
 } from "../core/engine.ts";
@@ -261,11 +262,14 @@ export async function synthesizeHandoffPacket(
   gitChanges: GitObservation;
 }> {
   const codeRoot = resolveCodeRoot(root, id);
-  const preDetail = getRequirement(root, id);
-  const baselineHead = preDetail.state.baseline?.head ?? null;
+  const preState = getRequirementState(root, id);
+  const baselineHead = preState.baseline?.head ?? null;
+  const needsFullDiff = options.action === "review";
   const gitChanges = await observeGitChanges(codeRoot, {
     sinceHead: baselineHead,
-    maxDiffBytes: options.action === "review" ? 64 * 1024 : 1024,
+    maxDiffBytes: needsFullDiff ? 64 * 1024 : 1024,
+    includeDiff: needsFullDiff,
+    includeCommits: needsFullDiff,
   });
   const detail = getRequirement(root, id, { currentCodeSnapshotHash: gitChanges.fingerprint ?? null });
   const { state, specMarkdown, designMarkdown, validity } = detail;

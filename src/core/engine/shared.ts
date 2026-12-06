@@ -99,6 +99,33 @@ export function toSummary(bundle: RequirementBundle, currentCodeSnapshotHash: st
   return projectRequirementSummary(toDetail(bundle, currentCodeSnapshotHash));
 }
 
+export function toSummaryFromState(
+  state: RequirementState,
+  currentCodeSnapshotHash: string | null,
+  loadedSnapshot?: {
+    snapshot: RequirementBundle["acceptanceSnapshot"];
+    status: RequirementBundle["acceptanceSnapshotStatus"];
+    reason: RequirementBundle["acceptanceSnapshotReason"];
+    reasonKey?: RequirementBundle["acceptanceSnapshotReasonKey"];
+    reasonParams?: RequirementBundle["acceptanceSnapshotReasonParams"];
+  },
+): RequirementSummary {
+  const validity = evaluateRequirement(state, currentCodeSnapshotHash, loadedSnapshot
+    ? {
+        acceptanceSnapshot: loadedSnapshot.snapshot,
+        acceptanceSnapshotStatus: loadedSnapshot.status,
+        acceptanceSnapshotReason: loadedSnapshot.reason,
+        acceptanceSnapshotReasonKey: loadedSnapshot.reasonKey,
+        acceptanceSnapshotReasonParams: loadedSnapshot.reasonParams,
+      }
+    : undefined);
+  return projectRequirementSummary({
+    state,
+    completion: deriveRequirementCompletion(state),
+    validity,
+  });
+}
+
 /** 复用已计算的领域结果，生成写响应与列表共用的摘要，不读取磁盘或 Git。 */
 export function projectRequirementSummary(detail: Pick<RequirementDetail, "state" | "validity" | "completion">): RequirementSummary {
   const { state, validity } = detail;

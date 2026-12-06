@@ -135,6 +135,56 @@ function expandCandidateFilesForInclude(base: string, spec: string): string[] {
   return out;
 }
 
+function batchFilterGitIgnoredPaths(repoDir: string, relPaths: string[]): Set<string> {
+  if (relPaths.length === 0) return new Set();
+  try {
+    const input = `${relPaths.join("\0")}\0`;
+    const out = execFileSync("git", ["-C", repoDir, "check-ignore", "--stdin", "-z"], {
+      input,
+      stdio: ["pipe", "pipe", "ignore"],
+    });
+    return new Set(out.toString("utf8").split("\0").filter(Boolean));
+  } catch (err) {
+    // git check-ignore exits 1 when none of the paths are ignored; stdout may still be empty.
+    const stdout = (err as { stdout?: Buffer | string })?.stdout;
+    if (stdout && stdout.length > 0) {
+      const text = typeof stdout === "string" ? stdout : stdout.toString("utf8");
+      return new Set(text.split("\0").filter(Boolean));
+    }
+    return new Set();
+  }
+}
+
+function ensureWorktreeLocalExcludeBatch(wt: string, relPaths: string[]): void {
+  if (relPaths.length === 0) return;
+  withSandboxLockSync(() => {
+    try {
+      const excludeRel = execFileSync("git", ["-C", wt, "rev-parse", "--git-path", "info/exclude"], {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+      }).trim();
+      if (!excludeRel) return;
+      const excludeFile = path.isAbsolute(excludeRel) ? excludeRel : path.resolve(wt, excludeRel);
+      fs.mkdirSync(path.dirname(excludeFile), { recursive: true });
+      const current = fs.existsSync(excludeFile) ? readBoundedText(excludeFile, 128 * 1024) : "";
+      const existingLines = new Set(current.split(/\r?\n/).map((l) => l.trim()));
+      const additions: string[] = [];
+      for (const relPath of relPaths) {
+        const entry = `/${relPath.replace(/^\/+/, "")}`;
+        if (!existingLines.has(entry) && !existingLines.has(relPath)) {
+          existingLines.add(entry);
+          additions.push(entry);
+        }
+      }
+      if (additions.length === 0) return;
+      const sep = current.length > 0 && !current.endsWith("\n") ? "\n" : "";
+      atomicWriteFile(excludeFile, `${current}${sep}${additions.join("\n")}\n`, { durable: false });
+    } catch {
+      // Best-effort local exclude guard.
+    }
+  });
+}
+
 /**
  * Copies gitignored local config files listed in `.worktreeinclude` / `project.worktree.copyFiles`
  * into a new worktree. Strictly verifies each file is gitignored so unignored secrets can never be
@@ -143,36 +193,58 @@ function expandCandidateFilesForInclude(base: string, spec: string): string[] {
 function copyGitIgnoredLocalConfigs(base: string, wt: string, projectMeta: ProjectMetadata | null): string[] {
   const specs = collectIncludeFileSpecs(base, projectMeta);
   if (specs.length === 0) return [];
-  const copied: string[] = [];
+  const candidates: string[] = [];
   const seen = new Set<string>();
   for (const spec of specs) {
     for (const rel of expandCandidateFilesForInclude(base, spec)) {
-      if (seen.has(rel) || copied.length >= MAX_COPY_FILES) continue;
+      if (seen.has(rel) || candidates.length >= MAX_COPY_FILES * 2) continue;
       seen.add(rel);
-      // Security gate: only copy files confirmed gitignored in the main repo.
-      if (!isGitIgnoredPath(base, rel)) continue;
+      candidates.push(rel);
+    }
+  }
+  if (candidates.length === 0) return [];
+
+  // Batched security gate: 1 git check-ignore call for the entire candidate list on base.
+  const ignoredInBase = batchFilterGitIgnoredPaths(base, candidates);
+  const validCandidates: Array<{ rel: string; src: string; mode: number }> = [];
+  for (const rel of candidates) {
+    if (validCandidates.length >= MAX_COPY_FILES) break;
+    if (!ignoredInBase.has(rel)) continue;
+    try {
+      const src = resolveSafePath(base, rel);
+      const stat = fs.lstatSync(src);
+      if (stat.isSymbolicLink() || !stat.isFile() || stat.size > MAX_COPY_FILE_BYTES) continue;
+      validCandidates.push({ rel, src, mode: stat.mode & 0o777 });
+    } catch {
+      // Skip unreadable or unsafe path.
+    }
+  }
+  if (validCandidates.length === 0) return [];
+
+  // Double guard inside the worktree in 1 batched check-ignore + 1 batched info/exclude update.
+  let ignoredInWt = batchFilterGitIgnoredPaths(wt, validCandidates.map((c) => c.rel));
+  const missingInWt = validCandidates.filter((c) => !ignoredInWt.has(c.rel)).map((c) => c.rel);
+  if (missingInWt.length > 0) {
+    ensureWorktreeLocalExcludeBatch(wt, missingInWt);
+    ignoredInWt = batchFilterGitIgnoredPaths(wt, validCandidates.map((c) => c.rel));
+  }
+
+  const copied: string[] = [];
+  for (const item of validCandidates) {
+    if (!ignoredInWt.has(item.rel)) continue;
+    try {
+      const dst = resolveSafePath(wt, item.rel);
+      fs.mkdirSync(path.dirname(dst), { recursive: true });
       try {
-        const src = resolveSafePath(base, rel);
-        const stat = fs.lstatSync(src);
-        if (stat.isSymbolicLink() || !stat.isFile() || stat.size > MAX_COPY_FILE_BYTES) continue;
-        // Double guard inside the worktree so WIP auto-commits can never stage this file.
-        if (!isGitIgnoredPath(wt, rel)) {
-          ensureWorktreeLocalExclude(wt, rel);
-          if (!isGitIgnoredPath(wt, rel)) continue;
-        }
-        const dst = resolveSafePath(wt, rel);
-        fs.mkdirSync(path.dirname(dst), { recursive: true });
-        try {
-          // L4 APFS / CoW reflink fast clone on supported filesystems (macOS APFS, Linux Btrfs/XFS).
-          fs.copyFileSync(src, dst, fs.constants.COPYFILE_FICLONE);
-          fs.chmodSync(dst, stat.mode & 0o777);
-        } catch {
-          atomicWriteBuffer(dst, fs.readFileSync(src), stat.mode & 0o777);
-        }
-        copied.push(rel);
+        // L4 APFS / CoW reflink fast clone on supported filesystems (macOS APFS, Linux Btrfs/XFS).
+        fs.copyFileSync(item.src, dst, fs.constants.COPYFILE_FICLONE);
+        fs.chmodSync(dst, item.mode);
       } catch {
-        // Skip unreadable or unsafe path.
+        atomicWriteBuffer(dst, fs.readFileSync(item.src), { mode: item.mode, durable: false });
       }
+      copied.push(item.rel);
+    } catch {
+      // Skip unreadable or unsafe path.
     }
   }
   return copied;

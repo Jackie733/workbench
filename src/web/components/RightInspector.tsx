@@ -1,4 +1,6 @@
 import {
+  Suspense,
+  lazy,
   memo,
   useCallback,
   useEffect,
@@ -36,18 +38,27 @@ import { findLockingRequirementRun, getPendingRefineAnnotations } from "../state
 import { useDraftStore } from "../stores/draftStore.ts";
 import { useStreamStore } from "../stores/streamStore.ts";
 import { DEFAULT_DRAWER_WIDTH, MIN_DRAWER_WIDTH, useUiStore } from "../stores/uiStore.ts";
-import { ExecutionAuditTab, TimelineRunsTab } from "./ExecutionAuditTab.tsx";
 import { Icon } from "./Icon.tsx";
 import { AsyncButton } from "./ui/async-button.tsx";
 import { Badge } from "./ui/badge.tsx";
 import { Button } from "./ui/button.tsx";
 import { ScrollArea } from "./ui/scroll-area.tsx";
+import { Spinner } from "./ui/spinner.tsx";
 import { Tabs, TabsList, TabsTab } from "./ui/tabs.tsx";
 import { AcceptanceSummaryPanel } from "./workspace/AcceptanceSummaryPanel.tsx";
 import { ChangesVerifyTab } from "./workspace/ChangesVerifyTab.tsx";
-import { DiffViewerPanel } from "./workspace/DiffViewerPanel.tsx";
 import { SpecDesignTab } from "./workspace/SpecDesignTab.tsx";
 import type { ConfirmApproval } from "./workspace/shared.tsx";
+
+const ExecutionAuditTab = lazy(() =>
+  import("./ExecutionAuditTab.tsx").then((m) => ({ default: m.ExecutionAuditTab })),
+);
+const TimelineRunsTab = lazy(() =>
+  import("./ExecutionAuditTab.tsx").then((m) => ({ default: m.TimelineRunsTab })),
+);
+const DiffViewerPanel = lazy(() =>
+  import("./workspace/DiffViewerPanel.tsx").then((m) => ({ default: m.DiffViewerPanel })),
+);
 
 function computeInspectorBounds(workspaceEl: HTMLElement | null): {
   defaultWidth: number;
@@ -457,12 +468,14 @@ export const RightInspector = memo(function RightInspector({
                 </div>
               ) : workspaceTab === "diff" ? (
                 <div className="right-inspector-diff" data-testid="drawer-diff-pane">
-                  <DiffViewerPanel
-                    d={d}
-                    inInspector
-                    isInspectorWide={isInspectorWide}
-                    onToggleInspectorWidth={handleToggleInspectorWidth}
-                  />
+                  <Suspense fallback={<div className="p-4 flex items-center justify-center"><Spinner /></div>}>
+                    <DiffViewerPanel
+                      d={d}
+                      inInspector
+                      isInspectorWide={isInspectorWide}
+                      onToggleInspectorWidth={handleToggleInspectorWidth}
+                    />
+                  </Suspense>
                 </div>
               ) : workspaceTab === "changes" ? (
                 <div className="doc-flow right-inspector-doc">
@@ -478,11 +491,15 @@ export const RightInspector = memo(function RightInspector({
                 </div>
               ) : workspaceTab === "audit" ? (
                 <div className="doc-flow right-inspector-doc">
-                  <ExecutionAuditTab d={d} />
+                  <Suspense fallback={<div className="p-4 flex items-center justify-center"><Spinner /></div>}>
+                    <ExecutionAuditTab d={d} />
+                  </Suspense>
                 </div>
               ) : (
                 <div className="doc-flow right-inspector-doc">
-                  <TimelineRunsTab d={d} />
+                  <Suspense fallback={<div className="p-4 flex items-center justify-center"><Spinner /></div>}>
+                    <TimelineRunsTab d={d} />
+                  </Suspense>
                 </div>
               )}
             </ScrollArea>

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   Check,
@@ -21,6 +21,7 @@ import {
   resolveWarningParam,
   t,
   translateRef,
+  type UiLanguage,
 } from "../i18n.ts";
 import { copyTextToClipboard } from "../lib/clipboard.ts";
 import {
@@ -81,6 +82,30 @@ type TimelineItem =
   | { kind: "discussion"; at: number; key: string; entry: DiscussionEntry }
   | { kind: "run"; at: number; key: string; run: AgentRunRecord; runIndex: number };
 
+const LiveDiscussStreamSlot = memo(function LiveDiscussStreamSlot({
+  runId,
+  language,
+}: {
+  runId: string;
+  language: UiLanguage;
+}) {
+  const run = useStreamStore((s) => s.activeRuns[runId]);
+  const rawLog = useStreamStore((s) => s.liveRunLogs[runId] ?? "");
+  const traceEvents = useStreamStore((s) => s.runTraces[runId]?.events);
+  const liveDelta = useStreamStore((s) => s.liveStreamDeltas[runId]);
+
+  if (!run || run.status !== "running") return null;
+  return (
+    <DiscussStreamCard
+      run={run}
+      traceEvents={traceEvents}
+      liveDelta={liveDelta}
+      rawLog={rawLog}
+      language={language}
+    />
+  );
+});
+
 export function CenterStage() {
   const language = useUiStore((s) => s.language);
   const activeProjectId = useUiStore((s) => s.activeProjectId);
@@ -129,10 +154,6 @@ export function CenterStage() {
     effectiveProjectId,
   );
   const activeStreamRunId = threadRunId ?? askRunId;
-  const activeStreamRun = useStreamStore((s) => (activeStreamRunId ? s.activeRuns[activeStreamRunId] : undefined));
-  const activeStreamLog = useStreamStore((s) => (activeStreamRunId ? s.liveRunLogs[activeStreamRunId] ?? "" : ""));
-  const activeStreamTrace = useStreamStore((s) => (activeStreamRunId ? s.runTraces[activeStreamRunId]?.events : undefined));
-  const activeStreamDelta = useStreamStore((s) => (activeStreamRunId ? s.liveStreamDeltas[activeStreamRunId] : undefined));
   const lastThreadError = useThreadRunError(activeThreadId);
   const lastReqAskError = useRequirementAskError(d?.state.id ?? null);
   const activeError = lastThreadError ?? lastReqAskError;
@@ -968,15 +989,7 @@ export function CenterStage() {
             })
           )}
 
-          {activeStreamRun && activeStreamRun.status === "running" && (
-            <DiscussStreamCard
-              run={activeStreamRun}
-              traceEvents={activeStreamTrace}
-              liveDelta={activeStreamDelta}
-              rawLog={activeStreamLog}
-              language={language}
-            />
-          )}
+          {activeStreamRunId && <LiveDiscussStreamSlot runId={activeStreamRunId} language={language} />}
 
           {!activeStreamRunId && activeError && (
             <Alert variant="error" className="text-xs" data-testid="discuss-ask-error-card">

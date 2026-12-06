@@ -9,7 +9,58 @@ import { EXCLUDE_PATHSPECS, GIT_TIMEOUT_MS, execGit, parsePorcelainZ, resolveGit
 
 const MAX_HASHED_FILES = 2000;
 const MAX_SINGLE_FILE_HASH_BYTES = 2 * 1024 * 1024;
-const inFlightSnapshots = new Map<string, Promise<BaselineSnapshot | null>>();
+const TRACKED_EXCLUDED_CACHE_MAX = 512;
+const DIRTY_TREE_CACHE_MAX = 256;
+const WIP_COMMIT_CACHE_MAX = 128;
+
+export interface GitSnapshotWithEntries {
+  snapshot: BaselineSnapshot;
+  entries: Array<{ xy: string; path: string; origPath?: string }>;
+}
+
+const inFlightSnapshots = new Map<string, Promise<GitSnapshotWithEntries | null>>();
+/** Immutable commit OIDs never change their tracked excluded directories. */
+const trackedExcludedCache = new Map<string, boolean>();
+/** Content-hashed dirty working tree -> deterministic Git tree OID cache (avoids temp index rebuilds & loose objects). */
+const dirtyTreeOidCache = new Map<string, string>();
+/** Content-hashed dirty worktree -> ephemeral commit OID cache for merge-tree checks. */
+const wipCommitOidCache = new Map<string, string>();
+
+function lruCacheSet<K, V>(map: Map<K, V>, key: K, value: V, max: number): void {
+  map.delete(key);
+  map.set(key, value);
+  if (map.size > max) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+}
+
+function buildDirtyPathsContentKey(gitRoot: string, uniqueDirtyPaths: string[]): string | null {
+  if (uniqueDirtyPaths.length > 256) return null;
+  const hash = createHash("sha256");
+  for (const relPath of uniqueDirtyPaths) {
+    const full = path.join(gitRoot, relPath);
+    try {
+      const stat = fs.lstatSync(full);
+      if (stat.isSymbolicLink()) {
+        hash.update(`L:${relPath}:${fs.readlinkSync(full)}\0`);
+      } else if (stat.isDirectory()) {
+        hash.update(`D:${relPath}:${stat.mtimeMs}\0`);
+      } else if (!stat.isFile()) {
+        hash.update(`O:${relPath}:${stat.mode}\0`);
+      } else if (stat.size > 256 * 1024) {
+        hash.update(`B:${relPath}:${stat.size}:${stat.mtimeMs}:${stat.ino}:${stat.mode & 0o777}\0`);
+      } else {
+        const bytes = fs.readFileSync(full);
+        const contentHash = createHash("sha256").update(bytes).digest("hex");
+        hash.update(`F:${relPath}:${stat.mode & 0o111}:${contentHash}\0`);
+      }
+    } catch {
+      hash.update(`M:${relPath}\0`);
+    }
+  }
+  return hash.digest("hex");
+}
 
 function hashWorkingEntry(base: string, relPath: string): string {
   const full = path.join(base, relPath);
@@ -52,6 +103,7 @@ async function computeWorkingTreeContentTreeOid(
   base: string,
   gitRoot: string,
   head: string,
+  headTreeOid: string,
   entries: Array<{ xy: string; path: string; origPath?: string }>,
 ): Promise<string | null> {
   const relBase = base !== gitRoot ? path.relative(gitRoot, base).split(path.sep).join("/") : "";
@@ -71,18 +123,36 @@ async function computeWorkingTreeContentTreeOid(
       dirtyPaths.push(entry.origPath);
     }
   }
-  const uniqueDirtyPaths = Array.from(new Set(dirtyPaths));
+  const uniqueDirtyPaths = Array.from(new Set(dirtyPaths)).sort();
+  const excludedKey = excludedDirs.join("\0");
 
   // Fast path: clean working tree with valid HEAD and no tracked workbench metadata in HEAD.
   if (head && uniqueDirtyPaths.length === 0) {
-    const trackedExcluded = await execGit(gitRoot, ["ls-tree", "-d", "--name-only", head, "--", ...excludedDirs]);
-    if (trackedExcluded.code === 0 && trackedExcluded.stdout.toString("utf8").trim().length === 0) {
+    const exclCacheKey = `${gitRoot}\0${head}\0${excludedKey}`;
+    let hasTrackedExcluded = trackedExcludedCache.get(exclCacheKey);
+    if (hasTrackedExcluded === undefined) {
+      const trackedExcluded = await execGit(gitRoot, ["ls-tree", "-d", "--name-only", head, "--", ...excludedDirs]);
+      if (trackedExcluded.code === 0) {
+        hasTrackedExcluded = trackedExcluded.stdout.toString("utf8").trim().length > 0;
+        lruCacheSet(trackedExcludedCache, exclCacheKey, hasTrackedExcluded, TRACKED_EXCLUDED_CACHE_MAX);
+      }
+    }
+    if (hasTrackedExcluded === false) {
+      if (headTreeOid && /^[0-9a-f]{7,64}$/i.test(headTreeOid)) return headTreeOid;
       const treeRes = await execGit(gitRoot, ["rev-parse", "--verify", `${head}^{tree}`]);
       if (treeRes.code === 0) {
         const oid = treeRes.stdout.toString("utf8").trim();
         if (/^[0-9a-f]{7,64}$/i.test(oid)) return oid;
       }
     }
+  }
+
+  // Content-hashed dirty tree cache: skip temp index rebuild & loose object writes when no dirty file bytes changed.
+  const dirtyContentKey = buildDirtyPathsContentKey(gitRoot, uniqueDirtyPaths);
+  const dirtyCacheKey = dirtyContentKey ? `${gitRoot}\0${head}\0${excludedKey}\0${dirtyContentKey}` : null;
+  if (dirtyCacheKey) {
+    const cachedOid = dirtyTreeOidCache.get(dirtyCacheKey);
+    if (cachedOid) return cachedOid;
   }
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "wb-snap-idx-"));
@@ -129,7 +199,13 @@ async function computeWorkingTreeContentTreeOid(
     const writeRes = await execGit(gitRoot, ["write-tree"], GIT_TIMEOUT_MS, undefined, env);
     if (writeRes.code !== 0) return null;
     const oid = writeRes.stdout.toString("utf8").trim();
-    return /^[0-9a-f]{7,64}$/i.test(oid) ? oid : null;
+    if (/^[0-9a-f]{7,64}$/i.test(oid)) {
+      if (dirtyCacheKey) {
+        lruCacheSet(dirtyTreeOidCache, dirtyCacheKey, oid, DIRTY_TREE_CACHE_MAX);
+      }
+      return oid;
+    }
+    return null;
   } catch {
     return null;
   } finally {
@@ -137,16 +213,15 @@ async function computeWorkingTreeContentTreeOid(
   }
 }
 
-async function computeGitSnapshotUncached(base: string): Promise<BaselineSnapshot | null> {
-  // L4 Fast Snapshot: run repo/toplevel check, HEAD resolution, and porcelain status in parallel
-  // (1 wave instead of 4 sequential git spawns).
+async function computeGitSnapshotUncached(base: string): Promise<GitSnapshotWithEntries | null> {
+  // L4 Fast Snapshot: run repo/toplevel check, HEAD + HEAD^{tree} resolution, and porcelain status in 1 parallel wave.
   let revRes: ExecResult;
   let headRes: ExecResult;
   let statusRes: ExecResult;
   try {
     [revRes, headRes, statusRes] = await Promise.all([
       execGit(base, ["rev-parse", "--is-inside-work-tree", "--show-toplevel"]),
-      execGit(base, ["rev-parse", "--verify", "HEAD"]),
+      execGit(base, ["rev-parse", "HEAD", "HEAD^{tree}"]),
       execGit(base, ["status", "--porcelain=v1", "-z", "-uall", "--", ".", ...EXCLUDE_PATHSPECS]),
     ]);
   } catch {
@@ -162,11 +237,13 @@ async function computeGitSnapshotUncached(base: string): Promise<BaselineSnapsho
   }
   const rawTop = revLines[1]?.trim();
   const gitRoot = rawTop ? canonicalRoot(rawTop) : await resolveGitToplevel(base);
-  const head = headRes.code === 0 ? headRes.stdout.toString("utf8").trim() : "";
+  const headLines = headRes.code === 0 ? headRes.stdout.toString("utf8").trim().split(/\r?\n/) : [];
+  const head = headLines[0]?.trim() ?? "";
+  const headTreeOid = headLines[1]?.trim() ?? "";
   const entries = statusRes.code === 0 ? parsePorcelainZ(statusRes.stdout) : [];
   entries.sort((a, b) => a.path.localeCompare(b.path));
 
-  const treeOid = await computeWorkingTreeContentTreeOid(base, gitRoot, head, entries);
+  const treeOid = await computeWorkingTreeContentTreeOid(base, gitRoot, head, headTreeOid, entries);
   let fingerprint: string;
   if (treeOid) {
     fingerprint = createHash("sha256").update(`tree:${treeOid}\n`).digest("hex");
@@ -185,15 +262,18 @@ async function computeGitSnapshotUncached(base: string): Promise<BaselineSnapsho
   }
 
   return {
-    head,
-    fingerprint,
-    dirty: entries.length > 0,
-    capturedAt: Date.now(),
+    snapshot: {
+      head,
+      fingerprint,
+      dirty: entries.length > 0,
+      capturedAt: Date.now(),
+    },
+    entries,
   };
 }
 
-/** Captures a fast, deterministic content-tree workspace snapshot excluding .workbench/ metadata (with in-flight coalescing). */
-export async function observeGitSnapshot(root: string): Promise<BaselineSnapshot | null> {
+/** Captures a content-tree snapshot together with parsed porcelain status entries (avoids duplicate `git status`). */
+export async function observeGitSnapshotWithEntries(root: string): Promise<GitSnapshotWithEntries | null> {
   const base = canonicalRoot(root);
   const existing = inFlightSnapshots.get(base);
   if (existing) return existing;
@@ -204,6 +284,12 @@ export async function observeGitSnapshot(root: string): Promise<BaselineSnapshot
   });
   inFlightSnapshots.set(base, promise);
   return promise;
+}
+
+/** Captures a fast, deterministic content-tree workspace snapshot excluding .workbench/ metadata (with in-flight coalescing). */
+export async function observeGitSnapshot(root: string): Promise<BaselineSnapshot | null> {
+  const observed = await observeGitSnapshotWithEntries(root);
+  return observed ? observed.snapshot : null;
 }
 
 /**
@@ -236,23 +322,22 @@ export async function inspectWorkingTreeForDelivery(root: string): Promise<{
   head: string | null;
   dirty: boolean;
   files: ChangedFile[];
+  snapshot: BaselineSnapshot | null;
 }> {
   const base = canonicalRoot(root);
-  const snapshot = await observeGitSnapshot(base);
-  if (!snapshot) {
-    return { isGitRepo: false, branch: null, head: null, dirty: false, files: [] };
+  const [observed, branchRes] = await Promise.all([
+    observeGitSnapshotWithEntries(base),
+    execGit(base, ["rev-parse", "--abbrev-ref", "HEAD"]),
+  ]);
+  if (!observed) {
+    return { isGitRepo: false, branch: null, head: null, dirty: false, files: [], snapshot: null };
   }
+  const { snapshot, entries } = observed;
   let branch: string | null = null;
-  if (snapshot.head) {
-    const branchRes = await execGit(base, ["rev-parse", "--abbrev-ref", "HEAD"]);
-    if (branchRes.code === 0) {
-      const name = branchRes.stdout.toString("utf8").trim();
-      if (name && name !== "HEAD") branch = name;
-    }
+  if (snapshot.head && branchRes.code === 0) {
+    const name = branchRes.stdout.toString("utf8").trim();
+    if (name && name !== "HEAD") branch = name;
   }
-  const statusRes = await execGit(base, ["status", "--porcelain=v1", "-z", "-uall", "--", ".", ...EXCLUDE_PATHSPECS]);
-  const entries = statusRes.code === 0 ? parsePorcelainZ(statusRes.stdout) : [];
-  entries.sort((a, b) => a.path.localeCompare(b.path));
   const files: ChangedFile[] = entries.map((entry) => ({
     path: entry.path,
     status: entry.xy === "??" ? "??" : entry.xy.trim() || "M",
@@ -265,6 +350,7 @@ export async function inspectWorkingTreeForDelivery(root: string): Promise<{
     head: snapshot.head || null,
     dirty: files.length > 0,
     files,
+    snapshot,
   };
 }
 
@@ -303,9 +389,7 @@ export async function computeSelectedFilesContentTreeFingerprint(
       const addRes = await execGit(gitRoot, ["--literal-pathspecs", "add", "-A", "--", ...chunk], 30_000, undefined, env);
       if (addRes.code !== 0) return null;
     }
-    for (const excl of excludedDirs) {
-      await execGit(gitRoot, ["rm", "-r", "--cached", "--ignore-unmatch", "--quiet", "--", excl], GIT_TIMEOUT_MS, undefined, env);
-    }
+    await execGit(gitRoot, ["rm", "-r", "--cached", "--ignore-unmatch", "--quiet", "--", ...excludedDirs], GIT_TIMEOUT_MS, undefined, env);
     const treeRes = await execGit(gitRoot, ["write-tree"], GIT_TIMEOUT_MS, undefined, env);
     if (treeRes.code !== 0) return null;
     const treeOid = treeRes.stdout.toString("utf8").trim();
@@ -324,7 +408,11 @@ export async function computeSelectedFilesContentTreeFingerprint(
  */
 export async function captureWorkingTreeTreeOid(wtDir: string, headRef = "HEAD"): Promise<string> {
   const wt = canonicalRoot(wtDir);
-  const statusRes = await execGit(wt, ["status", "--porcelain=v1", "-z", "-uall", "--", ".", ...EXCLUDE_PATHSPECS]);
+  const [statusRes, headOid, gitRoot] = await Promise.all([
+    execGit(wt, ["status", "--porcelain=v1", "-z", "-uall", "--", ".", ...EXCLUDE_PATHSPECS]),
+    revParseCommit(wt, headRef),
+    resolveGitToplevel(wt),
+  ]);
   const entries = statusRes.code === 0 ? parsePorcelainZ(statusRes.stdout) : [];
   const dirtyPaths: string[] = [];
   for (const entry of entries) {
@@ -334,20 +422,25 @@ export async function captureWorkingTreeTreeOid(wtDir: string, headRef = "HEAD")
       dirtyPaths.push(entry.origPath);
     }
   }
-  const uniquePaths = Array.from(new Set(dirtyPaths));
+  const uniquePaths = Array.from(new Set(dirtyPaths)).sort();
   if (uniquePaths.length === 0) {
-    const headOid = await revParseCommit(wt, headRef);
     return headOid ?? headRef;
+  }
+
+  const dirtyContentKey = buildDirtyPathsContentKey(gitRoot, uniquePaths);
+  const wipCacheKey = dirtyContentKey ? `${gitRoot}\0${headOid ?? headRef}\0${dirtyContentKey}` : null;
+  if (wipCacheKey) {
+    const cachedCommit = wipCommitOidCache.get(wipCacheKey);
+    if (cachedCommit) return cachedCommit;
   }
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "wb-git-idx-"));
   const tmpIndex = path.join(tmpDir, "index");
   const env: NodeJS.ProcessEnv = { ...process.env, GIT_INDEX_FILE: tmpIndex };
   try {
-    const gitRoot = await resolveGitToplevel(wt);
-    const readRes = await execGit(gitRoot, ["read-tree", headRef], GIT_TIMEOUT_MS, undefined, env);
+    const readRes = await execGit(gitRoot, ["read-tree", headOid ?? headRef], GIT_TIMEOUT_MS, undefined, env);
     if (readRes.code !== 0) {
-      return (await revParseCommit(wt, headRef)) ?? headRef;
+      return headOid ?? headRef;
     }
     for (let i = 0; i < uniquePaths.length; i += 100) {
       const chunk = uniquePaths.slice(i, i + 100);
@@ -357,7 +450,6 @@ export async function captureWorkingTreeTreeOid(wtDir: string, headRef = "HEAD")
     if (treeRes.code === 0) {
       const treeOid = treeRes.stdout.toString("utf8").trim();
       if (/^[0-9a-f]{7,64}$/i.test(treeOid)) {
-        const headOid = await revParseCommit(wt, headRef);
         const commitEnv: NodeJS.ProcessEnv = {
           ...process.env,
           GIT_AUTHOR_NAME: process.env.GIT_AUTHOR_NAME || "Workbench",
@@ -371,11 +463,16 @@ export async function captureWorkingTreeTreeOid(wtDir: string, headRef = "HEAD")
         const commitRes = await execGit(wt, commitArgs, GIT_TIMEOUT_MS, undefined, commitEnv);
         if (commitRes.code === 0) {
           const commitOid = commitRes.stdout.toString("utf8").trim();
-          if (/^[0-9a-f]{7,64}$/i.test(commitOid)) return commitOid;
+          if (/^[0-9a-f]{7,64}$/i.test(commitOid)) {
+            if (wipCacheKey) {
+              lruCacheSet(wipCommitOidCache, wipCacheKey, commitOid, WIP_COMMIT_CACHE_MAX);
+            }
+            return commitOid;
+          }
         }
       }
     }
-    return (await revParseCommit(wt, headRef)) ?? headRef;
+    return headOid ?? headRef;
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

@@ -88,6 +88,7 @@ export class HubExecutor {
   private cachedHarnesses: HarnessInfo[] | null = null;
   private lastFullRefreshAt = 0;
   private cachedCatalogFingerprint = "";
+  private lastFingerprintCheckAt = 0;
   private inFlightRefresh: Promise<HarnessInfo[]> | null = null;
   private refreshAbortController: AbortController | null = null;
 
@@ -245,6 +246,7 @@ export class HubExecutor {
   } {
     let idleTimer: ReturnType<typeof setTimeout> | undefined;
     let idlePaused = false;
+    let lastActivityAt = Date.now();
     const triggerTimeout = (reason: TimeoutReason) => {
       if (isFinalized() || job.cancelled || job.timedOut) return;
       job.timedOut = true;
@@ -253,10 +255,25 @@ export class HubExecutor {
       job.onCancel?.();
       this.killProcessGroup(job);
     };
+    const armIdleTimer = (delayMs: number) => {
+      idleTimer = setTimeout(() => {
+        idleTimer = undefined;
+        if (idlePaused || isFinalized() || job.cancelled || job.timedOut) return;
+        const elapsed = Date.now() - lastActivityAt;
+        const remaining = idleTimeoutMs - elapsed;
+        if (remaining > 5) {
+          armIdleTimer(remaining);
+          return;
+        }
+        triggerTimeout("idle");
+      }, Math.max(1, delayMs));
+    };
     const resetIdleTimer = () => {
       if (idlePaused || isFinalized() || job.cancelled || job.timedOut) return;
-      if (idleTimer) clearTimeout(idleTimer);
-      idleTimer = setTimeout(() => triggerTimeout("idle"), idleTimeoutMs);
+      lastActivityAt = Date.now();
+      if (!idleTimer) {
+        armIdleTimer(idleTimeoutMs);
+      }
     };
     const pauseIdleTimer = () => {
       idlePaused = true;
@@ -268,9 +285,12 @@ export class HubExecutor {
     const resumeIdleTimer = () => {
       if (!idlePaused) return;
       idlePaused = false;
-      resetIdleTimer();
+      lastActivityAt = Date.now();
+      if (!idleTimer) {
+        armIdleTimer(idleTimeoutMs);
+      }
     };
-    resetIdleTimer();
+    armIdleTimer(idleTimeoutMs);
     const maxDurationTimer = setTimeout(() => triggerTimeout("max_duration"), maxDurationMs);
     return {
       resetIdleTimer,
@@ -372,10 +392,15 @@ export class HubExecutor {
       return this.cachedHarnesses;
     }
     if (!quickOnly && !this.hasCustomInitialHarnesses) {
-      const currentFp = getLocalCatalogFingerprint();
+      const now = Date.now();
       const expired =
-        this.lastFullRefreshAt === 0 || Date.now() - this.lastFullRefreshAt > HARNESS_REFRESH_TTL_MS;
-      if (expired || currentFp !== this.cachedCatalogFingerprint) {
+        this.lastFullRefreshAt === 0 || now - this.lastFullRefreshAt > HARNESS_REFRESH_TTL_MS;
+      let fpChanged = false;
+      if (!expired && now - this.lastFingerprintCheckAt >= 10_000) {
+        this.lastFingerprintCheckAt = now;
+        fpChanged = getLocalCatalogFingerprint() !== this.cachedCatalogFingerprint;
+      }
+      if (expired || fpChanged) {
         void this.runFullHarnessRefresh().catch(() => {});
       }
     }

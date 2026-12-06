@@ -21,12 +21,13 @@ import {
   type GitHubCommandDeps,
 } from "../../core/github.ts";
 import { type ScreenshotAttachShotInput } from "../../core/screenshots.ts";
-import { type OutputLanguage, type ProjectThread, type RequirementDetail } from "../../core/types.ts";
+import { type AgentRunRecord, type OutputLanguage, type ProjectThread, type RequirementDetail } from "../../core/types.ts";
 import { isRecord } from "../../core/validate.ts";
 import type { HubExecutor } from "../../hub/executor.ts";
+import { enrichAgentRunRecord } from "../../hub/pricing.ts";
 import type { PreviewManager } from "../../hub/preview.ts";
 import { normalizeRoutingConfig } from "../../hub/routing.ts";
-import { type RoutingConfig } from "../../hub/types.ts";
+import { type HubObservabilityConfig, type RoutingConfig } from "../../hub/types.ts";
 
 export interface LocalProjectSnapshot {
   initialized: boolean;
@@ -82,6 +83,70 @@ export function withUiSummaries(data: unknown): unknown {
   }
   if (Array.isArray(data.results)) result.results = data.results.map(withUiSummaries);
   return result;
+}
+
+interface CachedRunEnrichment {
+  sig: string;
+  enriched: AgentRunRecord;
+}
+
+const RUN_ENRICH_CACHE_MAX = 512;
+const runEnrichCache = new Map<string, CachedRunEnrichment>();
+
+/**
+ * Enriches an agent run record while stat-caching disk `.log` inference so terminal runs
+ * without parseable usage are never re-read and regex-scanned on repeated GET requests.
+ */
+export function enrichRunRecordCached(
+  candidate: AgentRunRecord,
+  options: {
+    liveLog: string | null;
+    resolveDiskLogPath: () => string | null;
+    observability?: HubObservabilityConfig;
+  },
+): AgentRunRecord {
+  if (candidate.usage || options.liveLog !== null) {
+    return enrichAgentRunRecord(candidate, candidate.usage ? undefined : (options.liveLog ?? undefined), {
+      observability: options.observability,
+    });
+  }
+  const logPath = options.resolveDiskLogPath();
+  let logSig = "none";
+  if (logPath) {
+    try {
+      const st = fs.lstatSync(logPath);
+      if (!st.isSymbolicLink() && st.isFile()) {
+        logSig = `${st.dev}:${st.ino}:${st.mtimeMs}:${st.size}`;
+      }
+    } catch {
+      logSig = "none";
+    }
+  }
+  const obsSig = options.observability ? JSON.stringify(options.observability) : "";
+  const cacheKey = `${logPath ?? candidate.id}`;
+  const sig = `${candidate.id}|${candidate.status}|${candidate.endedAt ?? ""}|${candidate.durationMs}|${candidate.model}|${candidate.effectiveModel ?? ""}|${candidate.harness}|${logSig}|${obsSig}`;
+  const cached = runEnrichCache.get(cacheKey);
+  if (cached && cached.sig === sig) {
+    return cached.enriched;
+  }
+  let rawLog: string | undefined;
+  if (logPath && logSig !== "none") {
+    try {
+      rawLog = fs.readFileSync(logPath, "utf8");
+    } catch {
+      rawLog = undefined;
+    }
+  }
+  const enriched = enrichAgentRunRecord(candidate, rawLog, { observability: options.observability });
+  if (candidate.status !== "running") {
+    runEnrichCache.delete(cacheKey);
+    runEnrichCache.set(cacheKey, { sig, enriched });
+    if (runEnrichCache.size > RUN_ENRICH_CACHE_MAX) {
+      const oldest = runEnrichCache.keys().next().value;
+      if (oldest !== undefined) runEnrichCache.delete(oldest);
+    }
+  }
+  return enriched;
 }
 
 export function jsonResponse(data: unknown, status = 200): Response {

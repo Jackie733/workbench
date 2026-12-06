@@ -15,6 +15,7 @@ export {
 export {
   reconcileSandboxBaseline,
   inspectSandboxDrift,
+  inspectProjectSandboxesBatch,
   syncSandboxBase,
   recommendSandboxMergeOrder,
   cascadeSyncProjectSandboxes,

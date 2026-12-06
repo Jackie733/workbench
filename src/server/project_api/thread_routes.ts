@@ -19,7 +19,10 @@ import { assertThreadId, isRecord } from "../../core/validate.ts";
 import { enrichAgentRunRecord } from "../../hub/pricing.ts";
 import { readHubConfig } from "../../hub/registry.ts";
 import { REASONING_EFFORTS, type ReasoningEffort } from "../../hub/types.ts";
-import { ProjectApiContext, jsonResponse, readBody } from "./shared.ts";
+import * as path from "node:path";
+import { resolveSafePath } from "../../core/fs.ts";
+import { WORKBENCH_DIR } from "../../core/types.ts";
+import { ProjectApiContext, enrichRunRecordCached, jsonResponse, readBody } from "./shared.ts";
 
 function safeDecodeURIComponent(value: string): string {
   try {
@@ -52,13 +55,11 @@ export async function handleThreadRoutes(req: Request, url: URL, method: string,
     const threadId = decodeURIComponent(threadMatch[1]!);
     const sub = threadMatch[2] ?? "";
 
-    const readThreadLogSafe = (runId: string): string | undefined => {
-      const live = deps.executor.getLiveLog(runId);
-      if (live !== null) return live;
+    const resolveThreadDiskLogPath = (runId: string): string | null => {
       try {
-        return getThreadRunDetail(base, threadId, runId).log;
+        return resolveSafePath(base, `${WORKBENCH_DIR}/threads/${threadId}/runs/run-${path.basename(runId)}.log`);
       } catch {
-        return undefined;
+        return null;
       }
     };
 
@@ -74,14 +75,18 @@ export async function handleThreadRoutes(req: Request, url: URL, method: string,
       const mergedRuns = thread.agentRuns.map((r) => {
         const active = activeById.get(r.id);
         const candidate: AgentRunRecord = active ? { ...r, ...active } : r;
-        return enrichAgentRunRecord(candidate, candidate.usage ? undefined : readThreadLogSafe(candidate.id), {
+        return enrichRunRecordCached(candidate, {
+          liveLog: deps.executor.getLiveLog(candidate.id),
+          resolveDiskLogPath: () => resolveThreadDiskLogPath(candidate.id),
           observability: obs,
         });
       });
       for (const active of activeById.values()) {
         if (!mergedRuns.some((r) => r.id === active.id)) {
           mergedRuns.push(
-            enrichAgentRunRecord(active, active.usage ? undefined : readThreadLogSafe(active.id), {
+            enrichRunRecordCached(active, {
+              liveLog: deps.executor.getLiveLog(active.id),
+              resolveDiskLogPath: () => resolveThreadDiskLogPath(active.id),
               observability: obs,
             }),
           );
@@ -310,7 +315,9 @@ export async function handleThreadRoutes(req: Request, url: URL, method: string,
             runId,
             live: true,
             hasTrace: true,
-            record: enrichAgentRunRecord(active, active.usage ? undefined : readThreadLogSafe(runId), {
+            record: enrichRunRecordCached(active, {
+              liveLog: deps.executor.getLiveLog(runId),
+              resolveDiskLogPath: () => resolveThreadDiskLogPath(runId),
               observability: obs,
             }),
             ...liveTrace,
@@ -323,7 +330,9 @@ export async function handleThreadRoutes(req: Request, url: URL, method: string,
         live: false,
         hasTrace: diskTrace.traceAvailable,
         record: diskTrace.record
-          ? enrichAgentRunRecord(diskTrace.record, diskTrace.record.usage ? undefined : readThreadLogSafe(runId), {
+          ? enrichRunRecordCached(diskTrace.record, {
+              liveLog: deps.executor.getLiveLog(runId),
+              resolveDiskLogPath: () => resolveThreadDiskLogPath(runId),
               observability: obs,
             })
           : null,

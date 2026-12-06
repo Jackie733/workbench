@@ -139,8 +139,20 @@ function evaluateLegacyDoneCoverage(
   let optionalTotal = 0;
   let optionalPassed = 0;
 
+  const verificationsByCriterion = new Map<string, EvaluatedVerification[]>();
+  for (const ev of evaluated) {
+    for (const cid of ev.record.criterionIds) {
+      let bucket = verificationsByCriterion.get(cid);
+      if (!bucket) {
+        bucket = [];
+        verificationsByCriterion.set(cid, bucket);
+      }
+      bucket.push(ev);
+    }
+  }
+
   for (const criterion of state.criteria) {
-    const matching = evaluated.filter((ev) => ev.record.criterionIds.includes(criterion.id));
+    const matching = verificationsByCriterion.get(criterion.id) ?? [];
     const verificationIds = matching.map((ev) => ev.record.id);
     const acceptedPass = matching.find((ev) => ev.effectiveState === "passed");
     const latest = matching.length > 0 ? matching[matching.length - 1]! : null;

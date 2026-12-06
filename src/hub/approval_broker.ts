@@ -108,6 +108,8 @@ interface NormalizedRunContext extends ApprovalRunContext {
   canonScreenshotOutDir: string | null;
   canonItemDirs: string[];
   normalizedAllowedCommands: string[];
+  allowedReadRoots: string[];
+  allowedWriteRoots: string[];
 }
 
 interface HighRiskClassification {
@@ -330,11 +332,16 @@ export function canonicalizeTargetPath(rawPath: string, cwd: string): string {
   }
 }
 
+/** Zero-syscall containment check for already-canonicalized paths. */
+function isCanonPathWithin(canonTarget: string, canonAllowed: string): boolean {
+  const rel = path.relative(canonAllowed, canonTarget);
+  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+}
+
 export function isPathWithin(targetPath: string, allowedRoot: string, cwd: string): boolean {
   const canonTarget = canonicalizeTargetPath(targetPath, cwd);
   const canonAllowed = canonicalizeTargetPath(allowedRoot, cwd);
-  const rel = path.relative(canonAllowed, canonTarget);
-  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+  return isCanonPathWithin(canonTarget, canonAllowed);
 }
 
 export function isGitMetadataPath(canonTarget: string, roots: string[]): boolean {
@@ -2201,19 +2208,31 @@ function getAllowedWriteRoots(ctx: NormalizedRunContext): string[] {
   return [];
 }
 
+let cachedSkillReadRoots: { key: string; roots: string[]; at: number } | null = null;
+const SKILL_ROOTS_TTL_MS = 30_000;
+
 function getAgentSkillReadRoots(): string[] {
   const home = os.homedir();
+  const codexHome = process.env.CODEX_HOME?.trim() ?? "";
+  const cacheKey = `${home}\0${codexHome}`;
+  const now = Date.now();
+  if (cachedSkillReadRoots && cachedSkillReadRoots.key === cacheKey && now - cachedSkillReadRoots.at < SKILL_ROOTS_TTL_MS) {
+    return cachedSkillReadRoots.roots;
+  }
   const candidates = [
     path.join(home, ".codex", "skills"),
-    ...(process.env.CODEX_HOME?.trim() ? [path.join(process.env.CODEX_HOME.trim(), "skills")] : []),
+    ...(codexHome ? [path.join(codexHome, "skills")] : []),
     path.join(home, ".agents", "skills"),
     path.join(home, ".claude", "skills"),
     path.join(home, ".opencode", "skills"),
   ];
-  return Array.from(new Set(candidates.map((dir) => canonicalizeTargetPath(dir, dir))));
+  const roots = Array.from(new Set(candidates.map((dir) => canonicalizeTargetPath(dir, dir))));
+  cachedSkillReadRoots = { key: cacheKey, roots, at: now };
+  return roots;
 }
 
 function getAllowedReadRoots(ctx: NormalizedRunContext): string[] {
+  if (ctx.allowedReadRoots) return ctx.allowedReadRoots;
   const roots = [ctx.canonCodeRoot, ctx.canonRoot, ...getAgentSkillReadRoots()];
   if (ctx.canonScreenshotOutDir) roots.push(ctx.canonScreenshotOutDir);
   return roots;
@@ -2253,7 +2272,7 @@ function resolveSafeReadTarget(
     return { paths: [canonicalizeTargetPath(target, executionCwd)], uncertain: true };
   }
   const canonDir = canonicalizeTargetPath(dirPart, executionCwd);
-  if (!allowedReadRoots.some((root) => isPathWithin(canonDir, root, canonCodeRoot))) {
+  if (!allowedReadRoots.some((root) => isCanonPathWithin(canonDir, root))) {
     return { paths: [canonDir], uncertain: false };
   }
   let entries: string[];
@@ -2406,7 +2425,7 @@ export class ApprovalBroker {
       .map((cmd) => normalizeWhitespace(cmd))
       .filter(Boolean);
 
-    this.runContexts.set(ctx.runId, {
+    const baseCtx: NormalizedRunContext = {
       ...ctx,
       root: canonicalRoot(ctx.root),
       codeRoot: canonicalRoot(ctx.codeRoot),
@@ -2415,7 +2434,17 @@ export class ApprovalBroker {
       canonScreenshotOutDir,
       canonItemDirs: itemDirs,
       normalizedAllowedCommands,
-    });
+      allowedReadRoots: [],
+      allowedWriteRoots: [],
+    };
+    baseCtx.allowedReadRoots = [
+      canonCodeRootPath,
+      canonRootPath,
+      ...getAgentSkillReadRoots(),
+      ...(canonScreenshotOutDir ? [canonScreenshotOutDir] : []),
+    ];
+    baseCtx.allowedWriteRoots = getAllowedWriteRoots(baseCtx);
+    this.runContexts.set(ctx.runId, baseCtx);
     if (!this.allowedRulesByRun.has(ctx.runId)) {
       this.allowedRulesByRun.set(ctx.runId, new Set());
     }
@@ -2683,13 +2712,15 @@ export class ApprovalBroker {
       }
     }
 
+    const allowedWriteRoots = ctx.allowedWriteRoots;
+    const repoRoots = [ctx.canonCodeRoot, ctx.canonRoot];
     for (const canon of paths) {
       const writing = req.kind === "file_write" || commandWritePaths.has(canon);
-      const allowedRoots = writing ? getAllowedWriteRoots(ctx) : getAllowedReadRoots(ctx);
-      if (writing && isGitMetadataPath(canon, [ctx.canonCodeRoot, ctx.canonRoot])) {
+      const allowedRoots = writing ? allowedWriteRoots : allowedReadRoots;
+      if (writing && isGitMetadataPath(canon, repoRoots)) {
         risks.push({ ruleKey: "write:git_metadata", riskLevel: "high", reason: "禁止直接篡改 Git 版本库元数据（.git 目录）" });
-      } else if (!allowedRoots.some((root) => isPathWithin(canon, root, ctx.canonCodeRoot))) {
-        const inRepo = [ctx.canonCodeRoot, ctx.canonRoot].some((root) => isPathWithin(canon, root, ctx.canonCodeRoot));
+      } else if (!allowedRoots.some((root) => isCanonPathWithin(canon, root))) {
+        const inRepo = repoRoots.some((root) => isCanonPathWithin(canon, root));
         risks.push(writing && ctx.action === "design" && inRepo
           ? { ruleKey: "write:design_outside_item", riskLevel: "medium", reason: "设计阶段试图修改当前需求目录之外的仓库源码" }
           : { ruleKey: `${writing ? "write" : "read"}:outside:${computeOutsideDirHint(canon)}`,

@@ -1,23 +1,27 @@
 import { WorkbenchError } from "../errors.ts";
+import { canonicalRoot, resolveSafePath } from "../fs.ts";
 import { deriveRequirementCompletion, matchesRequirementScope } from "../completion.ts";
 import {
   listAgentRuns,
   listChildRequirementIds,
   listRequirementIds,
+  loadAcceptanceSnapshotForState,
   pruneProjectRunTraces,
   readAgentRun,
   readAgentRunContext,
   readAgentRunTrace,
   readDesignHistory,
   readRequirementBundle,
+  readRequirementStateOnly,
   readVerificationEvidence,
   writeAgentRunContext,
-  type RequirementBundle,
 } from "../store.ts";
 import {
   REQUIREMENT_SCOPES,
+  WORKBENCH_DIR,
   type AgentRunRecord,
   type RequirementDetail,
+  type RequirementState,
   type RequirementSummary,
   type RequirementScope,
   type RunContextSnapshot,
@@ -25,7 +29,7 @@ import {
   type Stage,
   type VerificationRecord,
 } from "../types.ts";
-import { toDetail, toSummary } from "./shared.ts";
+import { toDetail, toSummaryFromState } from "./shared.ts";
 
 export interface CorruptRequirementEntry {
   id: string;
@@ -43,35 +47,50 @@ export function listRequirements(
     onCorrupt?: (entry: CorruptRequirementEntry) => void;
   } = {},
 ): RequirementSummary[] {
-  const ids = listRequirementIds(root);
+  const base = canonicalRoot(root);
+  const ids = listRequirementIds(base);
   const scope = options.scope ?? "active";
   if (!(REQUIREMENT_SCOPES as readonly string[]).includes(scope)) {
     throw new WorkbenchError("invalid_input", `无效的 scope: ${String(scope)}`);
   }
+  const itemsDir = resolveSafePath(base, `${WORKBENCH_DIR}/items`);
   const snapshot = options.currentCodeSnapshotHash ?? null;
   const summaries: RequirementSummary[] = [];
 
   for (const id of ids) {
-    let bundle: RequirementBundle;
+    let state: RequirementState;
     try {
-      bundle = readRequirementBundle(root, id);
+      state = readRequirementStateOnly(base, id, {
+        verifiedBase: base,
+        verifiedItemsDir: itemsDir,
+        skipProjectCheck: true,
+      });
     } catch (error) {
       const code = error instanceof WorkbenchError ? error.code : "corrupt_record";
       const message = error instanceof Error ? error.message : String(error);
       options.onCorrupt?.({ id, code, message });
       continue;
     }
-    const stage = bundle.state.stage;
-    const completion = deriveRequirementCompletion(bundle.state);
-    if (!matchesRequirementScope({ stage, completion, archivedAt: bundle.state.archivedAt }, scope)) continue;
+    const stage = state.stage;
+    const completion = deriveRequirementCompletion(state);
+    if (!matchesRequirementScope({ stage, completion, archivedAt: state.archivedAt }, scope)) continue;
     if (options.stage && stage !== options.stage) continue;
     const effectiveSnapshot = options.codeSnapshotsById?.has(id)
       ? (options.codeSnapshotsById.get(id) ?? null)
       : snapshot;
-    summaries.push(toSummary(bundle, effectiveSnapshot));
+    const loadedSnapshot =
+      state.stage === "done" && state.acceptance?.snapshot
+        ? loadAcceptanceSnapshotForState(base, state)
+        : undefined;
+    summaries.push(toSummaryFromState(state, effectiveSnapshot, loadedSnapshot));
   }
 
   return summaries.sort((a, b) => b.updatedAt - a.updatedAt || b.id.localeCompare(a.id));
+}
+
+/** Lightweight state-only lookup for metadata callers that do not need markdown, snapshots, or children. */
+export function getRequirementState(root: string, id: string): RequirementState {
+  return readRequirementStateOnly(root, id);
 }
 
 export function getRequirement(
@@ -79,15 +98,26 @@ export function getRequirement(
   id: string,
   options: { currentCodeSnapshotHash?: string | null } = {},
 ): RequirementDetail {
-  const bundle = readRequirementBundle(root, id);
+  const base = canonicalRoot(root);
+  const bundle = readRequirementBundle(base, id);
   const detail = toDetail(bundle, options.currentCodeSnapshotHash ?? null);
-  const subRequirementIds = listChildRequirementIds(root, id);
+  const subRequirementIds = listChildRequirementIds(base, id);
   if (subRequirementIds.length === 0) return detail;
+  const itemsDir = resolveSafePath(base, `${WORKBENCH_DIR}/items`);
   const snapshot = options.currentCodeSnapshotHash ?? null;
   const subRequirements: RequirementSummary[] = [];
   for (const subId of subRequirementIds) {
     try {
-      subRequirements.push(toSummary(readRequirementBundle(root, subId), snapshot));
+      const subState = readRequirementStateOnly(base, subId, {
+        verifiedBase: base,
+        verifiedItemsDir: itemsDir,
+        skipProjectCheck: true,
+      });
+      const loadedSnapshot =
+        subState.stage === "done" && subState.acceptance?.snapshot
+          ? loadAcceptanceSnapshotForState(base, subState)
+          : undefined;
+      subRequirements.push(toSummaryFromState(subState, snapshot, loadedSnapshot));
     } catch {
       // Skip corrupt child records; the parent detail still loads.
     }

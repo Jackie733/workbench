@@ -163,7 +163,7 @@ export async function applySandboxToMain(
   }
 
   for (const item of copyPlan) {
-    atomicWriteBuffer(item.dest, item.bytes, item.mode);
+    atomicWriteBuffer(item.dest, item.bytes, { mode: item.mode, durable: false });
   }
   for (const item of deletePlan) {
     fs.rmSync(item.dest, { force: true });

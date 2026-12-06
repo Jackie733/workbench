@@ -9,6 +9,9 @@ export interface UiFileChanges {
 export function classifyWorkbenchFile(filename: string | null | undefined, eventType = "change"): UiFileChanges | null {
   const file = filename?.replaceAll("\\", "/");
   if (file && (file === ".lock" || file.endsWith("/.lock"))) return null;
+  // Atomic writes stage `<target>.tmp-<uuid>` before rename; never let temp files
+  // fall through to the catch-all `projectWide: true` invalidation storm.
+  if (file && /\.tmp-[A-Za-z0-9-]+$/.test(file)) return null;
   // Live run output is streamed by the executor; creating or appending it must not
   // invalidate project queries, even when the platform reports the create as "rename".
   if (file && /\.(log|events\.jsonl)$/.test(file)) return null;

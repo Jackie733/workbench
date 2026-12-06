@@ -127,6 +127,43 @@ function detectRepoCommands(base: string): {
   return { fastCommand: null, fullCommand: null, commandSource: null };
 }
 
+interface ProjectContextCacheEntry {
+  sig: string;
+  archDocs: ArchDocEntry[];
+  detected: {
+    fastCommand: string | null;
+    fullCommand: string | null;
+    commandSource: ProjectContextSummary["commandSource"];
+  };
+}
+
+const CONTEXT_CACHE_MAX = 64;
+const projectContextCache = new Map<string, ProjectContextCacheEntry>();
+
+function computeContextInputsSig(base: string): string {
+  const parts: string[] = [];
+  for (const rel of [
+    ...ARCH_DOC_CANDIDATES,
+    "package.json",
+    "bun.lock",
+    "bun.lockb",
+    "pnpm-lock.yaml",
+    "yarn.lock",
+    "Cargo.toml",
+    "go.mod",
+    "pyproject.toml",
+    "pytest.ini",
+  ]) {
+    try {
+      const st = fs.lstatSync(path.join(base, rel));
+      parts.push(`${rel}:${st.isSymbolicLink() ? "L" : st.isFile() ? "F" : "O"}:${st.mtimeMs}:${st.size}`);
+    } catch {
+      // absent
+    }
+  }
+  return parts.join("|");
+}
+
 /**
  * Discovers repo-native architecture documentation outlines and tiered verification commands
  * without duplicating repository docs into .workbench/.
@@ -136,34 +173,44 @@ export function discoverProjectContext(
   projectMeta?: ProjectMetadata | null,
 ): ProjectContextSummary {
   const base = canonicalRoot(root);
-  const archDocs: ArchDocEntry[] = [];
-
-  for (const rel of ARCH_DOC_CANDIDATES) {
-    if (archDocs.length >= MAX_ARCH_DOCS) break;
-    try {
-      const fullPath = resolveSafePath(base, rel);
-      if (!fs.existsSync(fullPath)) continue;
-      const lstat = fs.lstatSync(fullPath);
-      if (lstat.isSymbolicLink() || !lstat.isFile()) continue;
-      const content = readBoundedText(fullPath, MAX_ARCH_READ_BYTES);
-      archDocs.push({
-        path: rel,
-        headings: extractTopHeadings(content),
-      });
-    } catch {
-      // Skip unreadable or out-of-root candidates safely.
+  const sig = computeContextInputsSig(base);
+  let cached = projectContextCache.get(base);
+  if (!cached || cached.sig !== sig) {
+    const archDocs: ArchDocEntry[] = [];
+    for (const rel of ARCH_DOC_CANDIDATES) {
+      if (archDocs.length >= MAX_ARCH_DOCS) break;
+      try {
+        const fullPath = resolveSafePath(base, rel);
+        if (!fs.existsSync(fullPath)) continue;
+        const lstat = fs.lstatSync(fullPath);
+        if (lstat.isSymbolicLink() || !lstat.isFile()) continue;
+        const content = readBoundedText(fullPath, MAX_ARCH_READ_BYTES);
+        archDocs.push({
+          path: rel,
+          headings: extractTopHeadings(content),
+        });
+      } catch {
+        // Skip unreadable or out-of-root candidates safely.
+      }
+    }
+    const detected = detectRepoCommands(base);
+    cached = { sig, archDocs, detected };
+    projectContextCache.delete(base);
+    projectContextCache.set(base, cached);
+    if (projectContextCache.size > CONTEXT_CACHE_MAX) {
+      const oldest = projectContextCache.keys().next().value;
+      if (oldest !== undefined) projectContextCache.delete(oldest);
     }
   }
 
-  const detected = detectRepoCommands(base);
   const configuredFast = projectMeta?.verification?.fastCommand?.trim() || null;
   const configuredFull = projectMeta?.verification?.fullCommand?.trim() || null;
-  const fastCommand = configuredFast ?? detected.fastCommand;
-  const fullCommand = configuredFull ?? detected.fullCommand;
-  const commandSource = configuredFast || configuredFull ? "configured" : detected.commandSource;
+  const fastCommand = configuredFast ?? cached.detected.fastCommand;
+  const fullCommand = configuredFull ?? cached.detected.fullCommand;
+  const commandSource = configuredFast || configuredFull ? "configured" : cached.detected.commandSource;
 
   return {
-    archDocs,
+    archDocs: cached.archDocs.map((d) => ({ path: d.path, headings: [...d.headings] })),
     fastCommand,
     fullCommand,
     commandSource,

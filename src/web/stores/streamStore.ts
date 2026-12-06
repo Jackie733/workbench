@@ -104,6 +104,12 @@ export interface StreamStoreState {
     hydrated?: boolean,
   ) => void;
   pushTraceEvent: (runId: string, ev: RunTraceEvent) => void;
+  flushStreamBatch: (batch: {
+    logs?: Record<string, string>;
+    deltas?: Record<string, { text?: string; thinking?: string }>;
+    events?: Record<string, RunTraceEvent[]>;
+    metrics?: Record<string, Partial<AgentRunRecord>>;
+  }) => void;
   markRunDataStale: (runId: string) => void;
   updateLiveMetrics: (runId: string, metrics: Partial<AgentRunRecord>) => void;
   markRunFinished: (runId: string) => void;
@@ -504,6 +510,94 @@ export const useStreamStore = create<StreamStoreState>((set) => ({
       };
     }),
 
+  flushStreamBatch: (batch) =>
+    set((s) => {
+      const hasLogs = batch.logs && Object.keys(batch.logs).length > 0;
+      const hasDeltas = batch.deltas && Object.keys(batch.deltas).length > 0;
+      const hasEvents = batch.events && Object.keys(batch.events).length > 0;
+      const hasMetrics = batch.metrics && Object.keys(batch.metrics).length > 0;
+      if (!hasLogs && !hasDeltas && !hasEvents && !hasMetrics) return s;
+
+      let nextLogs = s.liveRunLogs;
+      if (hasLogs) {
+        nextLogs = { ...s.liveRunLogs };
+        for (const [runId, chunk] of Object.entries(batch.logs!)) {
+          if (chunk) nextLogs[runId] = (nextLogs[runId] ?? "") + chunk;
+        }
+      }
+
+      let nextDeltas = s.liveStreamDeltas;
+      if (hasDeltas) {
+        nextDeltas = { ...s.liveStreamDeltas };
+        for (const [runId, d] of Object.entries(batch.deltas!)) {
+          const prev = nextDeltas[runId] ?? { text: "", thinking: "" };
+          nextDeltas[runId] = {
+            text: d.text ? prev.text + d.text : prev.text,
+            thinking: d.thinking ? prev.thinking + d.thinking : prev.thinking,
+          };
+        }
+      }
+
+      let nextTraces = s.runTraces;
+      if (hasEvents) {
+        nextTraces = { ...s.runTraces };
+        for (const [runId, incoming] of Object.entries(batch.events!)) {
+          if (!incoming || incoming.length === 0) continue;
+          const prev = nextTraces[runId] ?? { events: [], lastSeq: 0, hydrated: false, hasTrace: true };
+          let lastSeq = prev.events.length > 0 ? prev.events[prev.events.length - 1]!.seq : 0;
+          let strictlyIncreasing = true;
+          for (const ev of incoming) {
+            if (ev.seq <= lastSeq) {
+              strictlyIncreasing = false;
+              break;
+            }
+            lastSeq = ev.seq;
+          }
+          const nextEvents = strictlyIncreasing
+            ? prev.events.concat(incoming)
+            : mergeEventsSorted(prev.events, incoming);
+          let clearText = false;
+          let clearThinking = false;
+          let maxEvSeq = prev.lastSeq;
+          for (const ev of incoming) {
+            if (ev.seq > maxEvSeq) maxEvSeq = ev.seq;
+            if (ev.type === "assistant.message") clearText = true;
+            if (ev.type === "thinking") clearThinking = true;
+          }
+          nextTraces[runId] = {
+            ...prev,
+            events: nextEvents,
+            lastSeq: maxEvSeq,
+            hasTrace: true,
+          };
+          if ((clearText || clearThinking) && nextDeltas[runId]) {
+            if (nextDeltas === s.liveStreamDeltas) nextDeltas = { ...s.liveStreamDeltas };
+            const curDelta = nextDeltas[runId]!;
+            nextDeltas[runId] = {
+              text: clearText ? "" : curDelta.text,
+              thinking: clearThinking ? "" : curDelta.thinking,
+            };
+          }
+        }
+      }
+
+      let nextMetrics = s.liveRunMetrics;
+      if (hasMetrics) {
+        nextMetrics = { ...s.liveRunMetrics };
+        for (const [runId, m] of Object.entries(batch.metrics!)) {
+          if (s.finishedRuns[runId]) continue;
+          nextMetrics[runId] = { ...(nextMetrics[runId] ?? {}), ...m };
+        }
+      }
+
+      return {
+        ...(nextLogs !== s.liveRunLogs ? { liveRunLogs: nextLogs } : {}),
+        ...(nextDeltas !== s.liveStreamDeltas ? { liveStreamDeltas: nextDeltas } : {}),
+        ...(nextTraces !== s.runTraces ? { runTraces: nextTraces } : {}),
+        ...(nextMetrics !== s.liveRunMetrics ? { liveRunMetrics: nextMetrics } : {}),
+      };
+    }),
+
   markRunDataStale: (runId) =>
     set((s) => {
       const trace = s.runTraces[runId];
@@ -554,9 +648,48 @@ export const useStreamStore = create<StreamStoreState>((set) => ({
           delete nextLocallyRequested[item.approvalId];
         }
       }
+      const nextFinished: Record<string, true> = { ...s.finishedRuns, [runId]: true };
+      let nextLogs = s.liveRunLogs;
+      let nextTraces = s.runTraces;
+      let nextLogHydrated = s.logHydrated;
+      let nextRunVersions = s.runDataVersions;
+
+      // Bound retained finished run logs/traces to prevent unbounded memory growth in long sessions.
+      const MAX_RETAINED_FINISHED_STREAMS = 8;
+      const selectedIds = new Set(Object.values(s.selectedRunByReq).filter((v): v is string => Boolean(v)));
+      const finishedLogIds = Object.keys(nextLogs).filter(
+        (id) => id !== runId && !nextActive[id] && !selectedIds.has(id),
+      );
+      if (finishedLogIds.length > MAX_RETAINED_FINISHED_STREAMS) {
+        nextLogs = { ...nextLogs };
+        nextLogHydrated = { ...nextLogHydrated };
+        nextRunVersions = { ...nextRunVersions };
+        for (const oldId of finishedLogIds.slice(0, finishedLogIds.length - MAX_RETAINED_FINISHED_STREAMS)) {
+          delete nextLogs[oldId];
+          delete nextLogHydrated[oldId];
+          delete nextRunVersions[oldId];
+        }
+      }
+      const finishedTraceIds = Object.keys(nextTraces).filter(
+        (id) => id !== runId && !nextActive[id] && !selectedIds.has(id),
+      );
+      if (finishedTraceIds.length > MAX_RETAINED_FINISHED_STREAMS) {
+        nextTraces = { ...nextTraces };
+        for (const oldId of finishedTraceIds.slice(0, finishedTraceIds.length - MAX_RETAINED_FINISHED_STREAMS)) {
+          delete nextTraces[oldId];
+        }
+      }
+      const resolvedKeys = Object.keys(nextResolvedApprovals);
+      if (resolvedKeys.length > 500) {
+        nextResolvedApprovals = { ...nextResolvedApprovals };
+        for (const oldKey of resolvedKeys.slice(0, resolvedKeys.length - 500)) {
+          delete nextResolvedApprovals[oldKey];
+        }
+      }
+
       return {
         activeRuns: nextActive,
-        finishedRuns: { ...s.finishedRuns, [runId]: true },
+        finishedRuns: nextFinished,
         locallyStartedRuns: nextLocallyStarted,
         pendingApprovalsByRun: nextPendingApprovals,
         resolvedApprovals: nextResolvedApprovals,
@@ -564,6 +697,10 @@ export const useStreamStore = create<StreamStoreState>((set) => ({
         liveStreamDeltas: nextDeltas,
         askPromptsByRun: nextAskPrompts,
         liveRunMetrics: nextMetrics,
+        ...(nextLogs !== s.liveRunLogs ? { liveRunLogs: nextLogs } : {}),
+        ...(nextTraces !== s.runTraces ? { runTraces: nextTraces } : {}),
+        ...(nextLogHydrated !== s.logHydrated ? { logHydrated: nextLogHydrated } : {}),
+        ...(nextRunVersions !== s.runDataVersions ? { runDataVersions: nextRunVersions } : {}),
       };
     }),
 

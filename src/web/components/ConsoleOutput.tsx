@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   AlertTriangle,
   ArrowDown,
@@ -85,7 +85,7 @@ function blockIcon(kind: ConsoleBlockKind, tone: ConsoleBlock["tone"]) {
   }
 }
 
-export function ConsoleOutput({
+export const ConsoleOutput = memo(function ConsoleOutput({
   runId,
   rawLog,
   traceEvents,
@@ -125,8 +125,8 @@ export function ConsoleOutput({
     ),
   );
   const reconstructedAgyTrace = useMemo(
-    () => (hasRichRawTrace ? null : reconstructAgyTraceEvents(rawLog, traceEvents)),
-    [hasRichRawTrace, rawLog, traceEvents],
+    () => (hasRichRawTrace || viewMode === "raw" ? null : reconstructAgyTraceEvents(rawLog, traceEvents)),
+    [hasRichRawTrace, viewMode, rawLog, traceEvents],
   );
   const effectiveTraceEvents = hasRichRawTrace ? traceEvents : reconstructedAgyTrace ?? traceEvents;
   const hasRichTrace = hasRichRawTrace || Boolean(reconstructedAgyTrace && reconstructedAgyTrace.length > 0);
@@ -136,14 +136,27 @@ export function ConsoleOutput({
       (Boolean(reconstructedAgyTrace) || (hasTrace !== false && (hasRichTrace || !rawLog))),
   );
   const traceItems = useMemo(
-    () => (hasStructuredTrace && effectiveTraceEvents ? pairTraceEvents(effectiveTraceEvents, traceFilter) : []),
-    [hasStructuredTrace, effectiveTraceEvents, traceFilter],
+    () => (hasStructuredTrace && viewMode !== "raw" && effectiveTraceEvents ? pairTraceEvents(effectiveTraceEvents, traceFilter) : []),
+    [hasStructuredTrace, viewMode, effectiveTraceEvents, traceFilter],
   );
-  const blocks = useMemo(() => parseConsoleLog(rawLog, language), [rawLog, language]);
+  // Gate raw log parsing: skip entirely when structured trace or raw view is active (avoids O(N^2) regex scans).
+  const blocks = useMemo(
+    () => (viewMode === "structured" && !hasStructuredTrace ? parseConsoleLog(rawLog, language) : []),
+    [viewMode, hasStructuredTrace, rawLog, language],
+  );
+  const [showAllTraceItems, setShowAllTraceItems] = useState(false);
+  const [showAllBlocks, setShowAllBlocks] = useState(false);
+  const MAX_INITIAL_ITEMS = 160;
+  const hiddenTraceCount = !showAllTraceItems && traceItems.length > MAX_INITIAL_ITEMS ? traceItems.length - MAX_INITIAL_ITEMS : 0;
+  const visibleTraceItems = hiddenTraceCount > 0 ? traceItems.slice(hiddenTraceCount) : traceItems;
+  const hiddenBlocksCount = !showAllBlocks && blocks.length > MAX_INITIAL_ITEMS ? blocks.length - MAX_INITIAL_ITEMS : 0;
+  const visibleBlocks = hiddenBlocksCount > 0 ? blocks.slice(hiddenBlocksCount) : blocks;
 
   useEffect(() => {
     setCollapseOverrides({});
     setTraceFilter("all");
+    setShowAllTraceItems(false);
+    setShowAllBlocks(false);
     isAtBottomRef.current = true;
     setShowJumpBottom(false);
   }, [runId]);
@@ -154,16 +167,29 @@ export function ConsoleOutput({
     };
   }, []);
 
-  useLayoutEffect(() => {
-    const el = scrollRef.current;
-    if (!el) return;
-    if (isAtBottomRef.current) {
-      el.scrollTop = el.scrollHeight;
-      setShowJumpBottom(false);
-    } else {
-      const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
-      setShowJumpBottom(dist > 24 && el.scrollHeight > el.clientHeight + 24);
+  // Coalesce auto-scroll into a single animation frame instead of synchronous useLayoutEffect reflows per chunk.
+  useEffect(() => {
+    const rafId =
+      typeof requestAnimationFrame === "function"
+        ? requestAnimationFrame(() => {
+            const el = scrollRef.current;
+            if (!el) return;
+            if (isAtBottomRef.current) {
+              el.scrollTop = el.scrollHeight;
+              setShowJumpBottom(false);
+            } else {
+              const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
+              setShowJumpBottom(dist > 24 && el.scrollHeight > el.clientHeight + 24);
+            }
+          })
+        : null;
+    if (rafId === null) {
+      const el = scrollRef.current;
+      if (el && isAtBottomRef.current) el.scrollTop = el.scrollHeight;
     }
+    return () => {
+      if (rafId !== null && typeof cancelAnimationFrame === "function") cancelAnimationFrame(rafId);
+    };
   }, [rawLog, traceEvents?.length, viewMode, traceFilter, runId]);
 
   const handleScroll = () => {
@@ -422,13 +448,29 @@ export function ConsoleOutput({
               {traceItems.length === 0 ? (
                 <div className="console-empty">{t(language, "console.filterEmpty")}</div>
               ) : (
-                traceItems.map((item) => {
+                <>
+                  {hiddenTraceCount > 0 && (
+                    <div className="flex justify-center py-1.5">
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        onClick={() => setShowAllTraceItems(true)}
+                      >
+                        {language === "en"
+                          ? `Show ${hiddenTraceCount} earlier trace events`
+                          : `展开更早的 ${hiddenTraceCount} 条轨迹事件`}
+                      </Button>
+                    </div>
+                  )}
+                  {visibleTraceItems.map((item) => {
                   const renderToolCard = (tool: PairedToolCall) => {
                     const expanded = collapseOverrides[tool.id] ?? tool.isError;
                     const toneCls = tool.isError ? "tone-danger" : tool.ended ? "tone-success" : "tone-info";
                     const CatIcon = toolCategoryIcon(tool.category);
                     const compactSummary = formatToolSummaryCompact(tool);
-                    const smartInput = formatSmartToolInput(tool);
+                    // Defer JSON.parse smart input formatting until a tool card is actually expanded.
+                    const smartInput = expanded ? formatSmartToolInput(tool) : null;
                     return (
                       <div
                         key={tool.id}
@@ -475,7 +517,7 @@ export function ConsoleOutput({
                                 ))}
                               </div>
                             )}
-                            {smartInput.commandPreview && (
+                            {smartInput?.commandPreview && (
                               <div className="trace-io-section">
                                 <div className="trace-io-label">
                                   {t(language, "console.toolInput")}
@@ -486,7 +528,7 @@ export function ConsoleOutput({
                                 </ScrollArea>
                               </div>
                             )}
-                            {smartInput.rawInput && (
+                            {smartInput?.rawInput && (
                               <div className="trace-io-section">
                                 <div className="trace-io-label">
                                   {t(language, "console.toolInput")}
@@ -812,7 +854,8 @@ export function ConsoleOutput({
                   }
 
                   return null;
-                })
+                })}
+                </>
               )}
             </div>
           ) : !rawLog ? (
@@ -823,7 +866,21 @@ export function ConsoleOutput({
             <pre className="console-raw-pre">{rawLog}</pre>
           ) : (
             <div className="console-blocks" data-testid="console-blocks">
-              {blocks.map((block) => {
+              {hiddenBlocksCount > 0 && (
+                <div className="flex justify-center py-1.5">
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    onClick={() => setShowAllBlocks(true)}
+                  >
+                    {language === "en"
+                      ? `Show ${hiddenBlocksCount} earlier log blocks`
+                      : `展开更早的 ${hiddenBlocksCount} 条日志块`}
+                  </Button>
+                </div>
+              )}
+              {visibleBlocks.map((block) => {
                 const Glyph = blockIcon(block.kind, block.tone);
 
                 if (block.kind === "status") {
@@ -940,4 +997,4 @@ export function ConsoleOutput({
       </div>
     </>
   );
-}
+});

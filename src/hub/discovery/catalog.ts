@@ -242,6 +242,7 @@ export function readOmpSqliteCatalog(homeDir: string): OmpSqliteCatalog {
         .all() as Array<{ provider_id: string; models: string }>;
       const seenProviderBase = new Set<string>();
 
+      const hasDeepseekUsage = usedModelKeys.some((k) => k.startsWith("deepseek/"));
       for (const row of rows) {
         const baseProvider = row.provider_id.split(":")[0]!;
         if (seenProviderBase.has(baseProvider)) continue;
@@ -296,7 +297,7 @@ export function readOmpSqliteCatalog(homeDir: string): OmpSqliteCatalog {
 
           const isActive =
             activeProviders.has(baseProvider) ||
-            (baseProvider === "deepseek" && usedModelKeys.some((k) => k.startsWith("deepseek/")));
+            (baseProvider === "deepseek" && hasDeepseekUsage);
           if (isActive) {
             ompModels.push({
               id: `${baseProvider}/${m.id}`,
@@ -343,13 +344,14 @@ export function parseAgyCliOutput(stdout: string): RawModelSpec[] {
 
 /** Returns a lightweight fingerprint of local CLI model caches to detect external updates. */
 export function getLocalCatalogFingerprint(homeDir = os.homedir()): string {
+  // Exclude ~/.omp/agent/agent.db: OMP writes telemetry/usage rows on every run, which
+  // would otherwise invalidate the fingerprint and respawn external CLIs after every run.
   const watchFiles = [
     path.join(homeDir, ".codex/models_cache.json"),
     path.join(homeDir, ".codex/config.toml"),
     path.join(homeDir, ".qoder-cn/settings.json"),
     path.join(homeDir, ".local/share/opencode/auth.json"),
     path.join(homeDir, ".omp/agent/models.db"),
-    path.join(homeDir, ".omp/agent/agent.db"),
     path.join(homeDir, ".omp/agent/config.yml"),
   ];
   return watchFiles

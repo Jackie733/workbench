@@ -80,10 +80,21 @@ export async function recordVerification(
   return toDetail(bundle, input.currentCodeSnapshotHash ?? record.codeSnapshotHash);
 }
 
-export async function isUiRelatedRequirement(state: RequirementState, codeRoot: string): Promise<boolean> {
+export async function isUiRelatedRequirement(
+  state: RequirementState,
+  codeRoot: string,
+  preObservedFiles?: ReadonlyArray<{ path: string }>,
+): Promise<boolean> {
   if (state.uiRelated === true) return true;
+  if (preObservedFiles) {
+    return preObservedFiles.some((file) => file.path.startsWith("src/web/"));
+  }
   try {
-    const observed = await observeGitChanges(codeRoot, { sinceHead: state.baseline?.head ?? null });
+    const observed = await observeGitChanges(codeRoot, {
+      sinceHead: state.baseline?.head ?? null,
+      includeDiff: false,
+      includeCommits: false,
+    });
     return observed.files.some((file) => file.path.startsWith("src/web/"));
   } catch {
     return false;

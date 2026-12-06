@@ -55,10 +55,45 @@ export function defaultHubConfig(): HubConfig {
   };
 }
 
-export function readHubConfig(): HubConfig {
+interface HubConfigCacheEntry {
+  filePath: string;
+  sig: string;
+  config: HubConfig;
+  byRoot: Map<string, HubProjectEntry>;
+}
+
+let hubConfigCache: HubConfigCacheEntry | null = null;
+
+function cloneHubConfig(config: HubConfig): HubConfig {
+  return {
+    schemaVersion: 1,
+    activeProjectId: config.activeProjectId,
+    projects: config.projects.map((p) => ({ ...p })),
+    outputLanguage: config.outputLanguage,
+    ...(config.observability ? { observability: structuredClone(config.observability) } : {}),
+  };
+}
+
+function buildHubConfigCacheEntry(filePath: string, sig: string, config: HubConfig): HubConfigCacheEntry {
+  const byRoot = new Map<string, HubProjectEntry>();
+  for (const p of config.projects) {
+    byRoot.set(p.root, p);
+  }
+  return { filePath, sig, config, byRoot };
+}
+
+function readHubConfigEntry(): HubConfigCacheEntry {
   const filePath = hubConfigPath();
-  if (!fs.existsSync(filePath)) {
-    return defaultHubConfig();
+  let st: fs.Stats;
+  try {
+    st = fs.lstatSync(filePath);
+  } catch {
+    hubConfigCache = null;
+    return buildHubConfigCacheEntry(filePath, "", defaultHubConfig());
+  }
+  const sig = `${st.dev}:${st.ino}:${st.mtimeMs}:${st.size}`;
+  if (hubConfigCache && hubConfigCache.filePath === filePath && hubConfigCache.sig === sig) {
+    return hubConfigCache;
   }
   try {
     const raw = readJsonStrict<Record<string, unknown>>(filePath, 256 * 1024);
@@ -97,21 +132,53 @@ export function readHubConfig(): HubConfig {
     const outputLanguage = normalizeOutputLanguage(raw.outputLanguage) ?? DEFAULT_OUTPUT_LANGUAGE;
     const observability = normalizeObservabilityConfig(raw.observability);
 
-    return {
+    const config: HubConfig = {
       schemaVersion: 1,
       activeProjectId: activeId,
       projects,
       outputLanguage,
       ...(observability ? { observability } : {}),
     };
+    hubConfigCache = buildHubConfigCacheEntry(filePath, sig, config);
+    return hubConfigCache;
   } catch {
-    return defaultHubConfig();
+    hubConfigCache = null;
+    return buildHubConfigCacheEntry(filePath, "", defaultHubConfig());
   }
+}
+
+export function readHubConfig(): HubConfig {
+  return cloneHubConfig(readHubConfigEntry().config);
+}
+
+/** Fast O(1) cached lookup of a registered Hub project by canonical root path. */
+export function findHubProjectByRoot(root: string): HubProjectEntry | undefined {
+  if (!root) return undefined;
+  const entry = readHubConfigEntry();
+  const direct = entry.byRoot.get(root);
+  if (direct) return direct;
+  try {
+    return entry.byRoot.get(canonicalRoot(root));
+  } catch {
+    return undefined;
+  }
+}
+
+export function findHubProjectIdByRoot(root: string): string | undefined {
+  return findHubProjectByRoot(root)?.id;
 }
 
 export function writeHubConfig(config: HubConfig): HubConfig {
   ensureHubDir();
-  atomicWriteJson(hubConfigPath(), config);
+  const filePath = hubConfigPath();
+  atomicWriteJson(filePath, config);
+  try {
+    const st = fs.lstatSync(filePath);
+    const sig = `${st.dev}:${st.ino}:${st.mtimeMs}:${st.size}`;
+    hubConfigCache = buildHubConfigCacheEntry(filePath, sig, cloneHubConfig(config));
+  } catch {
+    hubConfigCache = null;
+  }
   return config;
 }
 

@@ -1,4 +1,5 @@
 import type { ChildProcess } from "node:child_process";
+import { StringDecoder } from "node:string_decoder";
 import { createHarnessStreamAdapter, type AdapterLineResult } from "../stream_adapters.ts";
 import type {
   DriverAttachOptions,
@@ -90,13 +91,31 @@ export const headlessCliDriver: HarnessRunDriver = {
       }
     };
 
+    const utf8Decoder = new StringDecoder("utf8");
     child.stdout?.on("data", (buf: Buffer) => {
       if (buf.length > 0) options.onActivity();
-      lineBuf += buf.toString("utf8");
-      const lines = lineBuf.split(/\r?\n/);
-      lineBuf = lines.pop() ?? "";
-      for (const line of lines) {
+      const chunk = utf8Decoder.write(buf);
+      let nlIdx = chunk.indexOf("\n");
+      if (nlIdx === -1) {
+        lineBuf += chunk;
+        return;
+      }
+      let start = 0;
+      let first = true;
+      while (nlIdx !== -1) {
+        const piece = chunk.slice(start, nlIdx);
+        let line = first ? lineBuf + piece : piece;
+        if (first) {
+          lineBuf = "";
+          first = false;
+        }
+        if (line.endsWith("\r")) line = line.slice(0, -1);
         handleResult(adapter.feedLine(line), true);
+        start = nlIdx + 1;
+        nlIdx = chunk.indexOf("\n", start);
+      }
+      if (start < chunk.length) {
+        lineBuf = chunk.slice(start);
       }
     });
 
@@ -114,6 +133,8 @@ export const headlessCliDriver: HarnessRunDriver = {
       flush: () => {
         if (flushed) return;
         flushed = true;
+        const tail = utf8Decoder.end();
+        if (tail) lineBuf += tail;
         if (lineBuf.trim()) {
           handleResult(adapter.feedLine(lineBuf), false);
           lineBuf = "";

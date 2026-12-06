@@ -116,9 +116,7 @@ export async function squashBranchCommitsToSingleCommit(
       }
     }
     // Never include Workbench metadata or node_modules in squashed delivery commits.
-    for (const excl of [".workbench", ".omp/workbench", "node_modules"]) {
-      await execGit(gitRoot, ["reset", "-q", "HEAD", "--", excl], GIT_TIMEOUT_MS).catch(() => null);
-    }
+    await execGit(gitRoot, ["reset", "-q", "HEAD", "--", ".workbench", ".omp/workbench", "node_modules"], GIT_TIMEOUT_MS).catch(() => null);
 
     const stagedRes = await execGit(wt, ["diff", "--cached", "--name-only", "-z"]);
     const stagedFiles =
@@ -179,14 +177,16 @@ export async function getHeadCommitInfo(root: string): Promise<{
   branch: string | null;
 } | null> {
   const base = canonicalRoot(root);
-  const headRes = await execGit(base, ["rev-parse", "--verify", "HEAD"]);
-  if (headRes.code !== 0) return null;
-  const commitHash = headRes.stdout.toString("utf8").trim();
-  const shortRes = await execGit(base, ["rev-parse", "--short", "HEAD"]);
-  const subjRes = await execGit(base, ["log", "-1", "--format=%s", "HEAD"]);
-  const branchRes = await execGit(base, ["rev-parse", "--abbrev-ref", "HEAD"]);
-  const shortHash = shortRes.code === 0 ? shortRes.stdout.toString("utf8").trim() : commitHash.slice(0, 7);
-  const subject = subjRes.code === 0 ? subjRes.stdout.toString("utf8").trim() : "";
+  const [logRes, branchRes] = await Promise.all([
+    execGit(base, ["log", "-1", "--format=%H%x00%h%x00%s", "HEAD"]),
+    execGit(base, ["rev-parse", "--abbrev-ref", "HEAD"]),
+  ]);
+  if (logRes.code !== 0) return null;
+  const parts = logRes.stdout.toString("utf8").replace(/\r?\n$/, "").split("\0");
+  const commitHash = parts[0]?.trim() ?? "";
+  if (!commitHash) return null;
+  const shortHash = parts[1]?.trim() || commitHash.slice(0, 7);
+  const subject = parts[2]?.trim() ?? "";
   const rawBranch = branchRes.code === 0 ? branchRes.stdout.toString("utf8").trim() : "";
   return {
     commitHash,

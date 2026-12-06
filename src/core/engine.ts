@@ -16,6 +16,7 @@ export {
   type CorruptRequirementEntry,
   listRequirements,
   getRequirement,
+  getRequirementState,
   getDesignHistoryVersion,
   getVerificationEvidence,
   getAgentRunDetail,

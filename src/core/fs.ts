@@ -27,9 +27,8 @@ export function canonicalRoot(root: string): string {
   return resolved;
 }
 
-/** Validates a relative path and ensures no traversal or symlink escape exists inside canonicalRoot. */
-export function resolveSafePath(root: string, ...relativeParts: string[]): string {
-  const base = canonicalRoot(root);
+/** Validates relative segments under an already-verified non-symlink directory inside canonicalRoot. */
+export function resolveSafeSubpath(verifiedDir: string, base: string, ...relativeParts: string[]): string {
   const parts: string[] = [];
   for (const raw of relativeParts) {
     if (typeof raw !== "string" || !raw || /[\x00-\x1f\x7f\\]/.test(raw) || path.isAbsolute(raw)) {
@@ -42,7 +41,7 @@ export function resolveSafePath(root: string, ...relativeParts: string[]): strin
       parts.push(seg);
     }
   }
-  let cursor = base;
+  let cursor = verifiedDir;
   for (const seg of parts) {
     cursor = path.join(cursor, seg);
     try {
@@ -62,6 +61,12 @@ export function resolveSafePath(root: string, ...relativeParts: string[]): strin
     throw new WorkbenchError("invalid_path", "路径越出项目根目录");
   }
   return cursor;
+}
+
+/** Validates a relative path and ensures no traversal or symlink escape exists inside canonicalRoot. */
+export function resolveSafePath(root: string, ...relativeParts: string[]): string {
+  const base = canonicalRoot(root);
+  return resolveSafeSubpath(base, base, ...relativeParts);
 }
 
 /** Reads a regular non-symlink UTF-8 file within maxBytes. */
@@ -170,8 +175,29 @@ function syncDirBestEffort(dir: string): void {
   }
 }
 
-/** Atomically writes raw bytes via temp file + fsync + rename. */
-export function atomicWriteBuffer(filePath: string, content: Buffer, mode?: number): void {
+export interface AtomicWriteOptions {
+  mode?: number;
+  /** Defaults to true. Set false only for reproducible caches/mirrors that do not require fsync barriers. */
+  durable?: boolean;
+}
+
+function normalizeAtomicWriteOptions(modeOrOptions?: number | AtomicWriteOptions): { mode?: number; durable: boolean } {
+  if (typeof modeOrOptions === "number") {
+    return { mode: modeOrOptions, durable: true };
+  }
+  return {
+    mode: modeOrOptions?.mode,
+    durable: modeOrOptions?.durable !== false,
+  };
+}
+
+/** Atomically writes raw bytes via temp file + optional fsync + rename. */
+export function atomicWriteBuffer(
+  filePath: string,
+  content: Buffer,
+  modeOrOptions?: number | AtomicWriteOptions,
+): void {
+  const { mode, durable } = normalizeAtomicWriteOptions(modeOrOptions);
   const dir = path.dirname(filePath);
   fs.mkdirSync(dir, { recursive: true });
   const tempPath = `${filePath}.tmp-${randomUUID()}`;
@@ -191,12 +217,16 @@ export function atomicWriteBuffer(filePath: string, content: Buffer, mode?: numb
       if (mode !== undefined) {
         fs.fchmodSync(fd, mode);
       }
-      fs.fsyncSync(fd);
+      if (durable) {
+        fs.fsyncSync(fd);
+      }
     } finally {
       fs.closeSync(fd);
     }
     fs.renameSync(tempPath, filePath);
-    syncDirBestEffort(dir);
+    if (durable) {
+      syncDirBestEffort(dir);
+    }
   } finally {
     try {
       fs.unlinkSync(tempPath);
@@ -208,13 +238,195 @@ export function atomicWriteBuffer(filePath: string, content: Buffer, mode?: numb
   }
 }
 
-/** Atomically writes UTF-8 text via temp file + fsync + rename. */
-export function atomicWriteFile(filePath: string, content: string, mode?: number): void {
-  atomicWriteBuffer(filePath, Buffer.from(content, "utf8"), mode);
+/** Atomically writes UTF-8 text via temp file + optional fsync + rename. */
+export function atomicWriteFile(
+  filePath: string,
+  content: string,
+  modeOrOptions?: number | AtomicWriteOptions,
+): void {
+  atomicWriteBuffer(filePath, Buffer.from(content, "utf8"), modeOrOptions);
 }
 
-export function atomicWriteJson(filePath: string, value: unknown, mode?: number): void {
-  atomicWriteFile(filePath, `${JSON.stringify(value, null, 2)}\n`, mode);
+export function atomicWriteJson(
+  filePath: string,
+  value: unknown,
+  modeOrOptions?: number | AtomicWriteOptions,
+): void {
+  atomicWriteFile(filePath, `${JSON.stringify(value, null, 2)}\n`, modeOrOptions);
+}
+
+interface JsonlTraceCacheEntry {
+  dev: number;
+  ino: number;
+  mtimeMs: number;
+  parsedBytes: number;
+  events: Array<{ seq: number; type: string; [key: string]: unknown }>;
+  monotonic: boolean;
+}
+
+const TRACE_FILE_CACHE_MAX = 64;
+const jsonlTraceCache = new Map<string, JsonlTraceCacheEntry>();
+
+function touchTraceCache(filePath: string, entry: JsonlTraceCacheEntry): void {
+  jsonlTraceCache.delete(filePath);
+  jsonlTraceCache.set(filePath, entry);
+  if (jsonlTraceCache.size > TRACE_FILE_CACHE_MAX) {
+    const oldestKey = jsonlTraceCache.keys().next().value;
+    if (oldestKey !== undefined) jsonlTraceCache.delete(oldestKey);
+  }
+}
+
+/**
+ * Incrementally parses append-only JSONL trace files by byte offset so `afterSeq`
+ * polling is O(deltaBytes + log E) instead of re-reading and parsing the entire file.
+ */
+export function readJsonlTraceIncremental<T extends { seq: number; type: string }>(
+  filePath: string,
+  maxBytes: number,
+  afterSeq: number,
+  limit: number,
+): { events: T[]; nextSeq: number; totalEvents: number; hasMore: boolean } {
+  let lstat: fs.Stats;
+  try {
+    lstat = fs.lstatSync(filePath);
+  } catch (error) {
+    jsonlTraceCache.delete(filePath);
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      throw new WorkbenchError("not_found", `文件不存在: ${path.basename(filePath)}`);
+    }
+    throw error;
+  }
+  if (lstat.isSymbolicLink()) {
+    jsonlTraceCache.delete(filePath);
+    throw new WorkbenchError("symlink_not_allowed", `不允许读取符号链接: ${filePath}`);
+  }
+  if (!lstat.isFile()) {
+    jsonlTraceCache.delete(filePath);
+    throw new WorkbenchError("invalid_path", `目标不是普通文件: ${filePath}`);
+  }
+  if (lstat.size > maxBytes) {
+    jsonlTraceCache.delete(filePath);
+    throw new WorkbenchError("corrupt_record", `文件超出最大长度限制 (${maxBytes} 字节): ${path.basename(filePath)}`);
+  }
+
+  let entry = jsonlTraceCache.get(filePath);
+  if (!entry || entry.dev !== lstat.dev || entry.ino !== lstat.ino || lstat.size < entry.parsedBytes) {
+    entry = {
+      dev: lstat.dev,
+      ino: lstat.ino,
+      mtimeMs: lstat.mtimeMs,
+      parsedBytes: 0,
+      events: [],
+      monotonic: true,
+    };
+  }
+
+  if (lstat.size > entry.parsedBytes) {
+    const fd = fs.openSync(filePath, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+    try {
+      const stat = fs.fstatSync(fd);
+      if (!stat.isFile()) {
+        throw new WorkbenchError("invalid_path", `目标不是普通文件: ${filePath}`);
+      }
+      if (stat.size > maxBytes) {
+        throw new WorkbenchError("corrupt_record", `文件超出最大长度限制 (${maxBytes} 字节): ${path.basename(filePath)}`);
+      }
+      if (stat.size < entry.parsedBytes) {
+        entry.parsedBytes = 0;
+        entry.events = [];
+        entry.monotonic = true;
+      }
+      const deltaSize = stat.size - entry.parsedBytes;
+      if (deltaSize > 0) {
+        const buf = Buffer.alloc(deltaSize);
+        let offset = 0;
+        while (offset < deltaSize) {
+          const bytesRead = fs.readSync(fd, buf, offset, deltaSize - offset, entry.parsedBytes + offset);
+          if (bytesRead === 0) break;
+          offset += bytesRead;
+        }
+        const slice = buf.subarray(0, offset);
+        // Advance parsedBytes only up to the last complete newline so a partially written
+        // trailing line will be re-read once completed.
+        const lastNewlineIdx = slice.lastIndexOf(0x0a);
+        const completeLen = lastNewlineIdx >= 0 ? lastNewlineIdx + 1 : 0;
+        const decoder = new TextDecoder("utf-8", { fatal: true });
+        if (completeLen > 0) {
+          const completeText = decoder.decode(slice.subarray(0, completeLen));
+          for (const line of completeText.split(/\r?\n/)) {
+            const trimmed = line.trim();
+            if (!trimmed) continue;
+            try {
+              const obj = JSON.parse(trimmed) as { seq?: unknown; type?: unknown; [key: string]: unknown };
+              if (obj && typeof obj === "object" && typeof obj.seq === "number" && typeof obj.type === "string") {
+                if (entry.events.length > 0 && obj.seq < entry.events[entry.events.length - 1]!.seq) {
+                  entry.monotonic = false;
+                }
+                entry.events.push(obj as { seq: number; type: string; [key: string]: unknown });
+              }
+            } catch {
+              // Ignore malformed line safely.
+            }
+          }
+          entry.parsedBytes += completeLen;
+        }
+        // Check any trailing line without newline (may be complete JSON at EOF).
+        if (completeLen < offset) {
+          try {
+            const tailText = new TextDecoder("utf-8", { fatal: true }).decode(slice.subarray(completeLen));
+            const trimmed = tailText.trim();
+            if (trimmed) {
+              const obj = JSON.parse(trimmed) as { seq?: unknown; type?: unknown; [key: string]: unknown };
+              if (obj && typeof obj === "object" && typeof obj.seq === "number" && typeof obj.type === "string") {
+                if (entry.events.length > 0 && obj.seq < entry.events[entry.events.length - 1]!.seq) {
+                  entry.monotonic = false;
+                }
+                entry.events.push(obj as { seq: number; type: string; [key: string]: unknown });
+                entry.parsedBytes += offset - completeLen;
+              }
+            }
+          } catch {
+            // Partial trailing line while active process writes; leave parsedBytes before it.
+          }
+        }
+        entry.mtimeMs = stat.mtimeMs;
+      }
+    } catch (error) {
+      jsonlTraceCache.delete(filePath);
+      if (error instanceof WorkbenchError) throw error;
+      throw new WorkbenchError("corrupt_record", `读取或解码 UTF-8 文件失败: ${path.basename(filePath)}`);
+    } finally {
+      fs.closeSync(fd);
+    }
+  }
+  touchTraceCache(filePath, entry);
+
+  const parsed = entry.events as T[];
+  const totalEvents = parsed.length;
+  let events: T[];
+  let hasMore: boolean;
+
+  if (entry.monotonic) {
+    // Binary search for first event with seq > afterSeq.
+    let lo = 0;
+    let hi = totalEvents;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (parsed[mid]!.seq <= afterSeq) lo = mid + 1;
+      else hi = mid;
+    }
+    const remaining = totalEvents - lo;
+    hasMore = remaining > limit;
+    events = parsed.slice(lo, hasMore ? lo + limit : totalEvents);
+  } else {
+    const filtered = parsed.filter((ev) => ev.seq > afterSeq);
+    hasMore = filtered.length > limit;
+    events = hasMore ? filtered.slice(0, limit) : filtered;
+  }
+
+  const lastAllSeq = totalEvents > 0 ? parsed[totalEvents - 1]!.seq : afterSeq;
+  const nextSeq = events.length > 0 ? events[events.length - 1]!.seq : Math.max(afterSeq, lastAllSeq);
+  return { events, nextSeq, totalEvents, hasMore };
 }
 
 export function isProcessAlive(pid: number): boolean {

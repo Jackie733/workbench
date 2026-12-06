@@ -36,7 +36,7 @@ import { inspectSandboxDrift, reconcileSandboxBaseline } from "../../core/worktr
 import { synthesizeHandoffPacket } from "../../hub/handoff.ts";
 import { enrichAgentRunRecord } from "../../hub/pricing.ts";
 import { readHubConfig } from "../../hub/registry.ts";
-import { ProjectApiContext, jsonResponse, readBody, readScenarioScreenshotShots, readStringArray } from "./shared.ts";
+import { ProjectApiContext, enrichRunRecordCached, jsonResponse, readBody, readScenarioScreenshotShots, readStringArray } from "./shared.ts";
 
 export async function handleRequirementDetailRoutes(req: Request, url: URL, method: string, sub: string, id: string, base: string, ctx: ProjectApiContext): Promise<Response | null> {
   const { deps } = ctx;
@@ -60,28 +60,28 @@ export async function handleRequirementDetailRoutes(req: Request, url: URL, meth
         .filter((r) => r.requirementId === id)
         .map((r) => [r.id, r]),
     );
-    const readLogSafe = (runId: string): string | undefined => {
-      const live = deps.executor.getLiveLog(runId);
-      if (live !== null) return live;
+    const resolveDiskLogPath = (runId: string): string | null => {
       try {
-        const p = resolveSafePath(base, `${WORKBENCH_DIR}/items/${id}/runs/run-${path.basename(runId)}.log`);
-        if (fs.existsSync(p)) return fs.readFileSync(p, "utf8");
+        return resolveSafePath(base, `${WORKBENCH_DIR}/items/${id}/runs/run-${path.basename(runId)}.log`);
       } catch {
-        // ignore missing or unsafe log path
+        return null;
       }
-      return undefined;
     };
     const mergedRuns = (detail.state.agentRuns ?? []).map((r) => {
       const active = activeById.get(r.id);
       const candidate: AgentRunRecord = active ? { ...r, ...active } : r;
-      return enrichAgentRunRecord(candidate, candidate.usage ? undefined : readLogSafe(candidate.id), {
+      return enrichRunRecordCached(candidate, {
+        liveLog: deps.executor.getLiveLog(candidate.id),
+        resolveDiskLogPath: () => resolveDiskLogPath(candidate.id),
         observability: obs,
       });
     });
     for (const active of activeById.values()) {
       if (!mergedRuns.some((r) => r.id === active.id)) {
         mergedRuns.push(
-          enrichAgentRunRecord(active, active.usage ? undefined : readLogSafe(active.id), {
+          enrichRunRecordCached(active, {
+            liveLog: deps.executor.getLiveLog(active.id),
+            resolveDiskLogPath: () => resolveDiskLogPath(active.id),
             observability: obs,
           }),
         );

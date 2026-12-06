@@ -1,7 +1,6 @@
 import * as path from "node:path";
 import {
   getProjectStatus,
-  getRequirement,
   initProject,
   listRequirements,
   pruneProjectTraces,
@@ -29,10 +28,9 @@ import {
   type ProjectGitHubConfig,
   type ProjectVerificationConfig,
   type ProjectWorktreeConfig,
-  type RequirementDetail,
 } from "../../core/types.ts";
 import { isRecord } from "../../core/validate.ts";
-import { inspectSandboxDrift, recommendSandboxMergeOrder } from "../../core/worktree.ts";
+import { inspectProjectSandboxesBatch } from "../../core/worktree.ts";
 import { buildInitialProjectRouting, normalizeRoutingConfig } from "../../hub/routing.ts";
 import { type RoutingConfig } from "../../hub/types.ts";
 import { ProjectApiContext, jsonResponse, readBody } from "./shared.ts";
@@ -41,8 +39,11 @@ export async function handleProjectRoutes(req: Request, url: URL, method: string
   const { deps, resolveRemoteUrl, resolveProjectRouting } = ctx;
   if (method === "GET" && pathname === "/api/project") {
     const status = getProjectStatus(base);
-    const git = await observeGitSnapshot(base);
-    const remoteUrl = git ? await resolveRemoteUrl(base) : null;
+    const [git, rawRemoteUrl] = await Promise.all([
+      observeGitSnapshot(base),
+      resolveRemoteUrl(base),
+    ]);
+    const remoteUrl = git ? rawRemoteUrl : null;
     const remoteProvider =
       status.project?.gitee?.repo || status.project?.gitee?.enterprise
         ? "gitee"
@@ -181,30 +182,10 @@ export async function handleProjectRoutes(req: Request, url: URL, method: string
       return jsonResponse({ sandboxes: [], mergeOrder: null });
     }
     const fetchRemote = url.searchParams.get("fetch") === "1";
-    const mergeOrder = await recommendSandboxMergeOrder(base, { fetchRemote }).catch(() => null);
-    const sandboxes = await Promise.all(
-      listProjectSandboxes(base, { includeMissing: true }).map(async (sb) => {
-        const drift = await inspectSandboxDrift(base, sb.requirementId, {
-          includeSiblings: true,
-          fetchRemote: false,
-        }).catch(() => null);
-        let detail: RequirementDetail | null = null;
-        try {
-          detail = getRequirement(base, sb.requirementId);
-        } catch {
-          detail = null;
-        }
-        return {
-          ...sb,
-          stage: detail?.state.stage ?? null,
-          title: detail?.state.title ?? sb.requirementId,
-          canApply: Boolean(detail && detail.state.stage === "done" && detail.state.acceptance !== null &&
-            getSandboxForRequirement(base, sb.requirementId)),
-          github: detail?.state.github ?? null,
-          ...(drift ? { drift } : {}),
-        };
-      }),
-    );
+    const { sandboxes, mergeOrder } = await inspectProjectSandboxesBatch(base, { fetchRemote }).catch(() => ({
+      sandboxes: [],
+      mergeOrder: null,
+    }));
     return jsonResponse({ sandboxes, mergeOrder });
   }
 

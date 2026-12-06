@@ -164,9 +164,18 @@ export function pluralMessage(
   return t(language, key, { count: formatNumber(language, count), ...params });
 }
 
+const numberFormatCache = new Map<UiLanguage, Intl.NumberFormat>();
+const dateTimeFormatCache = new Map<UiLanguage, Intl.DateTimeFormat>();
+const relativeTimeFormatCache = new Map<UiLanguage, Intl.RelativeTimeFormat>();
+
 export function formatNumber(language: UiLanguage, value: number): string {
   try {
-    return new Intl.NumberFormat(LOCALES[language]).format(value);
+    let nf = numberFormatCache.get(language);
+    if (!nf) {
+      nf = new Intl.NumberFormat(LOCALES[language]);
+      numberFormatCache.set(language, nf);
+    }
+    return nf.format(value);
   } catch {
     return String(value);
   }
@@ -177,14 +186,19 @@ export function formatDateTime(language: UiLanguage, ms: number): string {
   const date = new Date(ms);
   if (Number.isNaN(date.getTime())) return "-";
   try {
-    return new Intl.DateTimeFormat(LOCALES[language], {
-      month: "2-digit",
-      day: "2-digit",
-      hour: "2-digit",
-      minute: "2-digit",
-      second: "2-digit",
-      hour12: false,
-    }).format(date);
+    let dtf = dateTimeFormatCache.get(language);
+    if (!dtf) {
+      dtf = new Intl.DateTimeFormat(LOCALES[language], {
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+        hour12: false,
+      });
+      dateTimeFormatCache.set(language, dtf);
+    }
+    return dtf.format(date);
   } catch {
     const pad = (n: number) => String(n).padStart(2, "0");
     return `${date.getMonth() + 1}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
@@ -194,7 +208,11 @@ export function formatDateTime(language: UiLanguage, ms: number): string {
 export function formatRelativeTime(language: UiLanguage, ms: number): string {
   const diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
   try {
-    const rtf = new Intl.RelativeTimeFormat(LOCALES[language], { numeric: "auto" });
+    let rtf = relativeTimeFormatCache.get(language);
+    if (!rtf) {
+      rtf = new Intl.RelativeTimeFormat(LOCALES[language], { numeric: "auto" });
+      relativeTimeFormatCache.set(language, rtf);
+    }
     if (diffSec < 60) return rtf.format(0, "second");
     if (diffSec < 3600) return rtf.format(-Math.floor(diffSec / 60), "minute");
     if (diffSec < 86400) return rtf.format(-Math.floor(diffSec / 3600), "hour");

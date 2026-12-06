@@ -3,7 +3,7 @@ import * as path from "node:path";
 import { canonicalRoot } from "../fs.ts";
 import { MAX_ACCEPTANCE_DIFF_BYTES, type ChangedFile, type CommitInfo, type DiffEvidenceStatus, type GitObservation, type UiMessageParams } from "../types.ts";
 import { EXCLUDE_PATHSPECS, execGit, parsePorcelainZ, resolveGitToplevel } from "./commands.ts";
-import { observeGitSnapshot } from "./snapshot.ts";
+import { observeGitSnapshotWithEntries } from "./snapshot.ts";
 
 const DEFAULT_MAX_DIFF_BYTES = MAX_ACCEPTANCE_DIFF_BYTES;
 
@@ -86,11 +86,13 @@ function formatUntrackedDiff(base: string, relPath: string): string {
 /** Collects current git snapshot, changed files, commits since baseline, and unified diff. */
 export async function observeGitChanges(
   root: string,
-  options: { sinceHead?: string | null; maxDiffBytes?: number } = {},
+  options: { sinceHead?: string | null; maxDiffBytes?: number; includeDiff?: boolean; includeCommits?: boolean } = {},
 ): Promise<GitObservation> {
   const base = canonicalRoot(root);
   const capturedAt = Date.now();
   const maxDiffBytes = options.maxDiffBytes ?? DEFAULT_MAX_DIFF_BYTES;
+  const includeDiff = options.includeDiff !== false;
+  const includeCommits = options.includeCommits !== false;
   const empty = (
     overrides: Partial<GitObservation>,
   ): GitObservation => ({
@@ -115,18 +117,15 @@ export async function observeGitChanges(
     ...overrides,
   });
 
-  const snapshot = await observeGitSnapshot(base);
-  if (!snapshot) {
+  const observed = await observeGitSnapshotWithEntries(base);
+  if (!observed) {
     return empty({
       isGitRepo: false,
       diffReason: "代码根目录不是 Git 仓库，无法采集评审 Diff",
       diffReasonKey: "core.diff.notGitRepo",
     });
   }
-
-  const statusRes = await execGit(base, ["status", "--porcelain=v1", "-z", "-uall", "--", ".", ...EXCLUDE_PATHSPECS]);
-  const entries = statusRes.code === 0 ? parsePorcelainZ(statusRes.stdout) : [];
-  entries.sort((a, b) => a.path.localeCompare(b.path));
+  const { snapshot, entries } = observed;
 
   const sinceHead = options.sinceHead && /^[0-9a-f]{7,64}$/i.test(options.sinceHead) ? options.sinceHead : null;
   let validBaseRef: string | null = null;
@@ -146,21 +145,27 @@ export async function observeGitChanges(
     });
   }
 
+  // Run name-status, unified diff, and commit log in parallel when requested.
+  const [nameRes, diffRes, logRes] = await Promise.all([
+    validBaseRef
+      ? execGit(base, ["diff", "--name-status", "-z", validBaseRef, "--", ".", ...EXCLUDE_PATHSPECS])
+      : Promise.resolve(null),
+    includeDiff
+      ? validBaseRef
+        ? execGit(base, ["diff", validBaseRef, "--", ".", ...EXCLUDE_PATHSPECS])
+        : snapshot.head
+          ? execGit(base, ["diff", "HEAD", "--", ".", ...EXCLUDE_PATHSPECS])
+          : execGit(base, ["diff", "--cached", "--", ".", ...EXCLUDE_PATHSPECS])
+      : Promise.resolve(null),
+    includeCommits && validBaseRef && snapshot.head && validBaseRef !== snapshot.head
+      ? execGit(base, ["log", "--format=%H%x00%h%x00%an%x00%ct%x00%s", "-n", "30", `${validBaseRef}..HEAD`])
+      : Promise.resolve(null),
+  ]);
+
   const files = new Map<string, ChangedFile>();
-  if (validBaseRef) {
-    const nameRes = await execGit(base, [
-      "diff",
-      "--name-status",
-      "-z",
-      validBaseRef,
-      "--",
-      ".",
-      ...EXCLUDE_PATHSPECS,
-    ]);
-    if (nameRes.code === 0) {
-      for (const entry of parseNameStatusZ(nameRes.stdout)) {
-        files.set(entry.path, { path: entry.path, status: entry.status, staged: false, unstaged: false });
-      }
+  if (nameRes && nameRes.code === 0) {
+    for (const entry of parseNameStatusZ(nameRes.stdout)) {
+      files.set(entry.path, { path: entry.path, status: entry.status, staged: false, unstaged: false });
     }
   }
   for (const entry of entries) {
@@ -184,74 +189,54 @@ export async function observeGitChanges(
   let diffReason: string | null = null;
   let diffReasonKey: string | undefined;
   let diffReasonParams: UiMessageParams | undefined;
-  if (validBaseRef) {
-    const diffRes = await execGit(base, ["diff", validBaseRef, "--", ".", ...EXCLUDE_PATHSPECS]);
+  if (includeDiff && diffRes) {
     if (diffRes.code === 0) {
       const text = diffRes.stdout.toString("utf8");
       if (text) diffChunks.push(text);
-    } else {
+    } else if (validBaseRef) {
       diffReason = "基线相对 diff 生成失败，评审证据不完整";
       diffReasonKey = "core.diff.baselineDiffFailed";
-    }
-  } else if (snapshot.head) {
-    const diffRes = await execGit(base, ["diff", "HEAD", "--", ".", ...EXCLUDE_PATHSPECS]);
-    if (diffRes.code === 0) {
-      const text = diffRes.stdout.toString("utf8");
-      if (text) diffChunks.push(text);
-    } else {
+    } else if (snapshot.head) {
       diffReason = "工作区 diff 生成失败，评审证据不完整";
       diffReasonKey = "core.diff.worktreeDiffFailed";
-    }
-  } else {
-    const cachedRes = await execGit(base, ["diff", "--cached", "--", ".", ...EXCLUDE_PATHSPECS]);
-    if (cachedRes.code === 0) {
-      const text = cachedRes.stdout.toString("utf8");
-      if (text) diffChunks.push(text);
     } else {
       diffReason = "暂存区 diff 生成失败，评审证据不完整";
       diffReasonKey = "core.diff.cachedDiffFailed";
     }
-  }
 
-  const gitRoot = entries.some((entry) => entry.xy === "??") ? await resolveGitToplevel(base) : base;
-  for (const entry of entries) {
-    if (entry.xy === "??") {
-      const patch = formatUntrackedDiff(gitRoot, entry.path);
-      if (patch) diffChunks.push(patch);
-    }
-  }
-
-  const combinedDiff = diffChunks.join(diffChunks.length > 1 ? "\n" : "");
-  const boundedDiff = truncateUtf8(combinedDiff, maxDiffBytes);
-  const omitted = detectOmittedDiffContent(boundedDiff.text);
-
-  // If sinceHead was provided and differs from HEAD, include commit history since baseline.
-  const commits: CommitInfo[] = [];
-  if (validBaseRef && snapshot.head && validBaseRef !== snapshot.head) {
-    const logRes = await execGit(base, [
-      "log",
-      "--format=%H%x00%h%x00%an%x00%ct%x00%s",
-      "-n",
-      "30",
-      `${validBaseRef}..HEAD`,
-    ]);
-    if (logRes.code === 0) {
-      for (const line of logRes.stdout.toString("utf8").split("\n")) {
-        if (!line.trim()) continue;
-        const [hash = "", shortHash = "", author = "", ts = "0", ...subjectParts] = line.split("\0");
-        commits.push({
-          hash,
-          shortHash,
-          author,
-          at: Number(ts) * 1000,
-          subject: subjectParts.join("\0"),
-        });
+    const hasUntracked = entries.some((entry) => entry.xy === "??");
+    if (hasUntracked) {
+      const gitRoot = await resolveGitToplevel(base);
+      for (const entry of entries) {
+        if (entry.xy === "??") {
+          const patch = formatUntrackedDiff(gitRoot, entry.path);
+          if (patch) diffChunks.push(patch);
+        }
       }
     }
   }
 
+  const combinedDiff = includeDiff ? diffChunks.join(diffChunks.length > 1 ? "\n" : "") : "";
+  const boundedDiff = includeDiff ? truncateUtf8(combinedDiff, maxDiffBytes) : { text: "", truncated: false };
+  const omitted = includeDiff ? detectOmittedDiffContent(boundedDiff.text) : { binaryFiles: [], omittedFiles: [] };
+
+  const commits: CommitInfo[] = [];
+  if (logRes && logRes.code === 0) {
+    for (const line of logRes.stdout.toString("utf8").split("\n")) {
+      if (!line.trim()) continue;
+      const [hash = "", shortHash = "", author = "", ts = "0", ...subjectParts] = line.split("\0");
+      commits.push({
+        hash,
+        shortHash,
+        author,
+        at: Number(ts) * 1000,
+        subject: subjectParts.join("\0"),
+      });
+    }
+  }
+
   const diffText = diffReason ? "" : boundedDiff.text;
-  const diffStatus: DiffEvidenceStatus = diffReason ? "unavailable" : diffText ? "captured" : "empty";
+  const diffStatus: DiffEvidenceStatus = !includeDiff ? "empty" : diffReason ? "unavailable" : diffText ? "captured" : "empty";
 
   return {
     isGitRepo: true,

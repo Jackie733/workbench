@@ -1,5 +1,5 @@
 import { QueryRefreshNotice } from "./components/QueryRefreshNotice.tsx";
-import { Component, useEffect, useMemo, useRef, type ErrorInfo, type ReactNode } from "react";
+import { Component, Suspense, lazy, useEffect, useMemo, useRef, type ErrorInfo, type ReactNode } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { createRoot } from "react-dom/client";
 import { AnchoredToastProvider, ToastProvider } from "./components/ui/toast.tsx";
@@ -16,9 +16,12 @@ import { Modals } from "./components/Modals.tsx";
 import { RightInspector } from "./components/RightInspector.tsx";
 import { Topbar } from "./components/Topbar.tsx";
 import { WorkspaceLoadingState } from "./components/WorkspaceLoadingState.tsx";
-import { InsightsView } from "./components/InsightsView.tsx";
 import { ScrollArea } from "./components/ui/scroll-area.tsx";
 import { Spinner } from "./components/ui/spinner.tsx";
+
+const InsightsView = lazy(() =>
+  import("./components/InsightsView.tsx").then((m) => ({ default: m.InsightsView })),
+);
 import {
   isRequirementNotFoundError,
   queryClient,
@@ -281,7 +284,9 @@ function WorkbenchShell() {
                   <div className={`shell ${shellWide ? "shell-wide" : ""}`}>
                     <QueryRefreshNotice projectId={activeProjectId} />
                     {mainView === "insights" ? (
-                      <InsightsView />
+                      <Suspense fallback={<WorkspaceLoadingState selectedId={null} language={language} />}>
+                        <InsightsView />
+                      </Suspense>
                     ) : hubLoadError || projectLoadError ? (
                       <WorkspaceLoadingState
                         selectedId={null}

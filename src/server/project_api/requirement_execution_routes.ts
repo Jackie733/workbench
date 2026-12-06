@@ -27,7 +27,7 @@ import {
 import { enrichAgentRunRecord } from "../../hub/pricing.ts";
 import { readHubConfig } from "../../hub/registry.ts";
 import { REASONING_EFFORTS, type ReasoningEffort } from "../../hub/types.ts";
-import { ProjectApiContext, type ProjectApiDeps, jsonResponse, readBody, rebuildWebBundleSilently } from "./shared.ts";
+import { ProjectApiContext, type ProjectApiDeps, enrichRunRecordCached, jsonResponse, readBody, rebuildWebBundleSilently } from "./shared.ts";
 
 function isLocalPreviewClient(req: Request, deps: ProjectApiDeps): boolean {
   if (deps.isLocalClient) return deps.isLocalClient(req);
@@ -315,16 +315,12 @@ export async function handleRequirementExecutionRoutes(req: Request, url: URL, m
 
   if (method === "GET" && sub === "runs") {
     const obs = readHubConfig().observability;
-    const readLogSafe = (runId: string): string | undefined => {
-      const live = deps.executor.getLiveLog(runId);
-      if (live !== null) return live;
+    const resolveDiskLogPath = (runId: string): string | null => {
       try {
-        const p = resolveSafePath(base, `${WORKBENCH_DIR}/items/${id}/runs/run-${path.basename(runId)}.log`);
-        if (fs.existsSync(p)) return fs.readFileSync(p, "utf8");
+        return resolveSafePath(base, `${WORKBENCH_DIR}/items/${id}/runs/run-${path.basename(runId)}.log`);
       } catch {
-        // ignore missing or unsafe log path
+        return null;
       }
-      return undefined;
     };
     const diskRuns = listRequirementAgentRuns(base, id);
     const activeMap = new Map(
@@ -335,14 +331,18 @@ export async function handleRequirementExecutionRoutes(req: Request, url: URL, m
     );
     const merged = diskRuns.map((r) => {
       const candidate = activeMap.get(r.id) ?? r;
-      return enrichAgentRunRecord(candidate, candidate.usage ? undefined : readLogSafe(candidate.id), {
+      return enrichRunRecordCached(candidate, {
+        liveLog: deps.executor.getLiveLog(candidate.id),
+        resolveDiskLogPath: () => resolveDiskLogPath(candidate.id),
         observability: obs,
       });
     });
     for (const active of activeMap.values()) {
       if (!merged.some((r) => r.id === active.id)) {
         merged.push(
-          enrichAgentRunRecord(active, active.usage ? undefined : readLogSafe(active.id), {
+          enrichRunRecordCached(active, {
+            liveLog: deps.executor.getLiveLog(active.id),
+            resolveDiskLogPath: () => resolveDiskLogPath(active.id),
             observability: obs,
           }),
         );

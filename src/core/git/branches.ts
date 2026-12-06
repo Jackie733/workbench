@@ -27,7 +27,20 @@ export async function resolveDefaultBaseBranch(
 ): Promise<string | null> {
   const base = canonicalRoot(root);
   try {
-    const sym = await execGit(base, ["symbolic-ref", `refs/remotes/${remote}/HEAD`]);
+    const [sym, refsRes, cur] = await Promise.all([
+      execGit(base, ["symbolic-ref", `refs/remotes/${remote}/HEAD`]),
+      execGit(base, [
+        "for-each-ref",
+        "--format=%(refname)",
+        `refs/remotes/${remote}/main`,
+        `refs/remotes/${remote}/master`,
+        "refs/heads/main",
+        "refs/heads/master",
+      ]),
+      options.allowCurrentBranch === false
+        ? Promise.resolve({ code: 1, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) })
+        : execGit(base, ["rev-parse", "--abbrev-ref", "HEAD"]),
+    ]);
     if (sym.code === 0) {
       const ref = sym.stdout.toString("utf8").trim();
       const prefix = `refs/remotes/${remote}/`;
@@ -36,16 +49,16 @@ export async function resolveDefaultBaseBranch(
         if (name) return name;
       }
     }
-    for (const candidate of ["main", "master"]) {
-      const remoteRef = await execGit(base, ["rev-parse", "--verify", `refs/remotes/${remote}/${candidate}`]);
-      if (remoteRef.code === 0) return candidate;
-    }
-    for (const candidate of ["main", "master"]) {
-      const localRef = await execGit(base, ["rev-parse", "--verify", `refs/heads/${candidate}`]);
-      if (localRef.code === 0) return candidate;
+    if (refsRes.code === 0) {
+      const present = new Set(refsRes.stdout.toString("utf8").split(/\r?\n/).map((l) => l.trim()).filter(Boolean));
+      for (const candidate of ["main", "master"]) {
+        if (present.has(`refs/remotes/${remote}/${candidate}`)) return candidate;
+      }
+      for (const candidate of ["main", "master"]) {
+        if (present.has(`refs/heads/${candidate}`)) return candidate;
+      }
     }
     if (options.allowCurrentBranch === false) return null;
-    const cur = await execGit(base, ["rev-parse", "--abbrev-ref", "HEAD"]);
     if (cur.code === 0) {
       const name = cur.stdout.toString("utf8").trim();
       if (name && name !== "HEAD") return name;
@@ -147,9 +160,11 @@ export async function resolveTargetMainRef(
 ): Promise<TargetMainRefInfo | null> {
   const base = canonicalRoot(root);
   const baseBranch = preferredBaseBranch?.trim() || (await resolveDefaultBaseBranch(base, remote)) || "main";
-  const headOid = await revParseCommit(base, "HEAD");
-  const localBranchOid = await revParseCommit(base, `refs/heads/${baseBranch}`);
-  const remoteBranchOid = await revParseCommit(base, `refs/remotes/${remote}/${baseBranch}`);
+  const [headOid, localBranchOid, remoteBranchOid] = await Promise.all([
+    revParseCommit(base, "HEAD"),
+    revParseCommit(base, `refs/heads/${baseBranch}`),
+    revParseCommit(base, `refs/remotes/${remote}/${baseBranch}`),
+  ]);
 
   const localOid = localBranchOid ?? headOid;
   if (!localOid && !remoteBranchOid) return null;
@@ -159,8 +174,12 @@ export async function resolveTargetMainRef(
   let remoteAheadCount = 0;
 
   if (remoteBranchOid && localOid && remoteBranchOid !== localOid) {
-    remoteAheadCount = await countCommitsBetween(base, localOid, remoteBranchOid);
-    if (remoteAheadCount > 0 && (await isAncestorCommit(base, localOid, remoteBranchOid))) {
+    const [ahead, isAnc] = await Promise.all([
+      countCommitsBetween(base, localOid, remoteBranchOid),
+      isAncestorCommit(base, localOid, remoteBranchOid),
+    ]);
+    remoteAheadCount = ahead;
+    if (remoteAheadCount > 0 && isAnc) {
       refName = `${remote}/${baseBranch}`;
       oid = remoteBranchOid;
     }

@@ -229,8 +229,9 @@ export function clipHeadTailUtf8(
   raw: string,
   headBytes: number,
   tailBytes: number,
+  options?: { alreadySanitized?: boolean },
 ): { text: string; bytes: number; truncated: boolean } {
-  const cleaned = sanitizeOutput(raw, Number.MAX_SAFE_INTEGER).text;
+  const cleaned = options?.alreadySanitized ? raw : sanitizeOutput(raw, Number.MAX_SAFE_INTEGER).text;
   const buf = Buffer.from(cleaned, "utf8");
   const totalBytes = buf.length;
   const maxBytes = headBytes + tailBytes;

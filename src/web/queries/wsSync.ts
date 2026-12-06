@@ -1,5 +1,5 @@
 import { compensateConnection, refreshForEvent, resolveEventProject } from "./event_updates.ts";
-import { queryRefreshQueue } from "./updates.ts";
+import { queryRefreshQueue, refreshQueries } from "./updates.ts";
 import { useEffect } from "react";
 import type { AgentAction, AgentRunRecord, DriverCapabilities, PendingApprovalItem, RunTraceEvent, SteerMode } from "../../core/types.ts";
 import { connectUiWebSocket, type HubStateResponse } from "../api.ts";
@@ -140,9 +140,115 @@ export function useWorkbenchWsSync(enabled = true): void {
     const onFocusOut = () => drainPendingReload();
     if (typeof document !== "undefined") document.addEventListener("focusout", onFocusOut);
 
+    // Frame-batch high-frequency WS streaming frames (output/delta/event/metrics) into a single
+    // Zustand store commit per animation frame to avoid 40-100 Hz full-tree React re-renders.
+    let pendingLogs: Record<string, string> = {};
+    let pendingDeltas: Record<string, { text?: string; thinking?: string }> = {};
+    let pendingEvents: Record<string, RunTraceEvent[]> = {};
+    let pendingMetrics: Record<string, Partial<AgentRunRecord>> = {};
+    let hasPendingStreamBatch = false;
+    let streamBatchTimer: ReturnType<typeof setTimeout> | null = null;
+    let streamBatchRaf: number | null = null;
+
+    const flushStreamFrames = () => {
+      if (streamBatchTimer !== null) {
+        clearTimeout(streamBatchTimer);
+        streamBatchTimer = null;
+      }
+      if (streamBatchRaf !== null && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(streamBatchRaf);
+        streamBatchRaf = null;
+      }
+      if (!hasPendingStreamBatch) return;
+      hasPendingStreamBatch = false;
+      const logs = pendingLogs;
+      const deltas = pendingDeltas;
+      const events = pendingEvents;
+      const metrics = pendingMetrics;
+      pendingLogs = {};
+      pendingDeltas = {};
+      pendingEvents = {};
+      pendingMetrics = {};
+      useStreamStore.getState().flushStreamBatch({ logs, deltas, events, metrics });
+    };
+
+    const scheduleStreamFlush = () => {
+      hasPendingStreamBatch = true;
+      if (streamBatchRaf !== null || streamBatchTimer !== null) return;
+      if (typeof requestAnimationFrame === "function" && typeof document !== "undefined" && document.visibilityState === "visible") {
+        streamBatchRaf = requestAnimationFrame(() => {
+          streamBatchRaf = null;
+          flushStreamFrames();
+        });
+      } else {
+        streamBatchTimer = setTimeout(() => {
+          streamBatchTimer = null;
+          flushStreamFrames();
+        }, 32);
+      }
+    };
+
     const disconnect = connectUiWebSocket(
       (ev) => {
         const type = ev.type;
+        if (type === "agent.run.output") {
+          const runId = typeof ev.runId === "string" ? ev.runId : "";
+          const chunk = typeof ev.chunk === "string" ? ev.chunk : "";
+          if (!runId || !chunk) return;
+          const reqId = typeof ev.requirementId === "string" ? ev.requirementId : "";
+          const threadId = typeof ev.threadId === "string" ? ev.threadId : "";
+          if (!isRunVisible(runId, reqId, threadId)) {
+            useStreamStore.getState().markRunDataStale(runId);
+            return;
+          }
+          pendingLogs[runId] = (pendingLogs[runId] ?? "") + chunk;
+          scheduleStreamFlush();
+          return;
+        }
+
+        if (type === "agent.run.delta") {
+          const runId = typeof ev.runId === "string" ? ev.runId : "";
+          const channel = ev.channel === "thinking" ? "thinking" : ev.channel === "text" ? "text" : null;
+          const delta = typeof ev.delta === "string" ? ev.delta : "";
+          if (!runId || !channel || !delta) return;
+          const reqId = typeof ev.requirementId === "string" ? ev.requirementId : "";
+          const threadId = typeof ev.threadId === "string" ? ev.threadId : "";
+          if (!isRunVisible(runId, reqId, threadId)) return;
+          const entry = (pendingDeltas[runId] ??= {});
+          entry[channel] = (entry[channel] ?? "") + delta;
+          scheduleStreamFlush();
+          return;
+        }
+
+        if (type === "agent.run.event") {
+          const runId = typeof ev.runId === "string" ? ev.runId : "";
+          const evtObj = ev.event;
+          if (!runId || !evtObj || typeof evtObj !== "object") return;
+          const reqId = typeof ev.requirementId === "string" ? ev.requirementId : "";
+          const threadId = typeof ev.threadId === "string" ? ev.threadId : "";
+          if (!isRunVisible(runId, reqId, threadId)) {
+            useStreamStore.getState().markRunDataStale(runId);
+            return;
+          }
+          (pendingEvents[runId] ??= []).push(evtObj as RunTraceEvent);
+          scheduleStreamFlush();
+          return;
+        }
+
+        if (type === "agent.run.metrics") {
+          const runId = typeof ev.runId === "string" ? ev.runId : "";
+          const metricsObj = ev.metrics;
+          if (!runId || !metricsObj || typeof metricsObj !== "object") return;
+          const reqId = typeof ev.requirementId === "string" ? ev.requirementId : "";
+          const threadId = typeof ev.threadId === "string" ? ev.threadId : "";
+          if (!isRunVisible(runId, reqId, threadId)) return;
+          pendingMetrics[runId] = { ...(pendingMetrics[runId] ?? {}), ...(metricsObj as Partial<AgentRunRecord>) };
+          scheduleStreamFlush();
+          return;
+        }
+
+        // Flush any buffered stream chunks before lifecycle/approval events to keep strict ordering.
+        if (hasPendingStreamBatch) flushStreamFrames();
         if (type === "agent.run.started") {
           const runId = typeof ev.runId === "string" ? ev.runId : "";
           const reqId = typeof ev.requirementId === "string" ? ev.requirementId : "";
@@ -201,57 +307,6 @@ export function useWorkbenchWsSync(enabled = true): void {
           const approvalId = typeof ev.approvalId === "string" ? ev.approvalId : "";
           if (!approvalId) return;
           useStreamStore.getState().resolvePendingApproval(runId, approvalId);
-          return;
-        }
-
-        if (type === "agent.run.output") {
-          const runId = typeof ev.runId === "string" ? ev.runId : "";
-          const chunk = typeof ev.chunk === "string" ? ev.chunk : "";
-          if (!runId || !chunk) return;
-          const reqId = typeof ev.requirementId === "string" ? ev.requirementId : "";
-          const threadId = typeof ev.threadId === "string" ? ev.threadId : "";
-          if (!isRunVisible(runId, reqId, threadId)) {
-            useStreamStore.getState().markRunDataStale(runId);
-            return;
-          }
-          useStreamStore.getState().appendRunLog(runId, chunk);
-          return;
-        }
-
-        if (type === "agent.run.delta") {
-          const runId = typeof ev.runId === "string" ? ev.runId : "";
-          const channel = ev.channel === "thinking" ? "thinking" : ev.channel === "text" ? "text" : null;
-          const delta = typeof ev.delta === "string" ? ev.delta : "";
-          if (!runId || !channel || !delta) return;
-          const reqId = typeof ev.requirementId === "string" ? ev.requirementId : "";
-          const threadId = typeof ev.threadId === "string" ? ev.threadId : "";
-          if (!isRunVisible(runId, reqId, threadId)) return;
-          useStreamStore.getState().appendRunDelta(runId, channel, delta);
-          return;
-        }
-
-        if (type === "agent.run.event") {
-          const runId = typeof ev.runId === "string" ? ev.runId : "";
-          const evtObj = ev.event;
-          if (!runId || !evtObj || typeof evtObj !== "object") return;
-          const reqId = typeof ev.requirementId === "string" ? ev.requirementId : "";
-          const threadId = typeof ev.threadId === "string" ? ev.threadId : "";
-          if (!isRunVisible(runId, reqId, threadId)) {
-            useStreamStore.getState().markRunDataStale(runId);
-            return;
-          }
-          useStreamStore.getState().pushTraceEvent(runId, evtObj as RunTraceEvent);
-          return;
-        }
-
-        if (type === "agent.run.metrics") {
-          const runId = typeof ev.runId === "string" ? ev.runId : "";
-          const metricsObj = ev.metrics;
-          if (!runId || !metricsObj || typeof metricsObj !== "object") return;
-          const reqId = typeof ev.requirementId === "string" ? ev.requirementId : "";
-          const threadId = typeof ev.threadId === "string" ? ev.threadId : "";
-          if (!isRunVisible(runId, reqId, threadId)) return;
-          useStreamStore.getState().updateLiveMetrics(runId, metricsObj as Partial<AgentRunRecord>);
           return;
         }
 
@@ -370,9 +425,11 @@ export function useWorkbenchWsSync(enabled = true): void {
             hub?.projects ?? [],
           );
           const projectKey = noticeProjectId ?? notice.projectId ?? notice.root ?? "local";
-          void queryClient.invalidateQueries({ queryKey: queryKeys.hubState });
-          void queryClient.invalidateQueries({ queryKey: ["requirements"] });
-          void queryClient.invalidateQueries({ queryKey: ["requirement"] });
+          refreshQueries({
+            projectId: noticeProjectId ?? undefined,
+            requirementIds: [notice.requirementId],
+            areas: ["requirement", "requirements", "hub"],
+          });
 
           const sessionKey = `${projectKey}:${notice.requirementId}`;
           const signature = notice.attention.signature;
@@ -483,23 +540,24 @@ export function useWorkbenchWsSync(enabled = true): void {
         }
       },
       {
-        onConnected: () => {
+        onConnected: ({ reconnected }) => {
           wsConnected = true;
           attentionLeader.setConnected(true);
           // 首次连接与重连都补拉运行快照；初始请求在途时也必须真实发出新请求。
           void refreshHubStateAfterConnect().catch(() => {
             void queryClient.refetchQueries({ queryKey: queryKeys.hubState, type: "active" }, { cancelRefetch: true });
           });
-          void hydratePendingApprovals();
-          compensateConnection();
+          if (reconnected) {
+            compensateConnection();
+          }
         },
         onDisconnected: () => {
           wsConnected = false;
           attentionLeader.setConnected(false);
+          flushStreamFrames();
           queryRefreshQueue.clear();
         },
         onReconnect: () => {
-          void hydratePendingApprovals();
           const ui = useUiStore.getState();
           const stream = useStreamStore.getState();
           const reqId = ui.selectedId;
@@ -526,6 +584,7 @@ export function useWorkbenchWsSync(enabled = true): void {
     );
     return () => {
       clearTimeout(reloadTimer);
+      flushStreamFrames();
       attentionLeader.dispose();
       unsubscribeReloadDrain();
       if (typeof document !== "undefined") document.removeEventListener("focusout", onFocusOut);

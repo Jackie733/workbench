@@ -47,8 +47,35 @@ export function withSandboxLockSync<T>(fn: () => T): T {
   return withFileLockSync(sandboxLockPath(), fn);
 }
 
-export function readSandboxes(): Record<string, SandboxRecord> {
+interface SandboxesCacheEntry {
+  filePath: string;
+  sig: string;
+  records: Record<string, SandboxRecord>;
+}
+
+let sandboxesCache: SandboxesCacheEntry | null = null;
+
+function cloneSandboxRecords(records: Record<string, SandboxRecord>): Record<string, SandboxRecord> {
+  const out: Record<string, SandboxRecord> = {};
+  for (const [k, v] of Object.entries(records)) {
+    out[k] = v.copiedFiles ? { ...v, copiedFiles: [...v.copiedFiles] } : { ...v };
+  }
+  return out;
+}
+
+function readSandboxesCached(): Readonly<Record<string, SandboxRecord>> {
   const filePath = sandboxRegistryPath();
+  let st: fs.Stats;
+  try {
+    st = fs.lstatSync(filePath);
+  } catch {
+    sandboxesCache = null;
+    return {};
+  }
+  const sig = `${st.dev}:${st.ino}:${st.mtimeMs}:${st.size}`;
+  if (sandboxesCache && sandboxesCache.filePath === filePath && sandboxesCache.sig === sig) {
+    return sandboxesCache.records;
+  }
   try {
     const raw = readJsonStrict<Record<string, unknown>>(filePath, 256 * 1024);
     const out: Record<string, SandboxRecord> = {};
@@ -85,13 +112,19 @@ export function readSandboxes(): Record<string, SandboxRecord> {
         };
       }
     }
+    sandboxesCache = { filePath, sig, records: out };
     return out;
   } catch (error) {
+    sandboxesCache = null;
     if (error instanceof WorkbenchError && error.code === "not_found") {
       return {};
     }
     return {};
   }
+}
+
+export function readSandboxes(): Record<string, SandboxRecord> {
+  return cloneSandboxRecords(readSandboxesCached());
 }
 
 const SANDBOX_RECORD_FIELDS: Record<string, true> = {
@@ -144,6 +177,16 @@ export function writeSandboxes(records: Record<string, SandboxRecord>): void {
   const filePath = sandboxRegistryPath();
   fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
   atomicWriteJson(filePath, records);
+  try {
+    const st = fs.lstatSync(filePath);
+    sandboxesCache = {
+      filePath,
+      sig: `${st.dev}:${st.ino}:${st.mtimeMs}:${st.size}`,
+      records: cloneSandboxRecords(records),
+    };
+  } catch {
+    sandboxesCache = null;
+  }
 }
 
 function isValidWorktreeDir(dirPath: string): boolean {
@@ -158,16 +201,16 @@ function isValidWorktreeDir(dirPath: string): boolean {
 export function getSandboxForRequirement(projectRoot: string, requirementId: string): SandboxRecord | null {
   assertRequirementId(requirementId);
   const key = sandboxKey(projectRoot, requirementId);
-  const rec = readSandboxes()[key];
+  const rec = readSandboxesCached()[key];
   if (!rec || !isValidWorktreeDir(rec.worktreePath)) return null;
-  return rec;
+  return rec.copiedFiles ? { ...rec, copiedFiles: [...rec.copiedFiles] } : { ...rec };
 }
 
 export function listProjectSandboxes(projectRoot: string, options: { includeMissing?: boolean } = {}): SandboxRecord[] {
   const base = canonicalRoot(projectRoot);
-  return Object.values(readSandboxes()).filter(
-    (rec) => rec.projectRoot === base && (options.includeMissing || isValidWorktreeDir(rec.worktreePath)),
-  );
+  return Object.values(readSandboxesCached())
+    .filter((rec) => rec.projectRoot === base && (options.includeMissing || isValidWorktreeDir(rec.worktreePath)))
+    .map((rec) => (rec.copiedFiles ? { ...rec, copiedFiles: [...rec.copiedFiles] } : { ...rec }));
 }
 
 /**
@@ -180,7 +223,7 @@ export function resolveWorkbenchRootFromCwd(cwd: string): string | null {
   } catch {
     return null;
   }
-  for (const rec of Object.values(readSandboxes())) {
+  for (const rec of Object.values(readSandboxesCached())) {
     if (!isValidWorktreeDir(rec.worktreePath)) continue;
     let wt: string;
     try {

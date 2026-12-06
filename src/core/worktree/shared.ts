@@ -3,11 +3,60 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { withCodeRootLock } from "../code_lock.ts";
-import { atomicWriteBuffer, atomicWriteFile, canonicalRoot, readBoundedText, resolveSafePath } from "../fs.ts";
+import { atomicWriteBuffer, atomicWriteFile, canonicalRoot, readBoundedText, resolveSafePath, resolveSafeSubpath } from "../fs.ts";
+import { execGit } from "../git/commands.ts";
 import { getSandboxForRequirement, readSandboxes, sandboxKey, type SandboxRecord } from "../sandbox.ts";
-import { isProjectInitialized, readRequirementBundle } from "../store.ts";
+import { isProjectInitialized, readRequirementStateOnly } from "../store.ts";
 import { MAX_EVIDENCE_BYTES, WORKBENCH_DIR } from "../types.ts";
 import { assertRequirementId } from "../validate.ts";
+
+function mirrorFileIfChanged(
+  srcFile: string,
+  dstFile: string,
+  options: { maxBytes?: number; mode?: number; isText?: boolean } = {},
+): void {
+  let srcStat: fs.Stats;
+  try {
+    srcStat = fs.lstatSync(srcFile);
+  } catch {
+    return;
+  }
+  if (srcStat.isSymbolicLink() || !srcStat.isFile()) return;
+  const expectedSize = options.maxBytes ? Math.min(srcStat.size, options.maxBytes) : srcStat.size;
+  try {
+    const dstStat = fs.lstatSync(dstFile);
+    if (
+      !dstStat.isSymbolicLink() &&
+      dstStat.isFile() &&
+      dstStat.size === expectedSize &&
+      Math.trunc(dstStat.mtimeMs) === Math.trunc(srcStat.mtimeMs)
+    ) {
+      return;
+    }
+  } catch {
+    // Destination does not exist yet.
+  }
+  if (options.isText) {
+    const content = readBoundedText(srcFile, options.maxBytes ?? 512 * 1024);
+    atomicWriteFile(dstFile, content, { durable: false });
+  } else if (!options.maxBytes || srcStat.size <= options.maxBytes) {
+    try {
+      fs.copyFileSync(srcFile, dstFile, fs.constants.COPYFILE_FICLONE);
+      if (options.mode !== undefined) fs.chmodSync(dstFile, options.mode);
+    } catch {
+      atomicWriteBuffer(dstFile, fs.readFileSync(srcFile), { mode: options.mode, durable: false });
+    }
+  } else {
+    const buf = fs.readFileSync(srcFile);
+    const bounded = buf.subarray(0, options.maxBytes);
+    atomicWriteBuffer(dstFile, bounded, { mode: options.mode, durable: false });
+  }
+  try {
+    fs.utimesSync(dstFile, srcStat.atime, srcStat.mtime);
+  } catch {
+    // Best-effort mtime preservation for incremental skipping.
+  }
+}
 
 function resolveHubDataDir(): string {
   const custom = process.env.WORKBENCH_HUB_DIR?.trim();
@@ -41,24 +90,23 @@ export function syncRequirementMirrorToSandbox(
   for (const name of ["spec.md", "design.md", "handoff.md", "state.json"]) {
     const srcFile = path.join(srcItemDir, name);
     if (fs.existsSync(srcFile)) {
-      const content = readBoundedText(srcFile, 512 * 1024);
-      atomicWriteFile(resolveSafePath(wt, `${WORKBENCH_DIR}/items/${reqId}/${name}`), content);
+      mirrorFileIfChanged(srcFile, resolveSafeSubpath(dstItemDir, wt, name), { maxBytes: 512 * 1024, isText: true });
     }
   }
 
   // Mirror parent requirement's design.md when this is a spawned sub-requirement so handoff references resolve inside the worktree.
   try {
-    const bundle = readRequirementBundle(base, reqId);
-    const parentId = bundle.state.parentId;
+    const state = readRequirementStateOnly(base, reqId, { verifiedBase: base });
+    const parentId = state.parentId;
     if (parentId) {
       const parentDesignSrc = resolveSafePath(base, `${WORKBENCH_DIR}/items/${parentId}/design.md`);
       if (fs.existsSync(parentDesignSrc)) {
         const dstParentDir = resolveSafePath(wt, `${WORKBENCH_DIR}/items/${parentId}`);
         fs.mkdirSync(dstParentDir, { recursive: true });
-        atomicWriteFile(
-          resolveSafePath(wt, `${WORKBENCH_DIR}/items/${parentId}/design.md`),
-          readBoundedText(parentDesignSrc, 512 * 1024),
-        );
+        mirrorFileIfChanged(parentDesignSrc, resolveSafeSubpath(dstParentDir, wt, "design.md"), {
+          maxBytes: 512 * 1024,
+          isText: true,
+        });
       }
     }
   } catch {
@@ -68,21 +116,21 @@ export function syncRequirementMirrorToSandbox(
   // Mirror attachments as binary copies so relative paths inside the worktree resolve.
   const srcAttachments = path.join(srcItemDir, "attachments");
   if (fs.existsSync(srcAttachments) && fs.lstatSync(srcAttachments).isDirectory()) {
-    const dstAttachments = resolveSafePath(wt, `${WORKBENCH_DIR}/items/${reqId}/attachments`);
+    const dstAttachments = resolveSafeSubpath(dstItemDir, wt, "attachments");
     fs.mkdirSync(dstAttachments, { recursive: true });
     for (const entry of fs.readdirSync(srcAttachments, { withFileTypes: true })) {
       if (!entry.isFile()) continue;
       const srcFile = path.join(srcAttachments, entry.name);
       const stat = fs.lstatSync(srcFile);
       if (stat.isSymbolicLink() || !stat.isFile()) continue;
-      atomicWriteBuffer(path.join(dstAttachments, entry.name), fs.readFileSync(srcFile), stat.mode & 0o777);
+      mirrorFileIfChanged(srcFile, path.join(dstAttachments, entry.name), { mode: stat.mode & 0o777 });
     }
   }
 
   // Mirror latest 20 verification evidence files so read-only review inside sandbox can inspect logs.
   const srcEvidence = path.join(srcItemDir, "evidence");
   if (fs.existsSync(srcEvidence) && fs.lstatSync(srcEvidence).isDirectory()) {
-    const dstEvidence = resolveSafePath(wt, `${WORKBENCH_DIR}/items/${reqId}/evidence`);
+    const dstEvidence = resolveSafeSubpath(dstItemDir, wt, "evidence");
     fs.mkdirSync(dstEvidence, { recursive: true });
     const recentEvidence: Array<{ name: string; srcFile: string; mtimeMs: number; mode: number }> = [];
     for (const entry of fs.readdirSync(srcEvidence, { withFileTypes: true })) {
@@ -94,9 +142,10 @@ export function syncRequirementMirrorToSandbox(
     }
     recentEvidence.sort((a, b) => b.mtimeMs - a.mtimeMs);
     for (const ev of recentEvidence.slice(0, 20)) {
-      const buf = fs.readFileSync(ev.srcFile);
-      const bounded = buf.length > MAX_EVIDENCE_BYTES ? buf.subarray(0, MAX_EVIDENCE_BYTES) : buf;
-      atomicWriteBuffer(resolveSafePath(wt, `${WORKBENCH_DIR}/items/${reqId}/evidence/${ev.name}`), bounded, ev.mode);
+      mirrorFileIfChanged(ev.srcFile, resolveSafeSubpath(dstEvidence, wt, ev.name), {
+        maxBytes: MAX_EVIDENCE_BYTES,
+        mode: ev.mode,
+      });
     }
   }
 }
@@ -233,4 +282,97 @@ export function resolveCommit(base: string, ref: string): string | null {
   } catch {
     return null;
   }
+}
+
+export async function isGitAncestorAsync(repoDir: string, ancestor: string, descendant: string): Promise<boolean> {
+  if (!ancestor || !descendant) return false;
+  if (ancestor === descendant) return true;
+  const res = await execGit(repoDir, ["merge-base", "--is-ancestor", ancestor, descendant]);
+  return res.code === 0;
+}
+
+export async function hasInProgressMergeOrRebaseAsync(wt: string): Promise<boolean> {
+  const results = await Promise.all(
+    ["MERGE_HEAD", "rebase-merge", "rebase-apply"].map(async (marker) => {
+      try {
+        const res = await execGit(wt, ["rev-parse", "--git-path", marker]);
+        if (res.code !== 0) return false;
+        const p = res.stdout.toString("utf8").trim();
+        if (!p) return false;
+        const abs = path.isAbsolute(p) ? p : path.resolve(wt, p);
+        return fs.existsSync(abs);
+      } catch {
+        return false;
+      }
+    }),
+  );
+  return results.some(Boolean);
+}
+
+export async function listDirtyPathsExcludingNodeModulesAsync(wt: string): Promise<string[]> {
+  const res = await execGit(wt, [
+    "status",
+    "--porcelain=v1",
+    "-z",
+    "-uall",
+    "--",
+    ".",
+    ":(exclude).workbench",
+    ":(exclude).omp/workbench",
+  ]);
+  if (res.code !== 0) return [];
+  const tokens = splitNullStrings(res.stdout);
+  const paths: string[] = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const entry = tokens[i]!;
+    const xy = entry.slice(0, 2);
+    const filePath = entry.slice(3);
+    let origPath = "";
+    if (xy[0] === "R" || xy[0] === "C") {
+      origPath = tokens[i + 1] ?? "";
+      i += 1;
+    }
+    if (filePath && filePath !== "node_modules" && !filePath.startsWith("node_modules/")) {
+      paths.push(filePath);
+    }
+    if (origPath && origPath !== "node_modules" && !origPath.startsWith("node_modules/")) {
+      paths.push(origPath);
+    }
+  }
+  return Array.from(new Set(paths));
+}
+
+export async function resolveEffectiveSandboxBaseRefAsync(
+  base: string,
+  wt: string,
+  sandbox: SandboxRecord,
+  mainHead?: string | null,
+): Promise<string> {
+  let baseRef = sandbox.baseHead ?? "";
+  let resolvedMainHead = mainHead ?? "";
+  if (!resolvedMainHead) {
+    const headRes = await execGit(base, ["rev-parse", "HEAD"]);
+    resolvedMainHead = headRes.code === 0 ? headRes.stdout.toString("utf8").trim() : "";
+  }
+  if (resolvedMainHead) {
+    const mbRes = await execGit(wt, ["merge-base", resolvedMainHead, sandbox.branch]);
+    if (mbRes.code === 0) {
+      const mergeBase = mbRes.stdout.toString("utf8").trim();
+      if (mergeBase && /^[0-9a-f]{7,64}$/i.test(mergeBase)) {
+        if (!baseRef) {
+          baseRef = mergeBase;
+        } else if (mergeBase !== baseRef && (await isGitAncestorAsync(base, baseRef, mergeBase))) {
+          baseRef = mergeBase;
+        }
+      }
+      return baseRef;
+    }
+  }
+  if (!baseRef) {
+    const mbRes = await execGit(base, ["merge-base", "HEAD", sandbox.branch]);
+    if (mbRes.code === 0) {
+      baseRef = mbRes.stdout.toString("utf8").trim();
+    }
+  }
+  return baseRef;
 }

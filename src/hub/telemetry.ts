@@ -55,11 +55,51 @@ function emptySnapshot(): ModelTelemetrySnapshot {
   };
 }
 
-export function readModelTelemetry(): ModelTelemetrySnapshot {
+interface TelemetryCacheEntry {
+  filePath: string;
+  sig: string;
+  snapshot: ModelTelemetrySnapshot;
+}
+
+let telemetryCache: TelemetryCacheEntry | null = null;
+
+function cloneTelemetrySnapshot(snap: ModelTelemetrySnapshot): ModelTelemetrySnapshot {
+  const entries: Record<string, ModelStageStats> = {};
+  for (const [k, v] of Object.entries(snap.entries)) {
+    entries[k] = { ...v };
+  }
+  return {
+    schemaVersion: 1,
+    updatedAt: snap.updatedAt,
+    entries,
+    cooldowns: { ...snap.cooldowns },
+    poolCooldowns: { ...(snap.poolCooldowns ?? {}) },
+  };
+}
+
+function readModelTelemetryCached(): ModelTelemetrySnapshot {
   const filePath = telemetryFilePath();
+  let st: fs.Stats;
+  try {
+    st = fs.lstatSync(filePath);
+  } catch {
+    telemetryCache = null;
+    return emptySnapshot();
+  }
+  if (st.isSymbolicLink()) {
+    telemetryCache = null;
+    throw new WorkbenchError("symlink_not_allowed", `不允许读取符号链接文件: ${filePath}`);
+  }
+  const sig = `${st.dev}:${st.ino}:${st.mtimeMs}:${st.size}`;
+  if (telemetryCache && telemetryCache.filePath === filePath && telemetryCache.sig === sig) {
+    return telemetryCache.snapshot;
+  }
   try {
     const raw = readJsonStrict<Partial<ModelTelemetrySnapshot>>(filePath, 512 * 1024);
-    if (!raw || typeof raw !== "object") return emptySnapshot();
+    if (!raw || typeof raw !== "object") {
+      telemetryCache = null;
+      return emptySnapshot();
+    }
     const entries: Record<string, ModelStageStats> = {};
     if (raw.entries && typeof raw.entries === "object") {
       for (const [k, v] of Object.entries(raw.entries)) {
@@ -84,14 +124,17 @@ export function readModelTelemetry(): ModelTelemetrySnapshot {
         }
       }
     }
-    return {
+    const snapshot: ModelTelemetrySnapshot = {
       schemaVersion: 1,
       updatedAt: typeof raw.updatedAt === "number" ? raw.updatedAt : Date.now(),
       entries,
       cooldowns,
       poolCooldowns,
     };
+    telemetryCache = { filePath, sig, snapshot };
+    return snapshot;
   } catch (error) {
+    telemetryCache = null;
     if (error instanceof WorkbenchError && error.code === "not_found") {
       return emptySnapshot();
     }
@@ -102,10 +145,24 @@ export function readModelTelemetry(): ModelTelemetrySnapshot {
   }
 }
 
+export function readModelTelemetry(): ModelTelemetrySnapshot {
+  return cloneTelemetrySnapshot(readModelTelemetryCached());
+}
+
 function writeModelTelemetry(snapshot: ModelTelemetrySnapshot): ModelTelemetrySnapshot {
   const filePath = telemetryFilePath();
   fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
   atomicWriteJson(filePath, snapshot);
+  try {
+    const st = fs.lstatSync(filePath);
+    telemetryCache = {
+      filePath,
+      sig: `${st.dev}:${st.ino}:${st.mtimeMs}:${st.size}`,
+      snapshot: cloneTelemetrySnapshot(snapshot),
+    };
+  } catch {
+    telemetryCache = null;
+  }
   return snapshot;
 }
 
@@ -201,7 +258,7 @@ export function recordModelRunOutcome(input: {
 }
 
 export function getModelCooldownUntil(harness: string, model: string, now = Date.now()): number | null {
-  const snap = readModelTelemetry();
+  const snap = readModelTelemetryCached();
   const modelUntil = snap.cooldowns[`${harness}::${model}`];
   const pool = resolveQuotaPool(harness, model).quotaPool;
   const poolUntil = snap.poolCooldowns?.[pool];
@@ -216,7 +273,7 @@ export function getModelCooldownUntil(harness: string, model: string, now = Date
 }
 
 export function isQuotaPoolCoolingDown(quotaPool: string, now = Date.now()): boolean {
-  const snap = readModelTelemetry();
+  const snap = readModelTelemetryCached();
   const until = snap.poolCooldowns?.[quotaPool];
   return typeof until === "number" && until > now;
 }
@@ -247,8 +304,10 @@ export function summarizeTelemetry(now = Date.now()): {
   entries: ModelStageStats[];
   activeCooldowns: Array<{ harness: string; model: string; until: number }>;
 } {
-  const snap = readModelTelemetry();
-  const entries = Object.values(snap.entries).sort((a, b) => b.totalRuns - a.totalRuns || b.lastRunAt - a.lastRunAt);
+  const snap = readModelTelemetryCached();
+  const entries = Object.values(snap.entries)
+    .map((e) => ({ ...e }))
+    .sort((a, b) => b.totalRuns - a.totalRuns || b.lastRunAt - a.lastRunAt);
   const activeCooldowns: Array<{ harness: string; model: string; until: number }> = [];
   for (const [key, until] of Object.entries(snap.cooldowns)) {
     if (until > now) {

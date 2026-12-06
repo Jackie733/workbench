@@ -73,7 +73,17 @@ export class RunTraceCollector {
   private seq = 0;
   private traceBytesWritten = 0;
   private traceTruncated = false;
-  private readonly memoryEvents: RunTraceEvent[] = [];
+  // Fixed-capacity ring buffer replaces O(N) Array.shift() on high-volume traces.
+  private readonly memoryRing: Array<RunTraceEvent | undefined> = new Array(MAX_IN_MEMORY_EVENTS);
+  private memoryHead = 0;
+  private memorySize = 0;
+
+  private readonly traceDir: string;
+  private readonly traceDirExists: boolean;
+  private pendingPersistLines: string[] = [];
+  private pendingPersistBytes = 0;
+  private persistFlushTimer: ReturnType<typeof setTimeout> | null = null;
+  private persistWriting = false;
 
   private turnsCount = 0;
   private maxTurnIndexSeen = 0;
@@ -106,15 +116,60 @@ export class RunTraceCollector {
   private warnedContextBloat = false;
   private readonly healthWarnings: string[] = [];
 
-  constructor(private readonly opts: TraceCollectorOptions) {}
+  constructor(private readonly opts: TraceCollectorOptions) {
+    this.traceDir = path.dirname(opts.traceFilePath);
+    this.traceDirExists = fs.existsSync(this.traceDir);
+  }
+
+  private drainPersistAsync(): void {
+    if (this.persistFlushTimer) {
+      clearTimeout(this.persistFlushTimer);
+      this.persistFlushTimer = null;
+    }
+    if (this.persistWriting || this.pendingPersistLines.length === 0 || !this.traceDirExists) return;
+    const payload = this.pendingPersistLines.join("");
+    this.pendingPersistLines = [];
+    this.pendingPersistBytes = 0;
+    this.persistWriting = true;
+    fs.appendFile(this.opts.traceFilePath, payload, "utf8", () => {
+      this.persistWriting = false;
+      if (this.pendingPersistLines.length > 0) {
+        this.drainPersistAsync();
+      }
+    });
+  }
+
+  flushSync(): void {
+    if (this.persistFlushTimer) {
+      clearTimeout(this.persistFlushTimer);
+      this.persistFlushTimer = null;
+    }
+    if (!this.traceDirExists || this.pendingPersistLines.length === 0) return;
+    const payload = this.pendingPersistLines.join("");
+    this.pendingPersistLines = [];
+    this.pendingPersistBytes = 0;
+    try {
+      if (fs.existsSync(this.traceDir)) {
+        fs.appendFileSync(this.opts.traceFilePath, payload, "utf8");
+      }
+    } catch {
+      // Trace persistence is best-effort.
+    }
+  }
 
   private persistLine(ev: RunTraceEvent): void {
+    if (!this.traceDirExists) return;
     try {
-      const dir = path.dirname(this.opts.traceFilePath);
-      if (fs.existsSync(dir)) {
-        const line = `${JSON.stringify(ev)}\n`;
-        this.traceBytesWritten += Buffer.byteLength(line, "utf8");
-        fs.appendFileSync(this.opts.traceFilePath, line, "utf8");
+      const line = `${JSON.stringify(ev)}\n`;
+      const bytes = Buffer.byteLength(line, "utf8");
+      this.traceBytesWritten += bytes;
+      this.pendingPersistLines.push(line);
+      this.pendingPersistBytes += bytes;
+      if (this.pendingPersistBytes >= 16 * 1024) {
+        this.drainPersistAsync();
+      } else if (!this.persistFlushTimer) {
+        this.persistFlushTimer = setTimeout(() => this.drainPersistAsync(), 50);
+        this.persistFlushTimer.unref?.();
       }
     } catch {
       // Trace persistence is best-effort during streaming and must never crash the executor.
@@ -122,12 +177,35 @@ export class RunTraceCollector {
   }
 
   private pushEvent(ev: RunTraceEvent): void {
-    this.memoryEvents.push(ev);
-    if (this.memoryEvents.length > MAX_IN_MEMORY_EVENTS) {
-      this.memoryEvents.shift();
+    if (this.memorySize < MAX_IN_MEMORY_EVENTS) {
+      this.memoryRing[(this.memoryHead + this.memorySize) % MAX_IN_MEMORY_EVENTS] = ev;
+      this.memorySize += 1;
+    } else {
+      this.memoryRing[this.memoryHead] = ev;
+      this.memoryHead = (this.memoryHead + 1) % MAX_IN_MEMORY_EVENTS;
     }
     this.persistLine(ev);
     this.opts.onEvent?.(ev);
+  }
+
+  private readMemoryEventsAfter(afterSeq: number, limit: number): { events: RunTraceEvent[]; hasMore: boolean } {
+    if (this.memorySize === 0) return { events: [], hasMore: false };
+    const earliest = this.memoryRing[this.memoryHead]!;
+    // Sequences are monotonically contiguous 1..seq; jump directly to offset in O(1).
+    let startOffset = afterSeq >= earliest.seq ? Math.min(this.memorySize, afterSeq - earliest.seq + 1) : 0;
+    while (startOffset > 0 && this.memoryRing[(this.memoryHead + startOffset - 1) % MAX_IN_MEMORY_EVENTS]!.seq > afterSeq) {
+      startOffset -= 1;
+    }
+    while (startOffset < this.memorySize && this.memoryRing[(this.memoryHead + startOffset) % MAX_IN_MEMORY_EVENTS]!.seq <= afterSeq) {
+      startOffset += 1;
+    }
+    const remaining = this.memorySize - startOffset;
+    const take = Math.min(limit, remaining);
+    const events: RunTraceEvent[] = new Array(take);
+    for (let i = 0; i < take; i++) {
+      events[i] = this.memoryRing[(this.memoryHead + startOffset + i) % MAX_IN_MEMORY_EVENTS]!;
+    }
+    return { events, hasMore: remaining > limit };
   }
 
   private emitRawEvent(partial: CollectorAppendInput | { type: "trace.truncated"; maxBytes: number }, ts = Date.now()): RunTraceEvent {
@@ -171,7 +249,7 @@ export class RunTraceCollector {
     if (typeof update.contextTokens === "number" && update.contextTokens > 0) {
       this.peakContextTokens = Math.max(this.peakContextTokens, update.contextTokens);
     }
-    this.maybeEmitMetrics(true);
+    this.maybeEmitMetrics(false);
   }
 
   append(input: CollectorAppendInput): void {
@@ -435,6 +513,7 @@ export class RunTraceCollector {
       ...(input.codeChanged !== undefined ? { codeChanged: input.codeChanged } : {}),
       ...(input.errorSummary ? { errorSummary: input.errorSummary } : {}),
     });
+    this.flushSync();
 
     return {
       ...(this.authoritativeUsage || this.hasTurnUsage ? { usage } : {}),
@@ -459,16 +538,15 @@ export class RunTraceCollector {
     totalEvents: number;
     hasMore: boolean;
   } {
-    const earliestInMem = this.memoryEvents[0]?.seq ?? 0;
-    if (this.memoryEvents.length > 0 && afterSeq >= earliestInMem - 1) {
-      const filtered = this.memoryEvents.filter((ev) => ev.seq > afterSeq);
-      const hasMore = filtered.length > limit;
-      const events = hasMore ? filtered.slice(0, limit) : filtered;
+    const earliestInMem = this.memorySize > 0 ? this.memoryRing[this.memoryHead]!.seq : 0;
+    if (this.memorySize > 0 && afterSeq >= earliestInMem - 1) {
+      const { events, hasMore } = this.readMemoryEventsAfter(afterSeq, limit);
       const nextSeq = events.length > 0 ? events[events.length - 1]!.seq : Math.max(afterSeq, this.seq);
       return { events, nextSeq, totalEvents: this.seq, hasMore };
     }
 
-    // Fallback to disk if memory window was exceeded.
+    // Flush any buffered lines before reading from disk fallback.
+    this.flushSync();
     if (fs.existsSync(this.opts.traceFilePath)) {
       try {
         const raw = fs.readFileSync(this.opts.traceFilePath, "utf8");
@@ -478,8 +556,9 @@ export class RunTraceCollector {
           if (!trimmed) continue;
           try {
             const obj = JSON.parse(trimmed) as RunTraceEvent;
-            if (obj && typeof obj.seq === "number" && obj.seq > afterSeq) {
+            if (obj && typeof obj === "object" && typeof obj.seq === "number" && obj.seq > afterSeq) {
               parsed.push(obj);
+              if (parsed.length > limit) break;
             }
           } catch {
             // Skip incomplete line.
@@ -494,9 +573,7 @@ export class RunTraceCollector {
       }
     }
 
-    const filtered = this.memoryEvents.filter((ev) => ev.seq > afterSeq);
-    const hasMore = filtered.length > limit;
-    const events = hasMore ? filtered.slice(0, limit) : filtered;
+    const { events, hasMore } = this.readMemoryEventsAfter(afterSeq, limit);
     const nextSeq = events.length > 0 ? events[events.length - 1]!.seq : Math.max(afterSeq, this.seq);
     return { events, nextSeq, totalEvents: this.seq, hasMore };
   }

@@ -21,12 +21,16 @@ export function queryHubInsights(
   const allEntries = readRunLedger({ now });
 
   const seenRunIds = new Set(allEntries.map(runKey));
-  scanProjectRunLedgerEntries(projectsList, (entry) => {
-    const key = runKey(entry);
-    if (seenRunIds.has(key)) return;
-    seenRunIds.add(key);
-    allEntries.push(entry);
-  });
+  scanProjectRunLedgerEntries(
+    projectsList,
+    (entry) => {
+      const key = runKey(entry);
+      if (seenRunIds.has(key)) return;
+      seenRunIds.add(key);
+      allEntries.push(entry);
+    },
+    { skipRunKeys: seenRunIds },
+  );
   const projectMap = new Map<string, string>();
   const projectByRoot = new Map<string, { id: string; name: string }>();
   const poolSet = new Set<string>();

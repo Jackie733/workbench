@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
 import { AlertTriangle, Columns2, FileText, Maximize2, Minimize2, RefreshCw, Search, ShieldCheck } from "lucide-react";
 import type { RequirementDetail } from "../../../core/types.ts";
 import { t, translateRef } from "../../i18n.ts";
@@ -15,10 +15,29 @@ import { RadioGroupPrimitive, RadioPrimitive } from "../ui/radio-group.tsx";
 import { SegmentedControl, SegmentedControlItem } from "../ui/segmented-control.tsx";
 import { ScrollArea } from "../ui/scroll-area.tsx";
 
-function DiffCode({ lines }: { lines: string[] }) {
-  const html = useMemo(() => renderDiffLinesHtml(lines), [lines]);
-  return <ScrollArea className="diff-code h-auto" overscrollContain><div dangerouslySetInnerHTML={{ __html: html }} /></ScrollArea>;
-}
+const DIFF_LINE_WINDOW = 600;
+
+const DiffCode = memo(function DiffCode({ lines }: { lines: string[] }) {
+  const [expandedAll, setExpandedAll] = useState(false);
+  const truncated = !expandedAll && lines.length > DIFF_LINE_WINDOW;
+  const visibleLines = useMemo(
+    () => (truncated ? lines.slice(0, DIFF_LINE_WINDOW) : lines),
+    [lines, truncated],
+  );
+  const html = useMemo(() => renderDiffLinesHtml(visibleLines), [visibleLines]);
+  return (
+    <ScrollArea className="diff-code h-auto" overscrollContain>
+      <div dangerouslySetInnerHTML={{ __html: html }} />
+      {truncated && (
+        <div className="flex justify-center p-2">
+          <Button type="button" size="xs" variant="outline" onClick={() => setExpandedAll(true)}>
+            +{lines.length - DIFF_LINE_WINDOW} lines
+          </Button>
+        </div>
+      )}
+    </ScrollArea>
+  );
+});
 
 export function DiffViewerPanel({
   d,
@@ -35,9 +54,9 @@ export function DiffViewerPanel({
 }) {
   const language = useUiStore((s) => s.language);
   const activeProjectId = useUiStore((s) => s.activeProjectId);
-  const storeSelectedDiffFile = useUiStore((s) => s.selectedDiffFile);
-  const storeDiffViewMode = useUiStore((s) => s.diffViewMode);
-  const storeDiffFileQuery = useUiStore((s) => s.diffFileQuery);
+  const storeSelectedDiffFile = useUiStore((s) => (inDrawer ? null : s.selectedDiffFile));
+  const storeDiffViewMode = useUiStore((s) => (inDrawer ? null : s.diffViewMode));
+  const storeDiffFileQuery = useUiStore((s) => (inDrawer ? "" : s.diffFileQuery));
   const storeSetSelectedDiffFile = useUiStore((s) => s.setSelectedDiffFile);
   const storeSetDiffViewMode = useUiStore((s) => s.setDiffViewMode);
   const storeSetDiffFileQuery = useUiStore((s) => s.setDiffFileQuery);
