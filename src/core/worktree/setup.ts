@@ -162,7 +162,13 @@ function copyGitIgnoredLocalConfigs(base: string, wt: string, projectMeta: Proje
         }
         const dst = resolveSafePath(wt, rel);
         fs.mkdirSync(path.dirname(dst), { recursive: true });
-        atomicWriteBuffer(dst, fs.readFileSync(src), stat.mode & 0o777);
+        try {
+          // L4 APFS / CoW reflink fast clone on supported filesystems (macOS APFS, Linux Btrfs/XFS).
+          fs.copyFileSync(src, dst, fs.constants.COPYFILE_FICLONE);
+          fs.chmodSync(dst, stat.mode & 0o777);
+        } catch {
+          atomicWriteBuffer(dst, fs.readFileSync(src), stat.mode & 0o777);
+        }
         copied.push(rel);
       } catch {
         // Skip unreadable or unsafe path.
@@ -586,4 +592,40 @@ export async function syncCleanSandboxBeforeFirstImplement(
   }
   const res = await syncSandboxBase(base, reqId, { fetchRemote: false, parentLeaseId: options.parentLeaseId });
   return { synced: res.synced, detail: res.detail };
+}
+
+const prewarmingSandboxes = new Set<string>();
+
+/**
+ * L4 Background Worktree Pre-Warming: asynchronously creates the isolated Git worktree while the human
+ * is reviewing a submitted design, so clicking "Approve" enters coding instantaneously.
+ * Strictly skips when worktree isolation is disabled or when a custom `setupScript` is configured
+ * (so setup failures/retries remain surfaced deterministically on explicit approval).
+ */
+export function prewarmWorktreeInBackground(wbRoot: string, reqId: string, branchPrefix: "feat" | "fix" = "feat"): void {
+  let base: string;
+  try {
+    assertRequirementId(reqId);
+    base = canonicalRoot(wbRoot);
+  } catch {
+    return;
+  }
+  const key = sandboxKey(base, reqId);
+  if (prewarmingSandboxes.has(key)) return;
+  if (getSandboxForRequirement(base, reqId)) return;
+  try {
+    const projectMeta = isProjectInitialized(base) ? getProjectStatus(base).project : null;
+    if (projectMeta?.worktree?.enabled === false) return;
+    if (projectMeta?.worktree?.setupScript?.trim()) return;
+  } catch {
+    return;
+  }
+  prewarmingSandboxes.add(key);
+  void createOrReuseWorktree(base, reqId, { branchPrefix })
+    .catch(() => {
+      // Strictly best-effort background pre-warm; never disrupts design completion.
+    })
+    .finally(() => {
+      prewarmingSandboxes.delete(key);
+    });
 }

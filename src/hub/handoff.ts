@@ -9,7 +9,7 @@ import {
   getVerificationEvidence,
   saveHandoffMarkdown,
 } from "../core/engine.ts";
-import { observeGitChanges } from "../core/git.ts";
+import { observeGitChanges, type GitObservation } from "../core/git.ts";
 import { resolveEffectiveOutputLanguage, type ResolvedOutputLanguage } from "../core/language.ts";
 import { resolveCodeRoot } from "../core/sandbox.ts";
 import {
@@ -258,6 +258,7 @@ export async function synthesizeHandoffPacket(
   detail: RequirementDetail;
   outputLanguage: ResolvedOutputLanguage;
   composition: HandoffComposition;
+  gitChanges: GitObservation;
 }> {
   const codeRoot = resolveCodeRoot(root, id);
   const preDetail = getRequirement(root, id);
@@ -742,5 +743,5 @@ export async function synthesizeHandoffPacket(
 
   const { markdown, composition } = assembleBudgetedPacket(headerText, sections, HANDOFF_MAX_BYTES);
   const saved = await saveHandoffMarkdown(root, id, markdown, gitChanges.fingerprint ?? null);
-  return { markdown, detail: saved, outputLanguage, composition };
+  return { markdown, detail: saved, outputLanguage, composition, gitChanges };
 }

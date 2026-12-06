@@ -9,6 +9,7 @@ import { EXCLUDE_PATHSPECS, GIT_TIMEOUT_MS, execGit, parsePorcelainZ, resolveGit
 
 const MAX_HASHED_FILES = 2000;
 const MAX_SINGLE_FILE_HASH_BYTES = 2 * 1024 * 1024;
+const inFlightSnapshots = new Map<string, Promise<BaselineSnapshot | null>>();
 
 function hashWorkingEntry(base: string, relPath: string): string {
   const full = path.join(base, relPath);
@@ -136,31 +137,34 @@ async function computeWorkingTreeContentTreeOid(
   }
 }
 
-/** Captures a fast, deterministic content-tree workspace snapshot excluding .workbench/ metadata. */
-export async function observeGitSnapshot(root: string): Promise<BaselineSnapshot | null> {
-  const base = canonicalRoot(root);
-  let inside: ExecResult;
-  try {
-    inside = await execGit(base, ["rev-parse", "--is-inside-work-tree"]);
-  } catch {
-    return null;
-  }
-  if (inside.code !== 0 || inside.stdout.toString("utf8").trim() !== "true") {
-    return null;
-  }
-
+async function computeGitSnapshotUncached(base: string): Promise<BaselineSnapshot | null> {
+  // L4 Fast Snapshot: run repo/toplevel check, HEAD resolution, and porcelain status in parallel
+  // (1 wave instead of 4 sequential git spawns).
+  let revRes: ExecResult;
   let headRes: ExecResult;
   let statusRes: ExecResult;
   try {
-    headRes = await execGit(base, ["rev-parse", "--verify", "HEAD"]);
-    statusRes = await execGit(base, ["status", "--porcelain=v1", "-z", "-uall", "--", ".", ...EXCLUDE_PATHSPECS]);
+    [revRes, headRes, statusRes] = await Promise.all([
+      execGit(base, ["rev-parse", "--is-inside-work-tree", "--show-toplevel"]),
+      execGit(base, ["rev-parse", "--verify", "HEAD"]),
+      execGit(base, ["status", "--porcelain=v1", "-z", "-uall", "--", ".", ...EXCLUDE_PATHSPECS]),
+    ]);
   } catch {
     return null;
   }
+
+  if (revRes.code !== 0) {
+    return null;
+  }
+  const revLines = revRes.stdout.toString("utf8").trim().split(/\r?\n/);
+  if (revLines[0]?.trim() !== "true") {
+    return null;
+  }
+  const rawTop = revLines[1]?.trim();
+  const gitRoot = rawTop ? canonicalRoot(rawTop) : await resolveGitToplevel(base);
   const head = headRes.code === 0 ? headRes.stdout.toString("utf8").trim() : "";
   const entries = statusRes.code === 0 ? parsePorcelainZ(statusRes.stdout) : [];
   entries.sort((a, b) => a.path.localeCompare(b.path));
-  const gitRoot = await resolveGitToplevel(base);
 
   const treeOid = await computeWorkingTreeContentTreeOid(base, gitRoot, head, entries);
   let fingerprint: string;
@@ -186,6 +190,20 @@ export async function observeGitSnapshot(root: string): Promise<BaselineSnapshot
     dirty: entries.length > 0,
     capturedAt: Date.now(),
   };
+}
+
+/** Captures a fast, deterministic content-tree workspace snapshot excluding .workbench/ metadata (with in-flight coalescing). */
+export async function observeGitSnapshot(root: string): Promise<BaselineSnapshot | null> {
+  const base = canonicalRoot(root);
+  const existing = inFlightSnapshots.get(base);
+  if (existing) return existing;
+  const promise = computeGitSnapshotUncached(base).finally(() => {
+    if (inFlightSnapshots.get(base) === promise) {
+      inFlightSnapshots.delete(base);
+    }
+  });
+  inFlightSnapshots.set(base, promise);
+  return promise;
 }
 
 /**

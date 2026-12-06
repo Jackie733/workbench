@@ -2,10 +2,12 @@ import { execFileSync } from "node:child_process";
 import { discoverProjectContext } from "../../core/context.ts";
 import { getAgentRunContext, getProjectStatus } from "../../core/engine.ts";
 import { extractMergeConflictContext, hasMergeCommitsBetween, isAncestorCommit, observeGitSnapshot, observeIncrementalDiff } from "../../core/git.ts";
-import type { AgentAction, AgentRunRecord, OutputLanguage, RequirementDetail, RunDispatchReason, RunHandoffMode } from "../../core/types.ts";
+import type { AgentAction, AgentRunRecord, OutputLanguage, RequirementDetail, RoutingConfig, RunDispatchReason, RunHandoffMode } from "../../core/types.ts";
 import { inspectSandboxDrift } from "../../core/worktree.ts";
+import { buildTargetCodeContextPack } from "../context_pack.ts";
 import { synthesizeHandoffPacket, type ConflictHandoffContext, type IncrementalReviewContext } from "../handoff.ts";
 import { buildExecutionPrompt, formatRequirementDeltaBlock } from "../prompt.ts";
+import { resolveEffectiveSpeedConfig } from "../routing.ts";
 import type { ModelTarget } from "../types.ts";
 import { isHealthyForNativeResume } from "./helpers.ts";
 import type { ExecutorHost, StartRunInput } from "./types.ts";
@@ -26,7 +28,7 @@ export function buildRequirementProviderKey(
 }
 
 export async function prepareRequirementHandoff({
-  host, input, base, id, codeRoot, currentDetail, runsList, prevRun, target, hubOutputLanguage, sessionAffinityApplied,
+  host, input, base, id, codeRoot, currentDetail, runsList, prevRun, target, routing, hubOutputLanguage, sessionAffinityApplied,
 }: {
   host: ExecutorHost;
   input: StartRunInput;
@@ -37,6 +39,7 @@ export async function prepareRequirementHandoff({
   runsList: AgentRunRecord[];
   prevRun: AgentRunRecord | null;
   target: ModelTarget;
+  routing?: RoutingConfig;
   hubOutputLanguage: OutputLanguage | undefined;
   sessionAffinityApplied: boolean;
 }) {
@@ -118,11 +121,14 @@ export async function prepareRequirementHandoff({
       [...runsList].reverse().find((r) => isCodingReviewRun(r) && Boolean(r.nativeSessionId)) ??
       null;
   }
+  const speedCfg = resolveEffectiveSpeedConfig(routing);
+  const isTurbo = speedCfg.speedProfile === "turbo";
+
   let canResumeReviewSession = Boolean(
     prevReviewRun &&
       prevReviewRun.harness === target.harness &&
       prevReviewRun.model === target.model &&
-      isHealthyForNativeResume(prevReviewRun),
+      isHealthyForNativeResume(prevReviewRun, { nextAction: "review", turbo: isTurbo }),
   );
 
   let incrementalReview: IncrementalReviewContext | undefined;
@@ -160,6 +166,7 @@ export async function prepareRequirementHandoff({
     detail: postHandoffDetail,
     outputLanguage,
     composition,
+    gitChanges,
   } = await synthesizeHandoffPacket(base, id, {
     action: input.action,
     humanInstruction: input.message,
@@ -244,8 +251,8 @@ export async function prepareRequirementHandoff({
       !inUseSessionIds.has(storedCursor.sessionId) &&
       (scope !== "coding" ||
         (storedCursor.lastSyncedAt >= codingCutoff && latestDesignStartedAt <= storedCursor.lastSyncedAt)) &&
-      (!matchedCursorRun || isHealthyForNativeResume(matchedCursorRun)) &&
-      (!latestSameTargetRun || isHealthyForNativeResume(latestSameTargetRun)),
+      (!matchedCursorRun || isHealthyForNativeResume(matchedCursorRun, { nextAction: input.action, turbo: isTurbo })) &&
+      (!latestSameTargetRun || isHealthyForNativeResume(latestSameTargetRun, { nextAction: input.action, turbo: isTurbo })),
   );
 
   let crossModelDeltaRuns: AgentRunRecord[] | undefined;
@@ -283,28 +290,77 @@ export async function prepareRequirementHandoff({
     }
   }
 
+  const supportsCrossCwdResume =
+    codeRoot === base ||
+    Boolean(host.commandBuilder) ||
+    target.harness === "codex" ||
+    target.harness === "opencode" ||
+    target.harness === "qodercn";
+
+  // L1 Turbo Optimization: allow first `implement` after approval to reuse the healthy same-model `design` session
+  // directly (preserving KV cache & codebase exploration memory) when safe and enabled.
+  let reusableDesignRun: AgentRunRecord | null = null;
+  if (
+    speedCfg.reuseDesignSession &&
+    input.action === "implement" &&
+    !cursorEligible &&
+    !input.useFallback &&
+    !input.forceFreshSession &&
+    !input.reviewFormatRescue &&
+    supportsCrossCwdResume
+  ) {
+    const hasCodingRunSinceApproval = runsList.some(
+      (r) =>
+        (r.action === "implement" || r.action === "fix") &&
+        r.startedAt >= codingCutoff,
+    );
+    if (!hasCodingRunSinceApproval) {
+      const candidateDesign = [...runsList]
+        .reverse()
+        .find(
+          (r) =>
+            r.action === "design" &&
+            r.status === "succeeded" &&
+            r.harness === target.harness &&
+            r.model === target.model &&
+            Boolean(r.nativeSessionId) &&
+            (lastPlanRevisedAt === 0 || r.startedAt >= lastPlanRevisedAt) &&
+            isHealthyForNativeResume(r, { nextAction: "design", turbo: true }) &&
+            !inUseSessionIds.has(r.nativeSessionId!),
+        );
+      if (candidateDesign) {
+        reusableDesignRun = candidateDesign;
+      }
+    }
+  }
+
   const prevLeadRun =
     input.action === "review"
       ? prevReviewRun
       : cursorEligible && matchedCursorRun
         ? matchedCursorRun
-        : storedCursor
-          ? null
-          : input.action === "implement" || input.action === "fix"
-            ? findLeadCodingRunForResume()
-            : ([...runsList].reverse().find((r) => r.action === input.action && r.status !== "running") ?? null);
+        : reusableDesignRun
+          ? reusableDesignRun
+          : storedCursor
+            ? null
+            : input.action === "implement" || input.action === "fix"
+              ? findLeadCodingRunForResume()
+              : ([...runsList].reverse().find((r) => r.action === input.action && r.status !== "running") ?? null);
+
+  const resumedFromDesign = Boolean(reusableDesignRun && prevLeadRun === reusableDesignRun);
 
   const canResumeSameHarness = Boolean(
     input.reviewFormatRescue ||
       canResumeReviewSession ||
       cursorEligible ||
+      resumedFromDesign ||
       (!storedCursor &&
         !input.useFallback &&
         !input.forceFreshSession &&
         prevLeadRun &&
         prevLeadRun.harness === target.harness &&
         prevLeadRun.model === target.model &&
-        isHealthyForNativeResume(prevLeadRun) &&
+        isHealthyForNativeResume(prevLeadRun, { nextAction: input.action, turbo: isTurbo }) &&
         (!prevLeadRun.nativeSessionId || !inUseSessionIds.has(prevLeadRun.nativeSessionId)) &&
         input.action !== "review"),
   );
@@ -366,6 +422,17 @@ export async function prepareRequirementHandoff({
     }
   }
 
+  // L1 Context Pack: pre-load bounded snippets of target files referenced in design.md for fresh coding runs,
+  // and inline git diff for non-incremental coding reviews to eliminate repetitive exploration turns.
+  const targetCodeContextPack =
+    !canResumeSameHarness && (input.action === "implement" || input.action === "fix") && postHandoffDetail.designMarkdown.trim()
+      ? buildTargetCodeContextPack(codeRoot, postHandoffDetail.designMarkdown).markdown
+      : undefined;
+  const inlinedReviewDiff =
+    input.action === "review" && !isDesignReview && !incrementalReview && !canResumeSameHarness && gitChanges.diff.trim()
+      ? gitChanges.diff
+      : undefined;
+
   const prompt = input.reviewFormatRescue
     ? outputLanguage === "en"
       ? 'Your previous review response lacked the required structured JSON verdict block. Output ONLY the fenced ```json block now:\n```json\n{"verdict":"pass"|"concern"|"block","summary":"One-sentence core review summary","findings":[{"id":"F-1","severity":"high"|"medium"|"low","title":"Short title","files":["path"],"suggestion":"Concrete fix"}],"verifiedChecks":[{"criterionId":"AC-1","status":"passed"|"failed"|"skipped","method":"Check method","evidence":"Observed result"}]}\n```'
@@ -376,6 +443,11 @@ export async function prepareRequirementHandoff({
         { ...input, root: base, conflictContext },
         {
           resumedSession: canResumeSameHarness,
+          ...(resumedFromDesign ? { resumedFromDesign: true } : {}),
+          ...(resumedFromDesign && codeRoot !== base ? { resumedCodeRoot: codeRoot } : {}),
+          ...(targetCodeContextPack ? { targetCodeContextPack } : {}),
+          ...(input.reviewMode ? { reviewMode: input.reviewMode } : {}),
+          ...(inlinedReviewDiff ? { inlinedDiff: inlinedReviewDiff } : {}),
           outputLanguage,
           fastCommand: projectContext.fastCommand,
           fullCommand: projectContext.fullCommand,
@@ -386,7 +458,7 @@ export async function prepareRequirementHandoff({
         },
       );
   return {
-    isDesignReview, handoffMd, postHandoffDetail, outputLanguage, composition,
+    isDesignReview, handoffMd, postHandoffDetail, outputLanguage, composition, gitChanges,
     canResumeSameHarness, canResumeReviewSession, resumedSessionId, handoffMode, parentRunId, dispatchReason,
     projectContext, preSpecMarkdown, preDesignMarkdown, prompt, providerSessionKey,
   };

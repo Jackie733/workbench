@@ -5,6 +5,7 @@ import { buildOutputLanguageDirective, buildResumeLanguageReminder, type Resolve
 import { resolveCodeRoot } from "../core/sandbox.ts";
 import { WORKBENCH_DIR, type AgentAction, type AgentRunRecord, type AttachmentMeta, type ProjectThread, type RequirementDetail, type RequirementSummary, type RunHandoffMode } from "../core/types.ts";
 import { sanitizeOutput } from "../core/validate.ts";
+import { extractDesignSummaryExcerpt } from "./context_pack.ts";
 import type { ConflictHandoffContext } from "./handoff.ts";
 
 export interface PromptBuildInput {
@@ -20,6 +21,16 @@ export interface PromptBuildInput {
 
 export interface PromptBuildOptions {
   resumedSession?: boolean;
+  /** True when `implement` directly reuses the healthy `design` native session in Turbo mode. */
+  resumedFromDesign?: boolean;
+  /** Active code directory when `resumedFromDesign` switches from main repo to isolated worktree. */
+  resumedCodeRoot?: string;
+  /** Pre-loaded bounded target code context pack extracted from design.md for Turn-1 coding start. */
+  targetCodeContextPack?: string;
+  /** Review execution tier (`static_fast` skips redundant server/test boot when tests already passed). */
+  reviewMode?: "static_fast" | "active_full";
+  /** Pre-inlined unified git diff for coding reviews so small/medium reviews converge in 1-2 turns. */
+  inlinedDiff?: string;
   outputLanguage?: ResolvedOutputLanguage;
   fastCommand?: string | null;
   fullCommand?: string | null;
@@ -81,6 +92,8 @@ export function buildCompactResumeContext(
   input: PromptBuildInput,
   outputLanguage: ResolvedOutputLanguage,
   options: {
+    resumedFromDesign?: boolean;
+    resumedCodeRoot?: string;
     previousSpecHash?: string | null;
     crossModelDeltaRuns?: AgentRunRecord[];
     crossModelDeltaDiscussions?: RequirementDetail["state"]["discussions"];
@@ -95,6 +108,25 @@ export function buildCompactResumeContext(
       : `- **当前阶段**：\`${state.stage}\` | **版本**：rev ${state.revision}（当前为同会话原生续接，最新上下文指引见 \`${itemDirHint}/handoff.md\`）`,
     buildResumeLanguageReminder(outputLanguage),
   ];
+
+  if (options.resumedFromDesign) {
+    const cwdHint = options.resumedCodeRoot
+      ? isEn
+        ? ` Active working directory is \`${options.resumedCodeRoot}\` — edit files ONLY under this directory.`
+        : ` 当前隔离工作目录为 \`${options.resumedCodeRoot}\`，请仅在此目录内修改代码。`
+      : "";
+    parts.push(
+      isEn
+        ? `- **Design Approved (Reusing Design Session)**: The human approved the design you just authored. Implement directly without re-reading unchanged files.${cwdHint}`
+        : `- **方案已批准（复用设计会话）**：人类已批准你刚撰写的方案，可直接开始编码实现，无需重复读取未变更源码。${cwdHint}`,
+    );
+    if (state.humanDecisions && state.humanDecisions.length > 0) {
+      parts.push(isEn ? "**Adopted Human Decisions (Authoritative)**:" : "**人类已采纳决策（权威裁决）**：");
+      for (const dec of state.humanDecisions) {
+        parts.push(`- **${dec.id}** ${dec.question} → **${dec.answer}**`);
+      }
+    }
+  }
 
   if (options.previousSpecHash && options.previousSpecHash !== state.specHash) {
     parts.push(
@@ -352,6 +384,7 @@ export function buildExecutionPrompt(
 
     const isReReview = Boolean(detail.state.reviewReport && detail.state.reviewReport.verdict !== "pass");
     const incCommit = options.incrementalReviewFromCommit?.trim() || null;
+    const isStaticFast = options.reviewMode === "static_fast";
     const incHintEn = incCommit
       ? ` Focus first on the exact incremental diff since your prior review (\`git diff ${incCommit.slice(0, 7)}..HEAD\`, also summarized below) and verify each prior blocking finding plus adjacent behavior for regressions.`
       : "";
@@ -364,14 +397,58 @@ export function buildExecutionPrompt(
     const reReviewRuleZh = isReReview
       ? `5. 复审收敛原则：优先逐条核验「上轮审查问题清单」是否已修复并提供回归用例或可复现验证证据，以及本次修复是否引入新回归。${incHintZh} 严禁在复审中脱离 \`spec.md\` 范围不断拔高要求或为极端边界场景新增 \`block\`。非必需优化放 \`low\` 建议，若上轮阻塞项已关闭且无新增确定性缺陷，请直接给 \`pass\`。`
       : "";
+
+    const reviewInlineParts: string[] = [];
+    if (!options.resumedSession && !incCommit) {
+      const specSnippet = sanitizeOutput(detail.specMarkdown.trim(), 3072);
+      if (specSnippet.text) {
+        reviewInlineParts.push(
+          isEn ? `### Inlined Spec (\`${itemDirHint}/spec.md\`)` : `### 已内联需求规范（\`${itemDirHint}/spec.md\`）`,
+          "```markdown",
+          specSnippet.text,
+          "```",
+          "",
+        );
+      }
+      const designExcerpt = extractDesignSummaryExcerpt(detail.designMarkdown, 2048);
+      if (designExcerpt) {
+        reviewInlineParts.push(
+          isEn ? `### Design Summary (\`${itemDirHint}/design.md\`)` : `### 技术方案速览（\`${itemDirHint}/design.md\`）`,
+          "```markdown",
+          designExcerpt,
+          "```",
+          "",
+        );
+      }
+      if (options.inlinedDiff?.trim()) {
+        const diffClipped = sanitizeOutput(options.inlinedDiff.trim(), 16 * 1024);
+        reviewInlineParts.push(
+          isEn
+            ? `### Inlined Git Diff${diffClipped.truncated ? " (truncated; run `git diff` for remainder)" : " (complete)"}`
+            : `### 已内联 Git Diff${diffClipped.truncated ? "（已截断，如需其余内容可运行 git diff）" : "（完整差异）"}`,
+          "```diff",
+          diffClipped.text,
+          "```",
+          "",
+        );
+      }
+    }
+
+    const reviewGuideline2En = isStaticFast
+      ? "2. Fast Static Review Mode: all required automated checks already passed and the spec, design summary, and diff are inlined below. Converge in 1–2 turns directly from the inlined materials WITHOUT booting ephemeral servers or re-running passing test suites; only read extra source files on demand when verifying a suspected real bug."
+      : `2. Reuse matching verification logs under \`${itemDirHint}/evidence/\` first; when key automated checks are missing/stale, or when runtime/HTTP/UI behavior requires independent active verification, you MAY run ${fastVerifyHint}, ephemeral local server curls, or headless browser checks synchronously inside the current command.`;
+    const reviewGuideline2Zh = isStaticFast
+      ? "2. 轻量静态直投模式：必需自动化检查已全部通过，且规范、方案速览与代码 Diff 已内联在下文。请直接基于内联材料在 1–2 轮内快速收敛给出高信噪比审查结论，**无需启动临时服务或重跑已通过的测试套件**；仅在发现疑似确定性缺陷且需核实上下文时再按需只读查阅源码。"
+      : `2. 优先复用匹配证据：先核验 \`${itemDirHint}/evidence/\` 中与当前代码快照一致的验证日志；若关键自动化证据缺失/过期，或需主动复核服务接口与前端交互，可在同一命令内同步运行${fastVerifyHint}、启动临时沙箱服务并用 curl / 无头浏览器实测真实路径。`;
+
     return (
       isEn
         ? [
             `Act as an independent Cross-Model Reviewer performing a read-only Code Review for ${reqId} (${detail.state.title}).`,
             "",
             "Review Guidelines:",
-            `1. Use native file & Git tools to inspect \`${itemDirHint}/spec.md\`, \`${itemDirHint}/design.md\`, actual Git Diff (or \`wb_get({ id: "${reqId}", includeDiff: true })\`), and verification evidence.`,
-            `2. Reuse matching verification logs under \`${itemDirHint}/evidence/\` first; when key automated checks are missing/stale, or when runtime/HTTP/UI behavior requires independent active verification, you MAY run ${fastVerifyHint}, ephemeral local server curls, or headless browser checks synchronously inside the current command.`,
+            `1. Inspect \`${itemDirHint}/spec.md\`, \`${itemDirHint}/design.md\`, actual Git Diff (inlined below when available, or \`wb_get({ id: "${reqId}", includeDiff: true })\`), and verification evidence.`,
+            reviewGuideline2En,
             "3. Repository files MUST stay read-only (`git diff` untouched) and do NOT leave background commands (`&` / `run_in_background`) or orphan servers running. Any ephemeral server or browser process started during active verification MUST be stopped within the same command before exit (e.g. `trap 'kill $PID 2>/dev/null || true' EXIT`). If `$WORKBENCH_SCREENSHOT_OUT_DIR` is set, save UI verification screenshots (`*.png`/`*.jpg`) there to attach them automatically to `screenshots/evidence`. Focus on real bugs, missing requirements, security issues, or test tampering.",
             "4. Distinguish severities strictly within `spec.md` scope: `block` only for confirmed functional bugs, data/security risks, or unmet automated criteria (for every `block` finding, include minimal reproduction and expected behavior in `detail`/`suggestion`). Manual verification items (`kind: \"manual\"`) are checked by a human AFTER review — seeing them `unverified` during code review is normal and MUST NEVER be marked `block` or `high`. Out-of-scope architecture or non-goal items excluded by `spec.md` MUST NEVER receive `block` (at most `low` advisory findings); use `pass` when acceptable. Report every verified or skipped criterion in `verifiedChecks`.",
             reReviewRuleEn,
@@ -381,14 +458,15 @@ export function buildExecutionPrompt(
             "Append a structured JSON verdict block at the end of your response:",
             '```json\n{"verdict":"pass"|"concern"|"block","summary":"One-sentence core review summary in English","findings":[{"id":"F-1","severity":"high"|"medium"|"low","title":"Short issue title","detail":"Minimal reproduction and expected behavior","criterionIds":["AC-1"],"files":["src/path.ts:10"],"suggestion":"Concrete fix"}],"verifiedChecks":[{"criterionId":"AC-1","status":"passed"|"failed"|"skipped","method":"Command / HTTP / Browser check","evidence":"Observed exit code, HTTP status, or skip reason"}]}\n```',
             "",
+            ...reviewInlineParts,
             handoffMarkdown || `Authoritative files: \`${itemDirHint}/spec.md\`, \`${itemDirHint}/design.md\`, \`${itemDirHint}/evidence/\`.`,
           ]
         : [
-            `请作为独立代码审查者（Cross-Model Reviewer）对工作台需求 ${reqId}（${detail.state.title}）执行只读 Active Code Review（静态审查 + 自包含运行态主动核验）。`,
+            `请作为独立代码审查者（Cross-Model Reviewer）对工作台需求 ${reqId}（${detail.state.title}）执行只读 Code Review（${isStaticFast ? "轻量静态直投" : "Active Code Review · 静态审查 + 自包含运行态主动核验"}）。`,
             "",
             "审查要求：",
-            `1. 使用原生文件与 Git 工具检查 \`${itemDirHint}/spec.md\`、\`${itemDirHint}/design.md\`、实际 Git Diff（或调用 \`wb_get({ id: "${reqId}", includeDiff: true })\`）与验收证据。`,
-            `2. 优先复用匹配证据：先核验 \`${itemDirHint}/evidence/\` 中与当前代码快照一致的验证日志；若关键自动化证据缺失/过期，或需主动复核服务接口与前端交互，可在同一命令内同步运行${fastVerifyHint}、启动临时沙箱服务并用 curl / 无头浏览器实测真实路径。`,
+            `1. 核对 \`${itemDirHint}/spec.md\`、\`${itemDirHint}/design.md\`、实际 Git Diff（下文已按需内联，必要时可调用 \`wb_get({ id: "${reqId}", includeDiff: true })\`）与验收证据。`,
+            reviewGuideline2Zh,
             "3. 禁止修改任何仓库代码，禁止在后台运行命令（如 `&` 或 `run_in_background`）或遗留孤儿进程/等待外部通知；主动启动的临时服务与浏览器必须在同一命令退出前清理回收（例如使用 `trap 'kill $PID 2>/dev/null || true' EXIT`）。如环境变量 `$WORKBENCH_SCREENSHOT_OUT_DIR` 已设置，可将页面实测截图（`*.png`/`*.jpg`）写入该目录以便自动收录到 `screenshots/evidence`。聚焦真实问题：实现是否满足需求、是否存在功能/安全缺陷、是否存在删改或跳过测试的迹象。",
             "4. 严格结合 `spec.md` 范围区分严重度：`block` 仅用于确定性功能故障、数据/安全风险或必需自动化验收条件未满足（每条阻塞项请在 `detail`/`suggestion` 中附上最小复现与预期行为）。标注为 `kind: \"manual\"` 的人工核验项由人类在代码审查之后手动核验，审查时处于 `unverified` 属正常状态，严禁将其列为 `block` 或 `high`；超出 `spec.md` 范围或非目标的系统架构建议也严禁打 `block`（最多放 `low` 建议）；若达标直接给 `pass`。请在 `verifiedChecks` 中逐项记录你已核验或跳过的验收条件结果。",
             reReviewRuleZh,
@@ -398,6 +476,7 @@ export function buildExecutionPrompt(
             "请在输出末尾附上一个结构化结论 JSON 块：",
             '```json\n{"verdict":"pass"|"concern"|"block","summary":"用简体中文写出的一句话核心审查结论","findings":[{"id":"F-1","severity":"high"|"medium"|"low","title":"简明问题描述","detail":"最小复现与预期行为","criterionIds":["AC-1"],"files":["src/path.ts:10"],"suggestion":"具体修复建议"}],"verifiedChecks":[{"criterionId":"AC-1","status":"passed"|"failed"|"skipped","method":"运行的命令 / 接口 / 浏览器检查","evidence":"观测到的退出码、状态码或跳过原因"}]}\n```',
             "",
+            ...reviewInlineParts,
             handoffMarkdown || `权威文件：\`${itemDirHint}/spec.md\`、\`${itemDirHint}/design.md\`、\`${itemDirHint}/evidence/\`。`,
           ]
     )
@@ -459,7 +538,7 @@ export function buildExecutionPrompt(
             '```workbench-criteria\n[{"id":"AC-1","description":"Core behavior passes targeted test","required":true,"command":"bun test tests/feature.test.ts"},{"id":"AC-2","description":"Subjective visual polish check (optional; cannot be automated cleanly)","required":false,"kind":"manual","steps":"Open workspace page and verify visual alignment"}]\n```',
             "4. ONLY when genuine architectural/product forks require human sign-off, append an optional `workbench-decisions` JSON block (2-4 options per item, marking one `recommended: true`); when pending decisions exist, you may defer criteria until resolved:",
             '```workbench-decisions\n[{"id":"D-1","question":"Choose storage strategy?","options":[{"id":"opt-a","label":"SQLite local file","description":"Zero external dependency","recommended":true},{"id":"opt-b","label":"JSON file","description":"Simpler diff"}]}]\n```',
-            "5. Design only in this turn — do NOT edit business source code. End the turn once design.md is written; Workbench will automatically sync and submit it for human approval.",
+            "5. Optional context pack: list exact target files/symbols to edit in `design.md` (backtick paths or a `workbench-context` JSON block `{\"files\":[\"src/...\"],\"symbols\":[\"fn\"]}`) so the coding phase can pre-load them on Turn 1. Design only in this turn — do NOT edit business source code. End the turn once design.md is written; Workbench will automatically sync and submit it for human approval.",
             "",
             buildOutputLanguageDirective(lang, "plan"),
             "",
@@ -479,7 +558,7 @@ export function buildExecutionPrompt(
             '```workbench-criteria\n[{"id":"AC-1","description":"核心逻辑定向测试通过","required":true,"command":"bun test tests/feature.test.ts"},{"id":"AC-2","description":"主观视觉与交互手感复核（可选；纯主观体验无法自动化）","required":false,"kind":"manual","steps":"打开工作区页面检查视觉层次与交互手感"}]\n```',
             "4. 仅当存在真正需要人类拍板的选型/边界分叉时，在 `design.md` 末尾可选附带 `workbench-decisions` JSON 代码块（每题 2-4 个选项并标出 `recommended: true`；存在待拍板决策时可暂缓补齐验收条件）：",
             '```workbench-decisions\n[{"id":"D-1","question":"数据持久化选型？","options":[{"id":"opt-a","label":"本地 JSON 文件","description":"零外部依赖、易于审计","recommended":true},{"id":"opt-b","label":"SQLite 数据库","description":"查询更强"}]}]\n```',
-            "5. 本轮仅完成设计方案，不要修改业务源码或进入编码实施；方案写完后直接结束本轮，工作台将自动同步文件并提交人类审阅批准。",
+            "5. 可选上下文清单：在 `design.md` 中用反引号标明待改文件路径（或附带 `workbench-context` JSON 块 `{\"files\":[\"src/...\"],\"symbols\":[\"fn\"]}`），编码阶段将自动预装目标源码减少重复探索。本轮仅完成设计方案，不要修改业务源码或进入编码实施；方案写完后直接结束本轮，工作台将自动同步文件并提交人类审阅批准。",
             "",
             buildOutputLanguageDirective(lang, "plan"),
             "",
@@ -537,6 +616,8 @@ export function buildExecutionPrompt(
 
   const contextBlock = options.resumedSession
     ? buildCompactResumeContext(detail, input, lang, {
+        resumedFromDesign: options.resumedFromDesign,
+        resumedCodeRoot: options.resumedCodeRoot,
         previousSpecHash: options.previousSpecHash,
         crossModelDeltaRuns: options.crossModelDeltaRuns,
         crossModelDeltaDiscussions: options.crossModelDeltaDiscussions,
@@ -544,6 +625,45 @@ export function buildExecutionPrompt(
     : handoffMarkdown || (isEn
         ? `Read \`${itemDirHint}/spec.md\`${detail.designMarkdown.trim() ? ` and \`${itemDirHint}/design.md\`` : ""}.`
         : `请直接读取 \`${itemDirHint}/spec.md\`${detail.designMarkdown.trim() ? ` 与 \`${itemDirHint}/design.md\`` : ""}。`);
+
+  // L1 Context Direct Injection: inline spec.md, design.md, and target code context pack on fresh implement/fix
+  // so the coding agent edits on Turn 1 instead of wasting 5-10 exploration turns re-reading docs & hunting files.
+  const codingInlineParts: string[] = [];
+  if (!options.resumedSession) {
+    const specInline = sanitizeOutput(detail.specMarkdown.trim(), 4096);
+    if (specInline.text) {
+      codingInlineParts.push(
+        isEn ? `### Inlined Spec (\`${itemDirHint}/spec.md\`)` : `### 已内联需求规范（\`${itemDirHint}/spec.md\`）`,
+        "```markdown",
+        specInline.text,
+        "```",
+        ...(specInline.truncated
+          ? [isEn ? `> Truncated; read \`${itemDirHint}/spec.md\` if needed.` : `> 上文已截断；如需全文可读取 \`${itemDirHint}/spec.md\`。`]
+          : []),
+        "",
+      );
+    }
+    const designInline = sanitizeOutput(detail.designMarkdown.trim(), 6144);
+    if (designInline.text) {
+      codingInlineParts.push(
+        isEn ? `### Inlined Design (\`${itemDirHint}/design.md\`)` : `### 已内联技术方案（\`${itemDirHint}/design.md\`）`,
+        "```markdown",
+        designInline.text,
+        "```",
+        ...(designInline.truncated
+          ? [isEn ? `> Truncated; read \`${itemDirHint}/design.md\` if needed.` : `> 上文已截断；如需全文可读取 \`${itemDirHint}/design.md\`。`]
+          : []),
+        "",
+      );
+    }
+    if (options.targetCodeContextPack?.trim()) {
+      codingInlineParts.push(
+        isEn ? "### Pre-Loaded Target Code Context (from design.md)" : "### 预装目标代码上下文（自动提取自 design.md）",
+        options.targetCodeContextPack.trim(),
+        "",
+      );
+    }
+  }
 
   const bugRuleEn = isBug
     ? `4. Bug closure rules: append a regression test criterion covering this bug via \`wb bug-criteria ${reqId} --criteria '[{"id":"AC-REG-1","description":"...","command":"...","required":true}]'\` (append-only — NEVER delete or weaken existing criteria). If you cannot reproduce the bug or fixing it requires public contract/architecture changes, do NOT guess or switch stage — output a \`\`\`workbench-pause\\n{"reason":"..."}\\n\`\`\` block and exit cleanly so a human can decide.`
@@ -577,10 +697,10 @@ export function buildExecutionPrompt(
 
   const step1En = specUnchangedOnResume
     ? `1. You are resuming the same session and the spec is unchanged; go straight to the target files and feedback (re-read \`${itemDirHint}/spec.md\`${hasDesign ? ` or \`${itemDirHint}/design.md\`` : ""} only if needed).${decisionRuleEn ? ` ${decisionRuleEn}` : ""}`
-    : `1. Read \`${itemDirHint}/spec.md\`${hasDesign ? ` and \`${itemDirHint}/design.md\`` : ""} directly from disk.${decisionRuleEn ? ` ${decisionRuleEn}` : ""}`;
+    : `1. \`${itemDirHint}/spec.md\`${hasDesign ? ` and \`${itemDirHint}/design.md\`` : ""} are already inlined below — go straight to implementing target files (only re-read from disk if truncated).${decisionRuleEn ? ` ${decisionRuleEn}` : ""}`;
   const step1Zh = specUnchangedOnResume
     ? `1. 当前为同会话续接且规范未变，无需重读全文，直接聚焦目标文件与反馈修改（需核对细节时再按需读取 \`${itemDirHint}/spec.md\`${hasDesign ? ` 或 \`${itemDirHint}/design.md\`` : ""}）。${decisionRuleZh}`
-    : `1. 使用原生文件工具完整阅读 \`${itemDirHint}/spec.md\`${hasDesign ? ` 与 \`${itemDirHint}/design.md\`` : ""}，以磁盘完整原文为准。${decisionRuleZh}`;
+    : `1. 下文已直接内联 \`${itemDirHint}/spec.md\`${hasDesign ? ` 与 \`${itemDirHint}/design.md\`` : ""}（及关键目标代码片段），无需重复通读磁盘文档，直接聚焦目标文件实施修改（仅截断时按需补读）。${decisionRuleZh}`;
 
   const scopeGuardEn =
     input.action === "fix"
@@ -612,6 +732,7 @@ export function buildExecutionPrompt(
           "",
           buildOutputLanguageDirective(lang, "plan"),
           "",
+          ...codingInlineParts,
           contextBlock,
         ]
       : [
@@ -626,6 +747,7 @@ export function buildExecutionPrompt(
           "",
           buildOutputLanguageDirective(lang, "plan"),
           "",
+          ...codingInlineParts,
           contextBlock,
         ]
   )

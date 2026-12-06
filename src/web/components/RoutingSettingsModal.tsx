@@ -471,6 +471,19 @@ export function RoutingSettingsModal({
                         />
                         <span>{t(language, "routing.autoHealLabel")}</span>
                       </Label>
+                      <Label className="flex items-center gap-2 text-[13px] font-normal">
+                        <Checkbox
+                          data-testid="routing-turbo-mode-checkbox"
+                          checked={cfg.speedProfile === "turbo"}
+                          onCheckedChange={(checked) =>
+                            updateDraft((base) => ({
+                              ...base,
+                              speedProfile: checked ? "turbo" : "standard",
+                            }))
+                          }
+                        />
+                        <span>{t(language, "routing.turboModeLabel")}</span>
+                      </Label>
                     </div>
                   </div>
                 </div>

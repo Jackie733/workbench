@@ -16,7 +16,13 @@ import { prepareSandboxConflictResolution, syncCleanSandboxBeforeFirstImplement,
 import { buildHarnessCommand, buildHarnessIsolationEnv, buildHarnessSessionEnv, ensureWbShim, resolveRunTimeouts } from "../harness_cmd.ts";
 import { estimateTokens, resolveModelSpec, resolveQuotaPool } from "../pricing.ts";
 import { readHubConfig } from "../registry.ts";
-import { resolveRouteCandidates } from "../routing.ts";
+import {
+  estimateRequirementComplexity,
+  resolveAdaptiveReasoningEffort,
+  resolveCascadeTarget,
+  resolveEffectiveSpeedConfig,
+  resolveRouteCandidates,
+} from "../routing.ts";
 import { attachRunDriverSession } from "../drivers/session.ts";
 import type { DriverAttachOptions, DriverCapabilities, RunPermissionPolicy } from "../drivers/types.ts";
 import { isModelCoolingDown } from "../telemetry.ts";
@@ -125,15 +131,21 @@ export async function executeRequirementRun(
         ? { reasoningEffort: input.reasoningEffort }
         : null;
 
+  const speedCfg = resolveEffectiveSpeedConfig(activeRouting);
+  const complexity = estimateRequirementComplexity(currentDetail);
   const tierCandidates = resolveRouteCandidates(activeRouting, harnesses, input.action, tier);
   const tierCandidateKeys = new Set(tierCandidates.map((c) => `${c.harness}::${c.model}`));
+  const hasExplicitModelOverride = Boolean(input.harness && input.model) || Boolean(input.reviewFormatRescue);
 
   // Session affinity: keep design/implement/fix single-threaded on the active tier's most recent lead runner
-  // (never locking back onto a standard model after the user escalated to SOTA tier).
+  // (never locking back onto a standard/fast model after escalation or during turbo autoCascade heal retries).
+  const skipAffinityForCascadeEscalation =
+    speedCfg.autoCascade && input.action === "fix" && (input.autoHealAttempt ?? 0) >= 1;
   if (
     !override &&
     !input.useFallback &&
     !input.forceFreshSession &&
+    !skipAffinityForCascadeEscalation &&
     input.dispatchReasonOverride !== "sota_escalate" &&
     (input.action === "implement" || input.action === "fix")
   ) {
@@ -173,6 +185,46 @@ export async function executeRequirementRun(
   ) {
     const next = candidates.find((c) => `${c.harness}::${c.model}` !== `${prevRun.harness}::${prevRun.model}`);
     if (next) target = next;
+  } else if (!hasExplicitModelOverride && !sessionAffinityApplied) {
+    const cascade = resolveCascadeTarget({
+      routing: activeRouting,
+      harnesses,
+      action: input.action,
+      tier,
+      complexity,
+      candidates,
+      autoHealAttempt: input.autoHealAttempt,
+      reviewFixCycle: input.reviewFixCycle,
+      reviewMode: input.reviewMode,
+      hasExplicitOverride: hasExplicitModelOverride,
+      useFallback: input.useFallback,
+    });
+    target = cascade.target;
+  }
+
+  // L2 Adaptive Reasoning Effort: calibrate effort by action, complexity, and retry attempt when enabled.
+  const matchedHarnessForEffort = harnesses.find((h) => h.id === target.harness);
+  const matchedModelForEffort =
+    matchedHarnessForEffort?.models.find((m) => m.id === target.model) ??
+    matchedHarnessForEffort?.models.find((m) => m.effortVariants && Object.values(m.effortVariants).includes(target.model));
+  const adaptedEffort = resolveAdaptiveReasoningEffort({
+    action: input.action,
+    tier,
+    complexity,
+    adaptiveEffort: speedCfg.adaptiveEffort,
+    configuredEffort: target.reasoningEffort,
+    explicitEffort: input.reasoningEffort ?? input.reviewFormatRescue?.reasoningEffort,
+    autoHealAttempt: input.autoHealAttempt,
+    reviewFixCycle: input.reviewFixCycle,
+    reviewMode: input.reviewMode,
+    modelInfo: matchedModelForEffort,
+  });
+  if (adaptedEffort !== target.reasoningEffort) {
+    target = {
+      harness: target.harness,
+      model: target.model,
+      ...(adaptedEffort ? { reasoningEffort: adaptedEffort } : {}),
+    };
   }
 
   // Persist human discussion/annotation if supplied before execution (skip on automatic retries/auto-revise)
@@ -198,11 +250,11 @@ export async function executeRequirementRun(
   }
 
   const {
-    isDesignReview, handoffMd, postHandoffDetail, outputLanguage, composition,
+    isDesignReview, handoffMd, postHandoffDetail, outputLanguage, composition, gitChanges,
     canResumeSameHarness, canResumeReviewSession, resumedSessionId, handoffMode, parentRunId, dispatchReason,
     projectContext, preSpecMarkdown, preDesignMarkdown, prompt, providerSessionKey,
   } = await prepareRequirementHandoff({
-    host, input, base, id, codeRoot, currentDetail, runsList, prevRun, target, hubOutputLanguage, sessionAffinityApplied,
+    host, input, base, id, codeRoot, currentDetail, runsList, prevRun, target, routing: activeRouting, hubOutputLanguage, sessionAffinityApplied,
   });
 
   const structuredJsonEnabled =
@@ -241,7 +293,15 @@ export async function executeRequirementRun(
 
   const startedAt = Date.now();
   const runId = `RUN-${startedAt}-${randomUUID().slice(0, 6)}`;
-  const snapshotBefore = await observeGitSnapshot(codeRoot);
+  const snapshotBefore =
+    gitChanges.isGitRepo && gitChanges.fingerprint
+      ? {
+          head: gitChanges.head,
+          fingerprint: gitChanges.fingerprint,
+          dirty: gitChanges.dirty,
+          capturedAt: startedAt,
+        }
+      : await observeGitSnapshot(codeRoot);
   const specHashBefore = postHandoffDetail.state.specHash;
   const traceRelPath = `runs/run-${runId}.events.jsonl`;
   const contextSnapshot: RunContextSnapshot = {

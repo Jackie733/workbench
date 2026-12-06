@@ -17,16 +17,20 @@ function fmtPct(v: number | null): string {
   return v === null ? "未知" : `${(v * 100).toFixed(1)}%`;
 }
 
+function fmtUsd(v: number | null): string {
+  return v === null ? "未知" : `$${v.toFixed(4)}`;
+}
+
 function renderTable(title: string, rows: TuningGroupStats[]): string[] {
   const lines = [
     `## ${title}`,
     "",
-    "| 分组 | 已验收 | 已取消 | 进行中 | 平均调用次数 | 可观测总 Token | 均单需求 Token | 缺失遥测运行 | 平均验收耗时 | 验收后重开率 |",
-    "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+    "| 分组 | 已验收 | 已取消 | 进行中 | 平均调用 | 均单需求耗时 | 均次工具数 | 均单需求 Token | 缓存命中率 | 会话复用率 | 均单需求折算成本 | 验收后重开率 |",
+    "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
   ];
   for (const r of rows) {
     lines.push(
-      `| \`${r.key}\` | ${r.acceptedCount} | ${r.cancelledCount} | ${r.inProgressCount} | ${fmtNum(r.avgModelCallsPerAccepted)} | ${fmtNum(r.observableTokensTotal)} | ${fmtNum(r.avgObservableTokensPerAccepted)} | ${r.unknownTokenRuns}/${r.knownTokenRuns + r.unknownTokenRuns} | ${fmtMs(r.avgTimeToAcceptMs)} | ${fmtPct(r.reopenRateAfterAccept)} |`,
+      `| \`${r.key}\` | ${r.acceptedCount} | ${r.cancelledCount} | ${r.inProgressCount} | ${fmtNum(r.avgModelCallsPerAccepted)} | ${fmtMs(r.avgRunDurationMsPerAccepted)} | ${fmtNum(r.avgToolCallsPerRun)} | ${fmtNum(r.avgObservableTokensPerAccepted)} | ${fmtPct(r.cacheHitRate)} | ${fmtPct(r.nativeResumeRate)} | ${fmtUsd(r.avgEquivalentCostUsdPerAccepted)} | ${fmtPct(r.reopenRateAfterAccept)} |`,
     );
   }
   lines.push("");

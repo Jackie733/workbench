@@ -1,6 +1,6 @@
 import { isRecord, assertSafeExtensionKeys, isSafeText, TOKEN_ID_RE, isSafeInt } from "./primitives.ts";
 import { GITHUB_REPO_RE, GIT_BRANCH_RE, GITEE_ENTERPRISE_RE } from "./git.ts";
-import { type ProjectGitHubConfig, type ProjectGiteeConfig, type ProjectVerificationConfig, type ProjectWorktreeConfig, type ModelTarget, HARNESS_IDS, REASONING_EFFORTS, type HarnessId, type ReasoningEffort, type RoutingConfig, type RoutingRole, type RoleRouteRule, ROUTING_ROLES, type ProjectMetadata, OUTPUT_LANGUAGES, type OutputLanguage } from "../types/project.ts";
+import { type ProjectGitHubConfig, type ProjectGiteeConfig, type ProjectVerificationConfig, type ProjectWorktreeConfig, type ModelTarget, HARNESS_IDS, REASONING_EFFORTS, EXECUTION_SPEED_PROFILES, type ExecutionSpeedProfile, type HarnessId, type ReasoningEffort, type RoutingConfig, type RoutingRole, type RoleRouteRule, ROUTING_ROLES, type ProjectMetadata, OUTPUT_LANGUAGES, type OutputLanguage } from "../types/project.ts";
 import { WorkbenchError } from "../errors.ts";
 import { SCHEMA_VERSION } from "../types/shared.ts";
 
@@ -136,12 +136,28 @@ export function validateProjectRoutingConfig(raw: unknown): RoutingConfig | unde
   if (raw.autoHeal !== undefined && typeof raw.autoHeal !== "boolean") {
     throw new WorkbenchError("corrupt_record", "project.routing.autoHeal 必须是布尔值");
   }
+  if (
+    raw.speedProfile !== undefined &&
+    (typeof raw.speedProfile !== "string" || !(EXECUTION_SPEED_PROFILES as readonly string[]).includes(raw.speedProfile))
+  ) {
+    throw new WorkbenchError("corrupt_record", "project.routing.speedProfile 格式不合法");
+  }
+  for (const boolKey of ["reuseDesignSession", "smartReviewSkip", "adaptiveEffort", "autoCascade"] as const) {
+    if (raw[boolKey] !== undefined && typeof raw[boolKey] !== "boolean") {
+      throw new WorkbenchError("corrupt_record", `project.routing.${boolKey} 必须是布尔值`);
+    }
+  }
   return {
     defaultLead: rules.defaultLead,
     sotaLead: rules.sotaLead,
     reviewer: rules.reviewer,
     ...(raw.autoReview !== undefined ? { autoReview: raw.autoReview } : {}),
     ...(raw.autoHeal !== undefined ? { autoHeal: raw.autoHeal } : {}),
+    ...(raw.speedProfile !== undefined ? { speedProfile: raw.speedProfile as ExecutionSpeedProfile } : {}),
+    ...(raw.reuseDesignSession !== undefined ? { reuseDesignSession: raw.reuseDesignSession as boolean } : {}),
+    ...(raw.smartReviewSkip !== undefined ? { smartReviewSkip: raw.smartReviewSkip as boolean } : {}),
+    ...(raw.adaptiveEffort !== undefined ? { adaptiveEffort: raw.adaptiveEffort as boolean } : {}),
+    ...(raw.autoCascade !== undefined ? { autoCascade: raw.autoCascade as boolean } : {}),
   };
 }
 

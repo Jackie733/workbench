@@ -10,6 +10,7 @@ export {
   commitSandboxWipCheckpoint,
   resetSandboxToBaseHead,
   syncCleanSandboxBeforeFirstImplement,
+  prewarmWorktreeInBackground,
 } from "./worktree/setup.ts";
 export {
   reconcileSandboxBaseline,

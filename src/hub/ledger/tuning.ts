@@ -24,6 +24,18 @@ export interface TuningGroupStats {
   unknownTokenRuns: number;
   /** Average elapsed ms from requirement creation to acceptance; null when no accepted items. */
   avgTimeToAcceptMs: number | null;
+  /** Average cumulative LLM run duration ms per accepted requirement; null when no accepted items with runs. */
+  avgRunDurationMsPerAccepted: number | null;
+  /** Average tool calls per completed run with trace telemetry; null when unavailable. */
+  avgToolCallsPerRun: number | null;
+  /** Weighted cache-read hit ratio across runs with reported input & cache telemetry; null when unavailable. */
+  cacheHitRate: number | null;
+  /** Share of follow-up runs that reused a native session (`native_resume`); null when no follow-up runs exist. */
+  nativeResumeRate: number | null;
+  /** Total equivalent USD cost across runs with known cost; null when no cost telemetry exists. */
+  totalEquivalentCostUsd: number | null;
+  /** Average equivalent USD cost per accepted requirement with known cost; null when unknown. */
+  avgEquivalentCostUsdPerAccepted: number | null;
   /** Share of ever-accepted requirements that were later reopened; null when no ever-accepted items. */
   reopenRateAfterAccept: number | null;
   everAcceptedCount: number;
@@ -45,6 +57,17 @@ export interface TuningReport {
   byHarness: TuningGroupStats[];
 }
 
+interface ReqTuningRunMeta {
+  harness: string;
+  totalTokens: number | null;
+  inputTokens: number | null;
+  cacheReadTokens: number | null;
+  durationMs: number | null;
+  toolCallsCount: number | null;
+  equivalentCostUsd: number | null;
+  handoffMode?: string;
+}
+
 interface ReqTuningMeta {
   projectRoot: string;
   id: string;
@@ -54,7 +77,7 @@ interface ReqTuningMeta {
   acceptedAt: number | null;
   everAccepted: boolean;
   reopenedAfterAccept: boolean;
-  runs: Array<{ harness: string; totalTokens: number | null }>;
+  runs: ReqTuningRunMeta[];
 }
 
 function summarizeTuningGroup(key: string, items: ReqTuningMeta[], harnessFilter?: string): TuningGroupStats {
@@ -69,6 +92,18 @@ function summarizeTuningGroup(key: string, items: ReqTuningMeta[], harnessFilter
   let acceptedKnownTokensSum = 0;
   let timeToAcceptSum = 0;
   let timeToAcceptCount = 0;
+  let runDurationSumOnAccepted = 0;
+  let acceptedWithRunDuration = 0;
+  let toolCallsSum = 0;
+  let toolCallsRuns = 0;
+  let cacheInputSum = 0;
+  let cacheReadSum = 0;
+  let followUpRuns = 0;
+  let nativeResumeRuns = 0;
+  let totalEqCostUsd = 0;
+  let knownCostRuns = 0;
+  let acceptedKnownCostSum = 0;
+  let acceptedWithKnownCost = 0;
   let everAcceptedCount = 0;
   let reopenedAfterAcceptCount = 0;
 
@@ -85,16 +120,36 @@ function summarizeTuningGroup(key: string, items: ReqTuningMeta[], harnessFilter
       }
       let allKnown = runs.length > 0;
       let reqTokens = 0;
+      let reqDuration = 0;
+      let hasDuration = false;
+      let reqCost = 0;
+      let hasCost = false;
       for (const r of runs) {
         if (r.totalTokens !== null) {
           reqTokens += r.totalTokens;
         } else {
           allKnown = false;
         }
+        if (r.durationMs !== null) {
+          reqDuration += r.durationMs;
+          hasDuration = true;
+        }
+        if (r.equivalentCostUsd !== null) {
+          reqCost += r.equivalentCostUsd;
+          hasCost = true;
+        }
       }
       if (allKnown) {
         acceptedWithAllKnownTokens += 1;
         acceptedKnownTokensSum += reqTokens;
+      }
+      if (hasDuration) {
+        acceptedWithRunDuration += 1;
+        runDurationSumOnAccepted += reqDuration;
+      }
+      if (hasCost) {
+        acceptedWithKnownCost += 1;
+        acceptedKnownCostSum += reqCost;
       }
     } else if (item.stage === "cancelled") {
       cancelledCount += 1;
@@ -114,6 +169,22 @@ function summarizeTuningGroup(key: string, items: ReqTuningMeta[], harnessFilter
       } else {
         unknownTokenRuns += 1;
       }
+      if (r.inputTokens !== null && r.inputTokens > 0 && r.cacheReadTokens !== null) {
+        cacheInputSum += r.inputTokens;
+        cacheReadSum += r.cacheReadTokens;
+      }
+      if (r.toolCallsCount !== null) {
+        toolCallsSum += r.toolCallsCount;
+        toolCallsRuns += 1;
+      }
+      if (r.equivalentCostUsd !== null) {
+        totalEqCostUsd += r.equivalentCostUsd;
+        knownCostRuns += 1;
+      }
+      if (r.handoffMode === "native_resume" || r.handoffMode === "fresh_handoff") {
+        followUpRuns += 1;
+        if (r.handoffMode === "native_resume") nativeResumeRuns += 1;
+      }
     }
   }
 
@@ -130,6 +201,14 @@ function summarizeTuningGroup(key: string, items: ReqTuningMeta[], harnessFilter
     knownTokenRuns,
     unknownTokenRuns,
     avgTimeToAcceptMs: timeToAcceptCount > 0 ? Math.round(timeToAcceptSum / timeToAcceptCount) : null,
+    avgRunDurationMsPerAccepted:
+      acceptedWithRunDuration > 0 ? Math.round(runDurationSumOnAccepted / acceptedWithRunDuration) : null,
+    avgToolCallsPerRun: toolCallsRuns > 0 ? Number((toolCallsSum / toolCallsRuns).toFixed(1)) : null,
+    cacheHitRate: cacheInputSum > 0 ? Number((cacheReadSum / cacheInputSum).toFixed(4)) : null,
+    nativeResumeRate: followUpRuns > 0 ? Number((nativeResumeRuns / followUpRuns).toFixed(4)) : null,
+    totalEquivalentCostUsd: knownCostRuns > 0 ? Number(totalEqCostUsd.toFixed(4)) : null,
+    avgEquivalentCostUsdPerAccepted:
+      acceptedWithKnownCost > 0 ? Number((acceptedKnownCostSum / acceptedWithKnownCost).toFixed(4)) : null,
     reopenRateAfterAccept:
       everAcceptedCount > 0 ? Number((reopenedAfterAcceptCount / everAcceptedCount).toFixed(4)) : null,
     everAcceptedCount,
@@ -162,7 +241,7 @@ export function computeTuningReport(options: { roots?: string[]; hubDir?: string
       else process.env.WORKBENCH_HUB_DIR = prevHubEnv;
     }
   }
-  const ledgerByReqKey = new Map<string, Map<string, { harness: string; totalTokens: number | null }>>();
+  const ledgerByReqKey = new Map<string, Map<string, ReqTuningRunMeta>>();
   for (const entry of ledgerEntries) {
     if (entry.status === "running") continue;
     const normRoot =
@@ -179,7 +258,28 @@ export function computeTuningReport(options: { roots?: string[]; hubDir?: string
       entry.usage && typeof entry.usage.totalTokens === "number" && Number.isFinite(entry.usage.totalTokens) && entry.usage.totalTokens > 0
         ? entry.usage.totalTokens
         : null;
-    runMap.set(entry.runId, { harness: entry.harness, totalTokens: tokens });
+    const inputTokens =
+      entry.usage && typeof entry.usage.inputTokens === "number" && Number.isFinite(entry.usage.inputTokens)
+        ? entry.usage.inputTokens
+        : null;
+    const cacheReadTokens =
+      entry.usage && typeof entry.usage.cacheReadTokens === "number" && Number.isFinite(entry.usage.cacheReadTokens)
+        ? entry.usage.cacheReadTokens
+        : null;
+    const eqCost =
+      entry.costSource && entry.costSource !== "unknown" && typeof entry.equivalentCostUsd === "number" && Number.isFinite(entry.equivalentCostUsd)
+        ? entry.equivalentCostUsd
+        : null;
+    runMap.set(entry.runId, {
+      harness: entry.harness,
+      totalTokens: tokens,
+      inputTokens,
+      cacheReadTokens,
+      durationMs: typeof entry.durationMs === "number" && Number.isFinite(entry.durationMs) ? entry.durationMs : null,
+      toolCallsCount: typeof entry.toolCallsCount === "number" && Number.isFinite(entry.toolCallsCount) ? entry.toolCallsCount : null,
+      equivalentCostUsd: eqCost,
+      handoffMode: entry.handoffMode,
+    });
   }
 
   const candidateRoots = new Set<string>();
@@ -217,7 +317,7 @@ export function computeTuningReport(options: { roots?: string[]; hubDir?: string
           state.kind === "bug" ? "bug" : state.track === "fast_track" ? "fast_track" : "plan_first";
 
         const reqKey = `${root}::${state.id}`;
-        const runMap = new Map<string, { harness: string; totalTokens: number | null }>(
+        const runMap = new Map<string, ReqTuningRunMeta>(
           ledgerByReqKey.get(reqKey) ?? [],
         );
         for (const r of state.agentRuns ?? []) {
@@ -227,7 +327,28 @@ export function computeTuningReport(options: { roots?: string[]; hubDir?: string
               r.usage && typeof r.usage.totalTokens === "number" && Number.isFinite(r.usage.totalTokens) && r.usage.totalTokens > 0
                 ? r.usage.totalTokens
                 : null;
-            runMap.set(r.id, { harness: r.harness, totalTokens: tokens });
+            const inputTokens =
+              r.usage && typeof r.usage.inputTokens === "number" && Number.isFinite(r.usage.inputTokens)
+                ? r.usage.inputTokens
+                : null;
+            const cacheReadTokens =
+              r.usage && typeof r.usage.cacheReadTokens === "number" && Number.isFinite(r.usage.cacheReadTokens)
+                ? r.usage.cacheReadTokens
+                : null;
+            const eqCost =
+              r.cost && r.cost.costSource !== "unknown" && typeof r.cost.equivalentCostUsd === "number" && Number.isFinite(r.cost.equivalentCostUsd)
+                ? r.cost.equivalentCostUsd
+                : null;
+            runMap.set(r.id, {
+              harness: r.harness,
+              totalTokens: tokens,
+              inputTokens,
+              cacheReadTokens,
+              durationMs: typeof r.durationMs === "number" && Number.isFinite(r.durationMs) ? r.durationMs : null,
+              toolCallsCount: typeof r.toolCallsCount === "number" && Number.isFinite(r.toolCallsCount) ? r.toolCallsCount : null,
+              equivalentCostUsd: eqCost,
+              handoffMode: r.handoffMode,
+            });
           }
         }
         const runs = Array.from(runMap.values());

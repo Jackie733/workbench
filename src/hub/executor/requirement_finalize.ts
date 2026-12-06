@@ -4,14 +4,14 @@ import { observeGitSnapshot } from "../../core/git.ts";
 import { collectStagedScreenshots } from "../../core/screenshots.ts";
 import { MAX_RUN_LOG_BYTES, type AgentRunRecord, type RequirementDetail, type RunDispatchReason, type RunHandoffMode } from "../../core/types.ts";
 import { clipHeadTailUtf8, sanitizeOutput } from "../../core/validate.ts";
-import { commitSandboxWipCheckpoint, reconcileSandboxBaseline, syncRequirementMirrorToSandbox } from "../../core/worktree.ts";
+import { commitSandboxWipCheckpoint, prewarmWorktreeInBackground, reconcileSandboxBaseline, syncRequirementMirrorToSandbox } from "../../core/worktree.ts";
 import { synthesizeHandoffPacket, type HandoffComposition } from "../handoff.ts";
 import { shouldFallbackToHeadless } from "../drivers/headless_driver.ts";
 import { isSessionExpiredError, NON_FATAL_FORM_CANCEL_RE } from "../harness_cmd.ts";
 import type { RunLedgerEntry } from "../ledger.ts";
 import { normalizeReviewVerdictForManualCriteria, parseReviewOutput, runCodingPostGate, syncDesignRunResult } from "../post_run.ts";
 import type { resolveQuotaPool } from "../pricing.ts";
-import { detectModelUnavailableError, detectRateLimitOrQuotaError } from "../routing.ts";
+import { detectModelUnavailableError, detectRateLimitOrQuotaError, resolveEffectiveSpeedConfig } from "../routing.ts";
 import { isUnsupportedJsonFlagError } from "../stream_adapters.ts";
 import type { RunTraceCollector } from "../trace_collector.ts";
 import type { ModelTarget } from "../types.ts";
@@ -476,43 +476,77 @@ export async function finalizeRequirementRun({
 
     const effectiveSessionId =
       nativeSessionId ?? (canResumeSameHarness && !sessionExpired ? resumedSessionId : undefined);
+    const completedRunPatch = {
+      status,
+      endedAt,
+      exitCode,
+      durationMs,
+      ...(effectiveSessionId ? { nativeSessionId: effectiveSessionId } : {}),
+      rateLimited,
+      ...(job.effectiveModel ? { effectiveModel: job.effectiveModel } : {}),
+      ...(job.modelFallback ? { modelFallback: true } : {}),
+      errorSummary,
+      quotaPool: poolInfo.quotaPool,
+      billingMode: poolInfo.billingMode,
+      ...(traceSummary.usage ? { usage: traceSummary.usage, usageSource: "reported" as const } : {}),
+      cost: traceSummary.cost,
+      turnsCount: traceSummary.turnsCount,
+      toolCallsCount: traceSummary.toolCallsCount,
+      toolErrorCount: traceSummary.toolErrorCount,
+      compactionCount: traceSummary.compactionCount,
+      ...(traceSummary.peakContextTokens !== undefined ? { peakContextTokens: traceSummary.peakContextTokens } : {}),
+      contextWindow: traceSummary.contextWindow,
+      llmDurationMs: traceSummary.llmDurationMs,
+      toolDurationMs: traceSummary.toolDurationMs,
+      ...(traceSummary.ttftMs !== undefined ? { ttftMs: traceSummary.ttftMs } : {}),
+      specChanged,
+      ...(latestReq?.state.specHash ? { specHashAfter: latestReq.state.specHash } : {}),
+      codeChanged,
+      ...(noCodeChange ? { noCodeChange: true } : {}),
+      ...(wipCommitHash ? { wipCommitHash } : {}),
+      tracePath: traceRelPath,
+      contextPath: contextRelPath,
+      ...(traceSummary.traceTruncated ? { traceTruncated: true } : {}),
+      ...(healthWarnings.length ? { healthWarnings } : {}),
+    };
+
+    // Synthesize post-run handoff.md BEFORE persisting final run status so `activeJobs` clears immediately
+    // once `state.json` flips from "running" to terminal (eliminating post-completion 409 race windows).
+    const shouldSkipPostHandoff =
+      (input.action === "ask" && !specChanged && !codeChanged && job.steers.length === 0) ||
+      (input.action === "design" && status === "succeeded" && !codeChanged && job.steers.length === 0);
+    if (
+      !shouldSkipPostHandoff &&
+      !host.getActiveRuns(base).some((r) => r.id !== runId && r.requirementId === id && r.action !== "ask")
+    ) {
+      const priorRunSummary: AgentRunRecord = {
+        id: runId,
+        action: input.action,
+        harness: target.harness,
+        model: target.model,
+        ...(target.reasoningEffort ? { reasoningEffort: target.reasoningEffort } : {}),
+        dispatchReason,
+        handoffMode,
+        startedAt,
+        logPath: `runs/run-${runId}.log`,
+        ...completedRunPatch,
+      };
+      await synthesizeHandoffPacket(base, id, {
+        action: input.action,
+        previousRun: priorRunSummary,
+        previousLogTail: rawLog.slice(-1500),
+        targetHarness: target.harness,
+      });
+      if (codeRoot !== base) {
+        syncRequirementMirrorToSandbox(base, id, codeRoot);
+      }
+    }
+
     const finishedDetail = await finishAgentRun(
       base,
       id,
       runId,
-      {
-        status,
-        endedAt,
-        exitCode,
-        durationMs,
-        ...(effectiveSessionId ? { nativeSessionId: effectiveSessionId } : {}),
-        rateLimited,
-        ...(job.effectiveModel ? { effectiveModel: job.effectiveModel } : {}),
-        ...(job.modelFallback ? { modelFallback: true } : {}),
-        errorSummary,
-        quotaPool: poolInfo.quotaPool,
-        billingMode: poolInfo.billingMode,
-        ...(traceSummary.usage ? { usage: traceSummary.usage, usageSource: "reported" as const } : {}),
-        cost: traceSummary.cost,
-        turnsCount: traceSummary.turnsCount,
-        toolCallsCount: traceSummary.toolCallsCount,
-        toolErrorCount: traceSummary.toolErrorCount,
-        compactionCount: traceSummary.compactionCount,
-        ...(traceSummary.peakContextTokens !== undefined ? { peakContextTokens: traceSummary.peakContextTokens } : {}),
-        contextWindow: traceSummary.contextWindow,
-        llmDurationMs: traceSummary.llmDurationMs,
-        toolDurationMs: traceSummary.toolDurationMs,
-        ...(traceSummary.ttftMs !== undefined ? { ttftMs: traceSummary.ttftMs } : {}),
-        specChanged,
-        ...(latestReq?.state.specHash ? { specHashAfter: latestReq.state.specHash } : {}),
-        codeChanged,
-        ...(noCodeChange ? { noCodeChange: true } : {}),
-        ...(wipCommitHash ? { wipCommitHash } : {}),
-        tracePath: traceRelPath,
-        contextPath: contextRelPath,
-        ...(traceSummary.traceTruncated ? { traceTruncated: true } : {}),
-        ...(healthWarnings.length ? { healthWarnings } : {}),
-      },
+      completedRunPatch,
       rawLog,
       snap?.fingerprint ?? null,
     );
@@ -564,16 +598,24 @@ export async function finalizeRequirementRun({
         if (cursorRes.applied) postRunDetail = cursorRes.detail;
       }
     }
-    if (!host.getActiveRuns(base).some((r) => r.id !== runId && r.requirementId === id && r.action !== "ask")) {
-      const lastRunObj = (finishedDetail.state.agentRuns ?? []).find((r) => r.id === runId) ?? null;
-      await synthesizeHandoffPacket(base, id, {
-        action: input.action,
-        previousRun: lastRunObj,
-        previousLogTail: rawLog.slice(-1500),
-        targetHarness: target.harness,
-      });
-      if (codeRoot !== base) {
-        syncRequirementMirrorToSandbox(base, id, codeRoot);
+
+    // L4 Turbo Worktree Pre-Warming: asynchronously prepare the isolated worktree right after a real `design` run
+    // finishes so clicking "Approve" enters coding with zero worktree creation wait.
+    if (
+      status === "succeeded" &&
+      input.action === "design" &&
+      !host.commandBuilder &&
+      process.env.WORKBENCH_DISABLE_PREWARM !== "1" &&
+      postRunDetail?.state.stage === "planning" &&
+      postRunDetail.state.designHash !== ""
+    ) {
+      try {
+        const speedCfg = resolveEffectiveSpeedConfig(host.resolveProjectRouting(base));
+        if (speedCfg.speedProfile === "turbo") {
+          prewarmWorktreeInBackground(base, id, postRunDetail.state.kind === "bug" ? "fix" : "feat");
+        }
+      } catch {
+        // Ignore routing lookup errors during best-effort pre-warm.
       }
     }
   } catch (error) {

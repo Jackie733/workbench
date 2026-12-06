@@ -132,6 +132,7 @@ export const messages = {
   "review.fixStale": "仍按旧审查修复",
   "routing.autoReviewLabel": "Agent 提交验收后自动发起跨模型 Code Review（推荐，减少人工等待）",
   "routing.autoHealLabel": "验证失败后同档位自动自愈修复 (Auto-Heal)",
+  "routing.turboModeLabel": "极速省额模式 (Turbo Mode)：design→implement 会话复用、自适应推理强度、快模型优先+失败自动升级、小改动免重审",
   "routing.maxAutoReviewRoundsLabel": "自动复审轮次上限：",
   "evo.driftBadge": "落后主干 {count} 提交{conflict}",
   "evo.driftConflictPart": " · {count} 冲突",

@@ -126,6 +126,7 @@ export {
   HARNESS_IDS,
   REASONING_EFFORTS,
   ROUTING_ROLES,
+  EXECUTION_SPEED_PROFILES,
   DEFAULT_PROJECT_ROUTING,
 } from "./types/project.ts";
 
@@ -136,6 +137,7 @@ export type {
   HarnessId,
   ReasoningEffort,
   RoutingRole,
+  ExecutionSpeedProfile,
   ModelTarget,
   RoleRouteRule,
   RoutingConfig,

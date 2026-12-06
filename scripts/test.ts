@@ -128,7 +128,7 @@ async function main(): Promise<number> {
     (a, b) => estimateWeight(b) - estimateWeight(a) || a.localeCompare(b),
   );
   const rawWorkers = Number(process.env.WORKBENCH_TEST_WORKERS ?? "");
-  const defaultWorkers = Math.min(3, Math.max(2, Math.floor(os.cpus().length / 2)));
+  const defaultWorkers = Math.min(6, Math.max(2, Math.floor(os.cpus().length / 2)));
   const concurrency = Math.max(1, Math.min(files.length, Number.isFinite(rawWorkers) && rawWorkers > 0 ? Math.floor(rawWorkers) : defaultWorkers));
   const rawBrowserWorkers = Number(process.env.WORKBENCH_BROWSER_WORKERS ?? "");
   const defaultBrowserWorkers = 1;

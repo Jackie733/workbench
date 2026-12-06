@@ -1,13 +1,13 @@
 import { execFileSync } from "node:child_process";
 import { extractMergeConflictContext } from "../../core/git.ts";
 import { isHeavyVerificationCommand } from "../../core/runner.ts";
-import { type AgentRunRecord, type RequirementDetail } from "../../core/types.ts";
+import { type AgentAction, type AgentRunRecord, type RequirementDetail } from "../../core/types.ts";
 import { sanitizeOutput } from "../../core/validate.ts";
 import { inspectSandboxDrift } from "../../core/worktree.ts";
 import { type ConflictHandoffContext } from "../handoff.ts";
 import { resolveModelSpec, resolveQuotaPool } from "../pricing.ts";
 import type { HarnessInfo, HubObservabilityConfig, ModelTarget } from "../types.ts";
-import { MAX_RESUME_CONTEXT_TOKENS } from "./types.ts";
+import { MAX_RESUME_CONTEXT_TOKENS, MAX_RESUME_CONTEXT_TOKENS_BY_ACTION } from "./types.ts";
 
 export function checkAutoLoopBudget(
   detail: RequirementDetail,
@@ -90,11 +90,18 @@ export function extractNativeSessionIdFromLog(rawLog: string): string | undefine
   return undefined;
 }
 
-export function isHealthyForNativeResume(candidate: AgentRunRecord | null | undefined): boolean {
+export function isHealthyForNativeResume(
+  candidate: AgentRunRecord | null | undefined,
+  options?: { nextAction?: AgentAction; turbo?: boolean },
+): boolean {
   if (!candidate || !candidate.nativeSessionId) return false;
   if (candidate.status === "cancelled" || candidate.rateLimited) return false;
   if (candidate.errorSummary?.includes("模型不可用")) return false;
-  if (typeof candidate.peakContextTokens === "number" && candidate.peakContextTokens >= MAX_RESUME_CONTEXT_TOKENS) {
+  const maxTokens =
+    options?.turbo && options.nextAction
+      ? (MAX_RESUME_CONTEXT_TOKENS_BY_ACTION[options.nextAction] ?? MAX_RESUME_CONTEXT_TOKENS)
+      : MAX_RESUME_CONTEXT_TOKENS;
+  if (typeof candidate.peakContextTokens === "number" && candidate.peakContextTokens >= maxTokens) {
     return false;
   }
   return true;

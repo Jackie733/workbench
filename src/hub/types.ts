@@ -1,7 +1,9 @@
 import {
+  EXECUTION_SPEED_PROFILES,
   HARNESS_IDS,
   REASONING_EFFORTS,
   ROUTING_ROLES,
+  type ExecutionSpeedProfile,
   type HarnessId,
   type ModelTarget,
   type OutputLanguage,
@@ -13,9 +15,11 @@ import {
 } from "../core/types.ts";
 
 export {
+  EXECUTION_SPEED_PROFILES,
   HARNESS_IDS,
   REASONING_EFFORTS,
   ROUTING_ROLES,
+  type ExecutionSpeedProfile,
   type HarnessId,
   type ModelTarget,
   type ReasoningEffort,

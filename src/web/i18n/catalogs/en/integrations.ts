@@ -134,6 +134,7 @@ export const messages: Record<keyof typeof zhCN, string> = {
   "review.fixStale": "Fix per stale review",
   "routing.autoReviewLabel": "Automatically start cross-model Code Review when the agent submits for acceptance (recommended)",
   "routing.autoHealLabel": "Auto-Heal within active tier on failed verification",
+  "routing.turboModeLabel": "Turbo Mode: design→implement session reuse, adaptive reasoning effort, fast-first cascade with auto-escalation, and small-diff review skip",
   "routing.maxAutoReviewRoundsLabel": "Max automatic review rounds:",
   "evo.driftBadge": "{count} commits behind main{conflict}",
   "evo.driftConflictPart": " · {count} conflicts",

@@ -22,6 +22,10 @@ export const ROUTING_ROLES = ["defaultLead", "sotaLead", "reviewer"] as const;
 
 export type RoutingRole = (typeof ROUTING_ROLES)[number];
 
+export const EXECUTION_SPEED_PROFILES = ["standard", "turbo"] as const;
+
+export type ExecutionSpeedProfile = (typeof EXECUTION_SPEED_PROFILES)[number];
+
 export interface ModelTarget {
   harness: HarnessId;
   model: string;
@@ -36,7 +40,7 @@ export interface RoleRouteRule {
 export interface RoutingConfig {
   /** Standard workhorse lead running ask/design/implement/fix end-to-end. */
   defaultLead: RoleRouteRule;
-  /** Flagship SOTA lead running complex/escalated tasks end-to-end (human-triggered only). */
+  /** Flagship SOTA lead running complex/escalated tasks end-to-end (or auto-escalated in turbo cascade). */
   sotaLead: RoleRouteRule;
   /** Independent heterogeneous reviewer for blind review after verification passes. */
   reviewer: RoleRouteRule;
@@ -44,6 +48,16 @@ export interface RoutingConfig {
   autoReview?: boolean;
   /** Automatically resume same session to fix failing verification commands after implement/fix exit 0 (defaults to true). */
   autoHeal?: boolean;
+  /** Execution speed & cost profile: "turbo" enables session reuse, adaptive effort, fast-first cascade, and small-diff review skip. */
+  speedProfile?: ExecutionSpeedProfile;
+  /** Fine-grained override: allow reusing a healthy same-model `design` session on first `implement`. */
+  reuseDesignSession?: boolean;
+  /** Fine-grained override: skip auto-review for small, low-risk, test-verified diffs (manual review remains available). */
+  smartReviewSkip?: boolean;
+  /** Fine-grained override: dynamically calibrate reasoningEffort by action, complexity, and retry attempt. */
+  adaptiveEffort?: boolean;
+  /** Fine-grained override: route low-complexity/initial steps to faster/cheaper models and auto-escalate on failure. */
+  autoCascade?: boolean;
 }
 
 export const DEFAULT_PROJECT_ROUTING: RoutingConfig = {

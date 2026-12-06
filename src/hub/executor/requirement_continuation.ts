@@ -1,10 +1,17 @@
 import { setRequirementNeedsHuman } from "../../core/engine.ts";
 import { WorkbenchError } from "../../core/errors.ts";
 import type { observeGitSnapshot } from "../../core/git.ts";
+import { resolveCodeRoot } from "../../core/sandbox.ts";
 import type { AgentRunRecord, DesignReviewReport, RequirementDetail } from "../../core/types.ts";
+import { assessDiffRiskForReview } from "../context_pack.ts";
 import type { parseReviewOutput } from "../post_run.ts";
 import { resolveQuotaPool } from "../pricing.ts";
-import { resolveRouteCandidates } from "../routing.ts";
+import {
+  estimateRequirementComplexity,
+  resolveCascadeTarget,
+  resolveEffectiveSpeedConfig,
+  resolveRouteCandidates,
+} from "../routing.ts";
 import { isModelCoolingDown } from "../telemetry.ts";
 import type { HarnessInfo, ModelTarget } from "../types.ts";
 import { checkAutoLoopBudget } from "./helpers.ts";
@@ -407,6 +414,27 @@ export async function continueRequirementRun({
       );
       const isClosingReviewFixCycle = reviewFixCycle === 1;
       if (latestRouting.autoReview !== false && (!alreadyReviewedOnce || isClosingReviewFixCycle)) {
+        const speedCfg = resolveEffectiveSpeedConfig(latestRouting);
+        const codeRootForReview = resolveCodeRoot(base, id);
+        const diffRisk = !isClosingReviewFixCycle
+          ? await assessDiffRiskForReview(codeRootForReview, postRunDetail, {
+              allowSkip: speedCfg.smartReviewSkip,
+            }).catch(() => null)
+          : null;
+
+        // L3 Turbo Smart Review Skip: skip expensive automatic review on tiny, low-risk, dedicated-test-verified diffs.
+        if (diffRisk?.mode === "skip" && speedCfg.smartReviewSkip && !isClosingReviewFixCycle) {
+          const prevLog = host.runLogs.get(runId) ?? "";
+          host.runLogs.set(
+            runId,
+            `${prevLog}[workbench] ⚡ Turbo 极速模式：${diffRisk.reason}，已跳过自动异构审查（仍可随时手动触发独立审查）。\n`,
+          );
+          host.emit({ type: "workbench.updated", root: base, requirementId: id, runId, at: Date.now() });
+          return { chainContinues: alreadyRunning() };
+        }
+
+        const reviewMode: "static_fast" | "active_full" =
+          diffRisk?.mode === "static_fast" ? "static_fast" : "active_full";
         const reviewCandidates = resolveRouteCandidates(latestRouting, availHarnesses, "review", tier).filter((c) =>
           isHarnessRunnable(c.harness, availHarnesses),
         );
@@ -420,10 +448,25 @@ export async function continueRequirementRun({
                   !isModelCoolingDown(c.harness, c.model),
               )
             : undefined;
-        const reviewTarget =
+        let reviewTarget =
           sameReviewerTarget ??
           reviewCandidates.find((c) => c.harness !== target.harness) ??
           reviewCandidates[0];
+        if (!sameReviewerTarget && reviewTarget && speedCfg.autoCascade && reviewMode === "static_fast") {
+          const cascaded = resolveCascadeTarget({
+            routing: latestRouting,
+            harnesses: availHarnesses,
+            action: "review",
+            tier,
+            complexity: estimateRequirementComplexity(postRunDetail),
+            candidates: reviewCandidates.length > 0 ? reviewCandidates : [reviewTarget],
+            reviewMode,
+            excludeReviewHarness: target.harness,
+          });
+          if (isHarnessRunnable(cascaded.target.harness, availHarnesses)) {
+            reviewTarget = cascaded.target;
+          }
+        }
         if (reviewTarget && !alreadyRunning()) {
           const dispatched = await dispatchContinuation({
             root: base,
@@ -433,6 +476,7 @@ export async function continueRequirementRun({
             model: reviewTarget.model,
             ...(reviewTarget.reasoningEffort ? { reasoningEffort: reviewTarget.reasoningEffort } : {}),
             isAutoReview: true,
+            reviewMode,
             ...(isClosingReviewFixCycle
               ? { reviewFixCycle: 1, dispatchReasonOverride: "auto_re_review" as const }
               : { reviewFixCycle: 0 }),

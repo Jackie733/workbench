@@ -1,4 +1,6 @@
-import { DEFAULT_PROJECT_ROUTING, type AgentAction, type RequirementTier } from "../core/types.ts";
+import { DEFAULT_PROJECT_ROUTING, type AgentAction, type ExecutionSpeedProfile, type RequirementDetail, type RequirementTier } from "../core/types.ts";
+import { extractDesignContextManifest } from "./context_pack.ts";
+import { resolveModelSpec } from "./pricing.ts";
 import { isModelCoolingDown } from "./telemetry.ts";
 import {
   HARNESS_IDS,
@@ -208,7 +210,242 @@ export function normalizeRoutingConfig(raw: unknown, fallback: RoutingConfig = F
     reviewer: rules.reviewer,
     ...(typeof obj.autoReview === "boolean" ? { autoReview: obj.autoReview } : {}),
     ...(typeof obj.autoHeal === "boolean" ? { autoHeal: obj.autoHeal } : {}),
+    ...(obj.speedProfile === "standard" || obj.speedProfile === "turbo"
+      ? { speedProfile: obj.speedProfile as ExecutionSpeedProfile }
+      : {}),
+    ...(typeof obj.reuseDesignSession === "boolean" ? { reuseDesignSession: obj.reuseDesignSession } : {}),
+    ...(typeof obj.smartReviewSkip === "boolean" ? { smartReviewSkip: obj.smartReviewSkip } : {}),
+    ...(typeof obj.adaptiveEffort === "boolean" ? { adaptiveEffort: obj.adaptiveEffort } : {}),
+    ...(typeof obj.autoCascade === "boolean" ? { autoCascade: obj.autoCascade } : {}),
   };
+}
+
+export interface ResolvedSpeedConfig {
+  speedProfile: ExecutionSpeedProfile;
+  reuseDesignSession: boolean;
+  smartReviewSkip: boolean;
+  adaptiveEffort: boolean;
+  autoCascade: boolean;
+}
+
+/** Resolves effective speed/cost optimization toggles from `speedProfile` plus any fine-grained overrides. */
+export function resolveEffectiveSpeedConfig(routing?: RoutingConfig | null): ResolvedSpeedConfig {
+  const speedProfile: ExecutionSpeedProfile = routing?.speedProfile === "turbo" ? "turbo" : "standard";
+  const isTurbo = speedProfile === "turbo";
+  return {
+    speedProfile,
+    reuseDesignSession: routing?.reuseDesignSession ?? isTurbo,
+    smartReviewSkip: routing?.smartReviewSkip ?? isTurbo,
+    adaptiveEffort: routing?.adaptiveEffort ?? isTurbo,
+    autoCascade: routing?.autoCascade ?? isTurbo,
+  };
+}
+
+export type RequirementComplexity = "simple" | "standard" | "complex";
+
+const COMPLEX_KEYWORD_RE =
+  /\b(?:architect(?:ure)?|migrat(?:e|ion)|refactor|security|auth(?:entication|orization)?|oauth|jwt|rbac|concurren(?:t|cy)|distributed|protocol|schema\s*v\d+|transaction|deadlock)\b|架构|重构|迁移|权限|鉴权|安全|并发|分布式|协议|数据库迁移/i;
+
+/** Deterministically estimates requirement complexity for L2 fast-first cascade & adaptive reasoning effort. */
+export function estimateRequirementComplexity(detail: RequirementDetail): RequirementComplexity {
+  if (detail.state.tier === "sota") return "complex";
+  const specText = detail.specMarkdown?.trim() ?? "";
+  const designText = detail.designMarkdown?.trim() ?? "";
+  const combinedText = `${detail.state.title}\n${specText}\n${designText}`;
+  const manifest = extractDesignContextManifest(designText);
+  const totalBytes = Buffer.byteLength(specText, "utf8") + Buffer.byteLength(designText, "utf8");
+  const criteriaCount = detail.state.criteria.length;
+
+  if (
+    COMPLEX_KEYWORD_RE.test(combinedText) ||
+    manifest.files.length >= 6 ||
+    totalBytes >= 8000 ||
+    criteriaCount >= 6
+  ) {
+    return "complex";
+  }
+
+  if (
+    (detail.state.track === "fast_track" && detail.state.kind !== "bug") ||
+    (Buffer.byteLength(specText, "utf8") <= 900 &&
+      manifest.files.length <= 2 &&
+      criteriaCount <= 2 &&
+      detail.state.uiRelated !== true)
+  ) {
+    return "simple";
+  }
+
+  return "standard";
+}
+
+/**
+ * Calibrates reasoning effort by action, complexity, and retry attempt when `adaptiveEffort` is active.
+ * Always respects explicit user effort overrides and clamps strictly to the model's supported effort range.
+ */
+export function resolveAdaptiveReasoningEffort(input: {
+  action: AgentAction;
+  tier: RequirementTier;
+  complexity: RequirementComplexity;
+  adaptiveEffort: boolean;
+  configuredEffort?: ReasoningEffort;
+  explicitEffort?: ReasoningEffort;
+  autoHealAttempt?: number;
+  reviewFixCycle?: number;
+  reviewMode?: "static_fast" | "active_full";
+  modelInfo?: DiscoveredModel;
+}): ReasoningEffort | undefined {
+  if (input.explicitEffort) {
+    return input.modelInfo ? clampEffortForModel(input.modelInfo, input.explicitEffort) : input.explicitEffort;
+  }
+  if (!input.adaptiveEffort) {
+    return input.configuredEffort;
+  }
+
+  const healAttempt = input.autoHealAttempt ?? 0;
+  const reviewCycle = input.reviewFixCycle ?? 0;
+  let desired: ReasoningEffort;
+
+  if (input.action === "ask") {
+    desired = "low";
+  } else if (input.action === "review") {
+    if (input.reviewMode === "static_fast" && input.tier !== "sota") {
+      desired = "low";
+    } else if (input.tier === "sota" || input.complexity === "complex") {
+      desired = input.configuredEffort ?? "high";
+    } else {
+      desired = "medium";
+    }
+  } else if (input.action === "fix") {
+    if (healAttempt >= 2 || reviewCycle >= 1 || input.tier === "sota") {
+      desired = "high";
+    } else {
+      desired = "medium";
+    }
+  } else {
+    // "design" | "implement"
+    if (input.tier === "sota" || input.complexity === "complex") {
+      desired = input.configuredEffort ?? "high";
+    } else if (input.complexity === "simple") {
+      desired = "low";
+    } else {
+      desired = "medium";
+    }
+  }
+
+  if (input.modelInfo) {
+    return clampEffortForModel(input.modelInfo, desired);
+  }
+  return desired;
+}
+
+function findDiscoveredModel(harnesses: HarnessInfo[] | null, target: ModelTarget): DiscoveredModel | undefined {
+  if (!harnesses) return undefined;
+  const h = harnesses.find((item) => item.id === target.harness);
+  if (!h) return undefined;
+  return (
+    h.models.find((m) => m.id === target.model) ??
+    h.models.find((m) => m.effortVariants && Object.values(m.effortVariants).includes(target.model))
+  );
+}
+
+/**
+ * Selects a fast/cheaper cascade candidate on eligible low-complexity/initial steps, and automatically
+ * escalates back to primary / SOTA on retries (`autoHealAttempt >= 1/2`) so execution quality never degrades.
+ */
+export function resolveCascadeTarget(input: {
+  routing: RoutingConfig;
+  harnesses: HarnessInfo[] | null;
+  action: AgentAction;
+  tier: RequirementTier;
+  complexity: RequirementComplexity;
+  candidates: ModelTarget[];
+  autoHealAttempt?: number;
+  reviewFixCycle?: number;
+  reviewMode?: "static_fast" | "active_full";
+  excludeReviewHarness?: HarnessId;
+  hasExplicitOverride?: boolean;
+  useFallback?: boolean;
+}): { target: ModelTarget; escalatedToSota: boolean; cascadedToFast: boolean } {
+  const primary = input.candidates[0]!;
+  const speedCfg = resolveEffectiveSpeedConfig(input.routing);
+  if (!speedCfg.autoCascade || input.hasExplicitOverride || input.useFallback) {
+    return { target: primary, escalatedToSota: false, cascadedToFast: false };
+  }
+
+  const healAttempt = input.autoHealAttempt ?? 0;
+  const reviewCycle = input.reviewFixCycle ?? 0;
+
+  // Quality guarantee: on 2nd auto-heal attempt, escalate automatically to sotaLead with high effort.
+  if (input.action === "fix" && healAttempt >= 2 && input.tier !== "sota") {
+    const sotaCandidates = resolveRouteCandidates(input.routing, input.harnesses, "fix", "sota");
+    const sotaHealthy = sotaCandidates.find((c) => !isModelCoolingDown(c.harness, c.model)) ?? sotaCandidates[0];
+    if (sotaHealthy) {
+      return { target: sotaHealthy, escalatedToSota: true, cascadedToFast: false };
+    }
+  }
+
+  // Never downgrade on fix retries or review-block remediation.
+  if (input.action === "fix" || healAttempt > 0 || reviewCycle > 0 || input.tier === "sota") {
+    return { target: primary, escalatedToSota: false, cascadedToFast: false };
+  }
+
+  const eligibleForFast =
+    input.action === "ask" ||
+    (input.action === "implement" && input.complexity === "simple") ||
+    (input.action === "design" && input.complexity === "simple") ||
+    (input.action === "review" && input.reviewMode === "static_fast");
+
+  if (!eligibleForFast) {
+    return { target: primary, escalatedToSota: false, cascadedToFast: false };
+  }
+
+  const primarySpec = resolveModelSpec(primary.harness, primary.model, input.harnesses ?? []);
+  const primaryOutCost = primarySpec.source !== "fallback" ? primarySpec.output : Infinity;
+
+  const isFasterOrCheaper = (cand: ModelTarget): boolean => {
+    if (isModelCoolingDown(cand.harness, cand.model)) return false;
+    if (input.action === "review" && input.excludeReviewHarness && cand.harness === input.excludeReviewHarness) {
+      return false;
+    }
+    const modelInfo = findDiscoveredModel(input.harnesses, cand);
+    if (modelInfo?.tier === "fast" || modelInfo?.isFree) return true;
+    const spec = resolveModelSpec(cand.harness, cand.model, input.harnesses ?? []);
+    if (spec.source !== "fallback" && spec.output > 0 && primaryOutCost < Infinity) {
+      return spec.output <= primaryOutCost * 0.5;
+    }
+    return false;
+  };
+
+  // 1. Prefer an already-configured fallback for this role that is fast/free or <= 50% cost of primary.
+  const fastFallback = input.candidates.slice(1).find(isFasterOrCheaper);
+  if (fastFallback) {
+    return { target: fastFallback, escalatedToSota: false, cascadedToFast: true };
+  }
+
+  // 2. Otherwise inspect installed harnesses for a healthy `tier: "fast"` model (preserving cross-harness review).
+  if (input.harnesses) {
+    for (const h of input.harnesses) {
+      if (!h.installed || h.id === "omp") continue;
+      if (input.action === "review" && input.excludeReviewHarness && h.id === input.excludeReviewHarness) continue;
+      const fastModel = h.models.find(
+        (m) =>
+          m.tier === "fast" &&
+          !m.isLegacy &&
+          m.id !== "Auto" &&
+          m.id !== "Fast" &&
+          !isModelCoolingDown(h.id, m.id),
+      );
+      if (fastModel) {
+        return {
+          target: { harness: h.id, model: fastModel.id },
+          escalatedToSota: false,
+          cascadedToFast: true,
+        };
+      }
+    }
+  }
+
+  return { target: primary, escalatedToSota: false, cascadedToFast: false };
 }
 
 function normalizeTargetWithHarnesses(

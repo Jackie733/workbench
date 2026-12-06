@@ -16,6 +16,7 @@ import { isManualCriterion } from "./validity.ts";
 const DEFAULT_TIMEOUT_MS = 600_000;
 const MIN_TIMEOUT_MS = 500;
 const MAX_TIMEOUT_MS = 1_800_000;
+const MAX_PARALLEL_FAST_COMMANDS = 4;
 const PREVIEW_HEAD_BYTES = 1024;
 const PREVIEW_TAIL_BYTES = 3072;
 
@@ -392,12 +393,16 @@ export async function runAllVerifications(
     force?: boolean;
     includeOptional?: boolean;
     failFast?: boolean;
+    parallelFast?: boolean;
     lockLeaseId?: string;
     onProgress?: (line: string) => void;
   } = {},
 ): Promise<{ detail: RequirementDetail; runs: RunVerificationResult[] }> {
   const base = canonicalRoot(root);
   const current = getRequirement(base, id);
+  if (current.state.stage === "done" || current.state.stage === "cancelled") {
+    throw new WorkbenchError("invalid_transition", `终态需求（${current.state.stage}）不能执行验证`);
+  }
   const codeRoot = resolveCodeRoot(base, id);
   const groups = new Map<string, string[]>();
 
@@ -443,6 +448,9 @@ export async function runAllVerifications(
     return heavyA - heavyB;
   });
 
+  const fastGroups = orderedGroups.filter(([cmd]) => !isHeavyVerificationCommand(cmd));
+  const heavyGroups = orderedGroups.filter(([cmd]) => isHeavyVerificationCommand(cmd));
+
   return withCodeRootLock(
     codeRoot,
     "write",
@@ -451,73 +459,210 @@ export async function runAllVerifications(
       let currentSnap = options.force === true ? null : await observeGitSnapshot(codeRoot);
       const runs: RunVerificationResult[] = [];
       let latestDetail = current;
+      let anyFailed = false;
 
-      for (const [command, criterionIds] of orderedGroups) {
-        if (options.force !== true && currentSnap) {
-          const existing = [...latestDetail.state.verifications].reverse().find(
-            (v) =>
-              v.passed &&
-              v.command === command &&
-              v.specHash === latestDetail.state.specHash &&
-              v.codeSnapshotHash === currentSnap!.fingerprint &&
-              criterionIds.every((cid) => v.criterionIds.includes(cid)),
-          );
-          if (existing) {
-            runs.push({ detail: latestDetail, record: existing, log: "", reused: true });
-            continue;
-          }
-
-          if (isVerifyCacheEnabled(codeRoot)) {
-            const cached = readVerifyCache(command, currentSnap.fingerprint);
-            if (cached) {
-              const now = Date.now();
-              const verificationId = `V-${now}-${randomUUID().slice(0, 8)}`;
-              const rawWithNote = sanitizeOutput(
-                `[workbench] 命中同快照跨需求验证缓存 (${currentSnap.fingerprint.slice(0, 12)})\n${cached.rawLog}`,
-                MAX_EVIDENCE_BYTES,
-              );
-              const preview = clipHeadTailUtf8(rawWithNote.text, PREVIEW_HEAD_BYTES, PREVIEW_TAIL_BYTES);
-              const record: VerificationRecord = {
-                id: verificationId,
-                command,
-                cwd: ".",
-                criterionIds,
-                specHash: latestDetail.state.specHash,
-                codeSnapshotHash: currentSnap.fingerprint,
-                exitCode: 0,
-                timedOut: false,
-                durationMs: cached.durationMs,
-                startedAt: now,
-                endedAt: now,
-                passed: true,
-                outputPath: `evidence/verify-${verificationId}.log`,
-                outputPreview: preview.text,
-                truncated: cached.truncated || rawWithNote.truncated,
-              };
-              latestDetail = await recordVerification(base, id, {
-                record,
-                rawLog: rawWithNote.text,
-                currentCodeSnapshotHash: currentSnap.fingerprint,
-              });
-              runs.push({ detail: latestDetail, record, log: rawWithNote.text, reused: true });
-              continue;
-            }
+      const tryReuseCached = async (
+        command: string,
+        criterionIds: string[],
+      ): Promise<RunVerificationResult | null> => {
+        if (options.force === true || !currentSnap) return null;
+        const existing = [...latestDetail.state.verifications].reverse().find(
+          (v) =>
+            v.passed &&
+            v.command === command &&
+            v.specHash === latestDetail.state.specHash &&
+            v.codeSnapshotHash === currentSnap!.fingerprint &&
+            criterionIds.every((cid) => v.criterionIds.includes(cid)),
+        );
+        if (existing) {
+          return { detail: latestDetail, record: existing, log: "", reused: true };
+        }
+        if (isVerifyCacheEnabled(codeRoot)) {
+          const cached = readVerifyCache(command, currentSnap.fingerprint);
+          if (cached) {
+            const now = Date.now();
+            const verificationId = `V-${now}-${randomUUID().slice(0, 8)}`;
+            const rawWithNote = sanitizeOutput(
+              `[workbench] 命中同快照跨需求验证缓存 (${currentSnap.fingerprint.slice(0, 12)})\n${cached.rawLog}`,
+              MAX_EVIDENCE_BYTES,
+            );
+            const preview = clipHeadTailUtf8(rawWithNote.text, PREVIEW_HEAD_BYTES, PREVIEW_TAIL_BYTES);
+            const record: VerificationRecord = {
+              id: verificationId,
+              command,
+              cwd: ".",
+              criterionIds,
+              specHash: latestDetail.state.specHash,
+              codeSnapshotHash: currentSnap.fingerprint,
+              exitCode: 0,
+              timedOut: false,
+              durationMs: cached.durationMs,
+              startedAt: now,
+              endedAt: now,
+              passed: true,
+              outputPath: `evidence/verify-${verificationId}.log`,
+              outputPreview: preview.text,
+              truncated: cached.truncated || rawWithNote.truncated,
+            };
+            latestDetail = await recordVerification(base, id, {
+              record,
+              rawLog: rawWithNote.text,
+              currentCodeSnapshotHash: currentSnap.fingerprint,
+            });
+            return { detail: latestDetail, record, log: rawWithNote.text, reused: true };
           }
         }
+        return null;
+      };
+
+      // L3 Parallel Fast Verification: run independent uncached fast commands concurrently (up to 4)
+      // while preserving deterministic result ordering, failFast short-circuit before heavy suites, and atomic recording.
+      const uncachedFast: Array<{ index: number; command: string; criterionIds: string[] }> = [];
+      const fastResults: Array<RunVerificationResult | null> = new Array(fastGroups.length).fill(null);
+      for (let i = 0; i < fastGroups.length; i++) {
+        const [command, criterionIds] = fastGroups[i]!;
+        const reused = await tryReuseCached(command, criterionIds);
+        if (reused) {
+          fastResults[i] = reused;
+        } else {
+          uncachedFast.push({ index: i, command, criterionIds });
+        }
+      }
+
+      if (uncachedFast.length === 1) {
+        const item = uncachedFast[0]!;
         const result = await runVerification(base, id, {
-          command,
-          criterionIds,
+          command: item.command,
+          criterionIds: item.criterionIds,
           timeoutMs: options.timeoutMs,
           lockLeaseId: lease.id,
           onProgress: options.onProgress,
         });
-        runs.push(result);
+        fastResults[item.index] = result;
         latestDetail = result.detail;
+        if (!result.record.passed) anyFailed = true;
         if (options.force !== true) {
           currentSnap = await observeGitSnapshot(codeRoot);
         }
-        if (options.failFast === true && !result.record.passed) {
-          break;
+      } else if (uncachedFast.length > 1) {
+        const rawTimeout = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+        if (!Number.isFinite(rawTimeout) || rawTimeout < MIN_TIMEOUT_MS || rawTimeout > MAX_TIMEOUT_MS) {
+          throw new WorkbenchError(
+            "invalid_input",
+            `超时时间必须在 ${MIN_TIMEOUT_MS}ms 与 ${MAX_TIMEOUT_MS}ms 之间`,
+          );
+        }
+        const preSnap = currentSnap ?? (await observeGitSnapshot(codeRoot));
+        if (!preSnap) {
+          throw new WorkbenchError("execution_failed", "项目目录不是 Git 仓库，无法绑定代码快照指纹");
+        }
+        const screenshotOutDir = path.join(base, WORKBENCH_DIR, "tmp", "screenshots", id);
+        try {
+          fs.mkdirSync(screenshotOutDir, { recursive: true });
+        } catch {
+          // Best-effort staging dir creation.
+        }
+        const verificationEnv: NodeJS.ProcessEnv = { WORKBENCH_SCREENSHOT_OUT_DIR: screenshotOutDir };
+
+        const rawExecOutputs = new Map<number, CommandExecutionOutput>();
+        const concurrency =
+          options.parallelFast === false ? 1 : Math.min(MAX_PARALLEL_FAST_COMMANDS, uncachedFast.length);
+        let cursor = 0;
+        const workers = Array.from({ length: concurrency }, async () => {
+          for (;;) {
+            const idx = cursor++;
+            if (idx >= uncachedFast.length) break;
+            const entry = uncachedFast[idx]!;
+            if (!isSafeText(entry.command, 2048)) {
+              throw new WorkbenchError("invalid_input", "验证命令不能为空或包含非法控制字符");
+            }
+            const out = await executeShellCommand(codeRoot, entry.command, Math.floor(rawTimeout), verificationEnv);
+            rawExecOutputs.set(entry.index, out);
+          }
+        });
+        await Promise.all(workers);
+
+        const postSnapshot = await observeGitSnapshot(codeRoot);
+        if (!postSnapshot) {
+          throw new WorkbenchError("execution_failed", "命令执行后无法读取 Git 代码快照");
+        }
+        currentSnap = postSnapshot;
+
+        for (const entry of uncachedFast) {
+          const execResult = rawExecOutputs.get(entry.index)!;
+          const fullSanitized = sanitizeOutput(execResult.rawOutput, MAX_EVIDENCE_BYTES);
+          const previewSanitized = clipHeadTailUtf8(fullSanitized.text, PREVIEW_HEAD_BYTES, PREVIEW_TAIL_BYTES);
+          const verificationId = `V-${execResult.endedAt}-${randomUUID().slice(0, 8)}`;
+          const passed = !execResult.timedOut && execResult.exitCode === 0;
+          if (!passed) anyFailed = true;
+
+          const record: VerificationRecord = {
+            id: verificationId,
+            command: entry.command,
+            cwd: ".",
+            criterionIds: entry.criterionIds,
+            specHash: latestDetail.state.specHash,
+            codeSnapshotHash: postSnapshot.fingerprint,
+            exitCode: execResult.exitCode,
+            timedOut: execResult.timedOut,
+            durationMs: execResult.durationMs,
+            startedAt: execResult.startedAt,
+            endedAt: execResult.endedAt,
+            passed,
+            outputPath: `evidence/verify-${verificationId}.log`,
+            outputPreview: previewSanitized.text,
+            truncated: execResult.truncatedByBuffer || fullSanitized.truncated,
+          };
+
+          latestDetail = await recordVerification(base, id, {
+            record,
+            rawLog: fullSanitized.text,
+            currentCodeSnapshotHash: postSnapshot.fingerprint,
+          });
+
+          if (passed && isVerifyCacheEnabled(codeRoot)) {
+            writeVerifyCache({
+              command: entry.command,
+              codeSnapshotHash: postSnapshot.fingerprint,
+              durationMs: execResult.durationMs,
+              rawLog: fullSanitized.text,
+              outputPreview: previewSanitized.text,
+              truncated: record.truncated,
+              cachedAt: execResult.endedAt,
+            });
+          }
+
+          fastResults[entry.index] = { detail: latestDetail, record, log: fullSanitized.text };
+        }
+      }
+
+      for (const res of fastResults) {
+        if (res) runs.push(res);
+      }
+
+      // Run heavy full-suite commands sequentially only if failFast did not already trigger on fast checks.
+      if (!(options.failFast === true && anyFailed)) {
+        for (const [command, criterionIds] of heavyGroups) {
+          const reused = await tryReuseCached(command, criterionIds);
+          if (reused) {
+            runs.push(reused);
+            continue;
+          }
+          const result = await runVerification(base, id, {
+            command,
+            criterionIds,
+            timeoutMs: options.timeoutMs,
+            lockLeaseId: lease.id,
+            onProgress: options.onProgress,
+          });
+          runs.push(result);
+          latestDetail = result.detail;
+          if (options.force !== true) {
+            currentSnap = await observeGitSnapshot(codeRoot);
+          }
+          if (options.failFast === true && !result.record.passed) {
+            break;
+          }
         }
       }
 

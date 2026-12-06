@@ -141,6 +141,8 @@ export interface StartRunInput {
   timeoutMs?: number;
   idleTimeoutMs?: number;
   resolveConflict?: boolean;
+  /** Review execution tier selected by diff risk assessment (static_fast = 1-turn inlined diff, active_full = full active verification). */
+  reviewMode?: "static_fast" | "active_full";
   /**
    * In-memory only: start signature of the whole automatic continuation chain.
    * Absent on user-initiated runs; never persisted or exposed over HTTP/MCP.
@@ -215,6 +217,14 @@ export const ORPHAN_LEGACY_GRACE_MS = 5_000;
 export const MAX_AUTO_HEAL_ATTEMPTS = 2;
 export const MAX_AUTO_FALLBACK_ATTEMPTS = 3;
 export const MAX_RESUME_CONTEXT_TOKENS = 100_000;
+/** Action-aware native resume context ceilings to prevent bloated sessions from multiplying per-turn token cost. */
+export const MAX_RESUME_CONTEXT_TOKENS_BY_ACTION: Readonly<Record<AgentAction, number>> = {
+  ask: 80_000,
+  design: 60_000,
+  implement: 80_000,
+  fix: 60_000,
+  review: 60_000,
+};
 export const globalActiveRunIds = new Set<string>();
 
 export type TelemetryOutcomeInput = Parameters<typeof recordModelRunOutcome>[0];
