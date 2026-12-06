@@ -10,6 +10,7 @@ export interface WorkspaceLoadingStateProps {
   selectedId: string | null;
   language: UiLanguage;
   isError?: boolean;
+  errorTitle?: string;
   errorMessage?: string;
   onRetry?: () => Promise<unknown>;
 }
@@ -27,6 +28,7 @@ export function WorkspaceLoadingState({
   selectedId,
   language,
   isError = false,
+  errorTitle,
   errorMessage,
   onRetry,
 }: WorkspaceLoadingStateProps): React.ReactElement {
@@ -45,7 +47,7 @@ export function WorkspaceLoadingState({
             <div className="ws-loading-error-icon" aria-hidden="true">
               <Icon icon={AlertTriangle} size={20} />
             </div>
-            <p className="ws-loading-title">{t(language, "ws.loadFailedTitle")}</p>
+            <p className="ws-loading-title">{errorTitle ?? t(language, "ws.loadFailedTitle")}</p>
             {showRequirementId ? (
               <span className="req-id ws-loading-req-id" data-testid="workspace-loading-id">
                 {selectedId}

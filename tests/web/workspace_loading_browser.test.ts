@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
-import { mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRequirement, initProject } from "../../src/core/engine.ts";
@@ -398,6 +398,65 @@ describe.skipIf(!HAS_BROWSER)("workspace detail loading state browser E2E", () =
       expect(motion!.rootAnim).toBe("none");
       expect(motion!.skelAfterAnim).toBe("none");
       expect(motion!.skelAfterOpacity).toBe("0");
+    } finally {
+      await page.close();
+    }
+  }, 30_000);
+
+  test("surfaces project schema error without crashing Hub and lets user switch to a healthy project", async () => {
+    const hubDir = mkdtempSync(join(tmpdir(), "wb-e2e-hub-err-"));
+    const hubRoot = mkdtempSync(join(tmpdir(), "wb-e2e-hub-root-"));
+    tempDirs.push(hubDir, hubRoot);
+    process.env.WORKBENCH_HUB_DIR = hubDir;
+
+    const legacyRoot = initGitRepoIn(tempDirs);
+    mkdirSync(join(legacyRoot, ".workbench"), { recursive: true });
+    writeFileSync(
+      join(legacyRoot, ".workbench", "project.json"),
+      JSON.stringify({
+        schemaVersion: 4,
+        projectId: "legacy-v4-browser",
+        name: "LegacyV4Repo",
+        nextNumber: 1,
+        privacyMode: "local",
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      }),
+    );
+
+    const healthyRoot = initGitRepoIn(tempDirs);
+    await initProject(healthyRoot, { name: "HealthyV6Repo", privacyMode: "local" });
+    await createRequirement(healthyRoot, {
+      goal: "# REQ-001 正常项目需求\n\n确认从旧版项目切换到正常项目可恢复工作区。",
+      criteria: [{ id: "AC-1", description: "验证命令", required: true, command: "echo ok" }],
+    });
+
+    registerHubProject(legacyRoot, { name: "LegacyV4Repo", activate: true });
+    const { project: healthyEntry } = registerHubProject(healthyRoot, { name: "HealthyV6Repo", activate: false });
+
+    const server = await startWorkbenchServer({ root: hubRoot, port: 0, hubMode: true, writeDiscovery: false });
+    servers.push(server);
+
+    const page = await browser!.newPage();
+    try {
+      await page.setViewport({ width: 1280, height: 800 });
+      await page.goto(server.url, { waitUntil: "domcontentloaded" });
+      await page.waitForSelector('[data-testid="workspace-load-error"]', { timeout: 10_000 });
+
+      const errState = await page.evaluate(() => ({
+        title: document.querySelector(".ws-loading-title")?.textContent ?? "",
+        message: document.querySelector('[data-testid="workspace-load-error-message"]')?.textContent ?? "",
+        hasInitCard: Boolean(document.querySelector('[data-testid="init-card"]')),
+        hasSidebar: Boolean(document.querySelector('[data-testid="hub-sidebar"]')),
+      }));
+      expect(errState.title).toContain("加载项目状态失败");
+      expect(errState.message).toContain("migrate-v6.ts");
+      expect(errState.message).toContain("4");
+      expect(errState.hasInitCard).toBe(false);
+      expect(errState.hasSidebar).toBe(true);
+
+      await clickReady(page, `[data-testid="hub-project-${healthyEntry.id}"]`);
+      await page.waitForSelector('[data-testid="workspace-detail"]', { timeout: 10_000 });
     } finally {
       await page.close();
     }

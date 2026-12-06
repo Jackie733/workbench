@@ -9,6 +9,7 @@ export const messages = {
   "error.execution_failed": "执行失败，请查看终端日志",
   "error.rate_limited": "模型额度受限，请稍后重试或切换备援模型",
   "error.corrupt_record": "记录已损坏，已被工作台隔离",
+  "error.unsupported_schema": "项目数据版本不兼容，请先运行 bun run scripts/migrate-v6.ts <项目路径> 完成升级",
   "error.capability_unsupported": "节点版本不支持此操作",
   "error.not_initialized": "项目尚未初始化",
   "error.already_initialized": "项目已经初始化",

@@ -19,6 +19,8 @@ export const messages = {
   "archive.branch": "分支：{branch}",
   "archive.ineligible": "恢复要求已有归档标记。",
   "ws.loadFailedTitle": "加载需求详情失败",
+  "ws.hubLoadFailedTitle": "加载工作台失败",
+  "ws.projectLoadFailedTitle": "加载项目状态失败",
   "ws.loadRetry": "重新加载",
   "ws.step.draft": "1. 需求草稿",
   "ws.step.design": "2. 方案设计",

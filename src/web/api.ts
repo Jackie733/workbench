@@ -137,6 +137,8 @@ export interface HubProjectSummary extends HubProjectEntry {
   runningCount: number;
   waitingApprovalCount?: number;
   routing?: RoutingConfig | null;
+  /** Project metadata could not be read (e.g. legacy schema version or corrupt project.json). */
+  projectError?: { code: string; message: string };
   /** Counts are not cached yet; the Hub is refreshing them in the background. */
   statsPending?: boolean;
 }

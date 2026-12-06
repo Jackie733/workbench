@@ -218,6 +218,7 @@ const ERROR_CODE_KEYS: Record<string, MessageKey> = {
   execution_failed: "error.execution_failed",
   rate_limited: "error.rate_limited",
   corrupt_record: "error.corrupt_record",
+  unsupported_schema: "error.unsupported_schema",
   capability_unsupported: "error.capability_unsupported",
   not_initialized: "error.not_initialized",
   already_initialized: "error.already_initialized",

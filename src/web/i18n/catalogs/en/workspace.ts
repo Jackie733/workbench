@@ -21,6 +21,8 @@ export const messages: Record<keyof typeof zhCN, string> = {
   "archive.branch": "Branch: {branch}",
   "archive.ineligible": "Restore requires an existing archive marker.",
   "ws.loadFailedTitle": "Failed to load requirement details",
+  "ws.hubLoadFailedTitle": "Failed to load Workbench Hub",
+  "ws.projectLoadFailedTitle": "Failed to load project status",
   "ws.loadRetry": "Retry",
   "ws.step.draft": "1. Requirement draft",
   "ws.step.design": "2. Design",

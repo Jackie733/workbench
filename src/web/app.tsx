@@ -157,15 +157,29 @@ function WorkbenchShell() {
     };
   }, []);
 
-  const { data: hub, isLoading: hubLoading } = useHubStateQuery();
-  const { data: project, isLoading: projectLoading } = useProjectQuery(activeProjectId);
+  const {
+    data: hub,
+    isLoading: hubLoading,
+    isError: hubIsError,
+    error: hubError,
+    refetch: refetchHub,
+  } = useHubStateQuery();
+  const {
+    data: project,
+    isLoading: projectLoading,
+    isError: projectIsError,
+    error: projectError,
+    refetch: refetchProject,
+  } = useProjectQuery(activeProjectId);
 
   const noHubProject = Boolean(hub?.hubMode && hub.projects.length === 0);
   const projectReady = Boolean(project?.initialized && !noHubProject);
+  const hubLoadError = hubIsError && !hub;
+  const projectLoadError = !noHubProject && projectIsError && !project;
   const workspacePending = (hubLoading && !hub) ||
     (!noHubProject && projectLoading && !project);
   // Reserve the final workspace geometry before project data arrives.
-  const workspaceLayout = projectReady || (mainView !== "insights" && workspacePending);
+  const workspaceLayout = projectReady || (mainView !== "insights" && (workspacePending || hubLoadError || projectLoadError));
   const showSidebar = Boolean(hub?.hubMode || project?.initialized || (mainView !== "insights" && workspacePending));
   const canShowDrawer = Boolean(projectReady && mainView !== "insights" && selectedId);
   const showDrawer = canShowDrawer && drawerOpen;
@@ -268,6 +282,15 @@ function WorkbenchShell() {
                     <QueryRefreshNotice projectId={activeProjectId} />
                     {mainView === "insights" ? (
                       <InsightsView />
+                    ) : hubLoadError || projectLoadError ? (
+                      <WorkspaceLoadingState
+                        selectedId={null}
+                        language={language}
+                        isError
+                        errorTitle={t(language, hubLoadError ? "ws.hubLoadFailedTitle" : "ws.projectLoadFailedTitle")}
+                        errorMessage={describeClientError(language, hubLoadError ? hubError : projectError)}
+                        onRetry={() => (hubLoadError ? refetchHub() : refetchProject())}
+                      />
                     ) : workspacePending || (projectReady && selectedId && !selectedReqData?.detail) ? (
                       <WorkspaceLoadingState
                         selectedId={selectedId}

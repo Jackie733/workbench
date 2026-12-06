@@ -122,16 +122,35 @@ export function createHubApiHandler(context: HubApiContext) {
     }
     return cfg.projects.map((entry) => {
       const cached = projectSnapshotCache.get(entry.root)?.snapshot;
-      const status = getProjectStatus(entry.root);
+      let initialized = false;
+      let routing: RoutingConfig | null = cached?.routing ?? null;
+      let projectError: { code: string; message: string } | undefined;
+      try {
+        const status = getProjectStatus(entry.root);
+        initialized = status.initialized;
+        routing = status.project?.routing ? normalizeRoutingConfig(status.project.routing) : (cached?.routing ?? null);
+      } catch (error) {
+        try {
+          initialized = isProjectInitialized(entry.root);
+        } catch {
+          initialized = false;
+        }
+        projectError = {
+          code: error instanceof WorkbenchError ? error.code : "execution_failed",
+          message: error instanceof Error ? error.message : String(error),
+        };
+        console.warn(`[workbench] 读取项目状态失败 ${entry.root}: ${projectError.message}`);
+      }
       return {
         ...entry,
-        initialized: status.initialized,
+        initialized,
         isGitRepo: fs.existsSync(path.join(entry.root, ".git")),
         activeCount: cached?.activeCount ?? 0,
         decisionCount: cached?.decisionCount ?? 0,
         runningCount: localRunCounts.get(entry.root) ?? 0,
         waitingApprovalCount: executor.getWaitingApprovalCountByRoot(entry.root),
-        routing: status.project?.routing ? normalizeRoutingConfig(status.project.routing) : (cached?.routing ?? null),
+        routing,
+        ...(projectError ? { projectError } : {}),
         ...(cached ? {} : { statsPending: true }),
       };
     });
@@ -144,9 +163,18 @@ export function createHubApiHandler(context: HubApiContext) {
     activeCount: number;
     decisionCount: number;
     routing?: unknown;
+    projectError?: { code: string; message: string };
   }>) =>
     JSON.stringify(
-      projects.map((p) => [p.id, p.initialized, p.isGitRepo, p.activeCount, p.decisionCount, p.routing ?? null]),
+      projects.map((p) => [
+        p.id,
+        p.initialized,
+        p.isGitRepo,
+        p.activeCount,
+        p.decisionCount,
+        p.routing ?? null,
+        p.projectError ?? null,
+      ]),
     );
 
   const buildHubProjectsSnapshot = async (opts: { stats: boolean }) => {

@@ -87,6 +87,25 @@ describe("WorkspaceLoadingState", () => {
     expect(html).toContain("Server returned 500");
     expect(html).not.toContain('data-testid="workspace-retry-btn"');
   });
+
+  test("renders custom errorTitle when provided for Hub or project load errors", () => {
+    const html = renderToStaticMarkup(
+      <WorkspaceLoadingState
+        selectedId={null}
+        language="zh-CN"
+        isError
+        errorTitle="加载项目状态失败"
+        errorMessage="项目数据版本不兼容，请先运行 bun run scripts/migrate-v6.ts <项目路径> 完成升级（详情：不支持的 project.json 版本: 4）"
+        onRetry={async () => {}}
+      />,
+    );
+
+    expect(html).toContain('data-testid="workspace-load-error"');
+    expect(html).toContain("加载项目状态失败");
+    expect(html).not.toContain("加载需求详情失败");
+    expect(html).toContain("migrate-v6.ts");
+    expect(html).toContain('data-testid="workspace-retry-btn"');
+  });
 });
 
 describe("Workspace loading CSS animation & accessibility contract", () => {

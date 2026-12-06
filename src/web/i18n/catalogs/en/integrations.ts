@@ -11,6 +11,7 @@ export const messages: Record<keyof typeof zhCN, string> = {
   "error.execution_failed": "Execution failed; check the terminal log",
   "error.rate_limited": "Model quota is limited; retry later or switch to a fallback model",
   "error.corrupt_record": "The record is corrupt and has been isolated by the workspace",
+  "error.unsupported_schema": "Incompatible project schema version; run bun run scripts/migrate-v6.ts <projectRoot> to upgrade",
   "error.capability_unsupported": "This node version does not support the operation",
   "error.not_initialized": "The project is not initialized",
   "error.already_initialized": "The project is already initialized",

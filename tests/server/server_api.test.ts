@@ -4,6 +4,8 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { resolveCodeRoot } from "../../src/core/sandbox.ts";
+import { initProject } from "../../src/core/engine.ts";
+import { registerHubProject } from "../../src/hub/registry.ts";
 import { executeWorkbenchTool } from "../../src/mcp/tools.ts";
 import { startWorkbenchServer, type WorkbenchServerHandle } from "../../src/server/index.ts";
 import { ensureServerForProject, removeServerDiscovery } from "../../src/server/runtime.ts";
@@ -492,4 +494,60 @@ describe("WB-04 local HTTP/WS server", () => {
       uiWs.close();
     }
   }, 20_000);
+
+  test("hub state isolates a legacy schema project instead of failing with 500", async () => {
+    const legacyRoot = initGitRepo();
+    const healthyRoot = initGitRepo();
+    const hubRoot = fs.mkdtempSync(path.join(os.tmpdir(), "wb-srv-hubroot-"));
+    tempDirs.push(hubRoot);
+
+    fs.mkdirSync(path.join(legacyRoot, ".workbench"), { recursive: true });
+    fs.writeFileSync(
+      path.join(legacyRoot, ".workbench", "project.json"),
+      JSON.stringify({
+        schemaVersion: 4,
+        projectId: "legacy-v4-id",
+        name: "legacy-v4",
+        nextNumber: 1,
+        privacyMode: "local",
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      }),
+    );
+    await initProject(healthyRoot, { name: "healthy-v6", privacyMode: "local" });
+
+    const { project: legacyEntry } = registerHubProject(legacyRoot, { name: "legacy-v4", activate: true });
+    const { project: healthyEntry } = registerHubProject(healthyRoot, { name: "healthy-v6", activate: false });
+
+    const server = await startWorkbenchServer({ root: hubRoot, port: 0, hubMode: true, writeDiscovery: false });
+    runningServers.push(server);
+
+    const fastRes = await apiJson(`${server.url}/api/hub/state?stats=0`);
+    expect(fastRes.status).toBe(200);
+    const fastProjects = fastRes.body.projects as Array<{
+      id: string;
+      initialized: boolean;
+      projectError?: { code: string; message: string };
+    }>;
+    const legacySummary = fastProjects.find((p) => p.id === legacyEntry.id);
+    const healthySummary = fastProjects.find((p) => p.id === healthyEntry.id);
+    expect(legacySummary).toBeDefined();
+    expect(legacySummary?.initialized).toBe(true);
+    expect(legacySummary?.projectError?.code).toBe("unsupported_schema");
+    expect(legacySummary?.projectError?.message).toContain("4");
+    expect(healthySummary).toBeDefined();
+    expect(healthySummary?.initialized).toBe(true);
+    expect(healthySummary?.projectError).toBeUndefined();
+
+    const fullRes = await apiJson(`${server.url}/api/hub/state`);
+    expect(fullRes.status).toBe(200);
+
+    const healthyProjRes = await apiJson(`${server.url}/api/project?project=${encodeURIComponent(healthyEntry.id)}`);
+    expect(healthyProjRes.status).toBe(200);
+    expect(healthyProjRes.body.initialized).toBe(true);
+
+    const legacyProjRes = await apiJson(`${server.url}/api/project?project=${encodeURIComponent(legacyEntry.id)}`);
+    expect(legacyProjRes.status).toBe(500);
+    expect((legacyProjRes.body.error as { code?: string })?.code).toBe("unsupported_schema");
+  });
 });
