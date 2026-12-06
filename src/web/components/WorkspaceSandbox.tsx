@@ -91,9 +91,9 @@ export function WorkspaceSandbox({ d, sandbox, drift, running }: {
         render={
           <Button
             size="sm"
-            variant="outline"
+            variant={danger || warning ? "outline" : "ghost"}
             type="button"
-            className={`ws-sandbox-trigger${danger ? " is-danger" : warning ? " is-warning" : ""}`}
+            className={`ws-sandbox-trigger${danger ? " is-danger" : warning ? " is-warning" : " text-muted-foreground hover:text-foreground"}`}
           />
         }
       >

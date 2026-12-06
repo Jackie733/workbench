@@ -196,7 +196,7 @@ export function RoutingRoleCards({
                 <p className="text-xs leading-relaxed text-muted-foreground">{t(language, ROLE_META[role].descKey)}</p>
               </div>
               <div className="flex shrink-0 items-center gap-2">
-                <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+                <span className="font-mono text-xs tabular-nums text-muted-foreground">
                   {t(language, "routing.fallbackCount", { count: rule.fallbacks.length, max: MAX_FALLBACKS })}
                 </span>
                 <Button
@@ -231,7 +231,7 @@ export function RoutingRoleCards({
 
             <div className="divide-y divide-border/60 rounded-lg border bg-muted/20">
               <div className="grid grid-cols-[44px_minmax(0,1fr)] items-center gap-2 p-2.5 sm:grid-cols-[44px_minmax(0,1fr)_140px_76px]">
-                <span className="inline-flex h-6 w-11 items-center justify-center rounded-md bg-primary/12 text-[11px] font-medium text-primary">
+                <span className="inline-flex h-6 w-11 items-center justify-center rounded-md bg-primary/12 text-xs font-medium text-primary">
                   {t(language, "routing.primaryBadge")}
                 </span>
                 <RoutingModelPicker
@@ -298,7 +298,7 @@ export function RoutingRoleCards({
                     key={`${role}-fb-${idx}`}
                     className="grid grid-cols-[44px_minmax(0,1fr)_auto] items-center gap-2 p-2.5 sm:grid-cols-[44px_minmax(0,1fr)_140px_76px]"
                   >
-                    <span className="inline-flex h-6 w-11 items-center justify-center rounded-md bg-muted font-mono text-[11px] text-muted-foreground">
+                    <span className="inline-flex h-6 w-11 items-center justify-center rounded-md bg-muted font-mono text-xs text-muted-foreground">
                       {t(language, "routing.fallbackBadge", { index: idx + 1 })}
                     </span>
                     <RoutingModelPicker

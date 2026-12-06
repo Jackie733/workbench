@@ -235,6 +235,15 @@ export const RightInspector = memo(function RightInspector({
 
   const bounds = computeInspectorBounds(workspaceRef?.current ?? null);
   const effectiveWidth = resolveEffectiveWidth(drawerWidth, bounds);
+  const wideTargetWidth = Math.max(bounds.defaultWidth + 80, Math.floor(bounds.maxWidth * 0.94));
+  const isInspectorWide = effectiveWidth >= Math.min(bounds.maxWidth, bounds.defaultWidth + 64);
+  const handleToggleInspectorWidth = () => {
+    if (isInspectorWide) {
+      resetDrawerWidth();
+    } else {
+      setDrawerWidth(Math.min(wideTargetWidth, bounds.maxWidth));
+    }
+  };
 
   const handleLocateAnnotationInChat = (anchor: string) => {
     if (!d) return;
@@ -279,22 +288,22 @@ export const RightInspector = memo(function RightInspector({
         <div className="drawer-inner right-inspector-inner">
           <div className="drawer-head right-inspector-head">
             <Tabs
-              className="w-full min-w-0 gap-0"
+              className="flex-1 min-w-0 gap-0 h-full"
               value={workspaceTab}
               onValueChange={(next) => setWorkspaceTab(next as typeof workspaceTab)}
             >
-              <ScrollArea className="h-auto" scrollbarGutter contentProps={{ className: "pb-px" }}>
+              <ScrollArea className="h-full min-w-0" contentProps={{ className: "h-full flex items-stretch" }}>
                 <TabsList
                   size="sm"
                   variant="underline"
                   data-testid="workspace-tabs"
-                  className="w-max min-w-full justify-start"
+                  className="right-inspector-tabs-list h-full w-max min-w-full justify-start py-0"
                 >
                   <TabsTab value="spec" className="grow-0" data-testid="tab-spec">
                     <Icon icon={FileText} size={14} />
                     <span>{t(language, "ws.tab.spec")}</span>
                     {pendingAnnotations.length > 0 && (
-                      <Badge size="sm" variant="warning" className="ml-1">
+                      <Badge size="sm" variant="warning" className="ml-0.5">
                         {pendingAnnotations.length}
                       </Badge>
                     )}
@@ -323,10 +332,10 @@ export const RightInspector = memo(function RightInspector({
               </ScrollArea>
             </Tabs>
             <Button
-              size="icon-xs"
+              size="icon-sm"
               type="button"
               variant="ghost"
-              className="drawer-close-btn"
+              className="drawer-close-btn shrink-0 text-muted-foreground hover:text-foreground"
               data-testid="drawer-close-btn"
               aria-label={t(language, "center.inspectorClose")}
               title={t(language, "center.inspectorClose")}
@@ -346,7 +355,9 @@ export const RightInspector = memo(function RightInspector({
                 className: `workspace-tab-scroll right-inspector-scroll ${workspaceTab === "diff" ? "is-diff" : ""}`,
                 "data-testid": "workspace-tab-scroll",
               }}
-              contentProps={{ className: workspaceTab === "diff" ? "workspace-diff-content" : undefined }}
+              contentProps={{
+                className: workspaceTab === "diff" ? "workspace-diff-content" : "right-inspector-scroll-content",
+              }}
             >
               {workspaceTab === "spec" ? (
                 <div className="doc-flow right-inspector-doc">
@@ -446,7 +457,12 @@ export const RightInspector = memo(function RightInspector({
                 </div>
               ) : workspaceTab === "diff" ? (
                 <div className="right-inspector-diff" data-testid="drawer-diff-pane">
-                  <DiffViewerPanel d={d} />
+                  <DiffViewerPanel
+                    d={d}
+                    inInspector
+                    isInspectorWide={isInspectorWide}
+                    onToggleInspectorWidth={handleToggleInspectorWidth}
+                  />
                 </div>
               ) : workspaceTab === "changes" ? (
                 <div className="doc-flow right-inspector-doc">

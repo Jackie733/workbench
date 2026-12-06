@@ -34,7 +34,7 @@ export function UiLanguageSelect({ className = "", iconOnly = false }: { classNa
         <SelectTrigger
           aria-label={t(language, "app.languageSwitch")}
           className={cn(
-            "h-7 min-h-7 w-7 min-w-7 justify-center gap-0 rounded-md border-transparent bg-transparent px-0 shadow-none before:hidden hover:bg-accent data-pressed:bg-accent data-popup-open:bg-accent dark:bg-transparent sm:h-6 sm:min-h-6 sm:w-6 sm:min-w-6 [&_[data-slot=select-icon]]:hidden",
+            "h-7 min-h-7 w-7 min-w-7 justify-center gap-0 rounded-lg border-transparent bg-transparent px-0 text-muted-foreground shadow-none before:hidden hover:bg-accent hover:text-foreground data-pressed:bg-accent data-popup-open:bg-accent data-popup-open:text-foreground dark:bg-transparent sm:h-7 sm:min-h-7 sm:w-7 sm:min-w-7 [&_[data-slot=select-icon]]:hidden",
             className,
           )}
           data-testid="ui-language-select"

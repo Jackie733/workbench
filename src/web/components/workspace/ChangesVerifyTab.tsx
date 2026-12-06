@@ -267,11 +267,12 @@ export function ChangesVerifyTab({
               type="button"
               data-testid="verify-dock-diff-btn"
               onClick={() => {
+                setWorkspaceTab("diff");
                 setDrawerOpen(true);
                 setDrawerTab("diff");
               }}
             >
-              {t(language, "changes.dockToDrawer")}
+              {t(language, "accept.viewDiffBtn")}
             </Button>
           </div>
         </div>

@@ -344,6 +344,25 @@ export function CenterComposer({
     );
   };
 
+  const trayActionCount = d && !isArchived && !activeTaskRun
+    ? [
+        Boolean(d.validity.banner.primaryAction),
+        Boolean(pairedAction),
+        Boolean(canReview && showInlineReviewBtn),
+        Boolean(canSyncCompletion),
+        Boolean(canDeliver),
+      ].filter(Boolean).length
+    : 0;
+  const bannerTone = d?.validity.banner.tone ?? "info";
+  const bannerDotTone =
+    bannerTone === "danger"
+      ? "error"
+      : bannerTone === "warning"
+        ? "warning"
+        : bannerTone === "success"
+          ? "success"
+          : "info";
+
   const trayTitle = hasPendingApprovals
     ? t(language, "sidebar.inboxApprovalSub", { count: pendingApprovals.length })
     : hasPendingDecisions
@@ -427,7 +446,7 @@ export function CenterComposer({
                         <div className="flex shrink-0 items-center gap-1">
                           {activeTaskRun && d && (
                             <AsyncButton
-                              size="xs"
+                              size="sm"
                               type="button"
                               variant="destructive"
                               data-testid="workspace-stop-run-btn"
@@ -466,7 +485,7 @@ export function CenterComposer({
                         <div className="flex shrink-0 items-center gap-1">
                           {activeTaskRun && d && (
                             <AsyncButton
-                              size="xs"
+                              size="sm"
                               type="button"
                               variant="destructive"
                               data-testid="workspace-stop-run-btn"
@@ -488,7 +507,7 @@ export function CenterComposer({
                         </div>
                       </div>
                       {!trayCollapsed && (
-                        <div className="center-tray-body">
+                        <div className="center-tray-body is-decision-body">
                           <InlineDecisionCard
                             d={d}
                             runLocked={runningThis}
@@ -520,8 +539,9 @@ export function CenterComposer({
                         {activeTaskRun ? (
                           <LiveAgentRows run={activeTaskRun} headline={headline} />
                         ) : (
-                          <div className="center-tray-bar">
+                          <div className={`center-tray-bar ${trayActionCount >= 2 ? "is-stacked" : ""}`}>
                             <div className="center-tray-bar-left min-w-0">
+                              <span className={`status-dot ${bannerDotTone}`} aria-hidden="true" />
                               <BannerText text={headline} />
                               {stageContext && (
                                 <span
@@ -534,7 +554,7 @@ export function CenterComposer({
                               )}
                               {runResult && (
                                 <span
-                                  className="text-xs text-muted-foreground shrink-0"
+                                  className="center-tray-meta text-xs text-muted-foreground shrink-0"
                                   data-testid="workspace-run-result"
                                 >
                                   {runResult}
@@ -728,7 +748,7 @@ export function CenterComposer({
                 <AsyncButton
                   size="sm"
                   type="button"
-                  variant="ghost"
+                  variant="outline"
                   data-action="run-refine"
                   data-testid="run-refine-btn"
                   disabled={busy || Boolean(activeTaskRun) || isReadonlyStage}

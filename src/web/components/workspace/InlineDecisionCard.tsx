@@ -193,7 +193,7 @@ export function InlineDecisionCard({
         </div>
       )}
 
-      <div>
+      <div className={compact ? "decision-compact-scroll" : undefined}>
         {visiblePending.map((item) => {
           const cur = drafts[item.id] ?? { selectedOptionId: null, customAnswer: "" };
           const hasCustom = cur.customAnswer.trim().length > 0;
@@ -275,7 +275,7 @@ export function InlineDecisionCard({
         })}
       </div>
 
-      <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t pt-3">
+      <div className={compact ? "decision-compact-footer" : "mt-2 flex flex-wrap items-center justify-between gap-2 border-t pt-3"}>
         <div className="muted xs" data-testid="decision-direct-hint">
           {!directCheck.allowed
             ? translateRef(language, directCheck.reasonKey, directCheck.reason ?? "")

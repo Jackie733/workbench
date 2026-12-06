@@ -393,13 +393,13 @@ export function RoutingSettingsModal({
         >
           <div className="flex items-center gap-1 md:flex-col md:items-stretch md:gap-4">
             <div className="flex items-center gap-1 md:flex-col md:items-stretch md:gap-1">
-              <span className="hidden px-2.5 text-[11px] font-medium text-muted-foreground md:block">
+              <span className="hidden px-2.5 text-xs font-medium text-muted-foreground md:block">
                 {t(language, "routing.navGroup.project")}
               </span>
               {PROJECT_NAV_SECTIONS.map(renderNavButton)}
             </div>
             <div className="flex items-center gap-1 md:flex-col md:items-stretch md:gap-1">
-              <span className="hidden px-2.5 text-[11px] font-medium text-muted-foreground md:block">
+              <span className="hidden px-2.5 text-xs font-medium text-muted-foreground md:block">
                 {t(language, "routing.navGroup.hub")}
               </span>
               {HUB_NAV_SECTIONS.map(renderNavButton)}

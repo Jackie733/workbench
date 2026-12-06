@@ -2,11 +2,13 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   Check,
+  Copy,
   MessageSquare,
   MessageSquarePlus,
   Pencil,
   Sparkles,
   Trash2,
+  Wand2,
   X,
 } from "lucide-react";
 import type { AgentRunRecord, BannerAction, DiscussionEntry, PendingApprovalItem, ThreadMessage } from "../../core/types.ts";
@@ -590,10 +592,10 @@ export function CenterStage() {
                   autoFocus
                   onChange={(e) => setRenameValue(e.target.value)}
                 />
-                <Button size="icon-xs" type="submit" variant="default" data-testid="thread-rename-save-btn">
+                <Button size="icon-sm" type="submit" variant="default" data-testid="thread-rename-save-btn">
                   <Icon icon={Check} size={14} />
                 </Button>
-                <Button size="icon-xs" type="button" variant="ghost" onClick={() => setRenamingThread(false)}>
+                <Button size="icon-sm" type="button" variant="ghost" onClick={() => setRenamingThread(false)}>
                   <Icon icon={X} size={14} />
                 </Button>
               </form>
@@ -609,9 +611,10 @@ export function CenterStage() {
             {thread && !renamingThread && !confirmingDeleteThread && (
               <>
                 <Button
-                  size="icon-xs"
+                  size="icon-sm"
                   type="button"
                   variant="ghost"
+                  className="text-muted-foreground hover:text-foreground"
                   title={t(language, "drawer.renameThread")}
                   data-testid="thread-rename-btn"
                   onClick={() => {
@@ -622,9 +625,10 @@ export function CenterStage() {
                   <Icon icon={Pencil} size={14} />
                 </Button>
                 <Button
-                  size="icon-xs"
+                  size="icon-sm"
                   type="button"
                   variant="ghost"
+                  className="text-muted-foreground hover:text-foreground"
                   title={t(language, "drawer.deleteThread")}
                   data-testid="thread-delete-btn"
                   disabled={busy || Boolean(threadRunId)}
@@ -637,7 +641,7 @@ export function CenterStage() {
             {confirmingDeleteThread && thread && (
               <div className="flex items-center gap-1.5">
                 <AsyncButton
-                  size="xs"
+                  size="sm"
                   type="button"
                   variant="destructive"
                   data-testid="thread-delete-confirm-btn"
@@ -650,7 +654,7 @@ export function CenterStage() {
                   {t(language, "drawer.confirmDeleteBtn")}
                 </AsyncButton>
                 <Button
-                  size="xs"
+                  size="sm"
                   type="button"
                   variant="ghost"
                   data-testid="thread-delete-cancel-btn"
@@ -661,9 +665,10 @@ export function CenterStage() {
               </div>
             )}
             <Button
-              size="xs"
+              size="sm"
               type="button"
               variant="ghost"
+              className="text-muted-foreground hover:text-foreground"
               data-testid="new-thread-btn"
               onClick={() => startNewProjectThread()}
             >
@@ -758,7 +763,7 @@ export function CenterStage() {
                     side="incoming"
                     data-testid="discuss-agent-msg"
                     avatar={
-                      <span className="inline-flex size-6 items-center justify-center rounded-full bg-muted/70 text-primary" aria-hidden="true">
+                      <span className="inline-flex size-6 items-center justify-center rounded-full border border-border/70 bg-muted/70 text-foreground/80" aria-hidden="true">
                         <Icon icon={Sparkles} size={14} />
                       </span>
                     }
@@ -848,7 +853,7 @@ export function CenterStage() {
                   side="incoming"
                   data-testid="discuss-agent-msg"
                   avatar={
-                    <span className="inline-flex size-6 items-center justify-center rounded-full bg-muted/70 text-primary" aria-hidden="true">
+                    <span className="inline-flex size-6 items-center justify-center rounded-full border border-border/70 bg-muted/70 text-foreground/80" aria-hidden="true">
                       <Icon icon={Sparkles} size={14} />
                     </span>
                   }
@@ -858,14 +863,14 @@ export function CenterStage() {
                         {item.harness ?? "Agent"}
                         {item.model ? ` · ${item.model}` : ""}
                       </span>
-                      <span className="shrink-0 text-xs font-normal text-muted-foreground">
+                      <span className="shrink-0 text-xs font-normal text-muted-foreground tabular-nums">
                         {formatDateTime(item.at, language)}
                       </span>
                     </div>
                   }
                   bubbleProps={{ variant: "plain", className: "w-full" }}
                   footer={
-                    <div className="flex w-full flex-col gap-1.5 pt-0.5">
+                    <div className="flex w-full flex-col gap-1.5 pt-1">
                       <div className="flex flex-wrap items-center gap-1">
                         <Button
                           size="xs"
@@ -875,7 +880,8 @@ export function CenterStage() {
                           data-testid="copy-discussion-btn"
                           onClick={() => void handleCopyReply(item.id, item.message)}
                         >
-                          {t(language, isCopied ? "drawer.copied" : "drawer.copyReply")}
+                          <Icon icon={isCopied ? Check : Copy} size={14} />
+                          <span>{t(language, isCopied ? "drawer.copied" : "drawer.copyReply")}</span>
                         </Button>
                         {d && !isReadonlyStage && !isArchived && (
                           <>
@@ -894,7 +900,8 @@ export function CenterStage() {
                                 })
                               }
                             >
-                              {t(language, "drawer.toAnnotation")}
+                              <Icon icon={MessageSquarePlus} size={14} />
+                              <span>{t(language, "drawer.toAnnotation")}</span>
                             </Button>
                             <AsyncButton
                               size="xs"
@@ -905,7 +912,8 @@ export function CenterStage() {
                               disabled={Boolean(activeTaskRun)}
                               onAction={() => adoptDiscussion(d.state.id, item.id, item.message)}
                             >
-                              {t(language, isImplOrAccept ? "drawer.adoptFix" : "drawer.adopt")}
+                              <Icon icon={Wand2} size={14} />
+                              <span>{t(language, isImplOrAccept ? "drawer.adoptFix" : "drawer.adopt")}</span>
                             </AsyncButton>
                           </>
                         )}

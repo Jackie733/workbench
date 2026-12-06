@@ -111,9 +111,10 @@ export function Topbar() {
 
         {hasSidebar && (
           <Button
-            size="icon-xs"
+            size="icon-sm"
             type="button"
             variant="ghost"
+            className="text-muted-foreground hover:text-foreground"
             data-action="toggle-sidebar"
             data-testid="toggle-sidebar-btn"
             title={sidebarLabel}
@@ -121,7 +122,7 @@ export function Topbar() {
             aria-expanded={isMobile ? sidebarOpen : desktopSidebarOpen}
             onClick={() => (isMobile ? setSidebarOpen(!sidebarOpen) : setDesktopSidebarOpen(!desktopSidebarOpen))}
           >
-            <Icon icon={(isMobile ? sidebarOpen : desktopSidebarOpen) ? PanelLeftClose : PanelLeftOpen} />
+            <Icon icon={(isMobile ? sidebarOpen : desktopSidebarOpen) ? PanelLeftClose : PanelLeftOpen} size={14} />
           </Button>
         )}
       </div>
@@ -162,9 +163,10 @@ export function Topbar() {
         <DesktopNotificationControl />
 
         <Button
-          size="icon-xs"
+          size="icon-sm"
           type="button"
           variant="ghost"
+          className="text-muted-foreground hover:text-foreground"
           data-action="open-routing"
           data-testid="open-routing-btn"
           title={t(language, "topbar.settingsTitle")}
@@ -175,9 +177,10 @@ export function Topbar() {
         </Button>
 
         <Button
-          size="icon-xs"
+          size="icon-sm"
           type="button"
           variant="ghost"
+          className="text-muted-foreground hover:text-foreground"
           data-action="toggle-theme"
           title={theme === "dark" ? t(language, "topbar.themeToLight") : t(language, "topbar.themeToDark")}
           aria-label={theme === "dark" ? t(language, "topbar.themeToLight") : t(language, "topbar.themeToDark")}
@@ -190,10 +193,10 @@ export function Topbar() {
 
         {projectReady && mainView !== "insights" && !selectedId && (
           <Button
-            size="xs"
+            size="icon-sm"
             type="button"
             variant="ghost"
-            className={`ws-drawer-toggle ${drawerOpen ? "open" : ""}`}
+            className={`ws-drawer-toggle text-muted-foreground hover:text-foreground ${drawerOpen ? "open" : ""}`}
             data-action="toggle-drawer"
             data-testid="toggle-drawer-btn"
             aria-expanded={drawerOpen}
@@ -216,7 +219,7 @@ export function Topbar() {
               }}
             >
               <AlertDialogTrigger
-                render={<Button size="icon-xs" type="button" variant="ghost" />}
+                render={<Button size="icon-sm" type="button" variant="ghost" className="text-muted-foreground hover:text-foreground" />}
                 data-testid="logout-btn"
                 title={t(language, "topbar.logout")}
                 aria-label={t(language, "topbar.logout")}

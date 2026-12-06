@@ -199,7 +199,7 @@ export function CenterStageHeader({
           <PopoverTrigger
             render={
               <Button
-                size="xs"
+                size="sm"
                 type="button"
                 variant="ghost"
                 className={`center-exec-trigger ${timelineFilter === "dialogue" ? "is-filtered" : ""}`}
@@ -353,9 +353,10 @@ export function CenterStageHeader({
                 render={
                   <Button
                     ref={moreMenuButtonRef}
-                    size="icon-xs"
+                    size="icon-sm"
                     variant="ghost"
                     type="button"
+                    className="text-muted-foreground hover:text-foreground"
                     title={t(language, "ws.more")}
                     aria-label={t(language, "ws.more")}
                     data-testid="more-menu-btn"
@@ -665,10 +666,10 @@ export function CenterStageHeader({
         </div>
 
         <Button
-          size="icon-xs"
+          size={pendingAnnotationsCount > 0 ? "sm" : "icon-sm"}
           type="button"
           variant="ghost"
-          className={`ws-drawer-toggle ${drawerOpen ? "open" : ""}`}
+          className={`ws-drawer-toggle text-muted-foreground hover:text-foreground ${pendingAnnotationsCount > 0 ? "px-2 gap-1.5" : ""} ${drawerOpen ? "open" : ""}`}
           data-action="toggle-drawer"
           data-testid="toggle-drawer-btn"
           aria-expanded={drawerOpen}

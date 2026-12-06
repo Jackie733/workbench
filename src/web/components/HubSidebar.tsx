@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { Check, ChevronDown, ChevronRight, FolderPlus, MessageCirclePlus, MessageSquarePlus, MoreHorizontal, Pencil, Pin, PinOff, Search, SlidersHorizontal, Star, Trash2, X, Zap } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, FolderPlus, ListFilter, MessageCirclePlus, MessageSquarePlus, MoreHorizontal, Pencil, Pin, PinOff, Search, SlidersHorizontal, Star, Trash2, X, Zap } from "lucide-react";
 import { api, type HubProjectSummary, type HubStateResponse } from "../api.ts";
 import { t, translateRef } from "../i18n.ts";
 import { useCollapsePhase } from "../lib/utils.ts";
@@ -46,8 +46,6 @@ import { Button } from "./ui/button.tsx";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "./ui/input-group.tsx";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "./ui/menu.tsx";
 import { Popover, PopoverPopup, PopoverTrigger } from "./ui/popover.tsx";
-import { RadioGroupPrimitive, RadioPrimitive } from "./ui/radio-group.tsx";
-import { SegmentedControl, SegmentedControlItem } from "./ui/segmented-control.tsx";
 import { ScrollArea } from "./ui/scroll-area.tsx";
 
 function computeMaxSidebarWidth(layoutEl: HTMLElement | null): number {
@@ -81,6 +79,7 @@ export function HubSidebar({ layoutRef }: { layoutRef?: RefObject<HTMLDivElement
   const [pendingPins, setPendingPins] = useState(() => new Map<string, boolean>());
   const [deleteTarget, setDeleteTarget] = useState<HubProjectSummary | null>(null);
   const [inboxCollapsed, setInboxCollapsed] = useState(false);
+  const [scopeMenuOpen, setScopeMenuOpen] = useState(false);
   const [expandedProjectIds, setExpandedProjectIds] = useState<Set<string>>(() => new Set());
   const [localTreeExpanded, setLocalTreeExpanded] = useState(true);
   const prevEffectiveProjectIdRef = useRef<string | null>(null);
@@ -286,26 +285,14 @@ export function HubSidebar({ layoutRef }: { layoutRef?: RefObject<HTMLDivElement
     startNewProjectThread();
   }, [effectiveProjectId, ensureProjectExpanded]);
 
-  const scopeStats = useMemo(() => {
-    const allBaseItems = allReqList?.items ?? [];
-    const activeBaseItems = filterRequirementsByScope(allBaseItems, "active");
-    const activeCnt = activeBaseItems.length;
-    const decisionCnt = partitionPendingDecisions(
-      activeBaseItems,
-      Object.values(activeRuns),
-      activeProjectId,
-    ).humanPending.length;
-    const doneCnt = filterRequirementsByScope(allBaseItems, "done").length;
-    return {
-      decisionCnt,
-      counts: {
-        active: activeCnt,
-        decisions: decisionCnt,
-        done: doneCnt,
-        all: allBaseItems.length,
-      } as const,
-    };
-  }, [activeProjectId, activeRuns, allReqList?.items]);
+  const scopeLabel = (sc: Scope) =>
+    sc === "active"
+      ? t(language, "home.scope.active")
+      : sc === "decisions"
+        ? t(language, "home.scope.decisions")
+        : sc === "done"
+          ? t(language, "home.scope.done")
+          : t(language, "home.scope.all");
 
   const inboxItems = useMemo(() => {
     interface SidebarInboxEntry {
@@ -765,63 +752,8 @@ export function HubSidebar({ layoutRef }: { layoutRef?: RefObject<HTMLDivElement
 
           {showReqNav && (
             <div className="sb-section sb-top-section">
-              <SegmentedControl
-                key={allReqList ? "scope-loaded" : "scope-loading"}
-                size="sm"
-                className="sb-scope-tabs w-full"
-                data-testid="scope-tabs"
-                render={
-                  <RadioGroupPrimitive
-                    aria-label={t(language, "sidebar.requirementsTitle")}
-                    value={scope}
-                    onValueChange={(next) => {
-                      if (next) {
-                        setScope(next as Scope);
-                      }
-                    }}
-                  />
-                }
-              >
-                {(["active", "decisions", "done", "all"] as const).map((sc) => (
-                  <SegmentedControlItem
-                    key={sc}
-                    className="grow min-w-0 px-1.5 text-xs"
-                    render={
-                      <RadioPrimitive.Root
-                        value={sc}
-                        data-action="set-scope"
-                        data-value={sc}
-                      />
-                    }
-                  >
-                    <span className="sb-scope-tab">
-                      <span className="truncate">
-                        {sc === "active"
-                          ? t(language, "home.scope.active")
-                          : sc === "decisions"
-                            ? t(language, "home.scope.decisions")
-                            : sc === "done"
-                              ? t(language, "home.scope.done")
-                              : t(language, "home.scope.all")}
-                      </span>
-                      {allReqList && (
-                        <span className="sb-scope-count" data-testid={`scope-count-${sc}`}>
-                          {scopeStats.counts[sc]}
-                        </span>
-                      )}
-                      {sc === "decisions" && scopeStats.decisionCnt > 0 && (
-                        <span className="sb-scope-alert-dot" data-testid="scope-decisions-alert" aria-hidden="true" />
-                      )}
-                    </span>
-                  </SegmentedControlItem>
-                ))}
-              </SegmentedControl>
-
               <div className="sb-top-actions">
                 <InputGroup className="sb-search-group flex-1 min-w-0">
-                  <InputGroupAddon>
-                    <Icon icon={Search} size={14} />
-                  </InputGroupAddon>
                   <InputGroupInput
                     id="search-input"
                     data-testid="search-input"
@@ -831,6 +763,23 @@ export function HubSidebar({ layoutRef }: { layoutRef?: RefObject<HTMLDivElement
                     placeholder={t(language, "home.searchPlaceholder")}
                     onChange={(e) => setQuery(e.target.value)}
                   />
+                  <InputGroupAddon align="inline-start">
+                    <Icon icon={Search} size={14} />
+                  </InputGroupAddon>
+                  {query.length > 0 && (
+                    <InputGroupAddon align="inline-end">
+                      <Button
+                        size="icon-xs"
+                        type="button"
+                        variant="ghost"
+                        aria-label={t(language, "common.clear")}
+                        title={t(language, "common.clear")}
+                        onClick={() => setQuery("")}
+                      >
+                        <Icon icon={X} size={14} />
+                      </Button>
+                    </InputGroupAddon>
+                  )}
                 </InputGroup>
                 {isHub && projects.length > 1 && (
                   <Popover>
@@ -957,6 +906,10 @@ export function HubSidebar({ layoutRef }: { layoutRef?: RefObject<HTMLDivElement
                         data-testid={`sidebar-inbox-item-${entry.key}`}
                         onClick={() => void entry.onSelect()}
                       >
+                        <span
+                          className={`status-dot mt-0.5 ${entry.badgeVariant === "error" ? "error" : "warning"}`}
+                          aria-hidden="true"
+                        />
                         <div className="sb-inbox-item-text">
                           <div className="sb-inbox-item-title">{entry.title}</div>
                           <div className="sb-inbox-item-sub">{entry.sub}</div>
@@ -974,14 +927,80 @@ export function HubSidebar({ layoutRef }: { layoutRef?: RefObject<HTMLDivElement
 
           {(isHub || showReqNav) && (
             <div className="sb-section sb-tree-section sb-req-panel">
-              {isHub && (
-                <div className="sb-head sb-tree-head">
-                  <span>
-                    {t(language, "sidebar.localProjects", {
-                      count: projects.length,
-                    })}
-                  </span>
-                  {!showReqNav && (
+              <div className="sb-head sb-tree-head">
+                <span>
+                  {isHub
+                    ? t(language, "sidebar.localProjects", {
+                        count: projects.length,
+                      })
+                    : t(language, "sidebar.requirementsTitle")}
+                </span>
+                <div className="sb-scope-controls">
+                  {showReqNav && (
+                    <>
+                      <Popover open={scopeMenuOpen} onOpenChange={setScopeMenuOpen}>
+                        <PopoverTrigger
+                          render={
+                            <button
+                              type="button"
+                              className={`sb-scope-trigger ${scope !== "active" ? "is-filtered" : ""}`}
+                              data-testid="scope-filter-btn"
+                              data-scope={scope}
+                              aria-label={t(language, "sidebar.scopeFilterAria", { scope: scopeLabel(scope) })}
+                              title={t(language, "sidebar.scopeFilterAria", { scope: scopeLabel(scope) })}
+                            />
+                          }
+                        >
+                          <Icon icon={ListFilter} size={14} />
+                          <span>{scopeLabel(scope)}</span>
+                          <Icon icon={ChevronDown} size={14} className="opacity-70" />
+                        </PopoverTrigger>
+                        <PopoverPopup
+                          align="end"
+                          sideOffset={6}
+                          className="w-38"
+                          viewportClassName="py-1.5 [--viewport-inline-padding:--spacing(1.5)]"
+                          data-testid="scope-filter-popover"
+                        >
+                          <div className="exec-popover-section" role="menu" aria-label={t(language, "sidebar.scopeFilterLabel")}>
+                            <div className="exec-popover-label">{t(language, "sidebar.scopeFilterLabel")}</div>
+                            {(["active", "decisions", "done", "all"] as const).map((sc) => (
+                              <button
+                                key={sc}
+                                type="button"
+                                role="menuitemradio"
+                                aria-checked={scope === sc}
+                                className="exec-popover-item"
+                                data-action="set-scope"
+                                data-value={sc}
+                                data-testid={`scope-option-${sc}`}
+                                onClick={() => {
+                                  setScope(sc);
+                                  setScopeMenuOpen(false);
+                                }}
+                              >
+                                <span className="exec-popover-item-left">{scopeLabel(sc)}</span>
+                                {scope === sc && <Icon icon={Check} size={14} className="text-primary shrink-0" />}
+                              </button>
+                            ))}
+                          </div>
+                        </PopoverPopup>
+                      </Popover>
+                      {scope !== "active" && (
+                        <button
+                          type="button"
+                          className="sb-scope-reset-btn"
+                          data-testid="scope-filter-reset-btn"
+                          aria-label={t(language, "sidebar.scopeReset")}
+                          title={t(language, "sidebar.scopeReset")}
+                          onClick={() => setScope("active")}
+                        >
+                          <Icon icon={X} size={14} />
+                        </button>
+                      )}
+                    </>
+                  )}
+                  {isHub && !showReqNav && (
                     <Button
                       size="xs"
                       type="button"
@@ -996,7 +1015,7 @@ export function HubSidebar({ layoutRef }: { layoutRef?: RefObject<HTMLDivElement
                     </Button>
                   )}
                 </div>
-              )}
+              </div>
 
               <ScrollArea
                 className="sb-req-scroll-area"

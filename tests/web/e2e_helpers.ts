@@ -113,6 +113,21 @@ export async function clickReady(page: BrowserPage, selector: string, timeout = 
   }
 }
 
+/** 在左侧「本地项目」筛选弹层中选择需求范围（active / decisions / done / all）。 */
+export async function selectSidebarScope(
+  page: BrowserPage,
+  scope: "active" | "decisions" | "done" | "all",
+  timeout = 5000,
+): Promise<void> {
+  const optionSel = `[data-action="set-scope"][data-value="${scope}"]`;
+  const alreadyVisible = await page.evaluate((sel: string) => Boolean(document.querySelector(sel)), optionSel);
+  if (!alreadyVisible) {
+    await clickReady(page, '[data-testid="scope-filter-btn"]', timeout);
+    await page.waitForSelector(optionSel, { timeout });
+  }
+  await clickReady(page, optionSel, timeout);
+}
+
 /** 由测试写入标记文件决定结束时机，避免固定时长等待与真实模型依赖。 */
 export function controlledRunScript(doneFile: string, codeFile: string): string {
   const q = (p: string) => `'${p.replace(/'/g, "'\\''")}'`;

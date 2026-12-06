@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { AlertTriangle, Columns2, FileText, RefreshCw, Search, ShieldCheck } from "lucide-react";
+import { AlertTriangle, Columns2, FileText, Maximize2, Minimize2, RefreshCw, Search, ShieldCheck } from "lucide-react";
 import type { RequirementDetail } from "../../../core/types.ts";
 import { t, translateRef } from "../../i18n.ts";
 import { queryClient, queryKeys, useDiffQuery } from "../../queries.ts";
@@ -20,7 +20,19 @@ function DiffCode({ lines }: { lines: string[] }) {
   return <ScrollArea className="diff-code h-auto" overscrollContain><div dangerouslySetInnerHTML={{ __html: html }} /></ScrollArea>;
 }
 
-export function DiffViewerPanel({ d, inDrawer = false }: { d: RequirementDetail; inDrawer?: boolean }) {
+export function DiffViewerPanel({
+  d,
+  inDrawer = false,
+  inInspector = false,
+  isInspectorWide = false,
+  onToggleInspectorWidth,
+}: {
+  d: RequirementDetail;
+  inDrawer?: boolean;
+  inInspector?: boolean;
+  isInspectorWide?: boolean;
+  onToggleInspectorWidth?: () => void;
+}) {
   const language = useUiStore((s) => s.language);
   const activeProjectId = useUiStore((s) => s.activeProjectId);
   const storeSelectedDiffFile = useUiStore((s) => s.selectedDiffFile);
@@ -144,22 +156,41 @@ export function DiffViewerPanel({ d, inDrawer = false }: { d: RequirementDetail;
                 </SegmentedControlItem>
               </SegmentedControl>
             )}
-            <Button
-              size="sm"
-              variant="ghost"
-              type="button"
-              data-testid={tid("dock-diff-to-drawer-btn")}
-              onClick={() => {
-                if (inDrawer) {
-                  setWorkspaceTab("diff");
-                } else {
+            {inInspector ? (
+              <Button
+                size="icon-sm"
+                variant="ghost"
+                type="button"
+                className="text-muted-foreground hover:text-foreground"
+                data-testid={tid("dock-diff-to-drawer-btn")}
+                aria-label={t(language, isInspectorWide ? "center.inspectorRestoreWidth" : "center.inspectorExpandWide")}
+                title={t(language, isInspectorWide ? "center.inspectorRestoreWidth" : "center.inspectorExpandWide")}
+                onClick={() => {
                   setDrawerOpen(true);
-                  setDrawerTab("diff");
-                }
-              }}
-            >
-              {inDrawer ? t(language, "changes.openInMain") : t(language, "changes.dockToDrawer")}
-            </Button>
+                  setWorkspaceTab("diff");
+                  onToggleInspectorWidth?.();
+                }}
+              >
+                <Icon icon={isInspectorWide ? Minimize2 : Maximize2} size={14} />
+              </Button>
+            ) : (
+              <Button
+                size="sm"
+                variant="ghost"
+                type="button"
+                data-testid={tid("dock-diff-to-drawer-btn")}
+                onClick={() => {
+                  if (inDrawer) {
+                    setWorkspaceTab("diff");
+                  } else {
+                    setDrawerOpen(true);
+                    setDrawerTab("diff");
+                  }
+                }}
+              >
+                {inDrawer ? t(language, "changes.openInMain") : t(language, "changes.dockToDrawer")}
+              </Button>
+            )}
             {!isDone && (
               <Button
                 size="icon-sm"

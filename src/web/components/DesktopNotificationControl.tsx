@@ -95,7 +95,7 @@ export function DesktopNotificationControl() {
         data-state={availability}
         title={statusLabel}
         aria-label={`${t(language, "notification.control.title")}: ${statusLabel}`}
-        render={<Button size="icon-xs" type="button" variant="ghost" />}
+        render={<Button size="icon-sm" type="button" variant="ghost" className="text-muted-foreground hover:text-foreground" />}
       >
         <Icon icon={icon} size={14} />
       </PopoverTrigger>

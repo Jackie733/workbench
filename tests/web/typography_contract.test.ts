@@ -73,7 +73,7 @@ describe("REQ-032 可读字号契约", () => {
   test("关键辅助信息不低于 12px，.xs 作为次级正文不低于 12px", () => {
     const selectors = [
       ".sb-group-head",
-      ".sb-scope-count",
+      ".sb-scope-trigger",
       ".sb-head",
       ".sb-badge",
       ".sb-harness-name",
