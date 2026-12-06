@@ -255,7 +255,8 @@ export function WorkspaceView() {
 
   const canResetSandbox = s.stage === "planning" && Boolean(s.designHash) && !s.lastFeedback &&
     Boolean(reqData?.sandbox) && Boolean(s.revisedFromCoding || (reqData?.sandboxDrift?.aheadCount ?? 0) > 0);
-  const dirtyBaseline = s.stage === "planning" && Boolean(s.designHash) && Boolean(project?.git?.isGitRepo && project.git.dirty);
+  const worktreeEnabled = project?.project?.worktree?.enabled !== false;
+  const dirtyBaseline = !worktreeEnabled && s.stage === "planning" && Boolean(s.designHash) && Boolean(project?.git?.isGitRepo && project.git.dirty);
   const confirmApproval: ConfirmApproval = (label, run) => {
     if (canResetSandbox || dirtyBaseline) setApproval({ label, run });
     else return run(false);

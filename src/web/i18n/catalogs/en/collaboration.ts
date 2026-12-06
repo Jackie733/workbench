@@ -605,6 +605,7 @@ export const messages: Record<keyof typeof zhCN, string> = {
   "approval.reasonPlaceholder": "Optional: brief reason for denial to guide the agent…",
   "approval.allowOnce": "Allow once",
   "approval.allowForRun": "Allow similar this run",
+  "approval.allowAllForRun": "Trust this run",
   "approval.deny": "Deny",
   "approval.bannerWaiting": "Approval ({count})",
   "approval.sidebarTitle": "{count} pending approval request(s)",

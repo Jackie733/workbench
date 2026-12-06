@@ -51,6 +51,7 @@ const CODEX_CAPABILITIES: DriverCapabilities = {
   interactiveApproval: true,
   tokenStreaming: true,
   nativeResume: true,
+  osSandbox: "native",
 };
 
 interface RpcMessage {

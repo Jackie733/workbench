@@ -436,10 +436,10 @@ export function buildExecutionPrompt(
 
     const reviewGuideline2En = isStaticFast
       ? "2. Fast Static Review Mode: all required automated checks already passed and the spec, design summary, and diff are inlined below. Converge in 1–2 turns directly from the inlined materials WITHOUT booting ephemeral servers or re-running passing test suites; only read extra source files on demand when verifying a suspected real bug."
-      : `2. Reuse matching verification logs under \`${itemDirHint}/evidence/\` first; when key automated checks are missing/stale, or when runtime/HTTP/UI behavior requires independent active verification, you MAY run ${fastVerifyHint}, ephemeral local server curls, or headless browser checks synchronously inside the current command.`;
+      : `2. Reuse matching verification logs under \`${itemDirHint}/evidence/\` first; keep review concise and time-boxed. Only when key automated checks are missing/stale/skipped, or when runtime/UI behavior genuinely cannot be verified from existing passing tests and diff, run ${fastVerifyHint} or a minimal synchronous check — do NOT author large ad-hoc server harnesses when existing targeted tests already passed.`;
     const reviewGuideline2Zh = isStaticFast
       ? "2. 轻量静态直投模式：必需自动化检查已全部通过，且规范、方案速览与代码 Diff 已内联在下文。请直接基于内联材料在 1–2 轮内快速收敛给出高信噪比审查结论，**无需启动临时服务或重跑已通过的测试套件**；仅在发现疑似确定性缺陷且需核实上下文时再按需只读查阅源码。"
-      : `2. 优先复用匹配证据：先核验 \`${itemDirHint}/evidence/\` 中与当前代码快照一致的验证日志；若关键自动化证据缺失/过期，或需主动复核服务接口与前端交互，可在同一命令内同步运行${fastVerifyHint}、启动临时沙箱服务并用 curl / 无头浏览器实测真实路径。`;
+      : `2. 优先复用匹配证据并保持审查精炼克制：先核验 \`${itemDirHint}/evidence/\` 中与当前代码快照一致的验证日志；仅当关键自动化证据缺失、过期、被跳过，或存在单靠代码与已通过定向测试无法判断的运行态疑点时，才在同一命令内同步运行${fastVerifyHint}或最小化实测，禁止在已有定向测试通过时再从零编写大型临时服务脚本。`;
 
     return (
       isEn
@@ -536,7 +536,7 @@ export function buildExecutionPrompt(
             `   - \`design.md\` (for coding & review agents): MUST begin at the top with a short \`## Human Summary\` section (3–5 concise plain-language bullets: core approach, user/system impact scope, key risks), followed by the technical implementation plan (adapt detail to complexity; skip boilerplate).`,
             "3. Append verifiable acceptance criteria in a fenced `workbench-criteria` JSON block at the end of `design.md`: ALL objectively verifiable behavior (logic, state transitions, API contracts, DOM interactions, persistence) MUST be automated via `command` checks (fast typecheck/lint + targeted unit/integration/headless browser tests). Do NOT put slow full-repository E2E suites in `required: true` unless the change alters shared core infrastructure across the whole repo (mark optional full-repo regression as `\"required\": false`). Strictly restrict `\"kind\":\"manual\"` to purely subjective visual/UX judgment or unmockable external environments, default it to `\"required\":false` unless explicitly requested by the human, and briefly state why it cannot be automated:",
             '```workbench-criteria\n[{"id":"AC-1","description":"Core behavior passes targeted test","required":true,"command":"bun test tests/feature.test.ts"},{"id":"AC-2","description":"Subjective visual polish check (optional; cannot be automated cleanly)","required":false,"kind":"manual","steps":"Open workspace page and verify visual alignment"}]\n```',
-            "4. ONLY when genuine architectural/product forks require human sign-off, append an optional `workbench-decisions` JSON block (2-4 options per item, marking one `recommended: true`); when pending decisions exist, you may defer criteria until resolved:",
+            "4. ONLY when genuine product trade-offs or irreversible architectural forks require human sign-off (NEVER for obvious consistency tweaks where one best practice is clear — apply the obvious choice directly and summarize it in `design.md`), append an optional `workbench-decisions` JSON block (2-4 options per item, marking one `recommended: true`); when pending decisions exist, you may defer criteria until resolved:",
             '```workbench-decisions\n[{"id":"D-1","question":"Choose storage strategy?","options":[{"id":"opt-a","label":"SQLite local file","description":"Zero external dependency","recommended":true},{"id":"opt-b","label":"JSON file","description":"Simpler diff"}]}]\n```',
             "5. Optional context pack: list exact target files/symbols to edit in `design.md` (backtick paths or a `workbench-context` JSON block `{\"files\":[\"src/...\"],\"symbols\":[\"fn\"]}`) so the coding phase can pre-load them on Turn 1. Design only in this turn — do NOT edit business source code. End the turn once design.md is written; Workbench will automatically sync and submit it for human approval.",
             "",
@@ -556,7 +556,7 @@ export function buildExecutionPrompt(
             `   - \`design.md\`（面向编码 Agent 与评审者）：顶部必须先写简短的 \`## 人类速览\`（3–5 条精炼人话要点：核心实现思路、影响范围、关键风险），其后再写给研发 Agent 看的技术方案（按复杂度自适应详略，无需凑固定模板章节）。`,
             "3. 在 `design.md` 末尾附带 `workbench-criteria` JSON 代码块声明验收条件：凡是可客观判定的行为（逻辑、状态流转、接口契约、DOM 交互、持久化）必须写成自动化 `command` 检查（优先选用快速 typecheck/lint 与本需求定向单测/集成/无头浏览器脚本；普通需求勿将耗时全仓 E2E 设为 `required: true`，必要时可设为 `\"required\": false`）。`\"kind\":\"manual\"` 严格限于纯主观视觉/交互手感或无法模拟的外部真实环境，默认设为 `\"required\":false`（除非人类明确要求必需），并在描述/步骤中简述无法自动化的原因：",
             '```workbench-criteria\n[{"id":"AC-1","description":"核心逻辑定向测试通过","required":true,"command":"bun test tests/feature.test.ts"},{"id":"AC-2","description":"主观视觉与交互手感复核（可选；纯主观体验无法自动化）","required":false,"kind":"manual","steps":"打开工作区页面检查视觉层次与交互手感"}]\n```',
-            "4. 仅当存在真正需要人类拍板的选型/边界分叉时，在 `design.md` 末尾可选附带 `workbench-decisions` JSON 代码块（每题 2-4 个选项并标出 `recommended: true`；存在待拍板决策时可暂缓补齐验收条件）：",
+            "4. 仅当存在真正需要人类拍板的产品取舍或不可逆架构分叉时，才在 `design.md` 末尾附带可选 `workbench-decisions` JSON 代码块（每题 2-4 个选项并标出 `recommended: true`；存在待拍板决策时可暂缓补齐验收条件）；对于显而易见的一致性统一或最佳工程实践，直接采纳并在方案中说明即可，**不要为了微小细节出决策题打断人类**：",
             '```workbench-decisions\n[{"id":"D-1","question":"数据持久化选型？","options":[{"id":"opt-a","label":"本地 JSON 文件","description":"零外部依赖、易于审计","recommended":true},{"id":"opt-b","label":"SQLite 数据库","description":"查询更强"}]}]\n```',
             "5. 可选上下文清单：在 `design.md` 中用反引号标明待改文件路径（或附带 `workbench-context` JSON 块 `{\"files\":[\"src/...\"],\"symbols\":[\"fn\"]}`），编码阶段将自动预装目标源码减少重复探索。本轮仅完成设计方案，不要修改业务源码或进入编码实施；方案写完后直接结束本轮，工作台将自动同步文件并提交人类审阅批准。",
             "",
@@ -712,11 +712,11 @@ export function buildExecutionPrompt(
       : "";
 
   const step2En = hasDistinctFullCmd
-    ? `2. Modify only code and tests relevant to this requirement; run ${fastVerifyHint} and targeted tests for your changes locally, and do NOT run \`wb verify ${reqId} --all\` or the slow full suite (\`${fullCmd}\`) inside this turn — Workbench runs post-gate verification automatically on exit.${scopeGuardEn}`
-    : `2. Modify only code and tests relevant to this requirement, and run fast or targeted checks locally as needed.${scopeGuardEn}`;
+    ? `2. Modify only code and tests relevant to this requirement; run ${fastVerifyHint} and targeted tests for your changes locally, and do NOT run \`wb verify ${reqId} --all\`, unrelated test suites, the slow full suite (\`${fullCmd}\`), or create ad-hoc \`/tmp\` git worktrees inside this turn — Workbench runs post-gate verification automatically on exit.${scopeGuardEn}`
+    : `2. Modify only code and tests relevant to this requirement, and run fast or targeted checks for your touched files locally; do NOT run unrelated heavy test suites or create ad-hoc \`/tmp\` git worktrees.${scopeGuardEn}`;
   const step2Zh = hasDistinctFullCmd
-    ? `2. 只改动与本需求相关的代码与测试；本地验证只需运行${fastVerifyHint}及本次新增/相关的定向测试，禁止在本轮内执行 \`wb verify ${reqId} --all\` 或耗时的全量测试（\`${fullCmd}\`），工作台会在你退出后统一执行并记录验收证据。${scopeGuardZh}`
-    : `2. 只改动与本需求相关的代码与测试，并按需在本地运行快速检查或定向测试验证改动正确性。${scopeGuardZh}`;
+    ? `2. 只改动与本需求相关的代码与测试；本地验证只需运行${fastVerifyHint}及本次新增/相关的定向测试，禁止在本轮内执行 \`wb verify ${reqId} --all\` 或耗时的全量测试（\`${fullCmd}\`），亦禁止运行无关测试套件或私建 \`/tmp\` 临时 git worktree，工作台会在你退出后统一执行并记录验收证据。${scopeGuardZh}`
+    : `2. 只改动与本需求相关的代码与测试，并仅在本地运行快速检查或本次改动相关的定向测试；禁止运行无关重型测试套件或私建 \`/tmp\` 临时 git worktree。${scopeGuardZh}`;
 
   return (
     isEn

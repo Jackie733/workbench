@@ -181,6 +181,7 @@ export const messages = {
   "accept.screenshotsCount": "已采集 {count} 张界面截图",
   "accept.openDeliverAfter": "验收后顺手打开一键交付",
   "accept.exitAccept": "验收通过",
+  "accept.quickAcceptDeliver": "验收并交付",
   "accept.exitReject": "打回修改",
   "accept.exitRevisePlan": "推翻方案（revisePlan）",
   "sandbox.setupFailed.title": "沙箱初始化脚本（setupScript）执行失败",

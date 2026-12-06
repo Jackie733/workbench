@@ -27,6 +27,19 @@ export function guardRequirementRunLock(requirementId: string, projectId?: strin
   return true;
 }
 
+/** 非阻塞审查专用：仅当存在非只读 review 的写任务（design/implement/fix）运行时才加锁。 */
+export function findRequirementWriteLockRun(requirementId: string, projectId?: string | null): ActiveRunItem | null {
+  const run = findRequirementLockingRun(requirementId, projectId);
+  if (!run || run.action === "review") return null;
+  return run;
+}
+
+export function guardRequirementWriteLock(requirementId: string, projectId?: string | null): boolean {
+  if (!findRequirementWriteLockRun(requirementId, projectId)) return false;
+  useUiStore.getState().showToastKey("toast.agentRunning", undefined, true);
+  return true;
+}
+
 /** 命令式读取当前需求独立的只读研讨（ask）运行状态。 */
 export function findRequirementAskRun(requirementId: string, projectId?: string | null): ActiveRunItem | null {
   return (

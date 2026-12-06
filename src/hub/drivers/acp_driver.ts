@@ -1011,6 +1011,7 @@ const ACP_CAPABILITIES: DriverCapabilities = {
   interactiveApproval: true,
   tokenStreaming: true,
   nativeResume: true,
+  osSandbox: "none",
 };
 
 function dedupeArgs(args: readonly string[]): string[] {

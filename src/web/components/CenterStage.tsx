@@ -366,8 +366,9 @@ export function CenterStage() {
       reqData?.sandbox &&
       (s.revisedFromCoding || (reqData?.sandboxDrift?.aheadCount ?? 0) > 0),
   );
+  const worktreeEnabled = project?.project?.worktree?.enabled !== false;
   const dirtyBaseline = Boolean(
-    s && s.stage === "planning" && s.designHash && project?.git?.isGitRepo && project.git.dirty,
+    !worktreeEnabled && s && s.stage === "planning" && s.designHash && project?.git?.isGitRepo && project.git.dirty,
   );
   const confirmApproval: ConfirmApproval = (label, run) => {
     if (canResetSandbox || dirtyBaseline) setApprovalConfirm({ label, run });

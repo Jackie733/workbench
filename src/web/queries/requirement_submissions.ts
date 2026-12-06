@@ -6,7 +6,7 @@ import { useUiStore } from "../stores/uiStore.ts";
 import { runBusy } from "./client.ts";
 import { triggerActiveRun } from "./requirement_execution.ts";
 import { openDeliverModal } from "./requirement_navigation.ts";
-import { guardRequirementRunLock } from "./runs.ts";
+import { guardRequirementRunLock, guardRequirementWriteLock } from "./runs.ts";
 import { sendProjectThreadMessage } from "./threads.ts";
 
 export async function submitNewRequirement(
@@ -221,7 +221,7 @@ export async function submitAcceptance(
 ): Promise<void> {
   const requestProjectId = useUiStore.getState().activeProjectId;
   const id = detail.state.id;
-  if (guardRequirementRunLock(id)) return;
+  if (guardRequirementWriteLock(id)) return;
   const ui = useUiStore.getState();
   const instance = ui.modalInstanceId;
   const note = draft.reason.trim();
@@ -234,6 +234,10 @@ export async function submitAcceptance(
 
   ui.showToastKey("toast.accepted", { id });
   if (draft.openDeliverAfter && useUiStore.getState().activeProjectId === requestProjectId && useUiStore.getState().selectedId === id && useUiStore.getState().modal === null) await openDeliverModal(id, { preferredMode: "local_merge" });
+}
+
+export async function quickAcceptAndDeliver(detail: RequirementDetail): Promise<void> {
+  return submitAcceptance(detail, { reason: "", openDeliverAfter: true });
 }
 
 export async function submitAcceptOverride(
@@ -252,7 +256,7 @@ export async function submitAcceptOverride(
     ui.showToastKey("toast.acceptOverrideReasonRequired", undefined, true);
     return;
   }
-  if (guardRequirementRunLock(detail.state.id)) return;
+  if (guardRequirementWriteLock(detail.state.id)) return;
   const res = await runBusy(() =>
     api.accept(detail.state.id, {
       expectedRevision: detail.state.revision,

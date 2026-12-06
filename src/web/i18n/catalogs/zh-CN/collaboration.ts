@@ -603,6 +603,7 @@ export const messages = {
   "approval.reasonPlaceholder": "可选：拒绝时填写简短理由反馈给 Agent…",
   "approval.allowOnce": "仅本次允许",
   "approval.allowForRun": "本次运行允许同类",
+  "approval.allowAllForRun": "本轮全信任",
   "approval.deny": "拒绝",
   "approval.bannerWaiting": "待审批 ({count})",
   "approval.sidebarTitle": "有 {count} 项待审批权限请求",

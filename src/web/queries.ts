@@ -83,6 +83,7 @@ export {
   submitRevisePlan,
   submitFeedback,
   submitAcceptance,
+  quickAcceptAndDeliver,
   submitAcceptOverride,
   submitLifecycle,
   submitAnnotation,

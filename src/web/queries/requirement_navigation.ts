@@ -5,7 +5,7 @@ import { useUiStore } from "../stores/uiStore.ts";
 import { queryClient, queryKeys, runBusy } from "./client.ts";
 import { openRequirement, switchProject } from "./hub.ts";
 import { approveAndImplement, dispatchDesignReview, dispatchFixFromReview, executeVerify, setRequirementTierAction, syncSandboxBaseAction, triggerActiveRun } from "./requirement_execution.ts";
-import { guardRequirementRunLock, hydrateRunLog, hydrateRunTrace } from "./runs.ts";
+import { guardRequirementRunLock, guardRequirementWriteLock, hydrateRunLog, hydrateRunTrace } from "./runs.ts";
 import { resolveAttentionProjectId, type AttentionNotice } from "../notifications/attention.ts";
 
 export async function openDeliverModal(
@@ -53,7 +53,8 @@ export async function handleBannerAction(
 ): Promise<void> {
   const requestProjectId = useUiStore.getState().activeProjectId;
   const id = detail.state.id;
-  if (guardRequirementRunLock(id)) return;
+  const isAcceptAction = actionId === "accept" || actionId === "accept_override";
+  if (isAcceptAction ? guardRequirementWriteLock(id) : guardRequirementRunLock(id)) return;
   const rev = detail.state.revision;
   const ui = useUiStore.getState();
 

@@ -26,6 +26,10 @@ export const EXECUTION_SPEED_PROFILES = ["standard", "turbo"] as const;
 
 export type ExecutionSpeedProfile = (typeof EXECUTION_SPEED_PROFILES)[number];
 
+export const EXECUTION_AUTONOMY_MODES = ["sandbox_auto", "full_auto", "cautious"] as const;
+
+export type ExecutionAutonomyMode = (typeof EXECUTION_AUTONOMY_MODES)[number];
+
 export interface ModelTarget {
   harness: HarnessId;
   model: string;
@@ -50,6 +54,8 @@ export interface RoutingConfig {
   autoHeal?: boolean;
   /** Execution speed & cost profile: "turbo" enables session reuse, adaptive effort, fast-first cascade, and small-diff review skip. */
   speedProfile?: ExecutionSpeedProfile;
+  /** Execution autonomy level: "sandbox_auto" (default, 0-popup inside worktree/sandbox), "full_auto" (never block on human), or "cautious" (strict command allowlist). */
+  autonomyMode?: ExecutionAutonomyMode;
   /** Fine-grained override: allow reusing a healthy same-model `design` session on first `implement`. */
   reuseDesignSession?: boolean;
   /** Fine-grained override: skip auto-review for small, low-risk, test-verified diffs (manual review remains available). */

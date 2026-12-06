@@ -1,5 +1,5 @@
 import { Folder, GitBranch, Globe, Layers, RefreshCw, Settings, ShieldCheck } from "lucide-react";
-import { DEFAULT_PROJECT_ROUTING, type GitRemoteProvider, type OutputLanguage } from "../../core/types.ts";
+import { DEFAULT_PROJECT_ROUTING, type ExecutionAutonomyMode, type GitRemoteProvider, type OutputLanguage } from "../../core/types.ts";
 import type { ModelTarget, RoutingConfig } from "../../hub/types.ts";
 import { api } from "../api.ts";
 import { t, type MessageKey } from "../i18n.ts";
@@ -26,6 +26,7 @@ import { Button } from "./ui/button.tsx";
 import { Checkbox } from "./ui/checkbox.tsx";
 import { DialogFooter, DialogHeader, DialogPanel, DialogTitle } from "./ui/dialog.tsx";
 import { Label } from "./ui/label.tsx";
+import { Radio, RadioGroup } from "./ui/radio-group.tsx";
 
 type RoutingModalData = Extract<ModalState, { kind: "routing" }>;
 type ResolvedSection = "routing" | "verification" | "repository" | "global";
@@ -485,6 +486,52 @@ export function RoutingSettingsModal({
                         <span>{t(language, "routing.turboModeLabel")}</span>
                       </Label>
                     </div>
+                  </div>
+
+                  <div className={sectionCard} data-testid="routing-autonomy-section">
+                    <h3 className="text-sm font-semibold">{t(language, "routing.autonomyTitle")}</h3>
+                    <RadioGroup
+                      className="gap-2"
+                      value={cfg.autonomyMode ?? "sandbox_auto"}
+                      onValueChange={(next) =>
+                        updateDraft((base) => ({
+                          ...base,
+                          autonomyMode: next as ExecutionAutonomyMode,
+                        }))
+                      }
+                    >
+                      {(
+                        [
+                          {
+                            value: "sandbox_auto",
+                            titleKey: "routing.autonomySandboxAuto",
+                            descKey: "routing.autonomySandboxAutoDesc",
+                          },
+                          {
+                            value: "full_auto",
+                            titleKey: "routing.autonomyFullAuto",
+                            descKey: "routing.autonomyFullAutoDesc",
+                          },
+                          {
+                            value: "cautious",
+                            titleKey: "routing.autonomyCautious",
+                            descKey: "routing.autonomyCautiousDesc",
+                          },
+                        ] as const
+                      ).map((opt) => (
+                        <Label
+                          key={opt.value}
+                          data-testid={`routing-autonomy-${opt.value}`}
+                          className="flex w-full cursor-pointer items-start gap-2.5 rounded-lg border p-2.5 has-data-checked:border-primary/48 has-data-checked:bg-accent/50"
+                        >
+                          <Radio className="mt-0.5" value={opt.value} />
+                          <div>
+                            <div className="text-[13px] font-semibold">{t(language, opt.titleKey)}</div>
+                            <div className="muted xs mt-0.5 font-normal">{t(language, opt.descKey)}</div>
+                          </div>
+                        </Label>
+                      ))}
+                    </RadioGroup>
                   </div>
                 </div>
               )

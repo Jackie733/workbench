@@ -27,8 +27,8 @@ export async function handleRunApprovalRoutes(
     const approvalId = decodeURIComponent(resolveMatch[2]!);
     const body = await readBody(req);
     const decision = body.decision;
-    if (decision !== "allow_once" && decision !== "allow_for_run" && decision !== "deny") {
-      throw new WorkbenchError("invalid_input", "decision 必须是 allow_once、allow_for_run 或 deny");
+    if (decision !== "allow_once" && decision !== "allow_for_run" && decision !== "allow_all_for_run" && decision !== "deny") {
+      throw new WorkbenchError("invalid_input", "decision 必须是 allow_once、allow_for_run、allow_all_for_run 或 deny");
     }
     if (body.reason !== undefined && typeof body.reason !== "string") {
       throw new WorkbenchError("invalid_input", "reason 必须是字符串");

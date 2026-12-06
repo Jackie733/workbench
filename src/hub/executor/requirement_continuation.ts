@@ -494,13 +494,16 @@ export async function continueRequirementRun({
   // Skips any model already tried AND any quota pool already hit by rateLimit in this chain.
   const attempt = input.autoFallbackAttempt ?? 0;
   const isExplicitOverride = Boolean(input.harness && input.model) && attempt === 0;
+  const isAutoReviewTimedOutWithoutVerdict =
+    input.isAutoReview === true && job.timedOut && !job.cancelled && !parsedReview;
   const shouldAutoFallback =
     status === "failed" &&
     !job.cancelled &&
-    !job.timedOut &&
     attempt < MAX_AUTO_FALLBACK_ATTEMPTS &&
-    ((!isExplicitOverride && (modelUnavailable || rateLimited)) ||
-      (input.isAutoReview === true && (reviewParseFailed || modelUnavailable || rateLimited)));
+    (isAutoReviewTimedOutWithoutVerdict ||
+      (!job.timedOut &&
+        ((!isExplicitOverride && (modelUnavailable || rateLimited)) ||
+          (input.isAutoReview === true && (reviewParseFailed || modelUnavailable || rateLimited)))));
 
   if (shouldAutoFallback && !alreadyRunning()) {
     try {

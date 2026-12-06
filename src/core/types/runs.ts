@@ -10,14 +10,17 @@ export type RunHandoffMode = "first_run" | "native_resume" | "fresh_handoff";
 
 export type SteerMode = "native_mid_turn" | "cancel_and_continue" | "none";
 
+export type DriverOsSandboxMode = "native" | "hub_wrapped" | "none";
+
 export interface DriverCapabilities {
   steerMode: SteerMode;
   interactiveApproval: boolean;
   tokenStreaming: boolean;
   nativeResume: boolean;
+  osSandbox?: DriverOsSandboxMode;
 }
 
-export type ApprovalDecision = "allow_once" | "allow_for_run" | "deny";
+export type ApprovalDecision = "allow_once" | "allow_for_run" | "allow_all_for_run" | "deny";
 export type ApprovalKind = "file_write" | "command" | "other";
 export type ApprovalRiskLevel = "medium" | "high";
 export type ApprovalResolutionStatus =

@@ -8,7 +8,7 @@ import { WorkbenchError } from "../../core/errors.ts";
 import { canonicalRoot, resolveSafePath } from "../../core/fs.ts";
 import { observeGitSnapshot } from "../../core/git.ts";
 import { resolveCodeRoot } from "../../core/sandbox.ts";
-import { screenshotStagingDir } from "../../core/screenshots.ts";
+import { resolveBrowserEnvOverrides, screenshotStagingDir } from "../../core/screenshots.ts";
 import { MAX_RUN_LOG_BYTES, WORKBENCH_DIR, type AgentRunRecord, type RequirementDetail, type RunContextSnapshot } from "../../core/types.ts";
 import { clipHeadTailUtf8, sanitizeOutput } from "../../core/validate.ts";
 import { evaluateApproval } from "../../core/validity.ts";
@@ -20,9 +20,11 @@ import {
   estimateRequirementComplexity,
   resolveAdaptiveReasoningEffort,
   resolveCascadeTarget,
+  resolveEffectiveAutonomyMode,
   resolveEffectiveSpeedConfig,
   resolveRouteCandidates,
 } from "../routing.ts";
+import { buildAgentGitGuardEnv, wrapSpawnWithOsSandbox } from "../sandbox_guard.ts";
 import { attachRunDriverSession } from "../drivers/session.ts";
 import type { DriverAttachOptions, DriverCapabilities, RunPermissionPolicy } from "../drivers/types.ts";
 import { isModelCoolingDown } from "../telemetry.ts";
@@ -504,6 +506,8 @@ export async function executeRequirementRun(
   }
   const childEnv: NodeJS.ProcessEnv = {
     ...process.env,
+    ...buildAgentGitGuardEnv(process.env),
+    ...resolveBrowserEnvOverrides(process.env),
     ...buildHarnessIsolationEnv(target.harness),
     PATH: `${shimBin}:${process.env.PATH ?? ""}`,
     WORKBENCH_ROOT: base,
@@ -515,18 +519,42 @@ export async function executeRequirementRun(
     ...buildHarnessSessionEnv(target.harness, { readOnly: isReadOnly }),
   };
 
+  const sandboxWriteRoots =
+    permissionPolicy === "read_only"
+      ? []
+      : permissionPolicy === "active_review"
+        ? screenshotOutDir
+          ? [screenshotOutDir]
+          : []
+        : input.action === "design"
+          ? [path.join(base, WORKBENCH_DIR, "items", id)]
+          : [codeRoot, path.join(base, WORKBENCH_DIR), ...(screenshotOutDir ? [screenshotOutDir] : [])];
+
+  const wrappedSpawn =
+    plan.driver.id === "headless_cli" && !host.commandBuilder
+      ? wrapSpawnWithOsSandbox(plan.spawn, {
+          readOnly: permissionPolicy !== "write",
+          allowedWriteRoots: sandboxWriteRoots,
+        })
+      : { spawn: plan.spawn, wrapped: false };
+
+  const effectiveSpawn = wrappedSpawn.spawn;
+  const effectiveCapabilities: DriverCapabilities = wrappedSpawn.wrapped
+    ? { ...plan.capabilities, osSandbox: "hub_wrapped" }
+    : plan.capabilities;
+
   const liveLogPath = path.join(base, WORKBENCH_DIR, "items", id, "runs", `run-${runId}.log`);
   const diskLog = createBufferedDiskAppender(liveLogPath);
   const appendDiskLog = (text: string) => diskLog.append(text);
 
-  const initialCmdLine = `$ ${plan.spawn.displayCommand}\n`;
+  const initialCmdLine = `$ ${effectiveSpawn.displayCommand}\n`;
   let runLogBytes = Buffer.byteLength(initialCmdLine, "utf8");
   host.runLogs.set(runId, initialCmdLine);
   appendDiskLog(initialCmdLine);
-  const child = spawn(plan.spawn.command, plan.spawn.args, {
+  const child = spawn(effectiveSpawn.command, effectiveSpawn.args, {
     cwd: codeRoot,
     detached: process.platform !== "win32",
-    stdio: [plan.spawn.stdioPipe ? "pipe" : "ignore", "pipe", "pipe"],
+    stdio: [effectiveSpawn.stdioPipe ? "pipe" : "ignore", "pipe", "pipe"],
     env: childEnv,
   });
 
@@ -537,7 +565,7 @@ export async function executeRequirementRun(
     action: input.action,
     target,
     driverId: plan.driver.id,
-    capabilities: plan.capabilities,
+    capabilities: effectiveCapabilities,
     quotaPool: poolInfo.quotaPool,
     billingMode: poolInfo.billingMode,
     dispatchReason,
@@ -650,6 +678,7 @@ export async function executeRequirementRun(
     projectMeta?.worktree?.previewCommand,
   ].filter((cmd): cmd is string => typeof cmd === "string" && cmd.trim().length > 0);
 
+  const autonomyMode = resolveEffectiveAutonomyMode(activeRouting);
   host.approvalBroker.registerRun({
     runId,
     root: base,
@@ -661,6 +690,7 @@ export async function executeRequirementRun(
     harness: target.harness,
     screenshotOutDir,
     allowedVerificationCommands,
+    autonomyMode,
   });
 
   const attachOptions: DriverAttachOptions = {

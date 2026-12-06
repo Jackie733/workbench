@@ -17,6 +17,7 @@ function headlessCapabilities(resumedSessionId?: string): DriverCapabilities {
     interactiveApproval: false,
     tokenStreaming: false,
     nativeResume: Boolean(resumedSessionId),
+    osSandbox: "none",
   };
 }
 

@@ -2,7 +2,7 @@ import { AlertTriangle, ExternalLink, Play, RefreshCw, ShieldCheck, Square } fro
 import type { RequirementDetail } from "../../../core/types.ts";
 import { api, screenshotUrl } from "../../api.ts";
 import { t } from "../../i18n.ts";
-import { handleBannerAction, queryClient, queryKeys, useDiffQuery, usePreviewQuery } from "../../queries.ts";
+import { handleBannerAction, quickAcceptAndDeliver, queryClient, queryKeys, useDiffQuery, usePreviewQuery, useRequirementRunLock } from "../../queries.ts";
 import { isManualChecklistCriterion } from "../../state.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
 import { Icon } from "../Icon.tsx";
@@ -28,6 +28,9 @@ export function AcceptanceSummaryPanel({
   const setModal = useUiStore((st) => st.setModal);
   const { data: diffData } = useDiffQuery(activeProjectId, d.state.id, true, false);
   const { data: previewData } = usePreviewQuery(activeProjectId, d.state.id, true);
+  const activeLockRun = useRequirementRunLock(d.state.id);
+  // Non-blocking review: a read-only background review run must never lock the human out of accepting.
+  const writeLocked = Boolean(runLocked && (!activeLockRun || activeLockRun.action !== "review"));
   const s = d.state;
   const preview = previewData?.preview ?? null;
   const cov = d.validity.coverage;
@@ -212,11 +215,24 @@ export function AcceptanceSummaryPanel({
           <Button size="xs" variant="ghost" type="button" onClick={onOpenDiff} data-testid="acceptance-view-diff-btn">
             {t(language, "accept.viewDiffBtn")}
           </Button>
+          {readyForAcceptance && !hasDanger && (
+            <AsyncButton
+              size="xs"
+              type="button"
+              variant="default"
+              data-testid="acceptance-quick-accept-deliver-btn"
+              disabled={busy || writeLocked || !d.validity.acceptanceGate.ok || Boolean(manualPending)}
+              onAction={() => quickAcceptAndDeliver(d)}
+            >
+              {t(language, "accept.quickAcceptDeliver")}
+            </AsyncButton>
+          )}
           <AsyncButton
             size="xs"
             type="button"
+            variant={readyForAcceptance && !hasDanger ? "outline" : "default"}
             data-testid="acceptance-summary-accept-btn"
-            disabled={busy || runLocked || !d.validity.acceptanceGate.ok || Boolean(manualPending)}
+            disabled={busy || writeLocked || !d.validity.acceptanceGate.ok || Boolean(manualPending)}
             aria-describedby={manualPendingHint ? "acceptance-manual-pending-hint" : undefined}
             onAction={() => handleBannerAction(d, "accept")}
           >

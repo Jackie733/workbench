@@ -112,25 +112,61 @@ export interface ResolvedBrowserEnvironment {
 }
 
 function newestChromiumFromPlaywright(): string | null {
-  const cacheDir = path.join(os.homedir(), ".cache", "ms-playwright");
-  let entries: string[] = [];
-  try {
-    entries = fs.readdirSync(cacheDir);
-  } catch {
-    return null;
+  const home = os.homedir();
+  const cacheDirs =
+    process.platform === "darwin"
+      ? [path.join(home, "Library", "Caches", "ms-playwright"), path.join(home, ".cache", "ms-playwright")]
+      : [path.join(home, ".cache", "ms-playwright")];
+
+  for (const cacheDir of cacheDirs) {
+    let entries: string[] = [];
+    try {
+      entries = fs.readdirSync(cacheDir);
+    } catch {
+      continue;
+    }
+    const versions = entries
+      .map((entry) => /^chromium(_headless_shell)?-(\d+)$/.exec(entry))
+      .filter((match): match is RegExpExecArray => Boolean(match))
+      .map((match) => ({ dir: match[0], version: Number(match[2]), headlessShell: Boolean(match[1]) }))
+      .sort((a, b) => b.version - a.version || Number(a.headlessShell) - Number(b.headlessShell));
+    for (const candidate of versions) {
+      const relatives = candidate.headlessShell
+        ? [
+            "chrome-headless-shell-mac-arm64/chrome-headless-shell",
+            "chrome-headless-shell-mac/chrome-headless-shell",
+            "chrome-headless-shell-linux64/chrome-headless-shell",
+            "chrome-headless-shell-linux/chrome-headless-shell",
+          ]
+        : [
+            "chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
+            "chrome-mac/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
+            "chrome-mac-arm64/Chromium.app/Contents/MacOS/Chromium",
+            "chrome-mac/Chromium.app/Contents/MacOS/Chromium",
+            "chrome-linux64/chrome",
+            "chrome-linux/chrome",
+          ];
+      for (const relative of relatives) {
+        const full = path.join(cacheDir, candidate.dir, relative);
+        if (fs.existsSync(full)) return full;
+      }
+    }
   }
-  const versions = entries
-    .map((entry) => /^chromium(_headless_shell)?-(\d+)$/.exec(entry))
-    .filter((match): match is RegExpExecArray => Boolean(match))
-    .map((match) => ({ dir: match[0], version: Number(match[2]), headlessShell: Boolean(match[1]) }))
-    .sort((a, b) => b.version - a.version || Number(a.headlessShell) - Number(b.headlessShell));
-  for (const candidate of versions) {
-    const relatives = candidate.headlessShell
-      ? ["chrome-headless-shell-linux64/chrome-headless-shell", "chrome-headless-shell-linux/chrome-headless-shell"]
-      : ["chrome-linux64/chrome", "chrome-linux/chrome", "chrome-mac/Chromium.app/Contents/MacOS/Chromium"];
-    for (const relative of relatives) {
-      const full = path.join(cacheDir, candidate.dir, relative);
+  return null;
+}
+
+function chromiumFromMacApplications(): string | null {
+  if (process.platform !== "darwin") return null;
+  const candidates = [
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    "/Applications/Chromium.app/Contents/MacOS/Chromium",
+    "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+  ];
+  for (const full of candidates) {
+    try {
       if (fs.existsSync(full)) return full;
+    } catch {
+      // Ignore unreadable /Applications entries.
     }
   }
   return null;
@@ -177,7 +213,7 @@ function resolvePuppeteerModule(): string | null {
 /** Resolves Chromium and puppeteer-core without adding dependencies; explicit env paths are authoritative. */
 export function resolveBrowserEnvironment(): ResolvedBrowserEnvironment {
   const explicitChrome = process.env.WORKBENCH_CHROME_PATH?.trim();
-  const chromePath = explicitChrome || newestChromiumFromPlaywright() || chromiumFromPathEnv();
+  const chromePath = explicitChrome || newestChromiumFromPlaywright() || chromiumFromPathEnv() || chromiumFromMacApplications();
   if (!chromePath) {
     return {
       ok: false,
@@ -211,6 +247,23 @@ export function resolveBrowserEnvironment(): ResolvedBrowserEnvironment {
   }
   const puppeteerPath = resolvePuppeteerModule();
   return { ok: true, chromePath, puppeteerPath, reason: null };
+}
+
+/**
+ * Returns non-destructive env overrides (`WORKBENCH_CHROME_PATH`, `WORKBENCH_PUPPETEER_PATH`)
+ * so `wb verify` and agent subprocesses immediately locate local Chrome without hunting `/Applications`.
+ */
+export function resolveBrowserEnvOverrides(baseEnv: NodeJS.ProcessEnv = process.env): Record<string, string> {
+  const env = resolveBrowserEnvironment();
+  if (!env.ok) return {};
+  const out: Record<string, string> = {};
+  if (!baseEnv.WORKBENCH_CHROME_PATH?.trim() && env.chromePath) {
+    out.WORKBENCH_CHROME_PATH = env.chromePath;
+  }
+  if (!baseEnv.WORKBENCH_PUPPETEER_PATH?.trim() && env.puppeteerPath) {
+    out.WORKBENCH_PUPPETEER_PATH = env.puppeteerPath;
+  }
+  return out;
 }
 
 interface BrowserPageLike {

@@ -391,6 +391,12 @@ export async function handleRequirementWorkflowRoutes(req: Request, url: URL, me
       overrideReason: typeof body.overrideReason === "string" ? body.overrideReason : undefined,
       acceptedRisks: readStringArray(body.acceptedRisks),
     });
+    // Non-blocking review: once the human accepts, stop any in-flight read-only background review immediately.
+    for (const activeRun of deps.executor.getActiveRuns(base)) {
+      if (activeRun.requirementId === id && activeRun.action === "review") {
+        deps.executor.cancelRun(activeRun.id);
+      }
+    }
     const projectMeta = getProjectStatus(base).project;
     let githubSyncWarning: string | undefined;
     let githubSyncWarningRef: StructuredMessageRef | undefined;

@@ -55,9 +55,6 @@ export function ApprovalInlineCard({
           </Badge>
           <span className="approval-inline-tool">{item.toolName}</span>
         </div>
-        <code className="approval-inline-rule" title={item.ruleKey}>
-          {item.ruleKey}
-        </code>
       </div>
 
       <div className="approval-inline-reason">{item.reason}</div>
@@ -110,6 +107,17 @@ export function ApprovalInlineCard({
           onClick={() => void handleDecision("allow_for_run")}
         >
           <span>{t(language, "approval.allowForRun")}</span>
+        </Button>
+        <Button
+          size="xs"
+          type="button"
+          variant="outline"
+          data-testid="approval-allow-all-btn"
+          disabled={submitting !== null}
+          loading={submitting === "allow_all_for_run"}
+          onClick={() => void handleDecision("allow_all_for_run")}
+        >
+          <span>{t(language, "approval.allowAllForRun")}</span>
         </Button>
         <Button
           size="xs"

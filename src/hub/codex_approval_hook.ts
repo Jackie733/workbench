@@ -70,7 +70,7 @@ export function createCodexApprovalHook(
   const source = `try {
     const body = await Bun.stdin.text();
     const response = await fetch(${JSON.stringify(server.url.href)}, {
-      method: "POST", headers: { authorization: ${JSON.stringify(token)} }, body
+      method: "POST", headers: { authorization: ${JSON.stringify(token)} }, body, proxy: ""
     });
     if (!response.ok) throw new Error("审批服务不可用");
     process.stdout.write(await response.text());

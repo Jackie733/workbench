@@ -130,7 +130,7 @@ export type CustomCommandBuilder = (
 const ACTION_TIMEOUT_DEFAULTS: Record<AgentAction, { idleTimeoutMs: number; maxDurationMs: number }> = {
   ask: { idleTimeoutMs: 5 * 60_000, maxDurationMs: 20 * 60_000 },
   design: { idleTimeoutMs: 10 * 60_000, maxDurationMs: 60 * 60_000 },
-  review: { idleTimeoutMs: 10 * 60_000, maxDurationMs: 60 * 60_000 },
+  review: { idleTimeoutMs: 4 * 60_000, maxDurationMs: 15 * 60_000 },
   implement: { idleTimeoutMs: 15 * 60_000, maxDurationMs: 2 * 60 * 60_000 },
   fix: { idleTimeoutMs: 15 * 60_000, maxDurationMs: 2 * 60 * 60_000 },
 };

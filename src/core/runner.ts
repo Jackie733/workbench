@@ -9,6 +9,7 @@ import { WorkbenchError } from "./errors.ts";
 import { atomicWriteJson, canonicalRoot, readJsonStrict, withNamedAdvisoryLock } from "./fs.ts";
 import { observeGitSnapshot } from "./git.ts";
 import { resolveCodeRoot } from "./sandbox.ts";
+import { resolveBrowserEnvOverrides } from "./screenshots.ts";
 import { MAX_EVIDENCE_BYTES, WORKBENCH_DIR, type RequirementDetail, type VerificationRecord } from "./types.ts";
 import { clipHeadTailUtf8, isSafeText, sanitizeOutput } from "./validate.ts";
 import { isManualCriterion } from "./validity.ts";
@@ -59,7 +60,7 @@ function executeShellCommand(
     const shell = isWin ? "cmd.exe" : "bash";
     const shellArgs = isWin ? ["/d", "/s", "/c", command] : ["-lc", command];
 
-    const childEnv: NodeJS.ProcessEnv = { ...process.env, ...extraEnv };
+    const childEnv: NodeJS.ProcessEnv = { ...process.env, ...resolveBrowserEnvOverrides(process.env), ...extraEnv };
     // Never leak a parent agent's WORKBENCH_ROOT/WORKBENCH_REQ_ID/RUN_ACTION/RSI depth into verification test children.
     delete childEnv.WORKBENCH_ROOT;
     delete childEnv.WORKBENCH_REQ_ID;

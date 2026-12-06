@@ -95,7 +95,10 @@ export function ActiveModal({ m }: { m: NonNullable<ModalState> }) {
   const closeSubmitted = () => {
     if (useUiStore.getState().activeProjectId === activeProjectId) closeModal(modalInstanceId);
   };
-  const runLocked = runLock !== null;
+  const runLocked =
+    m.kind === "accept" || m.kind === "accept_override"
+      ? runLock !== null && runLock.action !== "review"
+      : runLock !== null;
   const detail = reqData?.detail ?? null;
 
   const common: ModalCommonProps = {

@@ -145,6 +145,7 @@ const HEADLESS_CAPABILITIES: DriverCapabilities = {
   interactiveApproval: false,
   tokenStreaming: false,
   nativeResume: false,
+  osSandbox: "none",
 };
 
 describe("hub/run_drivers", () => {
@@ -300,6 +301,7 @@ describe("hub/run_drivers", () => {
       interactiveApproval: true,
       tokenStreaming: true,
       nativeResume: true,
+      osSandbox: "none",
     });
 
     const codexCaps = registry.resolve(makeContext({ target: { harness: "codex", model: "gpt-5.4" } }))
@@ -309,6 +311,7 @@ describe("hub/run_drivers", () => {
       interactiveApproval: true,
       tokenStreaming: true,
       nativeResume: true,
+      osSandbox: "native",
     });
 
     expect(

@@ -183,6 +183,7 @@ export const messages: Record<keyof typeof zhCN, string> = {
   "accept.screenshotsCount": "{count} screenshot(s) captured",
   "accept.openDeliverAfter": "Open 1-click delivery after accept",
   "accept.exitAccept": "Accept",
+  "accept.quickAcceptDeliver": "Accept & Deliver",
   "accept.exitReject": "Request changes",
   "accept.exitRevisePlan": "Revise plan",
   "sandbox.setupFailed.title": "Sandbox bootstrap script (setupScript) failed",

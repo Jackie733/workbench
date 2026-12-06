@@ -28,7 +28,8 @@ import {
 import { resolveModelSpec, resolveQuotaPool } from "../pricing.ts";
 import { buildProjectThreadPrompt, doesThreadDeltaFit } from "../prompt.ts";
 import { readHubConfig } from "../registry.ts";
-import { resolveRouteCandidates } from "../routing.ts";
+import { resolveEffectiveAutonomyMode, resolveRouteCandidates } from "../routing.ts";
+import { buildAgentGitGuardEnv, wrapSpawnWithOsSandbox } from "../sandbox_guard.ts";
 import { attachRunDriverSession } from "../drivers/session.ts";
 import type { RunDriverPlan } from "../drivers/registry.ts";
 import type { DriverAttachOptions, DriverCapabilities, RunPermissionPolicy } from "../drivers/types.ts";
@@ -432,6 +433,7 @@ export async function executeThreadRun(
     const shimBin = ensureWbShim(host.cliEntryPath);
     const childEnv: NodeJS.ProcessEnv = {
       ...process.env,
+      ...buildAgentGitGuardEnv(process.env),
       ...buildHarnessIsolationEnv(target.harness),
       PATH: `${shimBin}:${process.env.PATH ?? ""}`,
       WORKBENCH_ROOT: base,
@@ -443,17 +445,26 @@ export async function executeThreadRun(
       ...buildHarnessSessionEnv(target.harness, { readOnly: true }),
     };
 
+    const wrappedSpawn =
+      plan.driver.id === "headless_cli" && !host.commandBuilder
+        ? wrapSpawnWithOsSandbox(plan.spawn, { readOnly: true, allowedWriteRoots: [] })
+        : { spawn: plan.spawn, wrapped: false };
+    const effectiveSpawn = wrappedSpawn.spawn;
+    const effectiveCapabilities: DriverCapabilities = wrappedSpawn.wrapped
+      ? { ...plan.capabilities, osSandbox: "hub_wrapped" }
+      : plan.capabilities;
+
     const liveLogPath = resolveSafePath(base, `${WORKBENCH_DIR}/${logRelPath}`);
     diskLog = createBufferedDiskAppender(liveLogPath);
 
-    const initialCmdLine = `$ ${plan.spawn.displayCommand}\n`;
+    const initialCmdLine = `$ ${effectiveSpawn.displayCommand}\n`;
     runLogBytes = Buffer.byteLength(initialCmdLine, "utf8");
     host.runLogs.set(runId, initialCmdLine);
     diskLog.append(initialCmdLine);
-    child = spawn(plan.spawn.command, plan.spawn.args, {
+    child = spawn(effectiveSpawn.command, effectiveSpawn.args, {
       cwd: base,
       detached: process.platform !== "win32",
-      stdio: [plan.spawn.stdioPipe ? "pipe" : "ignore", "pipe", "pipe"],
+      stdio: [effectiveSpawn.stdioPipe ? "pipe" : "ignore", "pipe", "pipe"],
       env: childEnv,
     });
 
@@ -465,7 +476,7 @@ export async function executeThreadRun(
       action: "ask",
       target,
       driverId: plan.driver.id,
-      capabilities: plan.capabilities,
+      capabilities: effectiveCapabilities,
       quotaPool: poolInfo.quotaPool,
       billingMode: poolInfo.billingMode,
       dispatchReason,
@@ -594,6 +605,7 @@ export async function executeThreadRun(
   };
 
   const permissionPolicy: RunPermissionPolicy = "read_only";
+  const threadRouting = host.resolveProjectRouting(base);
   host.approvalBroker.registerRun({
     runId,
     root: base,
@@ -604,6 +616,7 @@ export async function executeThreadRun(
     isDesignReview: false,
     permissionPolicy,
     harness: target.harness,
+    autonomyMode: resolveEffectiveAutonomyMode(threadRouting),
   });
 
   const attachOptions: DriverAttachOptions = {

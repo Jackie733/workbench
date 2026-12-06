@@ -1,4 +1,4 @@
-import { DEFAULT_PROJECT_ROUTING, type AgentAction, type ExecutionSpeedProfile, type RequirementDetail, type RequirementTier } from "../core/types.ts";
+import { DEFAULT_PROJECT_ROUTING, type AgentAction, type ExecutionAutonomyMode, type ExecutionSpeedProfile, type RequirementDetail, type RequirementTier } from "../core/types.ts";
 import { extractDesignContextManifest } from "./context_pack.ts";
 import { resolveModelSpec } from "./pricing.ts";
 import { isModelCoolingDown } from "./telemetry.ts";
@@ -213,11 +213,21 @@ export function normalizeRoutingConfig(raw: unknown, fallback: RoutingConfig = F
     ...(obj.speedProfile === "standard" || obj.speedProfile === "turbo"
       ? { speedProfile: obj.speedProfile as ExecutionSpeedProfile }
       : {}),
+    ...(obj.autonomyMode === "sandbox_auto" || obj.autonomyMode === "full_auto" || obj.autonomyMode === "cautious"
+      ? { autonomyMode: obj.autonomyMode as ExecutionAutonomyMode }
+      : {}),
     ...(typeof obj.reuseDesignSession === "boolean" ? { reuseDesignSession: obj.reuseDesignSession } : {}),
     ...(typeof obj.smartReviewSkip === "boolean" ? { smartReviewSkip: obj.smartReviewSkip } : {}),
     ...(typeof obj.adaptiveEffort === "boolean" ? { adaptiveEffort: obj.adaptiveEffort } : {}),
     ...(typeof obj.autoCascade === "boolean" ? { autoCascade: obj.autoCascade } : {}),
   };
+}
+
+export function resolveEffectiveAutonomyMode(routing?: RoutingConfig | null): ExecutionAutonomyMode {
+  if (routing?.autonomyMode === "full_auto" || routing?.autonomyMode === "cautious") {
+    return routing.autonomyMode;
+  }
+  return "sandbox_auto";
 }
 
 export interface ResolvedSpeedConfig {

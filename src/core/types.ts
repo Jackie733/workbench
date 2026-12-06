@@ -55,6 +55,7 @@ export type {
   RunCostSource,
   RunHandoffMode,
   SteerMode,
+  DriverOsSandboxMode,
   DriverCapabilities,
   RunDispatchReason,
   RunToolCategory,
@@ -127,6 +128,7 @@ export {
   REASONING_EFFORTS,
   ROUTING_ROLES,
   EXECUTION_SPEED_PROFILES,
+  EXECUTION_AUTONOMY_MODES,
   DEFAULT_PROJECT_ROUTING,
 } from "./types/project.ts";
 
@@ -138,6 +140,7 @@ export type {
   ReasoningEffort,
   RoutingRole,
   ExecutionSpeedProfile,
+  ExecutionAutonomyMode,
   ModelTarget,
   RoleRouteRule,
   RoutingConfig,
