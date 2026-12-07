@@ -77,7 +77,7 @@ export function useWorkbenchWsSync(enabled = true): void {
       return resolveReloadUiAction({
         manual,
         modalOpen: ui.modal !== null,
-        busy: ui.busy,
+        busy: ui.busy || Object.keys(ui.syncingSandboxes).length > 0,
         activeTag: active?.tagName,
         contentEditable: active instanceof HTMLElement ? active.isContentEditable : false,
       });

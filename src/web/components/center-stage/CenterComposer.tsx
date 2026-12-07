@@ -61,7 +61,7 @@ import {
 import { activeRunnerChoice, formatReviewFixFeedback } from "../../state.ts";
 import { resolveRunnerOverride, useDraftStore } from "../../stores/draftStore.ts";
 import { useStreamStore } from "../../stores/streamStore.ts";
-import { useUiStore } from "../../stores/uiStore.ts";
+import { sandboxSyncKey, useUiStore } from "../../stores/uiStore.ts";
 import { Icon } from "../Icon.tsx";
 import { LiveTimer, RunnerSelect } from "../Primitives.tsx";
 import { Alert, AlertDescription } from "../ui/alert.tsx";
@@ -183,6 +183,9 @@ export function CenterComposer({
   const reqId = d?.state.id ?? "";
   const projKey = activeProjectId || "__local__";
   const busy = useUiStore((s) => s.busy);
+  const isSyncingThis = useUiStore((s) =>
+    reqId ? Boolean(s.syncingSandboxes[sandboxSyncKey(activeProjectId, reqId)]) : false,
+  );
   const consoleSteerFocusNonce = useUiStore((s) => s.consoleSteerFocusNonce);
   const threadDraft = useDraftStore((s) => s.threadDraftByProject[projKey] ?? "");
   const rawThreadAnchor = useDraftStore((s) => s.threadAnchorByProject[projKey] ?? null);
@@ -462,6 +465,7 @@ export function CenterComposer({
       LEAD_DISPATCH_ACTIONS.has(action.id) && leadModelFull
         ? `${label} · ${leadModelFull}`
         : label;
+    const isSyncAction = action.id === "sync_base";
     return (
       <AsyncButton
         key={`${reqId}:${action.id}`}
@@ -469,7 +473,8 @@ export function CenterComposer({
         variant={variant}
         type="button"
         data-testid={`action-${action.id}`}
-        disabled={busy || runningThis || Boolean(action.disabledReason)}
+        disabled={(isSyncAction ? isSyncingThis : busy) || runningThis || Boolean(action.disabledReason)}
+        loading={isSyncAction ? isSyncingThis : undefined}
         title={action.disabledReason ?? modelHint}
         onAction={() => onRunBannerAction(action)}
       >

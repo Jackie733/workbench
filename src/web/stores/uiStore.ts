@@ -81,10 +81,16 @@ function initialDrawerWidth(): number {
   return 0;
 }
 
+export function sandboxSyncKey(projectId: string | null | undefined, reqId: string): string {
+  return `${projectId ?? "__local__"}:${reqId}`;
+}
+
 export interface UiStoreState {
   theme: "light" | "dark";
   language: UiLanguage;
   busy: boolean;
+  /** 按项目+需求维度记录正在同步主干的沙箱，允许多个需求并行同步且不阻塞其他操作。 */
+  syncingSandboxes: Record<string, true>;
   sidebarOpen: boolean;
   desktopSidebarOpen: boolean;
   sidebarWidth: number;
@@ -138,6 +144,7 @@ export interface UiStoreState {
   toggleTheme: () => void;
   setLanguage: (language: UiLanguage) => void;
   setBusy: (busy: boolean) => void;
+  setSandboxSyncing: (key: string, syncing: boolean) => void;
   setSidebarOpen: (open: boolean) => void;
   setDesktopSidebarOpen: (open: boolean) => void;
   setSidebarWidth: (width: number) => void;
@@ -191,6 +198,7 @@ export const useUiStore = create<UiStoreState>((set) => ({
   theme: initialTheme(),
   language: readStoredUiLanguage(),
   busy: false,
+  syncingSandboxes: {},
   sidebarOpen: false,
   desktopSidebarOpen: initialDesktopSidebarOpen(),
   sidebarWidth: initialSidebarWidth(),
@@ -247,6 +255,15 @@ export const useUiStore = create<UiStoreState>((set) => ({
     persistUiLanguage(language);
   },
   setBusy: (busy) => set({ busy }),
+  setSandboxSyncing: (key, syncing) =>
+    set((s) => {
+      const active = Boolean(s.syncingSandboxes[key]);
+      if (active === syncing) return s;
+      const next = { ...s.syncingSandboxes };
+      if (syncing) next[key] = true;
+      else delete next[key];
+      return { syncingSandboxes: next };
+    }),
   setSidebarOpen: (sidebarOpen) => set({ sidebarOpen }),
   setDesktopSidebarOpen: (desktopSidebarOpen) => {
     writeStorageItem("wb-sidebar-open", String(desktopSidebarOpen));

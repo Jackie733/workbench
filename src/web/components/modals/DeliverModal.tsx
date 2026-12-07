@@ -1,4 +1,4 @@
-import { useUiStore } from "../../stores/uiStore.ts";
+import { sandboxSyncKey, useUiStore } from "../../stores/uiStore.ts";
 import { AlertTriangle, GitCommit, GitPullRequest, Info } from "lucide-react";
 import { api } from "../../api.ts";
 import {
@@ -27,6 +27,10 @@ import type { ModalCommonProps, ModalVariant } from "./shared.ts";
 
 export function DeliverModal({ m, common }: { m: ModalVariant<"deliver">; common: ModalCommonProps }) {
   const { language, busy, setModal, close, closeSubmitted, showToastKey, detail, runLocked, deliveryPreview, githubStatus, giteeStatus, isGiteeProject } = common;
+  const activeProjectId = useUiStore((s) => s.activeProjectId);
+  const isSyncing = useUiStore((s) =>
+    detail ? Boolean(s.syncingSandboxes[sandboxSyncKey(s.activeProjectId, detail.state.id)]) : false,
+  );
   if (!detail) return null;
   const candidates = deliveryPreview?.candidates ?? [];
   const selectedSet = new Set(m.selectedFiles);
@@ -303,8 +307,9 @@ export function DeliverModal({ m, common }: { m: ModalVariant<"deliver">; common
                       size="xs"
                       type="button"
                       data-testid="deliver-sync-base-btn"
-                      disabled={busy}
-                      onAction={() => syncSandboxBaseAction(detail.state.id)}
+                      disabled={isSyncing || runLocked}
+                      loading={isSyncing}
+                      onAction={() => syncSandboxBaseAction(detail.state.id, { projectId: activeProjectId })}
                     >
                       {t(language, "deliver.driftSyncBtn")}
                     </AsyncButton>
@@ -314,9 +319,10 @@ export function DeliverModal({ m, common }: { m: ModalVariant<"deliver">; common
                       size="xs"
                       type="button"
                       data-testid="deliver-resolve-conflict-btn"
-                      disabled={busy}
+                      disabled={isSyncing || runLocked}
+                      loading={isSyncing}
                       onAction={async () => {
-                        await dispatchSyncBaseWithAgent(detail, drift);
+                        await dispatchSyncBaseWithAgent(detail, drift, { projectId: activeProjectId });
                         closeSubmitted();
                       }}
                     >
@@ -534,7 +540,7 @@ export function DeliverModal({ m, common }: { m: ModalVariant<"deliver">; common
           variant="default"
           type="button"
           data-testid="submit-deliver-btn"
-          disabled={busy || runLocked || treeMismatch || (!isLocalMerge && !canSubmitExistingCommits && m.selectedFiles.length === 0)}
+          disabled={busy || isSyncing || runLocked || treeMismatch || (!isLocalMerge && !canSubmitExistingCommits && m.selectedFiles.length === 0)}
           onAction={submitDeliver}
         >
           {isLocalMerge

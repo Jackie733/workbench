@@ -33,7 +33,7 @@ import {
   STAGE_META,
 } from "../state.ts";
 import { useStreamStore } from "../stores/streamStore.ts";
-import { useUiStore } from "../stores/uiStore.ts";
+import { sandboxSyncKey, useUiStore } from "../stores/uiStore.ts";
 import { Icon } from "./Icon.tsx";
 import { RequirementListLoadingState } from "./RequirementListLoadingState.tsx";
 import { AsyncButton } from "./ui/async-button.tsx";
@@ -254,7 +254,7 @@ export function HomeView(props: HomeViewProps = {}) {
   const query = useUiStore((s) => s.query);
   const setQuery = useUiStore((s) => s.setQuery);
 
-  const busy = useUiStore((s) => s.busy);
+  const syncingSandboxes = useUiStore((s) => s.syncingSandboxes);
   const activeRuns = useStreamStore((s) => s.activeRuns);
   const pendingApprovalsByRun = useStreamStore((s) => s.pendingApprovalsByRun);
 
@@ -403,6 +403,7 @@ export function HomeView(props: HomeViewProps = {}) {
                   const wrappingUp = item.completion?.status === "pending_wrapup" ||
                     (item.stage === "done" && item.github?.pr?.state === "merged");
                   const canAutoSync = !item.archivedAt && !wrappingUp && Boolean(sbItem?.drift?.canAutoSync);
+                  const isSyncing = Boolean(syncingSandboxes[sandboxSyncKey(targetProjectId, item.id)]);
                   const reasonKey = mergeInfo ? (`home.orderReason.${mergeInfo.entry.reason}` as const) : null;
                   const reasonTone = mergeInfo
                     ? mergeInfo.entry.reason === "main_conflict"
@@ -565,13 +566,11 @@ export function HomeView(props: HomeViewProps = {}) {
                                 type="button"
                                 variant="outline"
                                 data-testid={`req-sync-sandbox-btn-${item.id}`}
-                                disabled={busy}
-                                onAction={async (event) => {
+                                disabled={isSyncing || Boolean(activeReqRun)}
+                                loading={isSyncing}
+                                onAction={(event) => {
                                   event.stopPropagation();
-                                  if (!isActiveProject && targetProjectId) {
-                                    await switchProject(targetProjectId);
-                                  }
-                                  return syncSandboxBaseAction(item.id);
+                                  return syncSandboxBaseAction(item.id, { projectId: targetProjectId });
                                 }}
                               >
                                 {t(language, "ws.sandboxDrift.sync")}

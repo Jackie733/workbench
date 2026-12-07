@@ -14,7 +14,7 @@ import {
   syncSandboxBaseAction,
 } from "../queries.ts";
 import { completionLabel } from "../state.ts";
-import { useUiStore } from "../stores/uiStore.ts";
+import { sandboxSyncKey, useUiStore } from "../stores/uiStore.ts";
 import { CALLOUT_TONE_ICONS, Icon } from "./Icon.tsx";
 import { AsyncButton } from "./ui/async-button.tsx";
 import { Badge } from "./ui/badge.tsx";
@@ -43,6 +43,7 @@ export function WorkspaceSandbox({
   const busy = useUiStore((s) => s.busy);
   const showToastKey = useUiStore((s) => s.showToastKey);
   const { id, stage, designHash } = d.state;
+  const isSyncing = useUiStore((s) => Boolean(s.syncingSandboxes[sandboxSyncKey(s.activeProjectId, id)]));
   const cancelled = stage === "cancelled";
   const wrappingUp = stage === "done" && d.completion?.status === "pending_wrapup";
   const setupFailed = sandbox.setupStatus === "failed";
@@ -56,7 +57,8 @@ export function WorkspaceSandbox({
   const canAgentResolve = hasTrueConflict && (
     stage === "coding" || stage === "done" || (stage === "planning" && designHash !== "")
   );
-  const disabled = busy || running;
+  const disabled = busy || running || isSyncing;
+  const syncDisabled = running || isSyncing;
   const separator = language === "en" ? ", " : "、";
   const sandboxLabel = t(language, "ws.sandboxStatus.label");
   const danger = setupFailed || hasTrueConflict || hasSiblingTrueConflict;
@@ -240,8 +242,9 @@ export function WorkspaceSandbox({
                     size="xs"
                     type="button"
                     data-testid="sync-sandbox-base-btn"
-                    disabled={disabled}
-                    onAction={() => syncSandboxBaseAction(id)}
+                    disabled={syncDisabled}
+                    loading={isSyncing}
+                    onAction={() => syncSandboxBaseAction(id, { projectId: activeProjectId })}
                   >
                     {t(language, isAutoMergeable ? "ws.sandboxDrift.syncAutoMerge" : "ws.sandboxDrift.sync")}
                   </AsyncButton>
@@ -251,8 +254,9 @@ export function WorkspaceSandbox({
                     size="xs"
                     type="button"
                     data-testid="agent-sync-sandbox-btn"
-                    disabled={disabled}
-                    onAction={() => dispatchSyncBaseWithAgent(d, activeDrift)}
+                    disabled={syncDisabled}
+                    loading={isSyncing}
+                    onAction={() => dispatchSyncBaseWithAgent(d, activeDrift, { projectId: activeProjectId })}
                   >
                     {t(language, stage === "planning"
                       ? "ws.sandboxDrift.approveAndSyncWithAgent"

@@ -118,6 +118,8 @@ export async function pushBranchToRemote(
   }
 }
 
+const inFlightRemoteFetches = new Map<string, Promise<{ ok: boolean; error?: string }>>();
+
 /** Fetches remote tracking ref `<remote>/<branchName>` without modifying any working tree. */
 export async function fetchRemoteBranch(
   root: string,
@@ -127,17 +129,29 @@ export async function fetchRemoteBranch(
 ): Promise<{ ok: boolean; error?: string }> {
   const base = canonicalRoot(root);
   const safeBranch = validateGitBranchName(branchName);
-  try {
-    const remoteUrl = await getGitRemoteUrl(base, remote);
-    if (!remoteUrl) return { ok: false, error: "no remote" };
-    const res = await execGit(base, ["fetch", remote, safeBranch], timeoutMs);
-    if (res.code !== 0) {
-      return { ok: false, error: sanitizeOutput(res.stderr.toString("utf8").trim(), 400).text || "git fetch failed" };
+  const key = `${base}\0${remote}\0${safeBranch}`;
+  const existing = inFlightRemoteFetches.get(key);
+  if (existing) return existing;
+
+  const task = (async () => {
+    try {
+      const remoteUrl = await getGitRemoteUrl(base, remote);
+      if (!remoteUrl) return { ok: false, error: "no remote" };
+      const res = await execGit(base, ["fetch", remote, safeBranch], timeoutMs);
+      if (res.code !== 0) {
+        return { ok: false, error: sanitizeOutput(res.stderr.toString("utf8").trim(), 400).text || "git fetch failed" };
+      }
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
     }
-    return { ok: true };
-  } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : String(err) };
-  }
+  })().finally(() => {
+    if (inFlightRemoteFetches.get(key) === task) {
+      inFlightRemoteFetches.delete(key);
+    }
+  });
+  inFlightRemoteFetches.set(key, task);
+  return task;
 }
 
 export interface TargetMainRefInfo {

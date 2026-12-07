@@ -1,5 +1,8 @@
 import { execFileSync } from "node:child_process";
+import * as crypto from "node:crypto";
 import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 import { withCodeRootLock } from "../code_lock.ts";
 import { deriveRequirementCompletion } from "../completion.ts";
 import {
@@ -10,7 +13,7 @@ import {
   syncRequirementBaseline,
 } from "../engine.ts";
 import { WorkbenchError } from "../errors.ts";
-import { canonicalRoot } from "../fs.ts";
+import { canonicalRoot, withNamedAdvisoryLock } from "../fs.ts";
 import {
   captureWorkingTreeTreeOid,
   fetchRemoteBranch,
@@ -20,7 +23,7 @@ import {
   resolveTargetMainRef,
   type MergeTreeConflictResult,
 } from "../git.ts";
-import { execGit } from "../git/commands.ts";
+import { execGit, resolveGitCommitEnv } from "../git/commands.ts";
 import {
   getSandboxForRequirement,
   listProjectSandboxes,
@@ -44,11 +47,8 @@ import {
 } from "../types.ts";
 import { assertRequirementId } from "../validate.ts";
 import {
-  hasInProgressMergeOrRebase,
   hasInProgressMergeOrRebaseAsync,
-  isGitAncestor,
   isGitAncestorAsync,
-  listDirtyPathsExcludingNodeModules,
   listDirtyPathsExcludingNodeModulesAsync,
   resolveEffectiveSandboxBaseRef,
   resolveEffectiveSandboxBaseRefAsync,
@@ -246,15 +246,73 @@ export function listWorktreeTouchedFiles(wt: string, sinceRef: string): Set<stri
   ]);
 }
 
-function readStashTip(wt: string): string {
+function resolveRepoStashLockPath(base: string): string {
+  const hash = crypto.createHash("sha256").update(base).digest("hex").slice(0, 16);
+  const custom = process.env.WORKBENCH_HUB_DIR?.trim();
+  const hubDir = custom ? path.resolve(custom) : path.join(os.homedir(), ".workbench-hub");
+  return path.join(hubDir, "locks", `git-stash-${hash}.lock`);
+}
+
+async function readStashTipAsync(wt: string): Promise<string> {
+  const res = await execGit(wt, ["rev-parse", "--verify", "refs/stash"]);
+  return res.code === 0 ? res.stdout.toString("utf8").trim() : "";
+}
+
+/**
+ * Serializes `refs/stash` mutations per repository because Git shares `refs/stash`
+ * across all worktrees of the same repo, and returns the exact created stash commit OID.
+ */
+async function pushWorktreeStash(
+  base: string,
+  wt: string,
+  reqId: string,
+  dirtyPaths: string[],
+  commitEnv: NodeJS.ProcessEnv,
+): Promise<string | null> {
+  return withNamedAdvisoryLock(resolveRepoStashLockPath(base), async () => {
+    const beforeStash = await readStashTipAsync(wt);
+    const pushRes = await execGit(
+      wt,
+      ["stash", "push", "-u", "-m", `wb-sync-wip-${reqId}`, "--", ...dirtyPaths],
+      30_000,
+      undefined,
+      commitEnv,
+    );
+    if (pushRes.code !== 0) {
+      const msg = pushRes.stderr.toString("utf8").trim() || pushRes.stdout.toString("utf8").trim() || "git stash push failed";
+      throw new WorkbenchError("execution_failed", `暂存工作区改动失败: ${msg}`);
+    }
+    const afterStash = await readStashTipAsync(wt);
+    return afterStash && afterStash !== beforeStash ? afterStash : null;
+  });
+}
+
+async function dropWorktreeStashByOid(base: string, wt: string, stashOid: string): Promise<void> {
+  await withNamedAdvisoryLock(resolveRepoStashLockPath(base), async () => {
+    const listRes = await execGit(wt, ["stash", "list", "--format=%H"]);
+    if (listRes.code !== 0) return;
+    const lines = listRes.stdout
+      .toString("utf8")
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+    const idx = lines.indexOf(stashOid);
+    if (idx >= 0) {
+      await execGit(wt, ["stash", "drop", `stash@{${idx}}`]);
+    }
+  });
+}
+
+/** Restores a specific stash commit OID into `wt` and drops only that matching stash entry on success. */
+async function restoreWorktreeStash(base: string, wt: string, stashOid: string): Promise<boolean> {
+  const applyRes = await execGit(wt, ["stash", "apply", stashOid], 30_000);
+  if (applyRes.code !== 0) return false;
   try {
-    return execFileSync("git", ["-C", wt, "rev-parse", "--verify", "refs/stash"], {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-    }).trim();
+    await dropWorktreeStashByOid(base, wt, stashOid);
   } catch {
-    return "";
+    // Best-effort cleanup of the applied stash entry.
   }
+  return true;
 }
 
 /** Inspects whether an isolated worktree has fallen behind main, has hunk-level conflicts, or overlaps with sibling worktrees. */
@@ -442,7 +500,7 @@ export async function syncSandboxBase(
     "write",
     { kind: "sandbox_sync", requirementId: reqId },
     async () => {
-    if (hasInProgressMergeOrRebase(wt)) {
+    if (await hasInProgressMergeOrRebaseAsync(wt)) {
       throw new WorkbenchError("revision_conflict", "沙箱当前存在未完成的 merge/rebase，请先完成或中止后再同步主干");
     }
     const drift = await inspectSandboxDrift(base, reqId, {
@@ -474,53 +532,55 @@ export async function syncSandboxBase(
         sandbox,
       ).matched;
 
-    const wtHead = execFileSync("git", ["-C", wt, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
-    const dirtyPaths = listDirtyPathsExcludingNodeModules(wt);
+    const [wtHead, dirtyPaths] = await Promise.all([
+      revParseHeadAsync(wt),
+      listDirtyPathsExcludingNodeModulesAsync(wt),
+    ]);
+    if (!wtHead) {
+      throw new WorkbenchError("execution_failed", "无法解析沙箱分支当前 HEAD");
+    }
     const wtDirty = dirtyPaths.length > 0;
-    const isLinearFastForward = isGitAncestor(wt, wtHead, drift.mainHead);
+    const isLinearFastForward = await isGitAncestorAsync(wt, wtHead, drift.mainHead);
+    const commitEnv = resolveGitCommitEnv(wt);
 
     if (drift.aheadCount === 0 && drift.overlapFiles.length === 0 && isLinearFastForward) {
-      execFileSync("git", ["-C", wt, "read-tree", "-m", "-u", wtHead, drift.mainHead], { stdio: "pipe" });
-      execFileSync("git", ["-C", wt, "reset", "--soft", drift.mainHead], { stdio: "pipe" });
-    } else {
-      let createdStash = false;
-      if (wtDirty) {
-        const beforeStash = readStashTip(wt);
-        execFileSync(
-          "git",
-          ["-C", wt, "stash", "push", "-u", "-m", `wb-sync-wip-${reqId}`, "--", ...dirtyPaths],
-          { stdio: "pipe" },
-        );
-        const afterStash = readStashTip(wt);
-        createdStash = Boolean(afterStash && afterStash !== beforeStash);
+      const readTreeRes = await execGit(wt, ["read-tree", "-m", "-u", wtHead, drift.mainHead], 30_000);
+      if (readTreeRes.code !== 0) {
+        const msg = readTreeRes.stderr.toString("utf8").trim() || readTreeRes.stdout.toString("utf8").trim();
+        throw new WorkbenchError("execution_failed", `快进同步沙箱工作树失败: ${msg || "git read-tree failed"}`);
       }
+      const resetRes = await execGit(wt, ["reset", "--soft", drift.mainHead], 30_000);
+      if (resetRes.code !== 0) {
+        const msg = resetRes.stderr.toString("utf8").trim() || resetRes.stdout.toString("utf8").trim();
+        throw new WorkbenchError("execution_failed", `快进更新沙箱基线失败: ${msg || "git reset failed"}`);
+      }
+    } else {
+      const stashOid = wtDirty ? await pushWorktreeStash(base, wt, reqId, dirtyPaths, commitEnv) : null;
 
-      try {
-        if (drift.aheadCount === 0 && isLinearFastForward) {
-          execFileSync("git", ["-C", wt, "merge", "--ff-only", drift.mainHead], { stdio: "pipe" });
-        } else {
-          execFileSync("git", ["-C", wt, "merge", "--no-edit", drift.mainHead], { stdio: "pipe" });
-        }
-      } catch {
+      const mergeArgs =
+        drift.aheadCount === 0 && isLinearFastForward
+          ? ["merge", "--ff-only", drift.mainHead]
+          : ["merge", "--no-edit", drift.mainHead];
+      const mergeRes = await execGit(wt, mergeArgs, 60_000, undefined, commitEnv);
+      if (mergeRes.code !== 0) {
         try {
-          execFileSync("git", ["-C", wt, "merge", "--abort"], { stdio: "ignore" });
+          await execGit(wt, ["merge", "--abort"], 15_000);
         } catch {
           // Ignore abort cleanup error.
         }
-        if (createdStash) {
+        if (stashOid) {
           try {
-            execFileSync("git", ["-C", wt, "stash", "pop"], { stdio: "ignore" });
+            await restoreWorktreeStash(base, wt, stashOid);
           } catch {
-            // Leave stash intact if pop fails.
+            // Leave stash intact if restore fails.
           }
         }
         throw new WorkbenchError("revision_conflict", "合并主干时产生 Git 冲突，请派发 Agent 处理冲突");
       }
 
-      if (createdStash) {
-        try {
-          execFileSync("git", ["-C", wt, "stash", "pop"], { stdio: "pipe" });
-        } catch {
+      if (stashOid) {
+        const restored = await restoreWorktreeStash(base, wt, stashOid);
+        if (!restored) {
           throw new WorkbenchError("revision_conflict", "主干已合并，但恢复工作区暂存改动时发生冲突，请派发 Agent 处理冲突");
         }
       }

@@ -24,7 +24,7 @@ import {
   runBusy,
 } from "../../queries.ts";
 import { completionLabel, formatDurationHuman, STAGE_META } from "../../state.ts";
-import { useUiStore } from "../../stores/uiStore.ts";
+import { sandboxSyncKey, useUiStore } from "../../stores/uiStore.ts";
 import { Icon, STAGE_ICONS } from "../Icon.tsx";
 import { WorkspaceSandbox, WorkspaceSandboxEnableButton } from "../WorkspaceSandbox.tsx";
 import { Badge } from "../ui/badge.tsx";
@@ -83,6 +83,7 @@ export function CenterStageHeader({
 }) {
   const activeProjectId = useUiStore((s) => s.activeProjectId);
   const busy = useUiStore((s) => s.busy);
+  const isSyncingThis = useUiStore((s) => Boolean(s.syncingSandboxes[sandboxSyncKey(s.activeProjectId, d.state.id)]));
   const drawerOpen = useUiStore((s) => s.drawerOpen);
   const setDrawerOpen = useUiStore((s) => s.setDrawerOpen);
   const moreMenuOpen = useUiStore((s) => s.moreMenuOpen);
@@ -320,7 +321,7 @@ export function CenterStageHeader({
                         <MenuItem
                           key={`${s.id}:${action.id}`}
                           nativeButton
-                          disabled={busy || runningThis || Boolean(action.disabledReason)}
+                          disabled={(action.id === "sync_base" ? isSyncingThis : busy) || runningThis || Boolean(action.disabledReason)}
                           title={action.disabledReason ?? label}
                           onClick={() => void onRunBannerAction(action)}
                           render={<button type="button" data-testid={`action-${action.id}`} />}

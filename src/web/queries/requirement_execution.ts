@@ -5,7 +5,7 @@ import { api, ApiClientError, type HubStateResponse, type ProjectInfoResponse } 
 import { activeRunnerChoice, formatReviewFixFeedback, getModelEffortCapability, type Scope } from "../state.ts";
 import { resolveRunnerOverride, useDraftStore } from "../stores/draftStore.ts";
 import { useStreamStore } from "../stores/streamStore.ts";
-import { useUiStore } from "../stores/uiStore.ts";
+import { sandboxSyncKey, useUiStore } from "../stores/uiStore.ts";
 import { queryClient, queryKeys, resolveRunScope, runBusy } from "./client.ts";
 import { resolveEffectiveRouting } from "./hub.ts";
 import { guardRequirementAskLock, guardRequirementRunLock } from "./runs.ts";
@@ -353,14 +353,34 @@ export async function setRequirementTierAction(
 
 }
 
+async function runSandboxSync<T>(syncKey: string, fn: () => Promise<T>): Promise<T | null> {
+  const ui = useUiStore.getState();
+  if (ui.syncingSandboxes[syncKey]) return null;
+  ui.setSandboxSyncing(syncKey, true);
+  try {
+    return await fn();
+  } catch (err) {
+    if (err instanceof ApiClientError && err.code === "revision_conflict") {
+      ui.showToastKey("toast.revisionConflict", undefined, true);
+      return null;
+    }
+    ui.showToastError(err);
+    return null;
+  } finally {
+    useUiStore.getState().setSandboxSyncing(syncKey, false);
+  }
+}
+
 export async function syncSandboxBaseAction(
   reqId: string,
-  options: { fetchRemote?: boolean } = {},
+  options: { fetchRemote?: boolean; projectId?: string | null } = {},
 ): Promise<boolean> {
-  const requestProjectId = useUiStore.getState().activeProjectId;
-  if (guardRequirementRunLock(reqId)) return false;
+  const requestProjectId = options.projectId !== undefined ? options.projectId : useUiStore.getState().activeProjectId;
+  const syncKey = sandboxSyncKey(requestProjectId, reqId);
+  if (useUiStore.getState().syncingSandboxes[syncKey]) return false;
+  if (guardRequirementRunLock(reqId, requestProjectId)) return false;
   const ui = useUiStore.getState();
-  const res = await runBusy(() =>
+  const res = await runSandboxSync(syncKey, () =>
     api.syncSandboxBase(reqId, { fetchRemote: options.fetchRemote !== false }, requestProjectId),
   );
   if (!res) return false;
@@ -417,10 +437,13 @@ export function notifyCascadeSyncResults(results?: CascadeSyncItemResult[]): voi
 export async function dispatchSyncBaseWithAgent(
   detail: RequirementDetail,
   drift: SandboxDriftInfo,
+  options: { projectId?: string | null } = {},
 ): Promise<void> {
-  const requestProjectId = useUiStore.getState().activeProjectId;
+  const requestProjectId = options.projectId !== undefined ? options.projectId : useUiStore.getState().activeProjectId;
   const id = detail.state.id;
-  if (guardRequirementRunLock(id)) return;
+  const syncKey = sandboxSyncKey(requestProjectId, id);
+  if (useUiStore.getState().syncingSandboxes[syncKey]) return;
+  if (guardRequirementRunLock(id, requestProjectId)) return;
   const ui = useUiStore.getState();
   const conflicts = drift.conflictFiles.slice(0, 8).join(", ");
   const targetLabel = drift.targetRef ?? drift.mainHead.slice(0, 7);
@@ -431,11 +454,11 @@ export async function dispatchSyncBaseWithAgent(
     `1. 检查 git status：若存在未提交业务/测试改动，使用 git add -u 与显式业务文件路径暂存后 git commit -m "chore(${id}): wip before base sync"（或 git stash）保存当前进度；严禁提交 node_modules 或临时目录；\n` +
     `2. 执行 git merge --no-edit ${drift.mainHead}，手工解决冲突并保留当前需求全部功能与主干新增改动，完成后提交合并（若 stash 过请 pop）；\n` +
     `3. 运行 wb verify ${id} --all。`;
-  const scope = resolveRunScope();
+  const scope = resolveRunScope(requestProjectId);
   const runner = resolveActiveRunnerSelection(id, "fix", { projectId: requestProjectId });
 
   let requestStartedAt = 0;
-  const res = await runBusy(() => {
+  const res = await runSandboxSync(syncKey, () => {
     requestStartedAt = Date.now();
     return api.syncResolveSandbox(id, {
       approveFirst: detail.state.stage === "planning" && Boolean(detail.state.designHash),

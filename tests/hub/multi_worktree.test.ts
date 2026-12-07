@@ -631,4 +631,81 @@ describe("Multi-Worktree collaboration, merge-tree conflict detection, and lifec
       }),
     ).toEqual({ matched: true, viaCleanSync: true });
   }, 25_000);
+
+  test("concurrent syncSandboxBase across multiple dirty worktrees preserves per-worktree WIP and deduplicates remote fetches", async () => {
+    makeTempHub();
+    const { repo, bare: bareRemote } = makeBareRemoteRepo("concurrent-sync");
+    const pusher = fs.mkdtempSync(path.join(os.tmpdir(), "wb-concurrent-sync-pusher-"));
+    tempDirs.push(pusher);
+
+    for (const idx of [1, 2, 3]) {
+      fs.writeFileSync(path.join(repo, `wip${idx}.ts`), `export const w${idx} = 0;\n`);
+    }
+    execFileSync("git", ["add", "wip1.ts", "wip2.ts", "wip3.ts"], { cwd: repo, stdio: "ignore" });
+    execFileSync("git", ["commit", "-m", "add wip files"], { cwd: repo, stdio: "ignore" });
+    execFileSync("git", ["push", "origin", "main"], { cwd: repo, stdio: "ignore" });
+    await initProject(repo, { name: "concurrent-sync-test", privacyMode: "local" });
+
+    const reqIds = ["REQ-001", "REQ-002", "REQ-003"] as const;
+    const sandboxes = [] as Array<{ id: string; wt: string }>;
+    for (let i = 0; i < reqIds.length; i++) {
+      const id = reqIds[i]!;
+      const idx = i + 1;
+      await createRequirement(repo, {
+        goal: `Feature ${idx}`,
+        criteria: [{ id: "AC-1", description: "ok", required: true, command: "echo ok" }],
+      });
+      await propose(repo, id, { designMarkdown: `# Design ${idx}`, actor: "agent" });
+      await approveDesign(repo, id);
+      const sb = await createOrReuseWorktree(repo, id, { branchPrefix: "feat" });
+      sandboxes.push({ id, wt: sb.worktreePath });
+
+      // Give each branch its own ahead commit so sync takes the merge + stash path.
+      fs.writeFileSync(path.join(sb.worktreePath, `feature_${idx}.ts`), `export const f${idx} = ${idx};\n`);
+      execFileSync("git", ["add", `feature_${idx}.ts`], { cwd: sb.worktreePath, stdio: "ignore" });
+      execFileSync("git", ["commit", "-m", `feat: ${id}`], { cwd: sb.worktreePath, stdio: "ignore" });
+
+      // Leave distinct tracked + untracked WIP in every worktree simultaneously.
+      fs.writeFileSync(path.join(sb.worktreePath, `wip${idx}.ts`), `export const w${idx} = ${idx * 111};\n`);
+      fs.writeFileSync(path.join(sb.worktreePath, `untracked_${idx}.txt`), `secret-wip-for-${id}\n`);
+    }
+
+    // Advance origin/main from a separate clone so fetchRemote=true actually pulls a new commit.
+    execFileSync("git", ["clone", "-b", "main", bareRemote, pusher], { stdio: "ignore" });
+    execFileSync("git", ["config", "user.name", "Pusher"], { cwd: pusher, stdio: "ignore" });
+    execFileSync("git", ["config", "user.email", "pusher@example.com"], { cwd: pusher, stdio: "ignore" });
+    fs.writeFileSync(path.join(pusher, "trunk_update.ts"), "export const trunkUpdate = 'latest';\n");
+    execFileSync("git", ["add", "trunk_update.ts"], { cwd: pusher, stdio: "ignore" });
+    execFileSync("git", ["commit", "-m", "feat: trunk update on origin/main"], { cwd: pusher, stdio: "ignore" });
+    execFileSync("git", ["push", "origin", "main"], { cwd: pusher, stdio: "ignore" });
+
+    // Launch all 3 syncSandboxBase calls concurrently with fetchRemote=true.
+    const results = await Promise.all(
+      reqIds.map((id) => syncSandboxBase(repo, id, { fetchRemote: true })),
+    );
+
+    for (let i = 0; i < reqIds.length; i++) {
+      const id = reqIds[i]!;
+      const idx = i + 1;
+      const res = results[i]!;
+      const wt = sandboxes[i]!.wt;
+      expect(res.synced).toBe(true);
+      expect(res.upToDate).toBe(false);
+      expect(res.drift.behindCount).toBe(0);
+      expect(fs.readFileSync(path.join(wt, "trunk_update.ts"), "utf8")).toContain("latest");
+
+      // Each worktree kept its own tracked & untracked WIP without cross-worktree stash swapping.
+      expect(fs.readFileSync(path.join(wt, `wip${idx}.ts`), "utf8")).toBe(`export const w${idx} = ${idx * 111};\n`);
+      expect(fs.readFileSync(path.join(wt, `untracked_${idx}.txt`), "utf8")).toBe(`secret-wip-for-${id}\n`);
+      for (let other = 1; other <= reqIds.length; other++) {
+        if (other !== idx) {
+          expect(fs.existsSync(path.join(wt, `untracked_${other}.txt`))).toBe(false);
+        }
+      }
+    }
+
+    // No leaked stash entries left behind after concurrent stash push/apply/drop.
+    const remainingStashes = execFileSync("git", ["stash", "list"], { cwd: repo, encoding: "utf8" }).trim();
+    expect(remainingStashes).toBe("");
+  }, 25_000);
 });
