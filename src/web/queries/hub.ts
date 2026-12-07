@@ -6,7 +6,6 @@ import {
   setApiProjectScope,
   type HubProjectSummary,
   type HubStateResponse,
-  type InsightsQueryFilter,
   type ProjectInfoResponse,
 } from "../api.ts";
 import { useDraftStore } from "../stores/draftStore.ts";
@@ -100,24 +99,6 @@ export function useRunContextQuery(
         ? api.getAgentRunContext(projectId, requirementId, contextRunId, signal)
         : Promise.resolve({ runId: "", hasContext: false, context: null }),
     enabled: Boolean(id && runId) && enabled,
-    staleTime: 15_000,
-  });
-}
-
-export function useHubInsightsQuery(filter: InsightsQueryFilter, enabled: boolean) {
-  return useQuery({
-    queryKey: queryKeys.hubInsights(filter),
-    queryFn: ({ signal }) => api.getHubInsights(filter, signal),
-    enabled,
-    staleTime: 10_000,
-  });
-}
-
-export function useHubPricingQuery(enabled: boolean) {
-  return useQuery({
-    queryKey: queryKeys.hubPricing,
-    queryFn: ({ signal }) => api.getHubPricing(signal),
-    enabled,
     staleTime: 15_000,
   });
 }

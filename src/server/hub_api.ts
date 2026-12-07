@@ -1,41 +1,32 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { stageUpload } from "../core/attachments.ts";
-import { getProjectStatus, initProject, pruneProjectTraces, updateProjectConfig } from "../core/engine.ts";
+import { getProjectStatus, initProject, updateProjectConfig } from "../core/engine.ts";
 import { WorkbenchError } from "../core/errors.ts";
 import { canonicalRoot } from "../core/fs.ts";
 import { DEFAULT_OUTPUT_LANGUAGE, normalizeOutputLanguage } from "../core/language.ts";
 import { isProjectInitialized } from "../core/store.ts";
 import {
-  AGENT_ACTIONS,
   MAX_ATTACHMENT_TOTAL_BYTES,
-  WORKBENCH_DIR,
-  type AgentAction,
-  type AgentRunRecord,
   type PrivacyMode,
-  type RunBillingMode,
 } from "../core/types.ts";
 import { isRecord } from "../core/validate.ts";
 import type { HubExecutor } from "../hub/executor.ts";
-import { queryHubInsights, type InsightsQueryFilter } from "../hub/ledger.ts";
-import { enrichAgentRunRecord, QUOTA_POOL_LABELS } from "../hub/pricing.ts";
+import { enrichAgentRunRecord } from "../hub/pricing.ts";
 import {
   browseDirectory,
   readHubConfig,
   registerHubProject,
   removeHubProject,
   setActiveHubProject,
-  updateHubObservability,
   updateHubPreferences,
   updateHubProject,
   updateHubProjectMeta,
 } from "../hub/registry.ts";
 import { buildInitialProjectRouting, normalizeRoutingConfig } from "../hub/routing.ts";
-import { clearModelCooldown, readModelTelemetry, summarizeTelemetry } from "../hub/telemetry.ts";
+import { clearModelCooldown, summarizeTelemetry } from "../hub/telemetry.ts";
 import {
   type HubConfig,
-  type HubObservabilityConfig,
-  type ModelPriceOverride,
   type RoutingConfig,
 } from "../hub/types.ts";
 import { buildLocalProjectSnapshot, jsonResponse, readBody, type LocalProjectSnapshot } from "./project_api.ts";
@@ -511,104 +502,6 @@ export function createHubApiHandler(context: HubApiContext) {
       clearModelCooldown(harness, model);
       broadcastUi({ type: "hub.updated", reason: "telemetry.cleared", at: Date.now() });
       return jsonResponse({ telemetry: summarizeTelemetry() });
-    }
-
-    if (method === "GET" && pathname === "/api/hub/insights") {
-      const daysRaw = url.searchParams.get("days");
-      const parsedDays = daysRaw !== null ? Number(daysRaw) : 7;
-      const days = parsedDays === 0 ? 0 : parsedDays === 30 ? 30 : 7;
-      const projectIdParam = url.searchParams.get("projectId")?.trim() || undefined;
-      const quotaPoolParam = url.searchParams.get("quotaPool")?.trim() || undefined;
-      const harnessParam = url.searchParams.get("harness")?.trim() || undefined;
-      const actionRaw = url.searchParams.get("action")?.trim() || undefined;
-      const actionParam =
-        actionRaw && (AGENT_ACTIONS as readonly string[]).includes(actionRaw)
-          ? (actionRaw as AgentAction)
-          : undefined;
-      const billingRaw = url.searchParams.get("billingMode")?.trim() || undefined;
-      const billingModeParam =
-        billingRaw === "subscription" || billingRaw === "api" || billingRaw === "free"
-          ? (billingRaw as RunBillingMode)
-          : undefined;
-      const statusRaw = url.searchParams.get("status")?.trim() || undefined;
-      const statusParam =
-        statusRaw === "running" || statusRaw === "succeeded" || statusRaw === "failed" || statusRaw === "cancelled"
-          ? (statusRaw as AgentRunRecord["status"])
-          : undefined;
-
-      const filter: InsightsQueryFilter = {
-        days,
-        ...(projectIdParam ? { projectId: projectIdParam } : {}),
-        ...(quotaPoolParam ? { quotaPool: quotaPoolParam } : {}),
-        ...(harnessParam ? { harness: harnessParam } : {}),
-        ...(actionParam ? { action: actionParam } : {}),
-        ...(billingModeParam ? { billingMode: billingModeParam } : {}),
-        ...(statusParam ? { status: statusParam } : {}),
-      };
-      const cfg = readHubConfig();
-      const telemetry = readModelTelemetry();
-      return jsonResponse(
-        queryHubInsights(filter, {
-          cooldowns: telemetry.cooldowns,
-          projects: cfg.projects,
-        }),
-      );
-    }
-
-    if (method === "GET" && pathname === "/api/hub/insights/pricing") {
-      const cfg = readHubConfig();
-      return jsonResponse({
-        observability: cfg.observability ?? {},
-        quotaPoolLabels: QUOTA_POOL_LABELS,
-      });
-    }
-
-    if (method === "PUT" && pathname === "/api/hub/insights/pricing") {
-      const body = await readBody(req);
-      const patch: HubObservabilityConfig = {};
-      if (typeof body.traceRetentionDays === "number" && Number.isFinite(body.traceRetentionDays)) {
-        patch.traceRetentionDays = body.traceRetentionDays;
-      }
-      if (body.billingOverrides && isRecord(body.billingOverrides)) {
-        patch.billingOverrides = body.billingOverrides as Record<string, RunBillingMode>;
-      }
-      if (body.pricingOverrides && isRecord(body.pricingOverrides)) {
-        patch.pricingOverrides = body.pricingOverrides as Record<string, ModelPriceOverride>;
-      }
-      const cfg = updateHubObservability(patch);
-      broadcastUi({ type: "hub.updated", reason: "observability.updated", at: Date.now() });
-      return jsonResponse({ observability: cfg.observability ?? {} });
-    }
-
-    if (method === "POST" && pathname === "/api/hub/insights/prune") {
-      const body = await readBody(req);
-      const cfg = readHubConfig();
-      const retentionDays =
-        typeof body.retentionDays === "number" && Number.isFinite(body.retentionDays)
-          ? Math.max(0, Math.floor(body.retentionDays))
-          : (cfg.observability?.traceRetentionDays ?? 30);
-      const roots = new Set<string>();
-      for (const p of cfg.projects) {
-        roots.add(p.root);
-      }
-      if (!hubMode && fs.existsSync(path.join(defaultRoot, WORKBENCH_DIR))) {
-        roots.add(defaultRoot);
-      }
-      let deletedFiles = 0;
-      let freedBytes = 0;
-      let scannedRuns = 0;
-      let projectsPruned = 0;
-      for (const r of roots) {
-        if (!fs.existsSync(path.join(r, WORKBENCH_DIR))) continue;
-        const activeRunIds = new Set(executor.getActiveRuns(r).map((run) => run.id));
-        const res = pruneProjectTraces(r, retentionDays, activeRunIds);
-        deletedFiles += res.deletedFiles;
-        freedBytes += res.freedBytes;
-        scannedRuns += res.scannedRuns;
-        projectsPruned += 1;
-      }
-      broadcastUi({ type: "hub.updated", reason: "observability.pruned", at: Date.now() });
-      return jsonResponse({ deletedFiles, freedBytes, scannedRuns, projectsPruned, retentionDays });
     }
 
     if (method === "POST" && pathname === "/api/hub/reload-web") {

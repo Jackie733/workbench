@@ -1,136 +1,70 @@
-import { type RunTokenUsage, type RunToolCategory } from "../../core/types.ts";
-import { sanitizeOutput } from "../../core/validate.ts";
-import { CLI_NOISE_RE, classifyToolName, extractTouchedFiles, extractWbCommand, formatToolInputBounded, formatToolOutputBounded, formatTraceTextBounded, summarizeToolInput, toSafeCount, type AdapterLineResult, type HarnessStreamAdapter, type PartialTraceEvent } from "./shared.ts";
+import { type RunTokenUsage } from "../../core/types.ts";
+import {
+  PendingToolTracker,
+  buildTextEvent,
+  emptyResult,
+  errorLineResult,
+  parseJsonEventLine,
+  rawLineResult,
+  toSafeCount,
+  type AdapterLineResult,
+  type HarnessStreamAdapter,
+  type PartialTraceEvent,
+} from "./shared.ts";
 
 export class OmpStreamAdapter implements HarnessStreamAdapter {
   private turnIndex = 0;
-  private pendingTools = new Map<string, { name: string; category: RunToolCategory; summary: string; startedAt: number; files: string[]; wbCommand?: string }>();
+  private tools = new PendingToolTracker();
 
   feedLine(rawLine: string): AdapterLineResult {
-    const trimmed = rawLine.trim();
-    if (!trimmed || CLI_NOISE_RE.test(trimmed)) {
-      return { events: [], displayText: "", replyText: null };
-    }
-    if (!trimmed.startsWith("{")) {
-      return {
-        events: [{ type: "raw.line", stream: "stdout", text: sanitizeOutput(trimmed, 8192).text }],
-        displayText: `${trimmed}\n`,
-        replyText: null,
-      };
-    }
+    const parsed = parseJsonEventLine(rawLine);
+    if ("result" in parsed) return parsed.result;
+    const { evt, trimmed } = parsed;
+    if (typeof evt.type !== "string") return rawLineResult(trimmed);
 
-    let evt: Record<string, unknown>;
-    try {
-      evt = JSON.parse(trimmed) as Record<string, unknown>;
-    } catch {
-      return {
-        events: [{ type: "raw.line", stream: "stdout", text: sanitizeOutput(trimmed, 8192).text }],
-        displayText: `${trimmed}\n`,
-        replyText: null,
-      };
-    }
-
-    if (typeof evt.type !== "string") {
-      return {
-        events: [{ type: "raw.line", stream: "stdout", text: sanitizeOutput(trimmed, 8192).text }],
-        displayText: `${trimmed}\n`,
-        replyText: null,
-      };
-    }
-
-    const type = String(evt.type ?? "");
+    const type = evt.type;
     const sessionId =
       typeof evt.sessionId === "string"
         ? evt.sessionId
-        : type === "session" || type === "session_start"
-          ? typeof evt.id === "string"
-            ? evt.id
-            : undefined
+        : (type === "session" || type === "session_start") && typeof evt.id === "string"
+          ? evt.id
           : undefined;
 
     if (type === "turn_start") {
       this.turnIndex++;
-      return {
-        events: [{ type: "turn.start", turnIndex: this.turnIndex }],
-        displayText: "",
-        replyText: null,
-        sessionId,
-      };
+      return { events: [{ type: "turn.start", turnIndex: this.turnIndex }], displayText: "", replyText: null, sessionId };
     }
 
     if (type === "tool_execution_start" || type === "tool_call") {
       const turn = Math.max(1, this.turnIndex || 1);
       const toolName = String(evt.toolName ?? evt.tool ?? "tool");
       const callId = String(evt.toolCallId ?? evt.callId ?? `omp-${turn}-${Date.now()}`);
-      const rawIn = evt.args ?? evt.arguments ?? evt.input;
-      const summary = summarizeToolInput(rawIn);
-      const category = classifyToolName(toolName, rawIn);
-      const files = extractTouchedFiles(toolName, rawIn).all;
-      const wbCommand = extractWbCommand(toolName, rawIn);
-      const inp = formatToolInputBounded(rawIn);
-      this.pendingTools.set(callId, { name: toolName, category, summary, startedAt: Date.now(), files, wbCommand });
-      return {
-        events: [
-          {
-            type: "tool.start",
-            turnIndex: turn,
-            callId,
-            toolName,
-            category,
-            summary,
-            ...(inp.text !== undefined ? { inputText: inp.text } : {}),
-            ...(inp.truncated ? { inputTruncated: true } : {}),
-            ...(files.length > 0 ? { filesTouched: files } : {}),
-            ...(wbCommand ? { wbCommand } : {}),
-          },
-        ],
-        displayText: `🔧 调用工具: ${toolName}${summary ? ` (${summary})` : ""}\n`,
-        replyText: null,
-        sessionId,
-      };
+      const { event, display } = this.tools.start(turn, callId, toolName, evt.args ?? evt.arguments ?? evt.input);
+      return { events: [event], displayText: `${display}\n`, replyText: null, sessionId };
     }
 
     if (type === "tool_execution_end" || type === "tool_result") {
       const turn = Math.max(1, this.turnIndex || 1);
       const callId = String(evt.toolCallId ?? evt.callId ?? `omp-${turn}`);
-      const pending = this.pendingTools.get(callId);
-      if (pending) this.pendingTools.delete(callId);
-      const durationMs = pending ? Math.max(0, Date.now() - pending.startedAt) : undefined;
-      const boundedOut = formatToolOutputBounded(evt.result ?? evt.output);
-      const isError = evt.isError === true || evt.success === false;
-      return {
-        events: [
-          {
-            type: "tool.end",
-            turnIndex: turn,
-            callId,
-            toolName: pending?.name ?? String(evt.toolName ?? evt.tool ?? "tool"),
-            category: pending?.category ?? "other",
-            summary: pending?.summary ?? "",
-            ...(boundedOut.output !== undefined ? { output: boundedOut.output } : {}),
-            ...(boundedOut.outputBytes !== undefined ? { outputBytes: boundedOut.outputBytes } : {}),
-            ...(boundedOut.outputTruncated ? { outputTruncated: true } : {}),
-            ...(isError ? { isError: true } : {}),
-            ...(durationMs !== undefined ? { durationMs } : {}),
-            ...(pending?.files && pending.files.length > 0 ? { filesTouched: pending.files } : {}),
-            ...(pending?.wbCommand ? { wbCommand: pending.wbCommand } : {}),
-          },
-        ],
-        displayText: "",
-        replyText: null,
-        sessionId,
-      };
+      const event = this.tools.end({
+        turnIndex: turn,
+        callId,
+        fallbackName: String(evt.toolName ?? evt.tool ?? "tool"),
+        rawOutput: evt.result ?? evt.output,
+        isError: evt.isError === true || evt.success === false,
+      });
+      return { events: [event], displayText: "", replyText: null, sessionId };
     }
 
     if (type === "message_update" && evt.assistantMessageEvent && typeof evt.assistantMessageEvent === "object") {
       const ame = evt.assistantMessageEvent as Record<string, unknown>;
       if (ame.type === "text_delta" && typeof ame.delta === "string" && ame.delta) {
-        return { events: [], displayText: "", replyText: null, textDelta: ame.delta, sessionId };
+        return { ...emptyResult(sessionId), textDelta: ame.delta };
       }
       if (ame.type === "thinking_delta" && typeof ame.delta === "string" && ame.delta) {
-        return { events: [], displayText: "", replyText: null, thinkingDelta: ame.delta, sessionId };
+        return { ...emptyResult(sessionId), thinkingDelta: ame.delta };
       }
-      return { events: [], displayText: "", replyText: null, sessionId };
+      return emptyResult(sessionId);
     }
 
     if (type === "message_end" && evt.message && typeof evt.message === "object") {
@@ -140,19 +74,16 @@ export class OmpStreamAdapter implements HarnessStreamAdapter {
         const events: PartialTraceEvent[] = [];
         const displayParts: string[] = [];
         const replyParts: string[] = [];
-        const content = Array.isArray(msg.content) ? msg.content : [];
-        for (const rawBlock of content) {
+        for (const rawBlock of Array.isArray(msg.content) ? msg.content : []) {
           if (!rawBlock || typeof rawBlock !== "object") continue;
           const b = rawBlock as Record<string, unknown>;
           if (b.type === "thinking" && typeof b.thinking === "string" && b.thinking.trim()) {
             const clean = b.thinking.trim();
-            const bounded = formatTraceTextBounded(clean);
-            events.push({ type: "thinking", turnIndex: turn, text: bounded.text, ...(bounded.truncated ? { truncated: true } : {}) });
+            events.push(buildTextEvent("thinking", turn, clean));
             displayParts.push(`💭 ${clean}`);
           } else if (b.type === "text" && typeof b.text === "string" && b.text.trim()) {
             const clean = b.text.trim();
-            const bounded = formatTraceTextBounded(clean);
-            events.push({ type: "assistant.message", turnIndex: turn, text: bounded.text, ...(bounded.truncated ? { truncated: true } : {}) });
+            events.push(buildTextEvent("assistant.message", turn, clean));
             displayParts.push(clean);
             replyParts.push(clean);
           }
@@ -199,10 +130,6 @@ export class OmpStreamAdapter implements HarnessStreamAdapter {
     if (type === "compaction" || type === "auto_compaction_end") {
       const beforeTokens = toSafeCount(evt.tokensBefore ?? evt.beforeTokens) || undefined;
       const afterTokens = toSafeCount(evt.tokensAfter ?? evt.afterTokens) || undefined;
-      const reclaimedTokens =
-        beforeTokens !== undefined && afterTokens !== undefined
-          ? Math.max(0, beforeTokens - afterTokens)
-          : undefined;
       return {
         events: [
           {
@@ -211,7 +138,8 @@ export class OmpStreamAdapter implements HarnessStreamAdapter {
             mode: "explicit",
             beforeTokens,
             afterTokens,
-            reclaimedTokens,
+            reclaimedTokens:
+              beforeTokens !== undefined && afterTokens !== undefined ? Math.max(0, beforeTokens - afterTokens) : undefined,
           },
         ],
         displayText: "",
@@ -221,16 +149,10 @@ export class OmpStreamAdapter implements HarnessStreamAdapter {
     }
 
     if (type === "error") {
-      const msg = typeof evt.message === "string" ? evt.message : trimmed;
-      return {
-        events: [{ type: "run.error", message: sanitizeOutput(msg, 2000).text }],
-        displayText: `❌ ${msg}\n`,
-        replyText: null,
-        sessionId,
-      };
+      return errorLineResult(typeof evt.message === "string" ? evt.message : trimmed, sessionId);
     }
 
-    return { events: [], displayText: "", replyText: null, sessionId };
+    return emptyResult(sessionId);
   }
 
   flush(): AdapterLineResult | null {

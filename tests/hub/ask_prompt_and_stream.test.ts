@@ -8,7 +8,8 @@ import { driveCodexAppServerProcess } from "../../src/hub/codex_app_server.ts";
 import { HubExecutor } from "../../src/hub/executor.ts";
 import { synthesizeHandoffPacket } from "../../src/hub/handoff.ts";
 import { buildHarnessCommand } from "../../src/hub/harness_cmd.ts";
-import { driveOpencodeAcpProcess } from "../../src/hub/opencode_acp.ts";
+import { driveAcpProcess } from "../../src/hub/drivers/acp_driver.ts";
+import { OPENCODE_ACP_PROFILE } from "../../src/hub/drivers/acp_profiles.ts";
 import { buildExecutionPrompt } from "../../src/hub/prompt.ts";
 import { buildInitialProjectRouting } from "../../src/hub/routing.ts";
 import { createHarnessStreamAdapter, isUnsupportedJsonFlagError } from "../../src/hub/stream_adapters.ts";
@@ -197,7 +198,7 @@ rl.on("line", (line) => {
     let finalReply = "";
     let usageTokens = 0;
 
-    const handle = driveOpencodeAcpProcess(child, {
+    const handle = driveAcpProcess(child, {
       cwd: scriptDir,
       prompt: "hi",
       model: "opencode-go/deepseek-v4.1-flash",
@@ -219,7 +220,7 @@ rl.on("line", (line) => {
       onReplyText: (text) => {
         finalReply = text;
       },
-    });
+    }, OPENCODE_ACP_PROFILE);
 
     const result = await handle.done;
     child.kill();

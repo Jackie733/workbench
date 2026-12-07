@@ -9,49 +9,28 @@ import {
   initProject,
   startAgentRun,
   finishAgentRun,
+  pruneProjectTraces,
 } from "../../src/core/engine.ts";
 import { MAX_RUN_TRACE_BYTES, WORKBENCH_DIR, type AgentRunRecord } from "../../src/core/types.ts";
 import { HubExecutor } from "../../src/hub/executor.ts";
-import { readRunLedger } from "../../src/hub/ledger.ts";
 import { resolveModelSpec } from "../../src/hub/pricing.ts";
 import { registerHubProject } from "../../src/hub/registry.ts";
 import { buildInitialProjectRouting } from "../../src/hub/routing.ts";
 import { createHarnessStreamAdapter } from "../../src/hub/stream_adapters.ts";
 import { RunTraceCollector } from "../../src/hub/trace_collector.ts";
 import { startWorkbenchServer, type WorkbenchServerHandle } from "../../src/server/index.ts";
+import { createTestSandbox } from "../helpers/fixtures.ts";
 
-const tempDirs: string[] = [];
+const sandbox = createTestSandbox("wb-trace-hyd-");
 const servers: WorkbenchServerHandle[] = [];
-const origHubDir = process.env.WORKBENCH_HUB_DIR;
 
-function makeTempHub(): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wb-trace-hyd-hub-"));
-  tempDirs.push(dir);
-  process.env.WORKBENCH_HUB_DIR = dir;
-  return dir;
-}
-
-function makeGitRepo(prefix = "trace-hyd"): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), `wb-${prefix}-`));
-  tempDirs.push(dir);
-  execFileSync("git", ["init"], { cwd: dir, stdio: "ignore" });
-  execFileSync("git", ["config", "user.name", "Test"], { cwd: dir, stdio: "ignore" });
-  execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: dir, stdio: "ignore" });
-  fs.writeFileSync(path.join(dir, "README.md"), "# Demo\n");
-  execFileSync("git", ["add", "."], { cwd: dir, stdio: "ignore" });
-  execFileSync("git", ["commit", "-m", "init"], { cwd: dir, stdio: "ignore" });
-  return dir;
-}
+const makeTempHub = () => sandbox.makeTempHub("wb-trace-hyd-hub-");
+const makeGitRepo = (prefix = "trace-hyd") =>
+  sandbox.makeGitRepo({ prefix: `wb-${prefix}-`, files: { "README.md": "# Demo\n" } });
 
 afterEach(() => {
-  while (servers.length > 0) {
-    servers.pop()!.stop();
-  }
-  if (origHubDir === undefined) delete process.env.WORKBENCH_HUB_DIR;
-  else process.env.WORKBENCH_HUB_DIR = origHubDir;
-  while (tempDirs.length > 0) {
-    fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
-  }
+  while (servers.length > 0) servers.pop()!.stop();
+  sandbox.cleanup();
 });
 
 describe("structured trace hydration, 8MB soft cap, fast-fail fallback, legacy runs & pruning", () => {
@@ -186,9 +165,6 @@ describe("structured trace hydration, 8MB soft cap, fast-fail fallback, legacy r
       await fetch(`${srv.url}/api/requirements/REQ-001/runs/${legacyId}?project=${reg.project.id}`)
     ).json()) as { log: string };
     expect(legacyRaw.log).toContain("Legacy plain terminal output");
-
-    // Standalone local executor appends ledger when not overridden
-    expect(readRunLedger().some((e) => e.runId === started.run.id)).toBe(true);
   }, { timeout: 15000 });
 
   test("enforces 8MB soft cap on trace files while keeping turn.end and run.end metrics accurate", () => {
@@ -349,16 +325,7 @@ echo "PLAIN_RETRY_OK"
     fs.writeFileSync(path.join(runsDir, `run-${oldId}.events.jsonl`), '{"seq":1,"ts":1,"type":"run.error","message":"x"}\n');
     fs.writeFileSync(path.join(runsDir, `run-${oldId}.context.json`), '{"schemaVersion":1}\n');
 
-    const srv = await startWorkbenchServer({ root: repo, port: 0, hubMode: true });
-    servers.push(srv);
-
-    const pruneRes = (await (
-      await fetch(`${srv.url}/api/hub/insights/prune`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ retentionDays: 30 }),
-      })
-    ).json()) as { deletedFiles: number; freedBytes: number };
+    const pruneRes = pruneProjectTraces(repo, 30, new Set());
     expect(pruneRes.deletedFiles).toBe(3); // .log, .events.jsonl, .context.json
     expect(pruneRes.freedBytes).toBeGreaterThan(0);
     expect(fs.existsSync(path.join(runsDir, `run-${oldId}.json`))).toBe(true);

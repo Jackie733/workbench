@@ -1,6 +1,6 @@
 # 新一代工作台实施任务清单（WB-01 – WB-24）
 
-> 唯一实施进度入口。设计规范见 [DESIGN.md](DESIGN.md)，目标流程规范见 [FLOW.md](FLOW.md)，领域与存储契约见 [DOMAIN_CONTRACT.md](DOMAIN_CONTRACT.md)，产品入口见 [英文 README](../README.md) 与 [中文 README](../README.zh-CN.md)。旧版 Tern-Luau 单体架构及 `AF-01–AF-16` 任务记录已归档至 [archive/2026-11-16/TASKS.md](archive/2026-11-16/TASKS.md)，不继承旧版未完成的包袱。
+> 唯一实施进度入口。设计规范见 [DESIGN.md](DESIGN.md)，目标流程规范见 [FLOW.md](FLOW.md)，领域与存储契约见 [DOMAIN_CONTRACT.md](DOMAIN_CONTRACT.md)，产品入口见 [英文 README](../README.md) 与 [中文 README](../README.zh-CN.md)。旧版 Tern-Luau 单体架构及 `AF-01–AF-16` 历史记录已于 git 历史中归档移除，不继承旧版未完成的包袱。
 
 ---
 
@@ -165,7 +165,7 @@
 - **验收标准**：
   - 仓库收敛为干净统一的 TypeScript / Bun 架构；无失效文档链接与旧版残留冗余逻辑；全量测试与类型检查 100% 通过。
 - **执行记录（WB-07 已完成，2026-11-16）**：
-  - 已通过 `git rm` 彻底移除旧版 Tern-Luau 入口与测试资产（`host.luau`、`window.luau`、`styles.css`、`plugin.toml`、`lib/*.luau`、`tests/*.luau`、`tests/native-capabilities/*`、`tests/af-*`、`omp/handoff*`、`omp/runtime*`、`omp/tern.ts`），并将旧版规范归档至 [docs/archive/2026-11-16/](archive/2026-11-16/) 与 [docs/archive/README.md](archive/README.md)。
+  - 已通过 `git rm` 彻底移除旧版 Tern-Luau 入口与测试资产（`host.luau`、`window.luau`、`styles.css`、`plugin.toml`、`lib/*.luau`、`tests/*.luau`、`tests/native-capabilities/*`、`tests/af-*`、`omp/handoff*`、`omp/runtime*`、`omp/tern.ts`），旧版归档规范保留于 git 历史。
   - 已收敛 `package.json`、`tsconfig.json`、`README.md`、`CHANGELOG.md`，统一为单栈 TypeScript / Bun（`src/core/` + `src/mcp/` + `src/cli/` + `src/server/` + `src/web/`）。
   - 实测全量 `bun test`（6 个测试文件，24 pass，0 fail，217 expects，含真实 Chromium E2E 与真实 stdio MCP 子进程）、`bun run typecheck`（`tsc --noEmit` 0 errors）、`bun run wb --help` 与全部 Markdown 文档链接校验（6 份文档 0 broken links）均 100% 通过。
 

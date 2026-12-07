@@ -25,8 +25,54 @@ import { isRecord } from "../../core/validate.ts";
 import { createOrReuseWorktree, resetSandboxToBaseHead, syncRequirementMirrorToSandbox } from "../../core/worktree.ts";
 import { ProjectApiContext, jsonResponse, readBody, readStringArray } from "./shared.ts";
 
+function parseDecisionSelections(raw: unknown): DecisionSelectionInput[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((s): s is Record<string, unknown> => isRecord(s) && typeof s.id === "string")
+    .map((s) => ({
+      id: String(s.id),
+      ...(typeof s.selectedOptionId === "string" || s.selectedOptionId === null
+        ? { selectedOptionId: s.selectedOptionId }
+        : {}),
+      ...(typeof s.customAnswer === "string" || s.customAnswer === null
+        ? { customAnswer: s.customAnswer }
+        : {}),
+    }));
+}
+
+async function ensureSandboxForTransition(
+  base: string,
+  id: string,
+  kind: string | undefined,
+  body: Record<string, unknown>,
+) {
+  const projectMeta = getProjectStatus(base).project;
+  const baseSnap = await observeGitSnapshot(base);
+  const wantsSandbox =
+    body.createSandbox === true ||
+    (body.createSandbox !== false && projectMeta?.worktree?.enabled !== false && Boolean(baseSnap?.head));
+  let sandbox = getSandboxForRequirement(base, id);
+  if (wantsSandbox) {
+    sandbox = await createOrReuseWorktree(base, id, {
+      branchPrefix: kind === "bug" ? "fix" : "feat",
+      ...(typeof body.stackedOnReqId === "string" && body.stackedOnReqId.trim()
+        ? { stackedOnReqId: body.stackedOnReqId.trim() }
+        : {}),
+      ...(body.ignoreSetupFailure === true ? { ignoreSetupFailure: true } : {}),
+    });
+  }
+  return sandbox;
+}
+
 export async function handleRequirementWorkflowRoutes(req: Request, url: URL, method: string, sub: string, id: string, base: string, ctx: ProjectApiContext): Promise<Response | null> {
   const { deps, trySyncIssueMilestone } = ctx;
+  const notifyUpdated = (reason: string) =>
+    deps.broadcastUi({ type: "workbench.updated", reason, root: base, id, at: Date.now() });
+  const syncAndNotify = (codeRoot: string, reason: string) => {
+    if (codeRoot !== base) syncRequirementMirrorToSandbox(base, id, codeRoot);
+    notifyUpdated(reason);
+  };
+
   if (method === "POST" && sub === "manual-check") {
     const body = await readBody(req);
     const codeRoot = resolveCodeRoot(base, id);
@@ -38,8 +84,7 @@ export async function handleRequirementWorkflowRoutes(req: Request, url: URL, me
       expectedRevision: typeof body.expectedRevision === "number" ? body.expectedRevision : undefined,
       currentCodeSnapshotHash: snapshot?.fingerprint ?? null,
     });
-    if (codeRoot !== base) syncRequirementMirrorToSandbox(base, id, codeRoot);
-    deps.broadcastUi({ type: "workbench.updated", reason: "manual.checked", root: base, id, at: Date.now() });
+    syncAndNotify(codeRoot, "manual.checked");
     return jsonResponse({ detail });
   }
 
@@ -47,26 +92,12 @@ export async function handleRequirementWorkflowRoutes(req: Request, url: URL, me
     const body = await readBody(req);
     const codeRoot = resolveCodeRoot(base, id);
     const snapshot = await observeGitSnapshot(codeRoot);
-    const selections: DecisionSelectionInput[] = Array.isArray(body.selections)
-      ? body.selections
-          .filter((s): s is Record<string, unknown> => isRecord(s) && typeof s.id === "string")
-          .map((s) => ({
-            id: String(s.id),
-            ...(typeof s.selectedOptionId === "string" || s.selectedOptionId === null
-              ? { selectedOptionId: s.selectedOptionId }
-              : {}),
-            ...(typeof s.customAnswer === "string" || s.customAnswer === null
-              ? { customAnswer: s.customAnswer }
-              : {}),
-          }))
-      : [];
     const detail = await saveDecisionSelections(base, id, {
-      selections,
+      selections: parseDecisionSelections(body.selections),
       expectedRevision: typeof body.expectedRevision === "number" ? body.expectedRevision : undefined,
       currentCodeSnapshotHash: snapshot?.fingerprint ?? null,
     });
-    if (codeRoot !== base) syncRequirementMirrorToSandbox(base, id, codeRoot);
-    deps.broadcastUi({ type: "workbench.updated", reason: "decisions.updated", root: base, id, at: Date.now() });
+    syncAndNotify(codeRoot, "decisions.updated");
     return jsonResponse({ detail });
   }
 
@@ -74,27 +105,13 @@ export async function handleRequirementWorkflowRoutes(req: Request, url: URL, me
     const body = await readBody(req);
     const codeRoot = resolveCodeRoot(base, id);
     const snapshot = await observeGitSnapshot(codeRoot);
-    const selections: DecisionSelectionInput[] | undefined = Array.isArray(body.selections)
-      ? body.selections
-          .filter((s): s is Record<string, unknown> => isRecord(s) && typeof s.id === "string")
-          .map((s) => ({
-            id: String(s.id),
-            ...(typeof s.selectedOptionId === "string" || s.selectedOptionId === null
-              ? { selectedOptionId: s.selectedOptionId }
-              : {}),
-            ...(typeof s.customAnswer === "string" || s.customAnswer === null
-              ? { customAnswer: s.customAnswer }
-              : {}),
-          }))
-      : undefined;
     const out = await submitDecisionsAndRevise(base, id, {
-      selections,
+      selections: Array.isArray(body.selections) ? parseDecisionSelections(body.selections) : undefined,
       note: typeof body.note === "string" ? body.note : undefined,
       expectedRevision: typeof body.expectedRevision === "number" ? body.expectedRevision : undefined,
       currentCodeSnapshotHash: snapshot?.fingerprint ?? null,
     });
-    if (codeRoot !== base) syncRequirementMirrorToSandbox(base, id, codeRoot);
-    deps.broadcastUi({ type: "workbench.updated", reason: "decisions.revised", root: base, id, at: Date.now() });
+    syncAndNotify(codeRoot, "decisions.revised");
     if (body.dispatchAgent === true) {
       const started = await deps.executor.startRun({
         root: base,
@@ -118,26 +135,15 @@ export async function handleRequirementWorkflowRoutes(req: Request, url: URL, me
       expectedRevision: typeof body.expectedRevision === "number" ? body.expectedRevision : undefined,
       currentCodeSnapshotHash: snapshot?.fingerprint ?? null,
     });
-    if (codeRoot !== base) syncRequirementMirrorToSandbox(base, id, codeRoot);
-    deps.broadcastUi({ type: "workbench.updated", reason: "plan.revised", root: base, id, at: Date.now() });
+    syncAndNotify(codeRoot, "plan.revised");
     return jsonResponse({ detail });
   }
 
   if (method === "POST" && sub === "approve") {
     const body = await readBody(req);
     const expectedRevision = typeof body.expectedRevision === "number" ? body.expectedRevision : undefined;
-    const decisionSelections: DecisionSelectionInput[] | undefined = Array.isArray(body.decisionSelections)
-      ? body.decisionSelections
-          .filter((s): s is Record<string, unknown> => isRecord(s) && typeof s.id === "string")
-          .map((s) => ({
-            id: String(s.id),
-            ...(typeof s.selectedOptionId === "string" || s.selectedOptionId === null
-              ? { selectedOptionId: s.selectedOptionId }
-              : {}),
-            ...(typeof s.customAnswer === "string" || s.customAnswer === null
-              ? { customAnswer: s.customAnswer }
-              : {}),
-          }))
+    const decisionSelections = Array.isArray(body.decisionSelections)
+      ? parseDecisionSelections(body.decisionSelections)
       : undefined;
 
     // Pre-validate stage, CAS revision, design presence, and decision/criteria gates BEFORE creating/resetting sandbox!
@@ -170,21 +176,7 @@ export async function handleRequirementWorkflowRoutes(req: Request, url: URL, me
       });
     }
 
-    const projectMeta = getProjectStatus(base).project;
-    const baseSnap = await observeGitSnapshot(base);
-    const wantsSandbox =
-      body.createSandbox === true ||
-      (body.createSandbox !== false && projectMeta?.worktree?.enabled !== false && Boolean(baseSnap?.head));
-    let sandbox = getSandboxForRequirement(base, id);
-    if (wantsSandbox) {
-      sandbox = await createOrReuseWorktree(base, id, {
-        branchPrefix: preDetail.state.kind === "bug" ? "fix" : "feat",
-        ...(typeof body.stackedOnReqId === "string" && body.stackedOnReqId.trim()
-          ? { stackedOnReqId: body.stackedOnReqId.trim() }
-          : {}),
-        ...(body.ignoreSetupFailure === true ? { ignoreSetupFailure: true } : {}),
-      });
-    }
+    const sandbox = await ensureSandboxForTransition(base, id, preDetail.state.kind, body);
     if (body.resetSandbox === true && sandbox) {
       await resetSandboxToBaseHead(base, id);
     }
@@ -198,7 +190,7 @@ export async function handleRequirementWorkflowRoutes(req: Request, url: URL, me
       currentCodeSnapshotHash: snapshot?.fingerprint ?? null,
     });
     if (sandbox) syncRequirementMirrorToSandbox(base, id, sandbox.worktreePath);
-    deps.broadcastUi({ type: "workbench.updated", reason: "approved", root: base, id, at: Date.now() });
+    notifyUpdated("approved");
     // “批准并开始实施”必须在服务端原子完成：批准提交后立即启动实施运行。
     // 若只靠浏览器在批准响应返回后再发一次 /run，慢请求（如 Worktree setupScript）或断网会丢失第二次请求，
     // 导致需求停在“已批准但未实施”，按钮退化为“继续让 Agent 实施”。运行在批准请求内启动后，
@@ -254,21 +246,7 @@ export async function handleRequirementWorkflowRoutes(req: Request, url: URL, me
       );
     }
 
-    const projectMeta = getProjectStatus(base).project;
-    const baseSnap = await observeGitSnapshot(base);
-    const wantsSandbox =
-      body.createSandbox === true ||
-      (body.createSandbox !== false && projectMeta?.worktree?.enabled !== false && Boolean(baseSnap?.head));
-    let sandbox = getSandboxForRequirement(base, id);
-    if (wantsSandbox) {
-      sandbox = await createOrReuseWorktree(base, id, {
-        branchPrefix: preDetail.state.kind === "bug" ? "fix" : "feat",
-        ...(typeof body.stackedOnReqId === "string" && body.stackedOnReqId.trim()
-          ? { stackedOnReqId: body.stackedOnReqId.trim() }
-          : {}),
-        ...(body.ignoreSetupFailure === true ? { ignoreSetupFailure: true } : {}),
-      });
-    }
+    const sandbox = await ensureSandboxForTransition(base, id, preDetail.state.kind, body);
     const snapshot = await observeGitSnapshot(resolveCodeRoot(base, id));
     const detail = await authorizeFastTrack(base, id, {
       expectedRevision,
@@ -277,7 +255,7 @@ export async function handleRequirementWorkflowRoutes(req: Request, url: URL, me
       currentCodeSnapshotHash: snapshot?.fingerprint ?? null,
     });
     if (sandbox) syncRequirementMirrorToSandbox(base, id, sandbox.worktreePath);
-    deps.broadcastUi({ type: "workbench.updated", reason: "fast_tracked", root: base, id, at: Date.now() });
+    notifyUpdated("fast_tracked");
     return jsonResponse({ detail, ...(sandbox ? { sandbox } : {}) });
   }
 
@@ -291,8 +269,7 @@ export async function handleRequirementWorkflowRoutes(req: Request, url: URL, me
       expectedRevision: typeof body.expectedRevision === "number" ? body.expectedRevision : undefined,
       currentCodeSnapshotHash: snapshot?.fingerprint ?? null,
     });
-    if (codeRoot !== base) syncRequirementMirrorToSandbox(base, id, codeRoot);
-    deps.broadcastUi({ type: "workbench.updated", reason: "bug.criteria_appended", root: base, id, at: Date.now() });
+    syncAndNotify(codeRoot, "bug.criteria_appended");
     return jsonResponse({ detail });
   }
 
@@ -317,7 +294,7 @@ export async function handleRequirementWorkflowRoutes(req: Request, url: URL, me
       { source: "bug_pause", reason: reason.slice(0, 1000), at: Date.now() },
       snapshot?.fingerprint ?? null,
     );
-    deps.broadcastUi({ type: "workbench.updated", reason: "bug.paused", root: base, id, at: Date.now() });
+    notifyUpdated("bug.paused");
     return jsonResponse({ detail });
   }
 
@@ -335,7 +312,7 @@ export async function handleRequirementWorkflowRoutes(req: Request, url: URL, me
       ...(typeof body.model === "string" && body.model.trim() ? { model: body.model.trim() } : {}),
       dispatchReasonOverride: "design_review",
     });
-    deps.broadcastUi({ type: "workbench.updated", reason: "design_review.started", root: base, id, at: Date.now() });
+    notifyUpdated("design_review.started");
     return jsonResponse(started, 202);
   }
 
@@ -348,10 +325,7 @@ export async function handleRequirementWorkflowRoutes(req: Request, url: URL, me
       expectedRevision: typeof body.expectedRevision === "number" ? body.expectedRevision : undefined,
       currentCodeSnapshotHash: snapshot?.fingerprint ?? null,
     });
-    if (codeRoot !== base) {
-      syncRequirementMirrorToSandbox(base, id, codeRoot);
-    }
-    deps.broadcastUi({ type: "workbench.updated", reason: "changes_requested", root: base, id, at: Date.now() });
+    syncAndNotify(codeRoot, "changes_requested");
     return jsonResponse({ detail });
   }
 

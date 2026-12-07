@@ -70,32 +70,6 @@ export function StageStepper({ d, running }: { d: RequirementDetail; running: bo
   );
 }
 
-export function WorkspaceTitle({ title }: { title: string }) {
-  const ref = useRef<HTMLHeadingElement>(null);
-  const [truncated, setTruncated] = useState(false);
-
-  useEffect(() => {
-    const heading = ref.current;
-    if (!heading) return;
-    const measure = () => setTruncated(heading.scrollWidth > heading.clientWidth);
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(heading);
-    return () => observer.disconnect();
-  }, [title]);
-
-  return (
-    <Tooltip>
-      <TooltipTrigger disabled={!truncated} render={<h1 ref={ref} className="ws-title truncate" tabIndex={truncated ? 0 : undefined} />}>
-        {title}
-      </TooltipTrigger>
-      <TooltipPopup role="tooltip" side="bottom" align="start" className="max-w-[min(36rem,90vw)] [overflow-wrap:anywhere]">
-        {title}
-      </TooltipPopup>
-    </Tooltip>
-  );
-}
-
 export function BannerText({ text }: { text: string }) {
   const ref = useRef<HTMLDivElement>(null);
   const [truncated, setTruncated] = useState(false);

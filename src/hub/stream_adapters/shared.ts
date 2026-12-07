@@ -6,7 +6,7 @@ import {
   type RunToolCategory,
   type RunTraceEvent,
 } from "../../core/types.ts";
-import { clipHeadTailUtf8 } from "../../core/validate.ts";
+import { clipHeadTailUtf8, sanitizeOutput } from "../../core/validate.ts";
 
 export const CLI_NOISE_RE =
   /^Model ".*" is not available right now; using ".*" instead\.?(?: Use \/model to choose another model\.?)?$/i;
@@ -311,4 +311,185 @@ export function normalizeUsageAgy(raw: Record<string, unknown>): RunTokenUsage {
     reasoningTokens: thinking,
     totalTokens: inputTokens + output + thinking,
   };
+}
+
+export interface PendingToolInfo {
+  name: string;
+  category: RunToolCategory;
+  summary: string;
+  startedAt: number;
+  files: string[];
+  wbCommand?: string;
+  turnIndex?: number;
+}
+
+export function emptyResult(sessionId?: string): AdapterLineResult {
+  return sessionId !== undefined
+    ? { events: [], displayText: "", replyText: null, sessionId }
+    : { events: [], displayText: "", replyText: null };
+}
+
+export function rawLineResult(
+  trimmed: string,
+  opts?: { replyText?: string | null; maxLen?: number; displayText?: string; sessionId?: string },
+): AdapterLineResult {
+  const maxLen = opts?.maxLen ?? 8192;
+  return {
+    events: [{ type: "raw.line", stream: "stdout", text: sanitizeOutput(trimmed, maxLen).text }],
+    displayText: opts?.displayText ?? `${trimmed}\n`,
+    replyText: opts?.replyText ?? null,
+    ...(opts?.sessionId !== undefined ? { sessionId: opts.sessionId } : {}),
+  };
+}
+
+export function errorLineResult(msg: string, sessionId?: string): AdapterLineResult {
+  return {
+    events: [{ type: "run.error", message: sanitizeOutput(msg, 2000).text }],
+    displayText: `❌ ${msg}\n`,
+    replyText: null,
+    ...(sessionId !== undefined ? { sessionId } : {}),
+  };
+}
+
+export function parseJsonEventLine(
+  rawLine: string,
+  opts?: { nonJsonReply?: boolean },
+): { evt: Record<string, unknown>; trimmed: string } | { result: AdapterLineResult } {
+  const trimmed = rawLine.trim();
+  if (!trimmed || CLI_NOISE_RE.test(trimmed)) return { result: emptyResult() };
+  if (!trimmed.startsWith("{")) {
+    return { result: rawLineResult(trimmed, { replyText: opts?.nonJsonReply ? trimmed : null }) };
+  }
+  try {
+    return { evt: JSON.parse(trimmed) as Record<string, unknown>, trimmed };
+  } catch {
+    return { result: rawLineResult(trimmed, { replyText: opts?.nonJsonReply ? trimmed : null }) };
+  }
+}
+
+export function buildTextEvent(
+  type: "thinking" | "assistant.message",
+  turnIndex: number,
+  text: string,
+): PartialTraceEvent {
+  const bounded = formatTraceTextBounded(text);
+  return { type, turnIndex, text: bounded.text, ...(bounded.truncated ? { truncated: true } : {}) };
+}
+
+export function formatToolDisplay(toolName: string, summary: string): string {
+  return `🔧 调用工具: ${toolName}${summary ? ` (${summary})` : ""}`;
+}
+
+export function buildToolStartEvent(opts: {
+  turnIndex: number;
+  callId: string;
+  toolName: string;
+  category: RunToolCategory;
+  summary: string;
+  rawInput?: unknown;
+  files?: string[];
+  wbCommand?: string;
+}): PartialTraceEvent {
+  const inp = opts.rawInput !== undefined ? formatToolInputBounded(opts.rawInput) : {};
+  return {
+    type: "tool.start",
+    turnIndex: opts.turnIndex,
+    callId: opts.callId,
+    toolName: opts.toolName,
+    category: opts.category,
+    summary: opts.summary,
+    ...(inp.text !== undefined ? { inputText: inp.text } : {}),
+    ...(inp.truncated ? { inputTruncated: true } : {}),
+    ...(opts.files && opts.files.length > 0 ? { filesTouched: opts.files } : {}),
+    ...(opts.wbCommand ? { wbCommand: opts.wbCommand } : {}),
+  };
+}
+
+export function buildToolEndEvent(opts: {
+  turnIndex: number;
+  callId: string;
+  toolName: string;
+  category: RunToolCategory;
+  summary: string;
+  rawOutput?: unknown;
+  isError?: boolean;
+  exitCode?: number | null;
+  durationMs?: number;
+  files?: string[];
+  wbCommand?: string;
+}): PartialTraceEvent {
+  const boundedOut = opts.rawOutput !== undefined ? formatToolOutputBounded(opts.rawOutput) : {};
+  return {
+    type: "tool.end",
+    turnIndex: opts.turnIndex,
+    callId: opts.callId,
+    toolName: opts.toolName,
+    category: opts.category,
+    summary: opts.summary,
+    ...(boundedOut.output !== undefined ? { output: boundedOut.output } : {}),
+    ...(boundedOut.outputBytes !== undefined ? { outputBytes: boundedOut.outputBytes } : {}),
+    ...(boundedOut.outputTruncated ? { outputTruncated: true } : {}),
+    ...(opts.isError ? { isError: true } : {}),
+    ...(opts.exitCode !== undefined ? { exitCode: opts.exitCode } : {}),
+    ...(opts.durationMs !== undefined ? { durationMs: opts.durationMs } : {}),
+    ...(opts.files && opts.files.length > 0 ? { filesTouched: opts.files } : {}),
+    ...(opts.wbCommand ? { wbCommand: opts.wbCommand } : {}),
+  };
+}
+
+export class PendingToolTracker {
+  private readonly map = new Map<string, PendingToolInfo>();
+
+  has(callId: string): boolean {
+    return this.map.has(callId);
+  }
+
+  start(
+    turnIndex: number,
+    callId: string,
+    toolName: string,
+    rawInput: unknown,
+  ): { event: PartialTraceEvent; display: string; info: PendingToolInfo } {
+    const summary = summarizeToolInput(rawInput);
+    const category = classifyToolName(toolName, rawInput);
+    const files = extractTouchedFiles(toolName, rawInput).all;
+    const wbCommand = extractWbCommand(toolName, rawInput);
+    const info: PendingToolInfo = { name: toolName, category, summary, startedAt: Date.now(), files, wbCommand, turnIndex };
+    this.map.set(callId, info);
+    return {
+      event: buildToolStartEvent({ turnIndex, callId, toolName, category, summary, rawInput, files, wbCommand }),
+      display: formatToolDisplay(toolName, summary),
+      info,
+    };
+  }
+
+  take(callId: string): PendingToolInfo | undefined {
+    const info = this.map.get(callId);
+    if (info) this.map.delete(callId);
+    return info;
+  }
+
+  end(opts: {
+    turnIndex: number;
+    callId: string;
+    fallbackName?: string;
+    rawOutput?: unknown;
+    isError?: boolean;
+    durationMs?: number;
+  }): PartialTraceEvent {
+    const pending = this.take(opts.callId);
+    const durationMs = opts.durationMs ?? (pending ? Math.max(0, Date.now() - pending.startedAt) : undefined);
+    return buildToolEndEvent({
+      turnIndex: opts.turnIndex,
+      callId: opts.callId,
+      toolName: pending?.name ?? opts.fallbackName ?? "tool",
+      category: pending?.category ?? "other",
+      summary: pending?.summary ?? "",
+      rawOutput: opts.rawOutput,
+      isError: opts.isError,
+      durationMs,
+      files: pending?.files,
+      wbCommand: pending?.wbCommand,
+    });
+  }
 }

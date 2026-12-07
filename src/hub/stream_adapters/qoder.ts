@@ -1,37 +1,28 @@
-import { type RunToolCategory } from "../../core/types.ts";
 import { sanitizeOutput } from "../../core/validate.ts";
-import { CLI_NOISE_RE, classifyToolName, extractTouchedFiles, extractWbCommand, formatToolInputBounded, formatToolOutputBounded, formatTraceTextBounded, normalizeUsageAnthropic, summarizeToolInput, toSafeCount, type AdapterLineResult, type HarnessStreamAdapter, type PartialTraceEvent } from "./shared.ts";
+import {
+  PendingToolTracker,
+  buildTextEvent,
+  emptyResult,
+  normalizeUsageAnthropic,
+  parseJsonEventLine,
+  rawLineResult,
+  toSafeCount,
+  type AdapterLineResult,
+  type HarnessStreamAdapter,
+  type PartialTraceEvent,
+} from "./shared.ts";
 
 export class QoderStreamAdapter implements HarnessStreamAdapter {
   private turnIndex = 0;
   private hasPriorReply = false;
-  private pendingTools = new Map<string, { name: string; category: RunToolCategory; summary: string; startedAt: number; files: string[]; wbCommand?: string }>();
+  private tools = new PendingToolTracker();
 
   constructor(private readonly requestedModel: string) {}
 
   feedLine(rawLine: string): AdapterLineResult {
-    const trimmed = rawLine.trim();
-    if (!trimmed || CLI_NOISE_RE.test(trimmed)) {
-      return { events: [], displayText: "", replyText: null };
-    }
-    if (!trimmed.startsWith("{")) {
-      return {
-        events: [{ type: "raw.line", stream: "stdout", text: sanitizeOutput(trimmed, 8192).text }],
-        displayText: `${trimmed}\n`,
-        replyText: null,
-      };
-    }
-
-    let evt: Record<string, unknown>;
-    try {
-      evt = JSON.parse(trimmed) as Record<string, unknown>;
-    } catch {
-      return {
-        events: [{ type: "raw.line", stream: "stdout", text: sanitizeOutput(trimmed, 8192).text }],
-        displayText: `${trimmed}\n`,
-        replyText: null,
-      };
-    }
+    const parsed = parseJsonEventLine(rawLine);
+    if ("result" in parsed) return parsed.result;
+    const { evt, trimmed } = parsed;
 
     const type = evt.type;
     if (
@@ -42,11 +33,7 @@ export class QoderStreamAdapter implements HarnessStreamAdapter {
       type !== "result" &&
       type !== "stream_event"
     ) {
-      return {
-        events: [{ type: "raw.line", stream: "stdout", text: sanitizeOutput(trimmed, 8192).text }],
-        displayText: `${trimmed}\n`,
-        replyText: null,
-      };
+      return rawLineResult(trimmed);
     }
 
     const sessionId = typeof evt.session_id === "string" ? evt.session_id : undefined;
@@ -56,13 +43,13 @@ export class QoderStreamAdapter implements HarnessStreamAdapter {
       if (inner.type === "content_block_delta" && inner.delta && typeof inner.delta === "object") {
         const dObj = inner.delta as Record<string, unknown>;
         if (dObj.type === "text_delta" && typeof dObj.text === "string" && dObj.text) {
-          return { events: [], displayText: "", replyText: null, textDelta: dObj.text, sessionId };
+          return { ...emptyResult(sessionId), textDelta: dObj.text };
         }
         if (dObj.type === "thinking_delta" && typeof dObj.thinking === "string" && dObj.thinking) {
-          return { events: [], displayText: "", replyText: null, thinkingDelta: dObj.thinking, sessionId };
+          return { ...emptyResult(sessionId), thinkingDelta: dObj.thinking };
         }
       }
-      return { events: [], displayText: "", replyText: null, sessionId };
+      return emptyResult(sessionId);
     }
 
     if (type === "system") {
@@ -73,9 +60,7 @@ export class QoderStreamAdapter implements HarnessStreamAdapter {
         const modelFallback = Boolean(
           requested && requested.toLowerCase() !== "auto" && actual.toLowerCase() === "auto",
         );
-        const fallbackNote = modelFallback
-          ? ` ⚠️ 请求模型 ${requested} 不可用，已自动回退为 auto`
-          : "";
+        const fallbackNote = modelFallback ? ` ⚠️ 请求模型 ${requested} 不可用，已自动回退为 auto` : "";
         return {
           events: [],
           displayText: `⚡ Qoder 引擎已就绪 (model: ${actual}${fallbackNote})\n`,
@@ -89,10 +74,6 @@ export class QoderStreamAdapter implements HarnessStreamAdapter {
         const meta = (evt.compact_metadata ?? evt) as Record<string, unknown>;
         const beforeTokens = toSafeCount(meta.pre_tokens ?? meta.beforeTokens) || undefined;
         const afterTokens = toSafeCount(meta.post_tokens ?? meta.afterTokens) || undefined;
-        const reclaimedTokens =
-          beforeTokens !== undefined && afterTokens !== undefined
-            ? Math.max(0, beforeTokens - afterTokens)
-            : undefined;
         return {
           events: [
             {
@@ -101,7 +82,8 @@ export class QoderStreamAdapter implements HarnessStreamAdapter {
               mode: "explicit",
               beforeTokens,
               afterTokens,
-              reclaimedTokens,
+              reclaimedTokens:
+                beforeTokens !== undefined && afterTokens !== undefined ? Math.max(0, beforeTokens - afterTokens) : undefined,
               summary: typeof evt.summary === "string" ? evt.summary : undefined,
             },
           ],
@@ -110,12 +92,11 @@ export class QoderStreamAdapter implements HarnessStreamAdapter {
           sessionId,
         };
       }
-      return { events: [], displayText: "", replyText: null, sessionId };
+      return emptyResult(sessionId);
     }
 
     if (type === "assistant" && evt.message && typeof evt.message === "object") {
       const msg = evt.message as Record<string, unknown>;
-      const content = Array.isArray(msg.content) ? msg.content : [];
       const events: PartialTraceEvent[] = [];
       const displayParts: string[] = [];
       const replyParts: string[] = [];
@@ -123,57 +104,21 @@ export class QoderStreamAdapter implements HarnessStreamAdapter {
       this.turnIndex++;
       events.push({ type: "turn.start", turnIndex: this.turnIndex });
 
-      for (const rawBlock of content) {
+      for (const rawBlock of Array.isArray(msg.content) ? msg.content : []) {
         if (!rawBlock || typeof rawBlock !== "object") continue;
         const block = rawBlock as Record<string, unknown>;
         if (block.type === "thinking" && typeof block.thinking === "string" && block.thinking.trim()) {
           const clean = block.thinking.trim();
-          const bounded = formatTraceTextBounded(clean);
-          events.push({
-            type: "thinking",
-            turnIndex: this.turnIndex,
-            text: bounded.text,
-            ...(bounded.truncated ? { truncated: true } : {}),
-          });
+          events.push(buildTextEvent("thinking", this.turnIndex, clean));
           displayParts.push(`💭 ${clean}`);
         } else if (block.type === "tool_use" && typeof block.name === "string") {
-          const toolName = block.name;
           const callId = typeof block.id === "string" ? block.id : `call-${this.turnIndex}-${events.length}`;
-          const summary = summarizeToolInput(block.input);
-          const category = classifyToolName(toolName, block.input);
-          const files = extractTouchedFiles(toolName, block.input).all;
-          const wbCommand = extractWbCommand(toolName, block.input);
-          const inpBounded = formatToolInputBounded(block.input);
-          this.pendingTools.set(callId, {
-            name: toolName,
-            category,
-            summary,
-            startedAt: Date.now(),
-            files,
-            wbCommand,
-          });
-          events.push({
-            type: "tool.start",
-            turnIndex: this.turnIndex,
-            callId,
-            toolName,
-            category,
-            summary,
-            ...(inpBounded.text !== undefined ? { inputText: inpBounded.text } : {}),
-            ...(inpBounded.truncated ? { inputTruncated: true } : {}),
-            ...(files.length > 0 ? { filesTouched: files } : {}),
-            ...(wbCommand ? { wbCommand } : {}),
-          });
-          displayParts.push(`🔧 调用工具: ${toolName}${summary ? ` (${summary})` : ""}`);
+          const { event, display } = this.tools.start(this.turnIndex, callId, block.name, block.input);
+          events.push(event);
+          displayParts.push(display);
         } else if (block.type === "text" && typeof block.text === "string" && block.text.trim()) {
           const text = block.text.trim();
-          const bounded = formatTraceTextBounded(text);
-          events.push({
-            type: "assistant.message",
-            turnIndex: this.turnIndex,
-            text: bounded.text,
-            ...(bounded.truncated ? { truncated: true } : {}),
-          });
+          events.push(buildTextEvent("assistant.message", this.turnIndex, text));
           displayParts.push(text);
           replyParts.push(text);
           this.hasPriorReply = true;
@@ -200,33 +145,20 @@ export class QoderStreamAdapter implements HarnessStreamAdapter {
 
     if (type === "user" && evt.message && typeof evt.message === "object") {
       const msg = evt.message as Record<string, unknown>;
-      const content = Array.isArray(msg.content) ? msg.content : [];
       const events: PartialTraceEvent[] = [];
-      for (const rawBlock of content) {
+      for (const rawBlock of Array.isArray(msg.content) ? msg.content : []) {
         if (!rawBlock || typeof rawBlock !== "object") continue;
         const block = rawBlock as Record<string, unknown>;
         if (block.type !== "tool_result") continue;
         const callId = typeof block.tool_use_id === "string" ? block.tool_use_id : `call-${this.turnIndex}`;
-        const pending = this.pendingTools.get(callId);
-        if (pending) this.pendingTools.delete(callId);
-        const durationMs = pending ? Math.max(0, Date.now() - pending.startedAt) : undefined;
-        const boundedOut = formatToolOutputBounded(block.content);
-        const isError = block.is_error === true;
-        events.push({
-          type: "tool.end",
-          turnIndex: Math.max(1, this.turnIndex),
-          callId,
-          toolName: pending?.name ?? "tool",
-          category: pending?.category ?? "other",
-          summary: pending?.summary ?? "",
-          ...(boundedOut.output !== undefined ? { output: boundedOut.output } : {}),
-          ...(boundedOut.outputBytes !== undefined ? { outputBytes: boundedOut.outputBytes } : {}),
-          ...(boundedOut.outputTruncated ? { outputTruncated: true } : {}),
-          ...(isError ? { isError: true } : {}),
-          ...(durationMs !== undefined ? { durationMs } : {}),
-          ...(pending?.files && pending.files.length > 0 ? { filesTouched: pending.files } : {}),
-          ...(pending?.wbCommand ? { wbCommand: pending.wbCommand } : {}),
-        });
+        events.push(
+          this.tools.end({
+            turnIndex: Math.max(1, this.turnIndex),
+            callId,
+            rawOutput: block.content,
+            isError: block.is_error === true,
+          }),
+        );
       }
       return { events, displayText: "", replyText: null, sessionId };
     }
@@ -234,57 +166,43 @@ export class QoderStreamAdapter implements HarnessStreamAdapter {
     if (type === "result") {
       const resultText = typeof evt.result === "string" && evt.result.trim() ? evt.result.trim() : null;
       const sec = ((Number(evt.duration_ms) || 0) / 1000).toFixed(1);
-      const authUsage =
-        evt.usage && typeof evt.usage === "object"
-          ? normalizeUsageAnthropic(evt.usage as Record<string, unknown>)
-          : undefined;
-      const authCost =
-        typeof evt.total_cost_usd === "number" && Number.isFinite(evt.total_cost_usd) && evt.total_cost_usd >= 0
-          ? evt.total_cost_usd
-          : undefined;
-      const authTurns =
-        typeof evt.num_turns === "number" && Number.isFinite(evt.num_turns) && evt.num_turns > 0
-          ? Math.floor(evt.num_turns)
-          : undefined;
+      const authMeta = {
+        ...(evt.usage && typeof evt.usage === "object"
+          ? { authoritativeUsage: normalizeUsageAnthropic(evt.usage as Record<string, unknown>) }
+          : {}),
+        ...(typeof evt.total_cost_usd === "number" && Number.isFinite(evt.total_cost_usd) && evt.total_cost_usd >= 0
+          ? { authoritativeCostUsd: evt.total_cost_usd }
+          : {}),
+        ...(typeof evt.num_turns === "number" && Number.isFinite(evt.num_turns) && evt.num_turns > 0
+          ? { authoritativeTurnsCount: Math.floor(evt.num_turns) }
+          : {}),
+      };
 
-      const events: PartialTraceEvent[] = [];
       if (evt.is_error) {
-        events.push({
-          type: "run.error",
-          message: resultText ? sanitizeOutput(resultText, 2000).text : `执行异常结束 (${sec}s)`,
-        });
         return {
-          events,
+          events: [
+            {
+              type: "run.error",
+              message: resultText ? sanitizeOutput(resultText, 2000).text : `执行异常结束 (${sec}s)`,
+            },
+          ],
           displayText: resultText ? `❌ ${resultText}\n` : `❌ 执行异常结束 (${sec}s)\n`,
           replyText: null,
           sessionId,
-          ...(authUsage ? { authoritativeUsage: authUsage } : {}),
-          ...(authCost !== undefined ? { authoritativeCostUsd: authCost } : {}),
-          ...(authTurns !== undefined ? { authoritativeTurnsCount: authTurns } : {}),
+          ...authMeta,
         };
       }
       const reply = !this.hasPriorReply ? resultText : null;
-      if (reply) {
-        const bounded = formatTraceTextBounded(reply);
-        events.push({
-          type: "assistant.message",
-          turnIndex: Math.max(1, this.turnIndex),
-          text: bounded.text,
-          ...(bounded.truncated ? { truncated: true } : {}),
-        });
-      }
       return {
-        events,
+        events: reply ? [buildTextEvent("assistant.message", Math.max(1, this.turnIndex), reply)] : [],
         displayText: `\n✓ 执行完成 (耗时 ${sec}s)\n`,
         replyText: reply,
         sessionId,
-        ...(authUsage ? { authoritativeUsage: authUsage } : {}),
-        ...(authCost !== undefined ? { authoritativeCostUsd: authCost } : {}),
-        ...(authTurns !== undefined ? { authoritativeTurnsCount: authTurns } : {}),
+        ...authMeta,
       };
     }
 
-    return { events: [], displayText: "", replyText: null, sessionId };
+    return emptyResult(sessionId);
   }
 
   flush(): AdapterLineResult | null {

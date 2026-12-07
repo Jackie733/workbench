@@ -2,23 +2,20 @@ import type { discoverProjectContext } from "../../core/context.ts";
 import { addDiscussion, finishAgentRun, getRequirement, recordDesignReviewReport, recordReviewReport, resolveDiscussions, updateRequirementProviderSession } from "../../core/engine.ts";
 import { observeGitSnapshot } from "../../core/git.ts";
 import { collectStagedScreenshots } from "../../core/screenshots.ts";
-import { MAX_RUN_LOG_BYTES, type AgentRunRecord, type RequirementDetail, type RunDispatchReason, type RunHandoffMode } from "../../core/types.ts";
-import { clipHeadTailUtf8, sanitizeOutput } from "../../core/validate.ts";
+import { type AgentRunRecord, type RequirementDetail, type RunDispatchReason, type RunHandoffMode } from "../../core/types.ts";
+import { sanitizeOutput } from "../../core/validate.ts";
 import { commitSandboxWipCheckpoint, prewarmWorktreeInBackground, reconcileSandboxBaseline, syncRequirementMirrorToSandbox } from "../../core/worktree.ts";
 import { synthesizeHandoffPacket, type HandoffComposition } from "../handoff.ts";
-import { shouldFallbackToHeadless } from "../drivers/headless_driver.ts";
-import { isSessionExpiredError, NON_FATAL_FORM_CANCEL_RE } from "../harness_cmd.ts";
-import type { RunLedgerEntry } from "../ledger.ts";
+import { NON_FATAL_FORM_CANCEL_RE } from "../harness_cmd.ts";
 import { normalizeReviewVerdictForManualCriteria, parseReviewOutput, runCodingPostGate, syncDesignRunResult } from "../post_run.ts";
 import type { resolveQuotaPool } from "../pricing.ts";
-import { detectModelUnavailableError, detectRateLimitOrQuotaError, resolveEffectiveSpeedConfig } from "../routing.ts";
-import { isUnsupportedJsonFlagError } from "../stream_adapters.ts";
+import { resolveEffectiveSpeedConfig } from "../routing.ts";
 import type { RunTraceCollector } from "../trace_collector.ts";
 import type { ModelTarget } from "../types.ts";
-import { extractNativeSessionIdFromLog } from "./helpers.ts";
 import { continueWithAttentionFallback, emitAttentionIfNeeded } from "./attention.ts";
 import { continueRequirementRun } from "./requirement_continuation.ts";
-import { globalActiveRunIds, MAX_RESUME_CONTEXT_TOKENS, type ActiveJob, type ExecutorHost, type StartRunInput, type TelemetryOutcomeInput } from "./types.ts";
+import { dispatchRunSidecarsAndEmitFinished, evaluateRunDiagnostics } from "./shared_run.ts";
+import { globalActiveRunIds, MAX_RESUME_CONTEXT_TOKENS, type ActiveJob, type ExecutorHost, type StartRunInput } from "./types.ts";
 
 export async function finalizeRequirementRun({
   host, input, base, id, codeRoot, target, job, poolInfo, startedAt, runId,
@@ -97,50 +94,35 @@ export async function finalizeRequirementRun({
   try {
     flushOutput();
 
-    endedAt = Date.now();
-    durationMs = Math.max(0, endedAt - startedAt);
-    const assembledLog = (host.runLogs.get(runId) ?? "") + (spawnErr ? `\n[spawn error] ${spawnErr}\n` : "");
-    rawLog =
-      Buffer.byteLength(assembledLog, "utf8") > MAX_RUN_LOG_BYTES
-        ? clipHeadTailUtf8(assembledLog, 1_500_000, 2_500_000).text
-        : assembledLog;
-    host.runLogs.set(runId, rawLog);
-
-    const diagnosticLog = [readDiagnosticLog(), spawnErr, rpcOpts?.errorMessage].filter(Boolean).join("\n");
-    rateLimited = !job.cancelled && !job.timedOut && detectRateLimitOrQuotaError(diagnosticLog, exitCode);
-    modelUnavailable = !job.cancelled && !job.timedOut && detectModelUnavailableError(diagnosticLog, exitCode);
-    sessionExpired =
-      canResumeSameHarness &&
-      !input.forceFreshSession &&
-      !job.cancelled &&
-      !job.timedOut &&
-      !spawnErr &&
-      isSessionExpiredError(diagnosticLog, exitCode);
-    shouldFallbackFromRpc = shouldFallbackToHeadless({
-      rpcStdio: useRpcStdio,
+    const diag = evaluateRunDiagnostics({
+      host,
+      runId,
+      target,
+      job,
+      startedAt,
+      canResumeSameHarness,
+      useRpcStdio,
+      structuredJsonEnabled,
+      forceFreshSession: input.forceFreshSession,
       disableRpcStdio: input.disableRpcStdio,
-      cancelled: job.cancelled,
-      timedOut: job.timedOut,
-      spawnErr,
+      forcePlainText: input.forcePlainText,
+      readDiagnosticLog,
+      readSessionId,
       exitCode,
-      handshakeFailed: rpcOpts?.handshakeFailed,
+      spawnErr,
+      rpcOpts,
     });
-    if (shouldFallbackFromRpc) {
-      host.rpcFallbackHarnesses.add(target.harness);
-    }
-    shouldRetryPlainText =
-      !shouldFallbackFromRpc &&
-      structuredJsonEnabled &&
-      !input.forcePlainText &&
-      !job.cancelled &&
-      !job.timedOut &&
-      !spawnErr &&
-      exitCode !== 0 &&
-      durationMs < 5000 &&
-      isUnsupportedJsonFlagError(diagnosticLog);
-    if (shouldRetryPlainText) {
-      host.plainTextFallbackHarnesses.add(target.harness);
-    }
+    endedAt = diag.endedAt;
+    durationMs = diag.durationMs;
+    rawLog = diag.rawLog;
+    rateLimited = diag.rateLimited;
+    modelUnavailable = diag.modelUnavailable;
+    sessionExpired = diag.sessionExpired;
+    shouldFallbackFromRpc = diag.shouldFallbackFromRpc;
+    shouldRetryPlainText = diag.shouldRetryPlainText;
+    status = diag.status;
+    nativeSessionId = diag.nativeSessionId;
+    const { diagnosticLog } = diag;
 
     try {
       if (codeRoot !== base) {
@@ -151,12 +133,6 @@ export async function finalizeRequirementRun({
     } catch {
       // Ignore git/requirement read errors during finalize pre-observation.
     }
-
-    status = job.cancelled
-      ? "cancelled"
-      : exitCode === 0 && !spawnErr && !job.timedOut
-        ? "succeeded"
-        : "failed";
     if (
       status === "failed" &&
       (input.action === "implement" || input.action === "fix") &&
@@ -198,7 +174,6 @@ export async function finalizeRequirementRun({
     reviewParseFailed = status === "succeeded" && input.action === "review" && parsedReview === null;
     if (reviewParseFailed) status = "failed";
 
-    nativeSessionId = readSessionId() ?? extractNativeSessionIdFromLog(diagnosticLog);
     canRescueReviewFormat =
       reviewParseFailed &&
       !input.reviewFormatRescue &&
@@ -628,99 +603,31 @@ export async function finalizeRequirementRun({
   }
 
   // Decoupled fire-and-forget telemetry & ledger sidecars
-  if (!shouldFallbackFromRpc && !shouldRetryPlainText && !sessionExpired) {
-    const outcome: TelemetryOutcomeInput = {
-      harness: target.harness,
-      model: target.model,
-      action: input.action,
-      status,
-      durationMs,
-      quotaPool: poolInfo.quotaPool,
-      rateLimited,
-      timedOut: job.timedOut,
-      modelFallback: job.modelFallback === true,
-      modelUnavailable,
-      now: endedAt,
-      ...(traceSummary.usage?.totalTokens ? { tokens: traceSummary.usage.totalTokens } : {}),
-      ...(traceSummary.usage?.cacheReadTokens ? { cacheReadTokens: traceSummary.usage.cacheReadTokens } : {}),
-      apiCostUsd: traceSummary.cost.apiCostUsd,
-      equivalentCostUsd: traceSummary.cost.equivalentCostUsd,
-      toolCalls: traceSummary.toolCallsCount,
-    };
-    const ledgerEntry: RunLedgerEntry = {
-      schemaVersion: 1,
-      runId,
-      projectRoot: base,
-      requirementId: id,
-      requirementTitle: (postRunDetail ?? latestReq ?? currentDetail).state.title,
-      action: input.action,
-      harness: target.harness,
-      model: target.model,
-      ...(job.effectiveModel ? { effectiveModel: job.effectiveModel } : {}),
-      ...(job.modelFallback ? { modelFallback: true } : {}),
-      ...(target.reasoningEffort ? { reasoningEffort: target.reasoningEffort } : {}),
-      quotaPool: poolInfo.quotaPool,
-      billingMode: poolInfo.billingMode,
-      status,
-      dispatchReason,
-      handoffMode,
-      startedAt,
-      endedAt,
-      durationMs,
-      llmDurationMs: traceSummary.llmDurationMs,
-      toolDurationMs: traceSummary.toolDurationMs,
-      ...(traceSummary.ttftMs !== undefined ? { ttftMs: traceSummary.ttftMs } : {}),
-      ...(traceSummary.usage ? { usage: traceSummary.usage, usageSource: "reported" as const } : {}),
-      apiCostUsd: traceSummary.cost.apiCostUsd,
-      equivalentCostUsd: traceSummary.cost.equivalentCostUsd,
-      costSource: traceSummary.cost.costSource,
-      turnsCount: traceSummary.turnsCount,
-      toolCallsCount: traceSummary.toolCallsCount,
-      toolErrorCount: traceSummary.toolErrorCount,
-      compactionCount: traceSummary.compactionCount,
-      ...(traceSummary.peakContextTokens !== undefined ? { peakContextTokens: traceSummary.peakContextTokens } : {}),
-      contextWindow: traceSummary.contextWindow,
-      ...(composition.truncatedSections.length > 0 ? { handoffTruncated: true } : {}),
-      ...(rateLimited ? { rateLimited: true } : {}),
-      ...(job.timedOut ? { timedOut: true } : {}),
-      specChanged,
-      codeChanged,
-    };
-    host.dispatchRunSidecars(outcome, ledgerEntry);
-  }
-
-  host.traceCollectors.delete(runId);
-
-  host.emit({
-    type: "agent.run.finished",
+  dispatchRunSidecarsAndEmitFinished({
+    host,
     root: base,
     requirementId: id,
+    requirementTitle: (postRunDetail ?? latestReq ?? currentDetail).state.title,
     runId,
     action: input.action,
-    harness: target.harness,
-    model: target.model,
-    ...(job.effectiveModel ? { effectiveModel: job.effectiveModel } : {}),
-    ...(job.modelFallback ? { modelFallback: true } : {}),
+    target,
+    job,
+    poolInfo,
+    dispatchReason,
+    handoffMode,
+    startedAt,
+    endedAt,
+    durationMs,
+    exitCode,
     status,
     rateLimited,
+    modelUnavailable,
+    shouldSkipSidecars: shouldFallbackFromRpc || shouldRetryPlainText || sessionExpired,
     errorSummary,
-    exitCode,
-    durationMs,
-    metrics: {
-      ...traceSummary,
-      quotaPool: poolInfo.quotaPool,
-      billingMode: poolInfo.billingMode,
-      specChanged,
-      codeChanged,
-    },
-    at: endedAt,
-  });
-  host.emit({
-    type: "workbench.updated",
-    root: base,
-    requirementId: id,
-    runId,
-    at: endedAt,
+    traceSummary,
+    specChanged,
+    codeChanged,
+    handoffTruncated: composition.truncatedSections.length > 0,
   });
 
   return continueWithAttentionFallback({

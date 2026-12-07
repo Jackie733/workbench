@@ -1,5 +1,4 @@
 import { QueryClient } from "@tanstack/react-query";
-import type { InsightsQueryFilter } from "../api.ts";
 import type { Scope } from "../state.ts";
 
 export const queryClient = new QueryClient({
@@ -32,8 +31,6 @@ export const queryKeys = {
   requirementRuns: (projectId: string | null, id: string | null) => ["requirement", "runs", projectId, id] as const,
   runContext: (projectId: string | null, id: string | null, runId: string | null) =>
     ["requirement", "runContext", projectId, id, runId] as const,
-  hubInsights: (filter: InsightsQueryFilter) => ["hub", "insights", filter] as const,
-  hubPricing: ["hub", "insights", "pricing"] as const,
   diff: (projectId: string | null, id: string | null, live = false) => ["diff", projectId, id, live ? "live" : "default"] as const,
   delivery: (projectId: string | null, id: string | null) => ["delivery", projectId, id] as const,
   preview: (projectId: string | null, id: string | null) => ["preview", projectId, id] as const,

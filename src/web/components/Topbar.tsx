@@ -1,8 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import {
-  BarChart3,
-  LayoutDashboard,
   LogOut,
   PanelLeftClose,
   PanelLeftOpen,
@@ -16,7 +14,6 @@ import { t } from "../i18n.ts";
 import { backHome, logoutSession, useAuthStatusQuery, useHubStateQuery, useProjectQuery } from "../queries.ts";
 import { useUiStore } from "../stores/uiStore.ts";
 import { BrandMark } from "./BrandMark.tsx";
-import { DesktopNotificationControl } from "./DesktopNotificationControl.tsx";
 import { Icon } from "./Icon.tsx";
 import { UiLanguageSelect } from "./Primitives.tsx";
 import {
@@ -34,8 +31,6 @@ import { Button } from "./ui/button.tsx";
 export function Topbar() {
   const theme = useUiStore((s) => s.theme);
   const language = useUiStore((s) => s.language);
-  const mainView = useUiStore((s) => s.mainView);
-  const setMainView = useUiStore((s) => s.setMainView);
   const selectedId = useUiStore((s) => s.selectedId);
   const activeProjectId = useUiStore((s) => s.activeProjectId);
   const sidebarOpen = useUiStore((s) => s.sidebarOpen);
@@ -127,41 +122,6 @@ export function Topbar() {
         )}
       </div>
       <div className="topbar-right">
-        <div className="topbar-view-switch" role="group" aria-label={t(language, "topbar.viewSwitchAria")}>
-          <button
-            className={`seg-btn ${mainView !== "insights" ? "active" : ""}`}
-            type="button"
-            data-testid="topbar-workspace-btn"
-            aria-pressed={mainView !== "insights"}
-            onClick={() => {
-              setSidebarOpen(false);
-              setMainView("workspace");
-            }}
-          >
-            <Icon icon={LayoutDashboard} size={14} />
-            <span className="header-btn-label">{t(language, "topbar.workspaceView")}</span>
-          </button>
-          <button
-            className={`seg-btn ${mainView === "insights" ? "active" : ""}`}
-            type="button"
-            data-testid="topbar-insights-btn"
-            aria-pressed={mainView === "insights"}
-            title={t(language, "insights.title")}
-            aria-label={t(language, "insights.navLabel")}
-            onClick={() => {
-              setSidebarOpen(false);
-              setMainView(mainView === "insights" ? "workspace" : "insights");
-            }}
-          >
-            <Icon icon={BarChart3} size={14} />
-            <span className="header-btn-label">{t(language, "insights.navLabel")}</span>
-          </button>
-        </div>
-
-        <span className="topbar-divider" aria-hidden="true" />
-
-        <DesktopNotificationControl />
-
         <Button
           size="icon-sm"
           type="button"
@@ -191,7 +151,7 @@ export function Topbar() {
 
         <UiLanguageSelect iconOnly />
 
-        {projectReady && mainView !== "insights" && !selectedId && (
+        {projectReady && !selectedId && (
           <Button
             size="icon-sm"
             type="button"

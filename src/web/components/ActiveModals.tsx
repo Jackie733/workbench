@@ -22,7 +22,6 @@ import { AddProjectModal } from "./modals/AddProjectModal.tsx";
 import { DeliverModal } from "./modals/DeliverModal.tsx";
 import { EditProjectModal } from "./modals/EditProjectModal.tsx";
 import { NewRequirementModal } from "./modals/NewRequirementModal.tsx";
-import { ObservabilityPricingModal } from "./modals/ObservabilityPricingModal.tsx";
 import { RequirementRestoreDialog } from "./modals/RequirementRestoreDialog.tsx";
 import {
   AcceptModal,
@@ -151,7 +150,6 @@ export function ActiveModal({ m }: { m: NonNullable<ModalState> }) {
   if (m.kind === "link_issue") return <LinkIssueModal m={m} common={common} />;
   if (m.kind === "deliver") return <DeliverModal m={m} common={common} />;
   if (m.kind === "spawn_children") return <SpawnChildrenModal m={m} common={common} />;
-  if (m.kind === "observability_pricing") return <ObservabilityPricingModal onClose={closeSubmitted} />;
 
   return (
     <ModalShell onClose={close} hasExplicitTitle>

@@ -118,5 +118,4 @@ export type ModalState =
       mode: "create" | "link";
       issueRef: string;
     }
-  | { kind: "observability_pricing" }
   | { kind: "debug_info"; text: string };

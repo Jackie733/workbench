@@ -3,4 +3,3 @@ export { ContextGrowthChart, type ContextTurnPoint } from "./charts/ContextGrowt
 export { StepPayloadChart, type StepPayloadPoint } from "./charts/StepPayloadChart.tsx";
 export { CompositionBar } from "./charts/CompositionBar.tsx";
 export { DonutRingChart, type DonutSegment } from "./charts/DonutRingChart.tsx";
-export { ActivityHeatmap } from "./charts/ActivityHeatmap.tsx";

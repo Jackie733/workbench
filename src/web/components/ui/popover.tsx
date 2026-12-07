@@ -5,9 +5,6 @@ import type React from "react";
 import { cn } from "../../lib/utils.ts";
 import { ScrollArea } from "./scroll-area.tsx";
 
-export const PopoverCreateHandle: typeof PopoverPrimitive.createHandle =
-  PopoverPrimitive.createHandle;
-
 export const Popover: typeof PopoverPrimitive.Root = PopoverPrimitive.Root;
 
 export function PopoverTrigger({
@@ -92,12 +89,6 @@ export function PopoverPopup({
       </PopoverPrimitive.Positioner>
     </PopoverPrimitive.Portal>
   );
-}
-
-export function PopoverClose({
-  ...props
-}: PopoverPrimitive.Close.Props): React.ReactElement {
-  return <PopoverPrimitive.Close data-slot="popover-close" {...props} />;
 }
 
 export function PopoverTitle({

@@ -1,7 +1,7 @@
 # Workbench 架构与产品设计规范（v6.0：单主程闭环 + 项目级双档路由 + 盲审架构）
 
 > 状态：当前权威设计基线（v6.0 收敛版：常驻多项目 Hub 守护进程 + Headless Core + 项目级 3 角色双档路由 + 三栏式本地 Web 工作台）。  
-> 文档分工：本文定义产品定位、工作流、三层解耦与多 Harness 路由架构、三栏式界面信息架构及通用工具接口；数据与领域不变量见 [DOMAIN_CONTRACT.md](DOMAIN_CONTRACT.md)；旧版架构与历史文档已归档至 [archive/README.md](archive/README.md)。
+> 文档分工：本文定义产品定位、工作流、三层解耦与多 Harness 路由架构、三栏式界面信息架构及通用工具接口；数据与领域不变量见 [DOMAIN_CONTRACT.md](DOMAIN_CONTRACT.md)；旧版历史归档文档保留于 git 历史。
 
 ---
 

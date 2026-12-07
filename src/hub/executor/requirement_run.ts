@@ -9,8 +9,7 @@ import { canonicalRoot, resolveSafePath } from "../../core/fs.ts";
 import { observeGitSnapshot } from "../../core/git.ts";
 import { resolveCodeRoot } from "../../core/sandbox.ts";
 import { resolveBrowserEnvOverrides, screenshotStagingDir } from "../../core/screenshots.ts";
-import { MAX_RUN_LOG_BYTES, WORKBENCH_DIR, type AgentRunRecord, type RequirementDetail, type RunContextSnapshot } from "../../core/types.ts";
-import { clipHeadTailUtf8, sanitizeOutput } from "../../core/validate.ts";
+import { WORKBENCH_DIR, type AgentRunRecord, type RequirementDetail, type RunContextSnapshot } from "../../core/types.ts";
 import { evaluateApproval } from "../../core/validity.ts";
 import { prepareSandboxConflictResolution, syncCleanSandboxBeforeFirstImplement, syncRequirementMirrorToSandbox } from "../../core/worktree.ts";
 import { buildHarnessCommand, buildHarnessIsolationEnv, buildHarnessSessionEnv, ensureWbShim, resolveRunTimeouts } from "../harness_cmd.ts";
@@ -25,15 +24,14 @@ import {
   resolveRouteCandidates,
 } from "../routing.ts";
 import { buildAgentGitGuardEnv, wrapSpawnWithOsSandbox } from "../sandbox_guard.ts";
-import { attachRunDriverSession } from "../drivers/session.ts";
-import type { DriverAttachOptions, DriverCapabilities, RunPermissionPolicy } from "../drivers/types.ts";
+import type { DriverCapabilities, RunPermissionPolicy } from "../drivers/types.ts";
 import { isModelCoolingDown } from "../telemetry.ts";
-import { RunTraceCollector } from "../trace_collector.ts";
 import type { HarnessId, ModelTarget } from "../types.ts";
 import { createBufferedDiskAppender, pruneFinishedRunLogs } from "./helpers.ts";
 import { finalizeRequirementRun } from "./requirement_finalize.ts";
 import { prepareRequirementHandoff } from "./requirement_handoff.ts";
 import { resolveChainStartSignature } from "./attention.ts";
+import { attachAndWatchRunSession, createRunLogStreams, initRunCollectorAndStarted } from "./shared_run.ts";
 import { type ActiveJob, type ExecutorHost, globalActiveRunIds, type StartRunInput } from "./types.ts";
 
 export async function executeRequirementRun(
@@ -407,73 +405,26 @@ export async function executeRequirementRun(
 
   const traceDiskPath = resolveSafePath(base, `${WORKBENCH_DIR}/items/${id}/${traceRelPath}`);
   let emitWarningChunk: ((line: string) => void) | null = null;
-  const collector = new RunTraceCollector({
-    runId,
-    action: input.action,
-    traceFilePath: traceDiskPath,
-    startedAt,
-    billingMode: poolInfo.billingMode,
-    quotaPool: poolInfo.quotaPool,
-    modelSpec,
-    onWarning: (line) => emitWarningChunk?.(line),
-    onEvent: (ev) => {
-      host.emit({
-        type: "agent.run.event",
-        root: base,
-        requirementId: id,
-        runId,
-        event: ev,
-        at: ev.ts,
-      });
-    },
-    onMetrics: (metrics) => {
-      host.emit({
-        type: "agent.run.metrics",
-        root: base,
-        requirementId: id,
-        runId,
-        metrics,
-        at: Date.now(),
-      });
-    },
-  });
-  host.traceCollectors.set(runId, collector);
-  host.emit({
-    type: "agent.run.started",
+  const collector = initRunCollectorAndStarted({
+    host,
     root: base,
     requirementId: id,
     runId,
     action: input.action,
-    harness: target.harness,
-    model: target.model,
-    ...(target.reasoningEffort ? { reasoningEffort: target.reasoningEffort } : {}),
-    quotaPool: poolInfo.quotaPool,
-    billingMode: poolInfo.billingMode,
+    target,
+    poolInfo,
+    modelSpec,
     dispatchReason,
     handoffMode,
-    ...(parentRunId ? { parentRunId } : {}),
-    contextWindow: modelSpec.contextWindow,
-    tracePath: traceRelPath,
-    contextPath: contextRelPath,
+    parentRunId,
+    resumedSessionId,
+    structuredJsonEnabled,
+    traceDiskPath,
+    traceRelPath,
+    contextRelPath,
     capabilities: plan.capabilities,
-    waitingApprovalCount: 0,
-    metrics: collector.snapshotMetrics(),
-    status: "running",
-    at: startedAt,
-  });
-  collector.append({
-    type: "run.init",
-    action: input.action,
-    harness: target.harness,
-    model: target.model,
-    ...(target.reasoningEffort ? { reasoningEffort: target.reasoningEffort } : {}),
-    quotaPool: poolInfo.quotaPool,
-    billingMode: poolInfo.billingMode,
-    dispatchReason,
-    handoffMode,
-    ...(parentRunId ? { parentRunId } : {}),
-    ...(resumedSessionId ? { resumedSessionId } : {}),
-    structuredJson: structuredJsonEnabled,
+    startedAt,
+    onWarning: (line) => emitWarningChunk?.(line),
   });
   collector.append({
     type: "handoff.snapshot",
@@ -626,50 +577,15 @@ export async function executeRequirementRun(
     livenessTimer.unref?.();
   }
 
-  const cleanReplyParts: string[] = [];
-  let capturedSessionId: string | undefined;
-  let diagnosticLog = "";
-  let diagnosticLogBytes = 0;
-
-  const appendSanitizedChunk = (text: string) => {
-    if (!text) return;
-    const textBytes = Buffer.byteLength(text, "utf8");
-    let cur = (host.runLogs.get(runId) ?? "") + text;
-    runLogBytes += textBytes;
-    if (runLogBytes > MAX_RUN_LOG_BYTES) {
-      cur = clipHeadTailUtf8(cur, 1_500_000, 2_500_000, { alreadySanitized: true }).text;
-      runLogBytes = Buffer.byteLength(cur, "utf8");
-    }
-    host.runLogs.set(runId, cur);
-    appendDiskLog(text);
-    host.emit({
-      type: "agent.run.output",
-      root: base,
-      requirementId: id,
-      runId,
-      chunk: text,
-      at: Date.now(),
-    });
-  };
-
-  const emitCleanChunk = (rawChunk: string) => {
-    appendSanitizedChunk(sanitizeOutput(rawChunk, 64 * 1024).text);
-  };
+  const { emitCleanChunk, emitDriverChunk, readDiagnosticLog } = createRunLogStreams({
+    host,
+    root: base,
+    requirementId: id,
+    runId,
+    initialBytes: runLogBytes,
+    diskLog,
+  });
   emitWarningChunk = emitCleanChunk;
-
-  // 故障归因仅消费驱动输出；人类引导、命令展示与宿主提示只进入展示日志。
-  const emitDriverChunk = (rawChunk: string) => {
-    const text = sanitizeOutput(rawChunk, 64 * 1024).text;
-    if (!text) return;
-    const textBytes = Buffer.byteLength(text, "utf8");
-    diagnosticLog += text;
-    diagnosticLogBytes += textBytes;
-    if (diagnosticLogBytes > MAX_RUN_LOG_BYTES) {
-      diagnosticLog = clipHeadTailUtf8(diagnosticLog, 1_500_000, 2_500_000, { alreadySanitized: true }).text;
-      diagnosticLogBytes = Buffer.byteLength(diagnosticLog, "utf8");
-    }
-    appendSanitizedChunk(text);
-  };
 
   const projectMeta = getProjectStatus(base).project;
   const allowedVerificationCommands = [
@@ -692,68 +608,6 @@ export async function executeRequirementRun(
     allowedVerificationCommands,
     autonomyMode,
   });
-
-  const attachOptions: DriverAttachOptions = {
-    harness: target.harness,
-    cwd: codeRoot,
-    prompt,
-    model: target.model,
-    reasoningEffort: target.reasoningEffort,
-    resumedSessionId,
-    readOnly: isReadOnly,
-    permissionPolicy,
-    ...(targetModelInfo ? { targetModelInfo } : {}),
-    structuredJsonEnabled,
-    onActivity: resetIdleTimer,
-    onApprovalRequest: (req) => host.approvalBroker.evaluate(runId, req),
-    onSessionId: (sid: string) => {
-      capturedSessionId = sid;
-    },
-    onDelta: (channel: "text" | "thinking", delta: string) => {
-      host.emit({
-        type: "agent.run.delta",
-        root: base,
-        requirementId: id,
-        runId,
-        action: input.action,
-        channel,
-        delta,
-        at: Date.now(),
-      });
-    },
-    onTraceEvent: (ev: Parameters<typeof collector.append>[0]) => collector.append(ev),
-    onContextUsage: (update) => collector.observeContextUsage(update),
-    onAuthoritativeTotals: ({ usage, costUsd, turnsCount }) => {
-      collector.setAuthoritativeTotals({ usage, costUsd, turnsCount });
-    },
-    onReplyText: (text: string) => {
-      cleanReplyParts.push(text);
-    },
-    onDisplayText: emitDriverChunk,
-    onWarning: emitDriverChunk,
-    onEffectiveModel: (update) => {
-      if (update.model) job.effectiveModel = update.model;
-      if (update.fallback) job.modelFallback = true;
-    },
-  };
-
-  const session = attachRunDriverSession(plan, child, attachOptions, {
-    onStderrText: (cleaned) => {
-      collector.append({
-        type: "raw.line",
-        stream: "stderr",
-        text: sanitizeOutput(cleaned, 8192).text,
-      });
-      emitDriverChunk(cleaned);
-    },
-  });
-
-  if (plan.spawn.stdioPipe) {
-    job.onCancel = session.cancel;
-  }
-  job.onSteer = session.steer;
-  job.onActivity = resetIdleTimer;
-  job.onDisplayNote = emitCleanChunk;
 
   const finalize = async (
     exitCode: number | null,
@@ -790,12 +644,12 @@ export async function executeRequirementRun(
     return finalizeRequirementRun({
       host, input, base, id, codeRoot, target, job, poolInfo, startedAt, runId,
       canResumeSameHarness, useRpcStdio: plan.spawn.stdioPipe, structuredJsonEnabled, snapshotBefore, isDesignReview,
-      cleanReplyParts, readReplyTail: () => session.readReplyTail(), readSessionId: () => capturedSessionId,
+      cleanReplyParts, readReplyTail: () => session.readReplyTail(), readSessionId,
       flushOutput: () => {
         session.flush();
         diskLog.flushSync();
       },
-      readDiagnosticLog: () => diagnosticLog,
+      readDiagnosticLog,
       maxDurationMs, idleTimeoutMs, emitCleanChunk, preSpecMarkdown, preDesignMarkdown,
       projectContext, specHashBefore, collector, handoffMode, traceRelPath, contextRelPath,
       currentDetail, dispatchReason, composition, tier, isAskTrack,
@@ -805,33 +659,29 @@ export async function executeRequirementRun(
     });
   };
 
-  void session.done
-    .then((res) => {
-      if (res.sessionId) capturedSessionId = res.sessionId;
-      return finalize(res.exitCode, undefined, {
-        errorMessage: res.errorMessage,
-        handshakeFailed: res.handshakeFailed,
-      });
-    })
-    .finally(() => {
-      if (plan.spawn.stdioPipe) host.killProcessGroup(job);
-    });
-
-  child.on("error", (err) => {
-    void finalize(1, err.message);
-  });
-  child.on("close", (code) => {
-    if (plan.spawn.stdioPipe && !finalized) {
-      // Wait for session.done if stdout/protocol is finishing; fallback if it crashed early.
-      setTimeout(() => {
-        if (!finalized) {
-          // 启动期（尚未拿到会话）关闭视为握手失败，交由续跑链路降级一次命令行。
-          void finalize(code, undefined, !capturedSessionId ? { handshakeFailed: true } : undefined);
-        }
-      }, 50);
-      return;
-    }
-    void finalize(code);
+  const { session, cleanReplyParts, readSessionId } = attachAndWatchRunSession({
+    host,
+    root: base,
+    requirementId: id,
+    runId,
+    action: input.action,
+    cwd: codeRoot,
+    prompt,
+    target,
+    targetModelInfo,
+    resumedSessionId,
+    readOnly: isReadOnly,
+    permissionPolicy,
+    structuredJsonEnabled,
+    plan,
+    child,
+    job,
+    collector,
+    resetIdleTimer,
+    emitCleanChunk,
+    emitDriverChunk,
+    isFinalized: () => finalized,
+    onFinalize: finalize,
   });
 
   return { run: record, detail, target, capabilities: plan.capabilities };

@@ -24,14 +24,15 @@ import { getSandboxForRequirement, resolveCodeRoot } from "../../src/core/sandbo
 import { screenshotStagingDir } from "../../src/core/screenshots.ts";
 import { buildExecutionPrompt, HubExecutor } from "../../src/hub/executor.ts";
 import { synthesizeHandoffPacket } from "../../src/hub/handoff.ts";
-import { appendRunLedger, computeTuningReport } from "../../src/hub/ledger.ts";
 import { runCodingPostGate } from "../../src/hub/post_run.ts";
 import { buildInitialProjectRouting } from "../../src/hub/routing.ts";
 import type { HarnessInfo } from "../../src/hub/types.ts";
 import { executeWorkbenchTool } from "../../src/mcp/tools.ts";
 import { startWorkbenchServer, type WorkbenchServerHandle } from "../../src/server/index.ts";
+import { apiJson, createTestSandbox, makeTestHarness } from "../helpers/fixtures.ts";
 
-const tempDirs: string[] = [];
+const sandbox = createTestSandbox("wb-fp3-");
+const { tempDirs } = sandbox;
 const servers: WorkbenchServerHandle[] = [];
 const origHubDir = process.env.WORKBENCH_HUB_DIR;
 const origChromePath = process.env.WORKBENCH_CHROME_PATH;
@@ -40,50 +41,15 @@ const PNG_BYTES = Buffer.from(
   "base64",
 );
 
-function makeTempHub(): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wb-fp3-hub-"));
-  tempDirs.push(dir);
-  process.env.WORKBENCH_HUB_DIR = dir;
-  return dir;
-}
-
-function makeGitRepo(name = "repo"): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), `wb-fp3-${name}-`));
-  tempDirs.push(dir);
-  execFileSync("git", ["init", "-b", "main"], { cwd: dir, stdio: "ignore" });
-  execFileSync("git", ["config", "user.name", "Test"], { cwd: dir, stdio: "ignore" });
-  execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: dir, stdio: "ignore" });
-  fs.writeFileSync(path.join(dir, ".gitignore"), ".env\n");
-  fs.writeFileSync(path.join(dir, "app.ts"), "export const v = 1;\n");
-  execFileSync("git", ["add", ".gitignore", "app.ts"], { cwd: dir, stdio: "ignore" });
-  execFileSync("git", ["commit", "-m", "init"], { cwd: dir, stdio: "ignore" });
-  return dir;
-}
-
-function makeHarness(
-  id: HarnessInfo["id"],
-  models: Array<{ id: string; tier: HarnessInfo["models"][number]["tier"] }>,
-): HarnessInfo {
-  return {
-    id,
-    label: id,
-    subscription: "Test",
-    installed: true,
-    executable: id,
-    models: models.map((m) => ({ id: m.id, tier: m.tier, source: "detected" })),
-    defaultModel: models[0]!.id,
-    detectedAt: Date.now(),
-  };
-}
-
-async function apiJson(url: string, init?: RequestInit): Promise<{ status: number; body: Record<string, unknown> }> {
-  const resp = await fetch(url, {
-    ...init,
-    headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) },
+const makeTempHub = () => sandbox.makeTempHub("wb-fp3-hub-");
+const makeGitRepo = (name = "repo") =>
+  sandbox.makeGitRepo({
+    prefix: `wb-fp3-${name}-`,
+    branch: "main",
+    files: { ".gitignore": ".env\n", "app.ts": "export const v = 1;\n" },
   });
-  const body = (await resp.json()) as Record<string, unknown>;
-  return { status: resp.status, body };
-}
+const makeHarness = (id: HarnessInfo["id"], models: Array<{ id: string; tier: HarnessInfo["models"][number]["tier"] }>) =>
+  makeTestHarness(id, { subscription: "Test", models: models.map((m) => ({ id: m.id, tier: m.tier, source: "detected" })) });
 
 async function waitUntil(predicate: () => boolean, timeoutMs = 12_000, label = "condition"): Promise<void> {
   const deadline = Date.now() + timeoutMs;
@@ -411,97 +377,7 @@ describe("Flow Phase 3 (WB-21 – WB-24)", () => {
     const reviewHandoff = await synthesizeHandoffPacket(repo, "REQ-002", { action: "review" });
     expect(reviewHandoff.markdown).not.toContain("项目经验法则");
 
-    // 2. Tuning report (`computeTuningReport` + `scripts/tuning-report.ts --json`):
-    // Reopen REQ-001 once so reopenRateAfterAccept is measurable, and create a Bug item with missing token telemetry
-    await reopenRequirement(repo, "REQ-001", { reason: "补充边界检查" });
-    await createRequirement(repo, { goal: "修复空指针 Bug", kind: "bug" });
-
-    appendRunLedger(
-      {
-        schemaVersion: 1,
-        runId: "RUN-T1",
-        projectRoot: repo,
-        requirementId: "REQ-001",
-        action: "implement",
-        harness: "qodercn",
-        model: "Qwen4-Max",
-        quotaPool: "qoder-cn",
-        billingMode: "subscription",
-        status: "succeeded",
-        startedAt: Date.now() - 2000,
-        endedAt: Date.now() - 1000,
-        durationMs: 1000,
-        usage: {
-          inputTokens: 1000,
-          uncachedInputTokens: 600,
-          cacheReadTokens: 400,
-          cacheWriteTokens: 0,
-          outputTokens: 200,
-          reasoningTokens: 0,
-          totalTokens: 1200,
-        },
-        apiCostUsd: 0,
-        equivalentCostUsd: 0.01,
-        costSource: "estimated",
-        turnsCount: 2,
-        toolCallsCount: 3,
-        toolErrorCount: 0,
-        compactionCount: 0,
-      },
-    );
-    // Run with MISSING token usage -> MUST be counted in unknownTokenRuns & observableTokensTotal === null for that harness!
-    appendRunLedger(
-      {
-        schemaVersion: 1,
-        runId: "RUN-T2",
-        projectRoot: repo,
-        requirementId: "REQ-003",
-        action: "implement",
-        harness: "opencode",
-        model: "opencode/deepseek-v4.1-flash-free",
-        quotaPool: "opencode-free",
-        billingMode: "free",
-        status: "succeeded",
-        startedAt: Date.now() - 1000,
-        endedAt: Date.now(),
-        durationMs: 1000,
-        apiCostUsd: 0,
-        equivalentCostUsd: 0,
-        costSource: "free",
-        turnsCount: 1,
-        toolCallsCount: 1,
-        toolErrorCount: 0,
-        compactionCount: 0,
-      },
-    );
-
-    const tuning = computeTuningReport({ roots: [repo], hubDir });
-    expect(tuning.byTrack.map((b) => b.key)).toEqual(["plan_first", "fast_track", "bug"]);
-    const ftBucket = tuning.byTrack.find((b) => b.key === "fast_track")!;
-    expect(ftBucket.everAcceptedCount).toBe(1);
-    expect(ftBucket.reopenedAfterAcceptCount).toBe(1);
-    expect(ftBucket.reopenRateAfterAccept).toBe(1);
-    expect(ftBucket.observableTokensTotal).toBe(1200);
-
-    const bugBucket = tuning.byTrack.find((b) => b.key === "bug")!;
-    expect(bugBucket.inProgressCount).toBe(1);
-    expect(bugBucket.unknownTokenRuns).toBe(1);
-    expect(bugBucket.observableTokensTotal).toBeNull(); // Explicitly unknown, NEVER 0!
-
-    const opencodeStats = tuning.byHarness.find((h) => h.key === "opencode")!;
-    expect(opencodeStats.unknownTokenRuns).toBe(1);
-    expect(opencodeStats.observableTokensTotal).toBeNull();
-
-    // CLI script runs cleanly and outputs valid JSON
-    const scriptOut = execFileSync("bun", ["run", "scripts/tuning-report.ts", "--json", repo], {
-      cwd: path.resolve(import.meta.dir, "../.."),
-      env: { ...process.env, WORKBENCH_HUB_DIR: hubDir },
-      encoding: "utf8",
-    });
-    const parsedScript = JSON.parse(scriptOut) as { totals: { requirements: number } };
-    expect(parsedScript.totals.requirements).toBe(3);
-
-    // 3. Docs consistency & link integrity check across docs/*.md
+    // 2. Docs consistency & link integrity check across docs/*.md
     const docsDir = path.resolve(import.meta.dir, "../../docs");
     const docFiles = fs.readdirSync(docsDir).filter((f) => f.endsWith(".md"));
     const brokenLinks: string[] = [];

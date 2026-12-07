@@ -10,7 +10,6 @@ import type { GitHubCommandDeps } from "../core/github.ts";
 import { hubBindUrl } from "../core/net.ts";
 import { WORKBENCH_DIR } from "../core/types.ts";
 import { HubExecutor } from "../hub/executor.ts";
-import { appendRunLedger, type RunLedgerEntry } from "../hub/ledger.ts";
 import { PreviewManager } from "../hub/preview.ts";
 import {
   findHubProjectByRoot,
@@ -70,10 +69,6 @@ export async function startWorkbenchServer(options: {
   const isAuthenticated = createSessionVerifier(hubDir);
   const webDir = options.webDir ?? path.resolve(import.meta.dir, "../web");
   const isDevWeb = process.env.WORKBENCH_DEV_WEB === "1";
-  const enrichLedgerEntry = (entry: RunLedgerEntry): RunLedgerEntry => {
-    const project = findHubProjectByRoot(entry.projectRoot);
-    return { ...entry, ...(project ? { projectId: project.id, projectName: project.name } : {}) };
-  };
   const executor =
     options.executor ??
     new HubExecutor({
@@ -83,9 +78,6 @@ export async function startWorkbenchServer(options: {
           outputLanguage: cfg.outputLanguage,
           observability: cfg.observability,
         };
-      },
-      onLedgerEntry: (entry) => {
-        appendRunLedger(enrichLedgerEntry(entry));
       },
     });
 

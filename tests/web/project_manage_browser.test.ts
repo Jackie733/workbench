@@ -1,25 +1,11 @@
-import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 import { initProject } from "../../src/core/engine.ts";
 import { readHubConfig, registerHubProject } from "../../src/hub/registry.ts";
-import { startWorkbenchServer, type WorkbenchServerHandle } from "../../src/server/index.ts";
-import {
-  type BrowserInstance,
-  type BrowserPage,
-  cleanupE2eResources,
-  clickReady,
-  closeE2eBrowser,
-  HAS_BROWSER,
-  initGitRepoIn,
-  launchE2eBrowser,
-} from "./e2e_helpers.ts";
+import { clickReady, HAS_BROWSER, useBrowserSuite, type BrowserPage } from "./e2e_helpers.ts";
 
-const tempDirs: string[] = [];
-const servers: WorkbenchServerHandle[] = [];
-const origHubDir = process.env.WORKBENCH_HUB_DIR;
-let browser: BrowserInstance | null = null;
+const env = useBrowserSuite("wb-proj-manage-hub-");
 
 async function replaceInputValue(page: BrowserPage, selector: string, nextValue: string): Promise<void> {
   await page.waitForSelector(selector, { timeout: 5_000 });
@@ -33,43 +19,22 @@ async function replaceInputValue(page: BrowserPage, selector: string, nextValue:
   await page.type(selector, nextValue);
 }
 
-beforeAll(async () => {
-  browser = await launchE2eBrowser();
-}, 15_000);
-
-afterEach(() => {
-  cleanupE2eResources(servers, tempDirs, origHubDir);
-});
-
-afterAll(async () => {
-  await closeE2eBrowser(browser);
-}, 15_000);
-
 const suite = HAS_BROWSER ? describe : describe.skip;
 
 suite("Hub project edit and remove browser E2E", () => {
   test("edits project name/path and removes projects safely without deleting disk files", async () => {
-    const hubDir = fs.mkdtempSync(path.join(os.tmpdir(), "wb-proj-manage-hub-"));
-    tempDirs.push(hubDir);
-    process.env.WORKBENCH_HUB_DIR = hubDir;
-
-    const repoA = initGitRepoIn(tempDirs);
-    const repoB = initGitRepoIn(tempDirs);
-    const repoC = initGitRepoIn(tempDirs);
+    env.makeTempHub();
+    const repoA = env.initGitRepo();
+    const repoB = env.initGitRepo();
+    const repoC = env.initGitRepo();
     await initProject(repoA, { name: "Alpha Init", privacyMode: "local" });
 
     const { project: pB } = registerHubProject(repoB, { name: "Beta Uninit", activate: false });
     const { project: pA } = registerHubProject(repoA, { name: "Alpha Init", activate: true });
 
-    const server = await startWorkbenchServer({ root: repoA, port: 0, writeDiscovery: false, hubMode: true });
-    servers.push(server);
+    const server = await env.startServer({ root: repoA, port: 0, writeDiscovery: false, hubMode: true });
 
-    const page = await browser!.newPage();
-    const pageErrors: string[] = [];
-    page.on("pageerror", (err: Error) => pageErrors.push(err.message));
-
-    try {
-      await page.setViewport({ width: 1280, height: 800 });
+    await env.withPage(async (page, pageErrors) => {
       await page.goto(server.url, { waitUntil: "networkidle0" });
 
       await page.waitForSelector(`[data-testid="hub-project-${pA.id}"]`, { timeout: 5_000 });
@@ -154,8 +119,6 @@ suite("Hub project edit and remove browser E2E", () => {
       expect(fs.existsSync(path.join(repoC, "calc.ts"))).toBe(true);
 
       expect(pageErrors).toEqual([]);
-    } finally {
-      await page.close();
-    }
+    });
   }, 30_000);
 });

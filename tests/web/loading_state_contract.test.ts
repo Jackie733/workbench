@@ -116,8 +116,6 @@ describe("REQ-019 P0 关键按钮接入范围", () => {
       "submit-link-issue-btn",
       "submit-deliver-btn",
       "spawn-submit-btn",
-      "prune-traces-now-btn",
-      "save-pricing-btn",
       "deliver-sync-base-btn",
       "deliver-resolve-conflict-btn",
     ]) {
@@ -187,20 +185,6 @@ describe("REQ-019 审查修复契约", () => {
     const closeIndex = askBranch.indexOf("ui.closeModal(modalInstanceId)");
     expect(runIndex).toBeGreaterThan(-1);
     expect(closeIndex).toBeGreaterThan(runIndex);
-  });
-
-  test("定价互斥操作的局部 loading 只跟随受保护请求结束", () => {
-    const modals = readModuleGroup("src/web/components/Modals.tsx", "src/web/components/modals");
-    for (const handler of ["handleSave", "handlePrune"]) {
-      const start = modals.indexOf(`const ${handler} = () => {`);
-      const end = modals.indexOf("\n  };", start);
-      const body = modals.slice(start, end);
-      expect(start).toBeGreaterThan(-1);
-      expect(body).toContain("const request = runBusy(");
-      expect(body).toContain("void request");
-      expect(body.match(/return request;/g)?.length ?? 0).toBe(1);
-      expect(body).not.toContain("await runBusy(");
-    }
   });
 
   test("交付弹窗的沙箱同步与冲突解决入口接入 AsyncButton，并在请求结束后关闭", () => {

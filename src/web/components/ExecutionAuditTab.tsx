@@ -3,8 +3,8 @@ import { Activity, ArrowRight, Check, CircleOff, Clock, Cpu, GitBranch, Layers, 
 import { useContext, useMemo } from "react";
 import type { AgentRunRecord, RequirementDetail } from "../../core/types.ts";
 import { formatAgentActionLabel, formatAgentStatusLabel, t } from "../i18n.ts";
-import { openHandoff, openRunConsole, useHubStateQuery, useProjectQuery, useRequirementRunsQuery } from "../queries.ts";
-import { AGENT_RUN_TONE, formatDurationHuman, formatPercent, formatTokenCount, formatUsd, matchesRequirementRunScope, resolveRequirementRunScope } from "../state.ts";
+import { openHandoff, openRunConsole, useActiveRunScope, useHubStateQuery, useRequirementRunsQuery } from "../queries.ts";
+import { AGENT_RUN_TONE, formatDurationHuman, formatPercent, formatTokenCount, formatUsd, matchesRequirementRunScope } from "../state.ts";
 import { useStreamStore } from "../stores/streamStore.ts";
 import { useUiStore } from "../stores/uiStore.ts";
 import { Icon } from "./Icon.tsx";
@@ -31,13 +31,7 @@ function LiveRunsMerge({
   const liveRunMetrics = useStreamStore((s) => s.liveRunMetrics);
   const { data: hub } = useHubStateQuery();
   const projectId = activeProjectId ?? hub?.activeProjectId ?? null;
-  const { data: project } = useProjectQuery(projectId);
-  const scope = useMemo(() => resolveRequirementRunScope({
-    activeProjectId,
-    hubActiveProjectId: hub?.activeProjectId,
-    projectRoot: project?.root,
-    projects: hub?.projects,
-  }), [activeProjectId, hub?.activeProjectId, hub?.projects, project?.root]);
+  const scope = useActiveRunScope();
   const { data: fetchedRuns } = useRequirementRunsQuery(projectId, reqId, true);
 
   const mergedRuns = useMemo(() => {

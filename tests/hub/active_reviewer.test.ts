@@ -16,8 +16,10 @@ import { parseReviewOutput } from "../../src/hub/post_run.ts";
 import { buildExecutionPrompt, HubExecutor } from "../../src/hub/executor.ts";
 import { buildInitialProjectRouting } from "../../src/hub/routing.ts";
 import type { HarnessInfo } from "../../src/hub/types.ts";
+import { createTestSandbox, makeTestHarness } from "../helpers/fixtures.ts";
 
-const tempDirs: string[] = [];
+const sandbox = createTestSandbox("wb-active-rev-");
+const { tempDirs } = sandbox;
 const leakedPidsToCleanup: number[] = [];
 const origHubEnv = process.env.WORKBENCH_HUB_DIR;
 const origChromePath = process.env.WORKBENCH_CHROME_PATH;
@@ -26,36 +28,15 @@ const TINY_PNG_BASE64 =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
 
 function makeTempHub(): void {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wb-active-rev-hub-"));
-  tempDirs.push(dir);
-  process.env.WORKBENCH_HUB_DIR = dir;
+  sandbox.makeTempHub("wb-active-rev-hub-");
   process.env.WORKBENCH_CHROME_PATH = "/nonexistent-chrome-for-test";
 }
 
-function makeGitRepo(name: string): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), `wb-active-rev-${name}-`));
-  tempDirs.push(dir);
-  execFileSync("git", ["init"], { cwd: dir, stdio: "ignore" });
-  execFileSync("git", ["config", "user.name", "Test"], { cwd: dir, stdio: "ignore" });
-  execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: dir, stdio: "ignore" });
-  fs.writeFileSync(path.join(dir, "app.ts"), "export const v = 1;\n");
-  execFileSync("git", ["add", "app.ts"], { cwd: dir, stdio: "ignore" });
-  execFileSync("git", ["commit", "-m", "init"], { cwd: dir, stdio: "ignore" });
-  return dir;
-}
+const makeGitRepo = (name: string) =>
+  sandbox.makeGitRepo({ prefix: `wb-active-rev-${name}-`, files: { "app.ts": "export const v = 1;\n" } });
 
-function harness(id: HarnessInfo["id"], executable: string): HarnessInfo {
-  return {
-    id,
-    label: id,
-    subscription: id,
-    installed: true,
-    executable,
-    models: [],
-    defaultModel: null,
-    detectedAt: Date.now(),
-  };
-}
+const harness = (id: HarnessInfo["id"], executable: string) =>
+  ({ ...makeTestHarness(id, { subscription: id, executable, models: [] }), defaultModel: null });
 
 function waitForRun(executor: HubExecutor, runId: string): Promise<void> {
   return new Promise((resolve) => {

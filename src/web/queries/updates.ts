@@ -1,12 +1,12 @@
-import type { HarnessInfo, HubObservabilityConfig, RoutingConfig } from "../../hub/types.ts";
+import type { HarnessInfo, RoutingConfig } from "../../hub/types.ts";
 import type { Query, QueryClient, QueryKey } from "@tanstack/react-query";
 import { matchesRequirementScope } from "../../core/completion.ts";
 import type { AgentRunRecord, OutputLanguage, ProjectMetadata, ProjectThread, RequirementDetail, RequirementScope, RequirementSummary, SandboxDriftInfo, ThreadSummary } from "../../core/types.ts";
-import type { HubPricingResponse, HubProjectSummary, HubStateResponse, ProjectInfoResponse } from "../api.ts";
+import type { HubProjectSummary, HubStateResponse, ProjectInfoResponse } from "../api.ts";
 import { useUiStore } from "../stores/uiStore.ts";
 import { queryClient, queryKeys } from "./cache.ts";
 
-type Area = "requirements" | "requirement" | "runs" | "diff" | "delivery" | "preview" | "sandboxes" | "project" | "threads" | "thread" | "insights" | "pricing" | "hub" | "github" | "gitee";
+type Area = "requirements" | "requirement" | "runs" | "diff" | "delivery" | "preview" | "sandboxes" | "project" | "threads" | "thread" | "hub" | "github" | "gitee";
 export interface QueryImpact {
   projectId?: string | null;
   requirementIds?: string[];
@@ -27,12 +27,6 @@ export function matchesQueryImpact(key: QueryKey, impact: QueryImpact): boolean 
   let area = key[0] as Area;
   if (String(key[0]) === "auth") return false;
   if (area === "hub") {
-    if (key[1] === "insights") {
-      if (key[2] === "pricing") return impact.areas?.includes("pricing") === true || (impact.projectId === undefined && !impact.areas);
-      const filter = key[2] as { projectId?: string } | undefined;
-      return (!impact.areas || impact.areas.includes("insights")) &&
-        (impact.projectId === undefined || !filter?.projectId || filter.projectId === impact.projectId);
-    }
     return !impact.areas || impact.areas.includes("hub");
   }
   if (area === "requirement" && (key[1] === "runs" || key[1] === "runContext")) area = "runs";
@@ -180,7 +174,6 @@ interface MutationResult extends Partial<RequirementResult> {
   project?: ProjectMetadata;
   rootChanged?: boolean;
   routing?: RoutingConfig;
-  observability?: HubObservabilityConfig;
   projects?: HubProjectSummary[];
   activeProjectId?: string | null;
   harnesses?: HarnessInfo[];
@@ -221,7 +214,7 @@ export async function applyApiMutation(url: URL, method: string, projectId: stri
   if (path.startsWith("/api/requirements")) {
     if (reqId && !data.detail && !data.parent) refreshQueries({ ...impact, requirementIds: [reqId], areas: ["requirement", "requirements"] }, true);
     if (!data.detail || !("codeSnapshotHash" in data)) refreshQueries({ ...impact, requirementIds: data.detail ? [data.detail.state.id] : reqId ? [reqId] : [], areas: ["requirement"] }, true);
-    if (/\/(run|verify|design-review|cancel)$/.test(path)) refreshQueries({ ...impact, requirementIds: reqId ? [reqId] : [], areas: ["runs", "hub", "insights"] }, true);
+    if (/\/(run|verify|design-review|cancel)$/.test(path)) refreshQueries({ ...impact, requirementIds: reqId ? [reqId] : [], areas: ["runs", "hub"] }, true);
     if (/sandbox|sync-base|sync-resolve|approve|merge-local|deliver|pr-sync/.test(path)) {
       const sharedCode = data.mainUpdated || data.appliedFiles || path.endsWith("/merge-local");
       refreshQueries({ ...impact, ...(sharedCode ? {} : { requirementIds: reqId ? [reqId] : [] }), areas: ["sandboxes", "diff", "delivery", ...(sharedCode ? ["requirement", "requirements"] as Area[] : [])] }, true);
@@ -229,18 +222,14 @@ export async function applyApiMutation(url: URL, method: string, projectId: stri
     refreshQueries({ ...impact, areas: ["hub"] }, true);
   } else if (path.startsWith("/api/project/threads")) {
     if (!data.thread && method !== "DELETE") refreshQueries({ ...impact, threadIds: threadId ? [threadId] : [], areas: ["thread", "threads"] }, true);
-    if (data.run || path.endsWith("/cancel")) refreshQueries({ ...impact, areas: ["hub", "insights"] }, true);
+    if (data.run || path.endsWith("/cancel")) refreshQueries({ ...impact, areas: ["hub"] }, true);
   } else if (path === "/api/project/settings" || path === "/api/project/init" || path === "/api/project/routing") {
     const key = queryKeys.project(projectId);
     await queryClient.cancelQueries({ queryKey: key, exact: true });
     queryClient.setQueryData<ProjectInfoResponse>(key, (prev) => prev && ({ ...prev, ...(data.project ? { project: data.project, initialized: true, routing: data.project.routing ?? null } : {}), ...(data.routing ? { routing: data.routing, project: prev.project ? { ...prev.project, routing: data.routing } : prev.project } : {}) }));
     refreshQueries({ ...impact, areas: ["project", "hub", "github", "gitee"] }, true);
-  } else if (path === "/api/hub/insights/pricing") {
-    await queryClient.cancelQueries({ queryKey: queryKeys.hubPricing, exact: true });
-    queryClient.setQueryData<HubPricingResponse>(queryKeys.hubPricing, (prev) => prev && ({ ...prev, observability: data.observability ?? prev.observability }));
-    refreshQueries({ areas: ["insights", "runs", "requirement"] }, true);
   } else if (path.endsWith("/prune")) {
-    refreshQueries({ ...(path.startsWith("/api/project") ? impact : {}), areas: ["runs", "thread", "insights"] }, true);
+    refreshQueries({ ...(path.startsWith("/api/project") ? impact : {}), areas: ["runs", "thread"] }, true);
   } else if (path === "/api/hub/preferences" || path === "/api/hub/harnesses/refresh") {
     await queryClient.cancelQueries({ queryKey: queryKeys.hubState, exact: true });
     queryClient.setQueryData<HubStateResponse>(queryKeys.hubState, (prev) => {
@@ -269,5 +258,5 @@ export async function applyApiMutation(url: URL, method: string, projectId: stri
       await queryClient.cancelQueries({ predicate: (q) => queryProjectId(q.queryKey) === removedId });
       queryClient.removeQueries({ predicate: (q) => queryProjectId(q.queryKey) === removedId });
     }
-  } else if (path.startsWith("/api/hub/telemetry")) refreshQueries({ areas: ["hub", "insights"] }, true);
+  } else if (path.startsWith("/api/hub/telemetry")) refreshQueries({ areas: ["hub"] }, true);
 }

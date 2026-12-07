@@ -27,64 +27,30 @@ import {
   recordModelRunOutcome,
 } from "../../src/hub/telemetry.ts";
 import type { HarnessInfo } from "../../src/hub/types.ts";
+import { createTestSandbox, makeTestHarness, waitUntil } from "../helpers/fixtures.ts";
 
-const tempDirs: string[] = [];
+const sandbox = createTestSandbox("wb-eff-");
+const { tempDirs } = sandbox;
 const origHubDir = process.env.WORKBENCH_HUB_DIR;
 const origChromePath = process.env.WORKBENCH_CHROME_PATH;
 const origMaxHeavy = process.env.WORKBENCH_AUTO_LOOP_MAX_HEAVY_VERIFIES;
 const origLoopBudget = process.env.WORKBENCH_AUTO_LOOP_BUDGET_MS;
 let activeHubDir = "";
 
-function makeTempHub(): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wb-eff-hub-"));
-  tempDirs.push(dir);
-  activeHubDir = dir;
-  process.env.WORKBENCH_HUB_DIR = dir;
-  return dir;
-}
-
-function makeGitRepo(name = "repo"): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), `wb-eff-${name}-`));
-  tempDirs.push(dir);
-  execFileSync("git", ["init", "-b", "main"], { cwd: dir, stdio: "ignore" });
-  execFileSync("git", ["config", "user.name", "Test"], { cwd: dir, stdio: "ignore" });
-  execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: dir, stdio: "ignore" });
-  fs.writeFileSync(path.join(dir, ".gitignore"), ".env\n.env.*\n");
-  fs.writeFileSync(path.join(dir, "app.ts"), "export const v = 1;\n");
-  execFileSync("git", ["add", ".gitignore", "app.ts"], { cwd: dir, stdio: "ignore" });
-  execFileSync("git", ["commit", "-m", "init"], { cwd: dir, stdio: "ignore" });
-  return dir;
-}
-
-function makeHarness(
-  id: HarnessInfo["id"],
-  models: Array<{ id: string; tier: HarnessInfo["models"][number]["tier"] }>,
-): HarnessInfo {
-  return {
-    id,
-    label: id,
-    subscription: "Test",
-    installed: true,
-    executable: id,
-    models: models.map((m) => ({ id: m.id, tier: m.tier, source: "detected" })),
-    defaultModel: models[0]!.id,
-    detectedAt: Date.now(),
-  };
-}
+const makeTempHub = () => (activeHubDir = sandbox.makeTempHub("wb-eff-hub-"));
+const makeGitRepo = (name = "repo") =>
+  sandbox.makeGitRepo({
+    prefix: `wb-eff-${name}-`,
+    branch: "main",
+    files: { ".gitignore": ".env\n.env.*\n", "app.ts": "export const v = 1;\n" },
+  });
+const makeHarness = (id: HarnessInfo["id"], models: Array<{ id: string; tier: HarnessInfo["models"][number]["tier"] }>) =>
+  makeTestHarness(id, { subscription: "Test", models: models.map((m) => ({ id: m.id, tier: m.tier, source: "detected" })) });
 
 function writeScript(name: string, body: string): string {
   const p = path.join(activeHubDir || os.tmpdir(), `${name}-${Math.random().toString(36).slice(2)}.mjs`);
   fs.writeFileSync(p, body, "utf8");
   return p;
-}
-
-async function waitUntil(predicate: () => boolean, timeoutMs = 12_000, label = "condition"): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (predicate()) return;
-    await new Promise((r) => setTimeout(r, 25));
-  }
-  throw new Error(`Timed out waiting for ${label}`);
 }
 
 beforeEach(() => {

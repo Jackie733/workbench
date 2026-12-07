@@ -17,27 +17,10 @@ import { mutateRequirement } from "../../src/core/store.ts";
 import { HubExecutor } from "../../src/hub/executor.ts";
 import { startWorkbenchServer, type WorkbenchServerHandle } from "../../src/server/index.ts";
 import { resolveTestBrowser } from "./browser_env.ts";
+import type { BrowserInstance, BrowserPage } from "./e2e_helpers.ts";
 
 const browserEnv = resolveTestBrowser();
 const describeBrowser = browserEnv ? describe : describe.skip;
-
-interface BrowserPage {
-  setViewport(vp: { width: number; height: number }): Promise<void>;
-  goto(url: string, opts?: { waitUntil?: string }): Promise<unknown>;
-  waitForSelector(sel: string, opts?: { timeout?: number }): Promise<unknown>;
-  waitForFunction(fn: string | ((...args: unknown[]) => boolean), opts?: { timeout?: number }, ...args: unknown[]): Promise<unknown>;
-  click(sel: string): Promise<void>;
-  type(sel: string, text: string): Promise<void>;
-  keyboard: { press(key: string): Promise<void> };
-  evaluate<T>(fn: (...args: any[]) => T, ...args: any[]): Promise<T>;
-  on(event: string, cb: (...args: any[]) => void): void;
-  close(): Promise<void>;
-}
-
-interface BrowserInstance {
-  newPage(): Promise<BrowserPage>;
-  close(): Promise<void>;
-}
 
 let browser: BrowserInstance | null = null;
 const cleanups: Array<() => Promise<void> | void> = [];

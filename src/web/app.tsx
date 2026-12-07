@@ -1,5 +1,5 @@
 import { QueryRefreshNotice } from "./components/QueryRefreshNotice.tsx";
-import { Component, Suspense, lazy, useEffect, useMemo, useRef, type ErrorInfo, type ReactNode } from "react";
+import { Component, useEffect, useMemo, useRef, type ErrorInfo, type ReactNode } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { createRoot } from "react-dom/client";
 import { AnchoredToastProvider, ToastProvider } from "./components/ui/toast.tsx";
@@ -19,10 +19,6 @@ import { Topbar } from "./components/Topbar.tsx";
 import { WorkspaceLoadingState } from "./components/WorkspaceLoadingState.tsx";
 import { ScrollArea } from "./components/ui/scroll-area.tsx";
 import { Spinner } from "./components/ui/spinner.tsx";
-
-const InsightsView = lazy(() =>
-  import("./components/InsightsView.tsx").then((m) => ({ default: m.InsightsView })),
-);
 import {
   isRequirementNotFoundError,
   queryClient,
@@ -124,19 +120,6 @@ function WorkbenchShell() {
   }, []);
 
   useEffect(() => {
-    if (typeof window === "undefined") return;
-    const url = new URL(window.location.href);
-    if (mainView === "insights") {
-      url.searchParams.set("view", "insights");
-    } else {
-      url.searchParams.delete("view");
-    }
-    if (url.toString() !== window.location.href) {
-      window.history.replaceState(null, "", url.toString());
-    }
-  }, [mainView]);
-
-  useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
   }, [theme]);
 
@@ -148,10 +131,8 @@ function WorkbenchShell() {
     const onKeyDown = (ev: KeyboardEvent) => {
       if ((ev.ctrlKey || ev.metaKey) && ev.key === "\\") {
         const ui = useUiStore.getState();
-        if (ui.mainView !== "insights") {
-          ev.preventDefault();
-          ui.setDrawerOpen(!ui.drawerOpen);
-        }
+        ev.preventDefault();
+        ui.setDrawerOpen(!ui.drawerOpen);
       }
     };
 
@@ -183,11 +164,10 @@ function WorkbenchShell() {
   const workspacePending = (hubLoading && !hub) ||
     (!noHubProject && projectLoading && !project);
   // Reserve the final workspace geometry before project data arrives.
-  const workspaceLayout = projectReady || (mainView !== "insights" && (workspacePending || hubLoadError || projectLoadError));
-  const showSidebar = Boolean(hub?.hubMode || project?.initialized || (mainView !== "insights" && workspacePending));
-  const canShowDrawer = Boolean(projectReady && mainView !== "insights" && selectedId);
+  const workspaceLayout = projectReady || workspacePending || hubLoadError || projectLoadError;
+  const showSidebar = Boolean(hub?.hubMode || project?.initialized || workspacePending);
+  const canShowDrawer = Boolean(projectReady && selectedId);
   const showDrawer = canShowDrawer && drawerOpen;
-  const shellWide = mainView === "insights";
 
   const { data: allReqList, isError: reqListError } = useRequirementsQuery(activeProjectId, "all", projectReady);
   const {
@@ -202,8 +182,7 @@ function WorkbenchShell() {
   const selectedReqNotFound = selectedReqIsError && isRequirementNotFoundError(selectedReqError);
   const selectedReqLoadError = selectedReqIsError && !selectedReqNotFound;
   const showCenterStage = Boolean(
-    mainView !== "insights" &&
-      projectReady &&
+    projectReady &&
       !workspacePending &&
       ((selectedId && Boolean(selectedReqData?.detail)) || threadFocusMode),
   );
@@ -262,7 +241,7 @@ function WorkbenchShell() {
 
   return (
     <>
-      <div id="main-root" className={`app-shell isolate ${workspaceLayout ? "detail-mode" : ""} ${mainView === "insights" ? "insights-mode" : ""}`}>
+      <div id="main-root" className={`app-shell isolate ${workspaceLayout ? "detail-mode" : ""}`}>
         <Topbar />
         <div
           ref={layoutRef}
@@ -278,17 +257,13 @@ function WorkbenchShell() {
                 </>
               ) : (
                 <ScrollArea
-                  className={`shell-scroll ${mainView === "insights" || !workspaceLayout ? "is-page-scroll" : ""}`}
+                  className={`shell-scroll ${!workspaceLayout ? "is-page-scroll" : ""}`}
                   overscrollContain
-                  fill={mainView !== "insights" && workspaceLayout}
+                  fill={workspaceLayout}
                 >
-                  <div className={`shell ${shellWide ? "shell-wide" : ""}`}>
+                  <div className="shell">
                     <QueryRefreshNotice projectId={activeProjectId} />
-                    {mainView === "insights" ? (
-                      <Suspense fallback={<WorkspaceLoadingState selectedId={null} language={language} />}>
-                        <InsightsView />
-                      </Suspense>
-                    ) : hubLoadError || projectLoadError ? (
+                    {hubLoadError || projectLoadError ? (
                       <WorkspaceLoadingState
                         selectedId={null}
                         language={language}
@@ -384,9 +359,6 @@ function AuthGate() {
 }
 
 applyDocumentLanguage(useUiStore.getState().language);
-if (typeof window !== "undefined" && new URLSearchParams(window.location.search).get("view") === "insights") {
-  useUiStore.getState().setMainView("insights");
-}
 const rootEl = document.getElementById("app");
 if (rootEl) {
   createRoot(rootEl).render(

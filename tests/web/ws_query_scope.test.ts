@@ -10,10 +10,10 @@ import { queryClient, queryKeys } from "../../src/web/queries/cache.ts";
 const hub = { hubMode: true, projects: [{ id: "甲", root: "/repo/a" }, { id: "乙", root: "/repo/b" }] } as HubStateResponse;
 
 describe("事件和查询键归属", () => {
-  test("运行、上下文、沙盒及统计使用各自的项目键位置", () => {
+  test("运行、上下文与沙盒使用各自的项目键位置", () => {
     const impact = { projectId: "甲", requirementIds: ["REQ-001"] };
-    for (const key of [["requirement", "甲", "REQ-001"], ["requirement", "runs", "甲", "REQ-001"], ["requirement", "runContext", "甲", "REQ-001", "运行"], ["project", "sandboxes", "甲"], ["hub", "insights", {}], ["hub", "insights", { projectId: "甲" }]]) expect(matchesQueryImpact(key, impact)).toBe(true);
-    for (const key of [["requirement", "乙", "REQ-001"], ["requirement", "runs", "甲", "REQ-002"], ["project", "sandboxes", "乙"], ["hub", "insights", { projectId: "乙" }], ["hub", "insights", "pricing"], ["auth", "status"]]) expect(matchesQueryImpact(key, impact)).toBe(false);
+    for (const key of [["requirement", "甲", "REQ-001"], ["requirement", "runs", "甲", "REQ-001"], ["requirement", "runContext", "甲", "REQ-001", "运行"], ["project", "sandboxes", "甲"]]) expect(matchesQueryImpact(key, impact)).toBe(true);
+    for (const key of [["requirement", "乙", "REQ-001"], ["requirement", "runs", "甲", "REQ-002"], ["project", "sandboxes", "乙"], ["auth", "status"]]) expect(matchesQueryImpact(key, impact)).toBe(false);
   });
   test("本机根目录定位项目，未知事件不归给当前项目", () => {
     expect(resolveEventProject({ root: "/repo/b" }, hub)).toBe("乙");

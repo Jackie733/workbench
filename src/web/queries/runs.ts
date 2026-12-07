@@ -54,14 +54,12 @@ export function guardRequirementAskLock(requirementId: string, projectId?: strin
   return true;
 }
 
-/** 详情页及其弹窗共用的响应式运行期限制判定（主任务轨，不含 ask）。 */
-export function useRequirementRunLock(requirementId: string | null): ActiveRunItem | null {
-  const activeRuns = useStreamStore((s) => s.activeRuns);
+export function useActiveRunScope() {
   const activeProjectId = useUiStore((s) => s.activeProjectId);
   const { data: hub } = useHubStateQuery();
   const projectKey = activeProjectId ?? hub?.activeProjectId ?? null;
   const { data: project } = useProjectQuery(projectKey);
-  const scope = useMemo(
+  return useMemo(
     () =>
       resolveRequirementRunScope({
         activeProjectId,
@@ -71,6 +69,12 @@ export function useRequirementRunLock(requirementId: string | null): ActiveRunIt
       }),
     [activeProjectId, hub?.activeProjectId, hub?.projects, project?.root],
   );
+}
+
+/** 详情页及其弹窗共用的响应式运行期限制判定（主任务轨，不含 ask）。 */
+export function useRequirementRunLock(requirementId: string | null): ActiveRunItem | null {
+  const activeRuns = useStreamStore((s) => s.activeRuns);
+  const scope = useActiveRunScope();
   return useMemo(() => {
     if (!requirementId) return null;
     return findLockingRequirementRun(Object.values(activeRuns), requirementId, scope) ?? null;
@@ -80,20 +84,7 @@ export function useRequirementRunLock(requirementId: string | null): ActiveRunIt
 /** 右侧研讨区专用的响应式只读探讨（ask）运行判定，与主任务轨完全独立。 */
 export function useRequirementAskRun(requirementId: string | null): ActiveRunItem | null {
   const activeRuns = useStreamStore((s) => s.activeRuns);
-  const activeProjectId = useUiStore((s) => s.activeProjectId);
-  const { data: hub } = useHubStateQuery();
-  const projectKey = activeProjectId ?? hub?.activeProjectId ?? null;
-  const { data: project } = useProjectQuery(projectKey);
-  const scope = useMemo(
-    () =>
-      resolveRequirementRunScope({
-        activeProjectId,
-        hubActiveProjectId: hub?.activeProjectId,
-        projectRoot: project?.root,
-        projects: hub?.projects,
-      }),
-    [activeProjectId, hub?.activeProjectId, hub?.projects, project?.root],
-  );
+  const scope = useActiveRunScope();
   return useMemo(() => {
     if (!requirementId) return null;
     return findActiveAskRun(Object.values(activeRuns), requirementId, scope) ?? null;
@@ -103,20 +94,7 @@ export function useRequirementAskRun(requirementId: string | null): ActiveRunIte
 /** 右侧研讨区专用的响应式 ask 失败/取消状态，按当前项目作用域严格隔离。 */
 export function useRequirementAskError(requirementId: string | null): LastAskErrorItem | null {
   const lastAskErrorByReq = useStreamStore((s) => s.lastAskErrorByReq);
-  const activeProjectId = useUiStore((s) => s.activeProjectId);
-  const { data: hub } = useHubStateQuery();
-  const projectKey = activeProjectId ?? hub?.activeProjectId ?? null;
-  const { data: project } = useProjectQuery(projectKey);
-  const scope = useMemo(
-    () =>
-      resolveRequirementRunScope({
-        activeProjectId,
-        hubActiveProjectId: hub?.activeProjectId,
-        projectRoot: project?.root,
-        projects: hub?.projects,
-      }),
-    [activeProjectId, hub?.activeProjectId, hub?.projects, project?.root],
-  );
+  const scope = useActiveRunScope();
   return useMemo(() => {
     if (!requirementId) return null;
     for (const item of Object.values(lastAskErrorByReq)) {
@@ -137,20 +115,7 @@ export function findActiveProjectThreadRun(threadId: string | null, projectId?: 
 
 export function useThreadRun(threadId: string | null): ActiveRunItem | null {
   const activeRuns = useStreamStore((s) => s.activeRuns);
-  const activeProjectId = useUiStore((s) => s.activeProjectId);
-  const { data: hub } = useHubStateQuery();
-  const projectKey = activeProjectId ?? hub?.activeProjectId ?? null;
-  const { data: project } = useProjectQuery(projectKey);
-  const scope = useMemo(
-    () =>
-      resolveRequirementRunScope({
-        activeProjectId,
-        hubActiveProjectId: hub?.activeProjectId,
-        projectRoot: project?.root,
-        projects: hub?.projects,
-      }),
-    [activeProjectId, hub?.activeProjectId, hub?.projects, project?.root],
-  );
+  const scope = useActiveRunScope();
   return useMemo(() => {
     if (!threadId) return null;
     return findActiveThreadRun(Object.values(activeRuns), threadId, scope) ?? null;
@@ -159,20 +124,7 @@ export function useThreadRun(threadId: string | null): ActiveRunItem | null {
 
 export function useThreadRunError(threadId: string | null): LastAskErrorItem | null {
   const lastThreadErrorByThread = useStreamStore((s) => s.lastThreadErrorByThread);
-  const activeProjectId = useUiStore((s) => s.activeProjectId);
-  const { data: hub } = useHubStateQuery();
-  const projectKey = activeProjectId ?? hub?.activeProjectId ?? null;
-  const { data: project } = useProjectQuery(projectKey);
-  const scope = useMemo(
-    () =>
-      resolveRequirementRunScope({
-        activeProjectId,
-        hubActiveProjectId: hub?.activeProjectId,
-        projectRoot: project?.root,
-        projects: hub?.projects,
-      }),
-    [activeProjectId, hub?.activeProjectId, hub?.projects, project?.root],
-  );
+  const scope = useActiveRunScope();
   return useMemo(() => {
     if (!threadId) return null;
     for (const item of Object.values(lastThreadErrorByThread)) {

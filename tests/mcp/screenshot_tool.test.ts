@@ -9,26 +9,17 @@ import { captureRequirementScreenshots } from "../../src/core/screenshots.ts";
 import { handleMcpMessage } from "../../src/mcp/server.ts";
 import { executeWorkbenchTool } from "../../src/mcp/tools.ts";
 import type { VerificationRecord } from "../../src/core/types.ts";
+import { createTestSandbox } from "../helpers/fixtures.ts";
 
-const tempDirs: string[] = [];
+const sandbox = createTestSandbox("wb-shot-mcp-");
+const { tempDirs } = sandbox;
 const origChrome = process.env.WORKBENCH_CHROME_PATH;
 const origPuppeteer = process.env.WORKBENCH_PUPPETEER_PATH;
 const PNG_BYTES = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAFgwJ/lw7sNwAAAABJRU5ErkJggg==",
   "base64",
 );
-
-function initGitRepo(): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wb-shot-mcp-"));
-  tempDirs.push(dir);
-  execFileSync("git", ["init"], { cwd: dir, stdio: "ignore" });
-  execFileSync("git", ["config", "user.name", "Test"], { cwd: dir, stdio: "ignore" });
-  execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: dir, stdio: "ignore" });
-  fs.writeFileSync(path.join(dir, "index.ts"), "export const v = 1;\n");
-  execFileSync("git", ["add", "index.ts"], { cwd: dir, stdio: "ignore" });
-  execFileSync("git", ["commit", "-m", "init"], { cwd: dir, stdio: "ignore" });
-  return dir;
-}
+const initGitRepo = () => sandbox.makeGitRepo({ prefix: "wb-shot-mcp-", files: { "index.ts": "export const v = 1;\n" } });
 
 function makeVerification(id: string, specHash: string, codeSnapshotHash: string): VerificationRecord {
   const now = Date.now();

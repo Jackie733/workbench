@@ -9,51 +9,33 @@ import { HubExecutor } from "../../src/hub/executor.ts";
 import { buildInitialProjectRouting } from "../../src/hub/routing.ts";
 import type { HarnessInfo } from "../../src/hub/types.ts";
 import { startWorkbenchServer, type WorkbenchServerHandle } from "../../src/server/index.ts";
+import { createTestSandbox, makeTestHarness } from "../helpers/fixtures.ts";
 
-const tempDirs: string[] = [];
+const sandbox = createTestSandbox("wb-approve-auto-");
 const runningServers: WorkbenchServerHandle[] = [];
-const origHubDir = process.env.WORKBENCH_HUB_DIR;
 
 const HARNESSES: HarnessInfo[] = [
-  {
-    id: "codex",
+  makeTestHarness("codex", {
     label: "Codex",
     subscription: "Test",
-    installed: true,
-    executable: "codex",
     models: [
       { id: "gpt-5-mini", tier: "balanced", source: "detected" },
       { id: "gpt-5.2-codex", tier: "sota", source: "detected" },
     ],
-    defaultModel: "gpt-5-mini",
-    detectedAt: Date.now(),
-  },
+  }),
 ];
 
 beforeEach(() => {
-  const hubDir = fs.mkdtempSync(path.join(os.tmpdir(), "wb-approve-auto-hub-"));
-  tempDirs.push(hubDir);
-  process.env.WORKBENCH_HUB_DIR = hubDir;
+  sandbox.makeTempHub("wb-approve-auto-hub-");
 });
 
 afterEach(() => {
   while (runningServers.length > 0) runningServers.pop()!.stop();
-  if (origHubDir === undefined) delete process.env.WORKBENCH_HUB_DIR;
-  else process.env.WORKBENCH_HUB_DIR = origHubDir;
-  while (tempDirs.length > 0) fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
+  sandbox.cleanup();
 });
 
-function initGitRepo(): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wb-approve-auto-repo-"));
-  tempDirs.push(dir);
-  execFileSync("git", ["init"], { cwd: dir, stdio: "ignore" });
-  execFileSync("git", ["config", "user.name", "Test"], { cwd: dir, stdio: "ignore" });
-  execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: dir, stdio: "ignore" });
-  fs.writeFileSync(path.join(dir, "index.ts"), "export const ready = true;\n");
-  execFileSync("git", ["add", "index.ts"], { cwd: dir, stdio: "ignore" });
-  execFileSync("git", ["commit", "-m", "init"], { cwd: dir, stdio: "ignore" });
-  return fs.realpathSync(dir);
-}
+const initGitRepo = () =>
+  fs.realpathSync(sandbox.makeGitRepo({ prefix: "wb-approve-auto-repo-", files: { "index.ts": "export const ready = true;\n" } }));
 
 function makeExecutor(): HubExecutor {
   return new HubExecutor({

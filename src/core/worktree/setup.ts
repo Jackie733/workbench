@@ -33,37 +33,6 @@ const MAX_COPY_FILES = 64;
 const MAX_COPY_FILE_BYTES = 2 * 1024 * 1024;
 const WORKTREE_SETUP_TIMEOUT_MS = 5 * 60_000;
 
-function isGitIgnoredPath(repoDir: string, relPath: string): boolean {
-  try {
-    execFileSync("git", ["-C", repoDir, "check-ignore", "-q", "--", relPath], { stdio: "ignore" });
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function ensureWorktreeLocalExclude(wtDir: string, relPath: string): void {
-  withSandboxLockSync(() => {
-    try {
-      const raw = execFileSync("git", ["-C", wtDir, "rev-parse", "--git-path", "info/exclude"], {
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "ignore"],
-      }).trim();
-      if (!raw) return;
-      const excludeFile = path.isAbsolute(raw) ? raw : path.resolve(wtDir, raw);
-      fs.mkdirSync(path.dirname(excludeFile), { recursive: true });
-      const current = fs.existsSync(excludeFile) ? readBoundedText(excludeFile, 128 * 1024) : "";
-      const entry = `/${relPath.replace(/^\/+/, "")}`;
-      const lines = current.split(/\r?\n/).map((l) => l.trim());
-      if (lines.includes(entry) || lines.includes(relPath)) return;
-      const sep = current.length > 0 && !current.endsWith("\n") ? "\n" : "";
-      atomicWriteFile(excludeFile, `${current}${sep}${entry}\n`);
-    } catch {
-      // Best-effort local exclude guard.
-    }
-  });
-}
-
 function collectIncludeFileSpecs(base: string, projectMeta: ProjectMetadata | null): string[] {
   const specs: string[] = [];
   const includeFile = path.join(base, ".worktreeinclude");

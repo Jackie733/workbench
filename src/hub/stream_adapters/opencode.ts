@@ -1,41 +1,30 @@
 import { type RunTokenUsage } from "../../core/types.ts";
-import { sanitizeOutput } from "../../core/validate.ts";
-import { CLI_NOISE_RE, classifyToolName, extractTouchedFiles, extractWbCommand, formatToolInputBounded, formatToolOutputBounded, formatTraceTextBounded, summarizeToolInput, toSafeCount, type AdapterLineResult, type HarnessStreamAdapter } from "./shared.ts";
+import {
+  buildTextEvent,
+  buildToolEndEvent,
+  buildToolStartEvent,
+  classifyToolName,
+  emptyResult,
+  errorLineResult,
+  extractTouchedFiles,
+  extractWbCommand,
+  formatToolDisplay,
+  parseJsonEventLine,
+  rawLineResult,
+  summarizeToolInput,
+  toSafeCount,
+  type AdapterLineResult,
+  type HarnessStreamAdapter,
+} from "./shared.ts";
 
 export class OpencodeStreamAdapter implements HarnessStreamAdapter {
   private turnIndex = 0;
 
   feedLine(rawLine: string): AdapterLineResult {
-    const trimmed = rawLine.trim();
-    if (!trimmed || CLI_NOISE_RE.test(trimmed)) {
-      return { events: [], displayText: "", replyText: null };
-    }
-    if (!trimmed.startsWith("{")) {
-      return {
-        events: [{ type: "raw.line", stream: "stdout", text: sanitizeOutput(trimmed, 8192).text }],
-        displayText: `${trimmed}\n`,
-        replyText: null,
-      };
-    }
-
-    let evt: Record<string, unknown>;
-    try {
-      evt = JSON.parse(trimmed) as Record<string, unknown>;
-    } catch {
-      return {
-        events: [{ type: "raw.line", stream: "stdout", text: sanitizeOutput(trimmed, 8192).text }],
-        displayText: `${trimmed}\n`,
-        replyText: null,
-      };
-    }
-
-    if (typeof evt.type !== "string") {
-      return {
-        events: [{ type: "raw.line", stream: "stdout", text: sanitizeOutput(trimmed, 8192).text }],
-        displayText: `${trimmed}\n`,
-        replyText: null,
-      };
-    }
+    const parsed = parseJsonEventLine(rawLine);
+    if ("result" in parsed) return parsed.result;
+    const { evt, trimmed } = parsed;
+    if (typeof evt.type !== "string") return rawLineResult(trimmed);
 
     const sessionId =
       typeof evt.sessionID === "string"
@@ -43,32 +32,19 @@ export class OpencodeStreamAdapter implements HarnessStreamAdapter {
         : typeof evt.sessionId === "string"
           ? evt.sessionId
           : undefined;
-    const type = String(evt.type ?? "");
+    const type = evt.type;
     const part = (evt.part && typeof evt.part === "object" ? evt.part : evt) as Record<string, unknown>;
 
     if (type === "step_start") {
       this.turnIndex++;
-      return {
-        events: [{ type: "turn.start", turnIndex: this.turnIndex }],
-        displayText: "",
-        replyText: null,
-        sessionId,
-      };
+      return { events: [{ type: "turn.start", turnIndex: this.turnIndex }], displayText: "", replyText: null, sessionId };
     }
 
     if (type === "reasoning") {
       const text = typeof part.text === "string" ? part.text.trim() : "";
-      if (!text) return { events: [], displayText: "", replyText: null, sessionId };
-      const bounded = formatTraceTextBounded(text);
+      if (!text) return emptyResult(sessionId);
       return {
-        events: [
-          {
-            type: "thinking",
-            turnIndex: Math.max(1, this.turnIndex),
-            text: bounded.text,
-            ...(bounded.truncated ? { truncated: true } : {}),
-          },
-        ],
+        events: [buildTextEvent("thinking", Math.max(1, this.turnIndex), text)],
         displayText: `💭 ${text}\n`,
         replyText: null,
         sessionId,
@@ -85,46 +61,29 @@ export class OpencodeStreamAdapter implements HarnessStreamAdapter {
       const category = classifyToolName(toolName, inputObj);
       const files = extractTouchedFiles(toolName, inputObj).all;
       const wbCommand = extractWbCommand(toolName, inputObj);
-      const inp = formatToolInputBounded(inputObj);
-      const boundedOut = formatToolOutputBounded(state.error ?? state.output);
       const time = (state.time && typeof state.time === "object" ? state.time : null) as { start?: number; end?: number } | null;
       const durationMs =
         time && typeof time.start === "number" && typeof time.end === "number" && time.end >= time.start
           ? Math.round(time.end - time.start)
           : undefined;
-      const isError = state.status === "error" || Boolean(state.error);
 
       return {
         events: [
-          {
-            type: "tool.start",
+          buildToolStartEvent({ turnIndex: turn, callId, toolName, category, summary, rawInput: inputObj, files, wbCommand }),
+          buildToolEndEvent({
             turnIndex: turn,
             callId,
             toolName,
             category,
             summary,
-            ...(inp.text !== undefined ? { inputText: inp.text } : {}),
-            ...(inp.truncated ? { inputTruncated: true } : {}),
-            ...(files.length > 0 ? { filesTouched: files } : {}),
-            ...(wbCommand ? { wbCommand } : {}),
-          },
-          {
-            type: "tool.end",
-            turnIndex: turn,
-            callId,
-            toolName,
-            category,
-            summary,
-            ...(boundedOut.output !== undefined ? { output: boundedOut.output } : {}),
-            ...(boundedOut.outputBytes !== undefined ? { outputBytes: boundedOut.outputBytes } : {}),
-            ...(boundedOut.outputTruncated ? { outputTruncated: true } : {}),
-            ...(isError ? { isError: true } : {}),
-            ...(durationMs !== undefined ? { durationMs } : {}),
-            ...(files.length > 0 ? { filesTouched: files } : {}),
-            ...(wbCommand ? { wbCommand } : {}),
-          },
+            rawOutput: state.error ?? state.output,
+            isError: state.status === "error" || Boolean(state.error),
+            durationMs,
+            files,
+            wbCommand,
+          }),
         ],
-        displayText: `🔧 调用工具: ${toolName}${summary ? ` (${summary})` : ""}\n`,
+        displayText: `${formatToolDisplay(toolName, summary)}\n`,
         replyText: null,
         sessionId,
       };
@@ -132,44 +91,23 @@ export class OpencodeStreamAdapter implements HarnessStreamAdapter {
 
     if (type === "text_delta" || type === "reasoning_delta") {
       const delta = typeof evt.delta === "string" ? evt.delta : typeof part.delta === "string" ? part.delta : typeof part.text === "string" ? part.text : "";
-      if (!delta) return { events: [], displayText: "", replyText: null, sessionId };
-      return {
-        events: [],
-        displayText: "",
-        replyText: null,
-        ...(type === "reasoning_delta" ? { thinkingDelta: delta } : { textDelta: delta }),
-        sessionId,
-      };
+      if (!delta) return emptyResult(sessionId);
+      return { ...emptyResult(sessionId), ...(type === "reasoning_delta" ? { thinkingDelta: delta } : { textDelta: delta }) };
     }
 
     if (type === "message.part.delta") {
       const props = (evt.properties && typeof evt.properties === "object" ? evt.properties : evt) as Record<string, unknown>;
       const delta = typeof props.delta === "string" ? props.delta : "";
-      const field = typeof props.field === "string" ? props.field : "";
-      if (!delta) return { events: [], displayText: "", replyText: null, sessionId };
-      const isThinking = field === "reasoning" || field === "thinking";
-      return {
-        events: [],
-        displayText: "",
-        replyText: null,
-        ...(isThinking ? { thinkingDelta: delta } : { textDelta: delta }),
-        sessionId,
-      };
+      if (!delta) return emptyResult(sessionId);
+      const isThinking = props.field === "reasoning" || props.field === "thinking";
+      return { ...emptyResult(sessionId), ...(isThinking ? { thinkingDelta: delta } : { textDelta: delta }) };
     }
 
     if (type === "text") {
       const text = typeof part.text === "string" ? part.text.trim() : "";
-      if (!text) return { events: [], displayText: "", replyText: null, sessionId };
-      const bounded = formatTraceTextBounded(text);
+      if (!text) return emptyResult(sessionId);
       return {
-        events: [
-          {
-            type: "assistant.message",
-            turnIndex: Math.max(1, this.turnIndex),
-            text: bounded.text,
-            ...(bounded.truncated ? { truncated: true } : {}),
-          },
-        ],
+        events: [buildTextEvent("assistant.message", Math.max(1, this.turnIndex), text)],
         displayText: `${text}\n`,
         replyText: text,
         sessionId,
@@ -198,18 +136,9 @@ export class OpencodeStreamAdapter implements HarnessStreamAdapter {
           totalTokens: inputTokens + output + reasoning,
         };
       }
-      const costUsd =
-        typeof part.cost === "number" && Number.isFinite(part.cost) && part.cost >= 0 ? part.cost : undefined;
+      const costUsd = typeof part.cost === "number" && Number.isFinite(part.cost) && part.cost >= 0 ? part.cost : undefined;
       return {
-        events: [
-          {
-            type: "turn.end",
-            turnIndex: turn,
-            contextTokens: usage?.inputTokens,
-            usage,
-            ...(costUsd !== undefined ? { costUsd } : {}),
-          },
-        ],
+        events: [{ type: "turn.end", turnIndex: turn, contextTokens: usage?.inputTokens, usage, ...(costUsd !== undefined ? { costUsd } : {}) }],
         displayText: "",
         replyText: null,
         sessionId,
@@ -218,15 +147,10 @@ export class OpencodeStreamAdapter implements HarnessStreamAdapter {
 
     if (type === "error") {
       const msg = typeof evt.message === "string" ? evt.message : typeof part.message === "string" ? part.message : trimmed;
-      return {
-        events: [{ type: "run.error", message: sanitizeOutput(msg, 2000).text }],
-        displayText: `❌ ${msg}\n`,
-        replyText: null,
-        sessionId,
-      };
+      return errorLineResult(msg, sessionId);
     }
 
-    return { events: [], displayText: "", replyText: null, sessionId };
+    return emptyResult(sessionId);
   }
 
   flush(): AdapterLineResult | null {

@@ -29,32 +29,24 @@ import {
 import { buildExecutionPrompt, HubExecutor } from "../../src/hub/executor.ts";
 import { synthesizeHandoffPacket } from "../../src/hub/handoff.ts";
 import { buildInitialProjectRouting } from "../../src/hub/routing.ts";
+import { createTestSandbox } from "../helpers/fixtures.ts";
 
-const tempDirs: string[] = [];
+const sandbox = createTestSandbox("wb-rev-");
+const { tempDirs } = sandbox;
 const origHubDir = process.env.WORKBENCH_HUB_DIR;
 const origRsiDepth = process.env.WORKBENCH_RSI_DEPTH;
 const origChromePath = process.env.WORKBENCH_CHROME_PATH;
 
-function makeTempHub(): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wb-rev-hub-"));
-  tempDirs.push(dir);
-  process.env.WORKBENCH_HUB_DIR = dir;
-  return dir;
-}
-
-function makeGitRepo(name = "workbench"): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), `wb-rev-${name}-`));
-  tempDirs.push(dir);
-  execFileSync("git", ["init"], { cwd: dir, stdio: "ignore" });
-  execFileSync("git", ["config", "user.name", "Test"], { cwd: dir, stdio: "ignore" });
-  execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: dir, stdio: "ignore" });
-  fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ name: "workbench", version: "5.0.0" }, null, 2));
-  fs.writeFileSync(path.join(dir, "app.ts"), "export const v = 1;\n");
-  fs.writeFileSync(path.join(dir, "other.ts"), "export const other = 1;\n");
-  execFileSync("git", ["add", "."], { cwd: dir, stdio: "ignore" });
-  execFileSync("git", ["commit", "-m", "init"], { cwd: dir, stdio: "ignore" });
-  return dir;
-}
+const makeTempHub = () => sandbox.makeTempHub("wb-rev-hub-");
+const makeGitRepo = (name = "workbench") =>
+  sandbox.makeGitRepo({
+    prefix: `wb-rev-${name}-`,
+    files: {
+      "package.json": JSON.stringify({ name: "workbench", version: "5.0.0" }, null, 2),
+      "app.ts": "export const v = 1;\n",
+      "other.ts": "export const other = 1;\n",
+    },
+  });
 
 beforeEach(() => {
   delete process.env.WORKBENCH_RSI_DEPTH;

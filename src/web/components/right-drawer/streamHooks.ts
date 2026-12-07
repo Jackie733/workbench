@@ -1,4 +1,4 @@
-import { useMemo, useSyncExternalStore } from "react";
+import { useMemo } from "react";
 import { useHubStateQuery, useProjectQuery } from "../../queries.ts";
 import { findActiveAskRun, findActiveThreadRun, findLockingRequirementRun, resolveRequirementRunScope } from "../../state.ts";
 import { useStreamStore, type StreamStoreState } from "../../stores/streamStore.ts";
@@ -42,16 +42,4 @@ export function useDrawerRunIds(
     };
   }, [reqId, activeThreadId, activeProjectId, hub?.activeProjectId, hub?.projects, project?.root]);
   return useStreamStore(selectRunIds);
-}
-
-const skipStreamSubscription = () => () => {};
-
-// Keep mounted pane state and the last rendered output during collapse. Read the
-// latest value again on open without subscribing the closed pane to new chunks.
-export function useDrawerStream<T>(active: boolean, select: (s: StreamStoreState) => T): T {
-  return useSyncExternalStore(
-    active ? useStreamStore.subscribe : skipStreamSubscription,
-    () => select(useStreamStore.getState()),
-    () => select(useStreamStore.getInitialState()),
-  );
 }

@@ -69,13 +69,10 @@ describe("响应直接更新缓存", () => {
     expect(queryClient.getQueryData<any>(queryKeys.threads("甲")).threads).toEqual([]);
     expect(queryClient.getQueryData(queryKeys.thread("甲", thread.id))).toBeUndefined();
   });
-  test("设置与定价只合并完整覆盖的字段", async () => {
+  test("设置只合并完整覆盖的字段", async () => {
     queryClient.setQueryData(queryKeys.project("甲"), { initialized: true, project: { name: "原名称" }, root: "/甲", git: { isGitRepo: true } } as ProjectInfoResponse);
     await applyApiMutation(new URL("http://localhost/api/project/settings"), "PATCH", "甲", { project: { name: "新名称" } });
     expect(queryClient.getQueryData<any>(queryKeys.project("甲"))).toMatchObject({ root: "/甲", project: { name: "新名称" }, git: { isGitRepo: true } });
-    queryClient.setQueryData(queryKeys.hubPricing, { observability: {}, quotaPoolLabels: { 保留: "标签" } });
-    await applyApiMutation(new URL("http://localhost/api/hub/insights/pricing"), "PUT", null, { observability: { traceRetentionDays: 10 } });
-    expect(queryClient.getQueryData<any>(queryKeys.hubPricing)).toMatchObject({ quotaPoolLabels: { 保留: "标签" }, observability: { traceRetentionDays: 10 } });
   });
 });
 

@@ -392,23 +392,6 @@ function normalizeObservabilityConfig(raw: unknown): HubObservabilityConfig | un
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
-export function updateHubObservability(patch: HubObservabilityConfig): HubConfig {
-  const config = readHubConfig();
-  const prev = config.observability ?? {};
-  const merged: HubObservabilityConfig = {
-    traceRetentionDays: patch.traceRetentionDays !== undefined ? patch.traceRetentionDays : prev.traceRetentionDays,
-    billingOverrides: patch.billingOverrides !== undefined ? patch.billingOverrides : prev.billingOverrides,
-    pricingOverrides: patch.pricingOverrides !== undefined ? patch.pricingOverrides : prev.pricingOverrides,
-  };
-  const normalized = normalizeObservabilityConfig(merged);
-  if (normalized) {
-    config.observability = normalized;
-  } else {
-    delete config.observability;
-  }
-  return writeHubConfig(config);
-}
-
 export function writeDaemonInfo(info: DaemonInfo): string {
   ensureHubDir();
   const filePath = daemonInfoPath();

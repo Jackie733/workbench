@@ -23,7 +23,6 @@ import { discoverHarnesses, discoverHarnessesQuick, getLocalCatalogFingerprint }
 import type { DriverCapabilities, DriverResolveContext } from "./drivers/types.ts";
 import { DEFAULT_RUN_DRIVERS, RunDriverRegistry, type RunDriverPlan } from "./drivers/registry.ts";
 import type { CustomCommandBuilder, TimeoutReason } from "./harness_cmd.ts";
-import { appendRunLedger, type RunLedgerEntry } from "./ledger.ts";
 import { normalizeRoutingConfig } from "./routing.ts";
 import { recordModelRunOutcome } from "./telemetry.ts";
 import { RunTraceCollector } from "./trace_collector.ts";
@@ -81,7 +80,6 @@ export class HubExecutor {
     observability?: HubObservabilityConfig;
   };
   private readonly onTelemetryOutcome?: (outcome: TelemetryOutcomeInput) => void;
-  private readonly onLedgerEntry?: (entry: RunLedgerEntry) => void;
   private readonly hasCustomInitialHarnesses: boolean;
   private readonly discoverQuickFn: () => HarnessInfo[];
   private readonly discoverFullFn: (signal?: AbortSignal) => Promise<HarnessInfo[]>;
@@ -103,7 +101,6 @@ export class HubExecutor {
       observability?: HubObservabilityConfig;
     };
     onTelemetryOutcome?: (outcome: TelemetryOutcomeInput) => void;
-    onLedgerEntry?: (entry: RunLedgerEntry) => void;
   } = {}) {
     this.cliEntryPath = options.cliEntryPath ?? path.resolve(import.meta.dir, "../cli/index.ts");
     this.commandBuilder = options.commandBuilder;
@@ -111,7 +108,6 @@ export class HubExecutor {
     this.discoverFullFn = options.discoverFull ?? ((signal) => discoverHarnesses({ signal }));
     this.getHubPreferences = options.getHubPreferences;
     this.onTelemetryOutcome = options.onTelemetryOutcome;
-    this.onLedgerEntry = options.onLedgerEntry;
     this.hasCustomInitialHarnesses = Boolean(options.initialHarnesses);
     if (options.initialHarnesses) {
       this.cachedHarnesses = options.initialHarnesses;
@@ -305,7 +301,7 @@ export class HubExecutor {
     };
   }
 
-  private dispatchRunSidecars(outcome: TelemetryOutcomeInput, ledgerEntry: RunLedgerEntry): void {
+  private dispatchRunSidecars(outcome: TelemetryOutcomeInput): void {
     queueMicrotask(() => {
       try {
         if (this.onTelemetryOutcome) {
@@ -315,15 +311,6 @@ export class HubExecutor {
         }
       } catch {
         // Sidecar telemetry must never crash executor.
-      }
-      try {
-        if (this.onLedgerEntry) {
-          this.onLedgerEntry(ledgerEntry);
-        } else {
-          appendRunLedger(ledgerEntry);
-        }
-      } catch {
-        // Sidecar ledger must never crash executor.
       }
     });
   }
@@ -541,7 +528,7 @@ export class HubExecutor {
       resolveRunDriver: (ctx) => this.resolveRunDriver(ctx),
       createRunTimeoutController: (job, idleTimeoutMs, maxDurationMs, isFinalized) =>
         this.createRunTimeoutController(job, idleTimeoutMs, maxDurationMs, isFinalized),
-      dispatchRunSidecars: (outcome, ledgerEntry) => this.dispatchRunSidecars(outcome, ledgerEntry),
+      dispatchRunSidecars: (outcome) => this.dispatchRunSidecars(outcome),
       getHarnesses: (forceRefresh, quickOnly) => this.getHarnesses(forceRefresh, quickOnly),
       resolveProjectRouting: (projectRoot) => this.resolveProjectRouting(projectRoot),
       getActiveRuns: (root) => this.getActiveRuns(root),

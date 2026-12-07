@@ -35,12 +35,10 @@ export function eventQueryImpact(event: Record<string, unknown>, hub?: HubStateR
   };
   if (type.startsWith("agent.run.")) return {
     ...impact,
-    areas: threadId ? ["thread", "threads", "hub", "insights"] : ["requirement", "requirements", "runs", "diff", "delivery", "hub", "insights"],
+    areas: threadId ? ["thread", "threads", "hub"] : ["requirement", "requirements", "runs", "diff", "delivery", "hub"],
   };
   if (type === "hub.updated") {
     if (!reason) return {};
-    if (reason === "observability.updated") return { areas: ["pricing", "insights", "requirement", "runs"] };
-    if (reason === "observability.pruned") return { areas: ["insights", "runs", "thread"] };
     if (reason === "project.updated") {
       return event.rootChanged === true ? { projectId } : { ...impact, areas: ["hub", "project"] };
     }
@@ -64,14 +62,14 @@ export function eventQueryImpact(event: Record<string, unknown>, hub?: HubStateR
   if (reason === "preview.updated") return { ...impact, areas: ["preview"] };
   if (/archiv|restor/.test(reason)) return { ...impact, areas: ["requirement", "requirements", "sandboxes", "hub"] };
   if (reason.startsWith("project.")) return { ...impact, areas: ["project", "preview", "hub", "github", "gitee"] };
-  if (reason === "runs.pruned") return { ...impact, areas: ["runs", "thread", "insights"] };
+  if (reason === "runs.pruned") return { ...impact, areas: ["runs", "thread"] };
   if (reason.startsWith("thread.")) return { ...impact, areas: ["thread", "threads"] };
   if (/sandbox\.|delivered|delivery\.|github.pr|cancelled/.test(reason)) {
     // 合入与同步主干会影响同项目其他需求的代码有效性。
     const sharedCode = /applied|merged_local|pr_synced/.test(reason);
     return { ...impact, ...(sharedCode ? { requirementIds: undefined } : {}), areas: ["requirement", "requirements", "sandboxes", "diff", "delivery", "preview", "hub"] };
   }
-  if (id) return { ...impact, areas: ["requirement", "requirements", ...(reason === "verified" ? ["runs", "insights"] as const : [])] };
+  if (id) return { ...impact, areas: ["requirement", "requirements", ...(reason === "verified" ? ["runs"] as const : [])] };
   return { projectId };
 }
 
@@ -112,5 +110,5 @@ export function refreshForEvent(event: Record<string, unknown>): void {
 /** 首次连接与重连都经这一入口，只发起一次数据补偿。 */
 export function compensateConnection(): void {
   queryRefreshQueue.clear();
-  refreshQueries({ areas: ["project", "sandboxes", "requirements", "requirement", "runs", "threads", "thread", "diff", "delivery", "preview", "insights", "pricing", "github", "gitee"] });
+  refreshQueries({ areas: ["project", "sandboxes", "requirements", "requirement", "runs", "threads", "thread", "diff", "delivery", "preview", "github", "gitee"] });
 }

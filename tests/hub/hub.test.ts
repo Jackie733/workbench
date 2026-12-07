@@ -27,38 +27,25 @@ import type { HarnessInfo, ModelTarget } from "../../src/hub/types.ts";
 import type { AgentAction } from "../../src/core/types.ts";
 import { getModelEffortCapability } from "../../src/web/state.ts";
 import { startWorkbenchServer, type WorkbenchServerHandle } from "../../src/server/index.ts";
+import { createTestSandbox } from "../helpers/fixtures.ts";
 
-const tempDirs: string[] = [];
+const sandbox = createTestSandbox("wb-hub-test-");
+const { tempDirs } = sandbox;
 const servers: WorkbenchServerHandle[] = [];
 const origHubEnv = process.env.WORKBENCH_HUB_DIR;
 const origHubPidEnv = process.env.WORKBENCH_HUB_PID;
 const origChromePath = process.env.WORKBENCH_CHROME_PATH;
 let activeTempHub: string | null = null;
 
-function makeTempHub(): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wb-hub-test-"));
-  tempDirs.push(dir);
-  activeTempHub = dir;
-  process.env.WORKBENCH_HUB_DIR = dir;
-  return dir;
-}
+const makeTempHub = () => (activeTempHub = sandbox.makeTempHub("wb-hub-test-"));
 
 beforeEach(() => {
   makeTempHub();
   process.env.WORKBENCH_CHROME_PATH = "/nonexistent-chrome-for-test";
 });
 
-function makeGitRepo(name = "repo"): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), `wb-${name}-`));
-  tempDirs.push(dir);
-  execFileSync("git", ["init"], { cwd: dir, stdio: "ignore" });
-  execFileSync("git", ["config", "user.name", "Test"], { cwd: dir, stdio: "ignore" });
-  execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: dir, stdio: "ignore" });
-  fs.writeFileSync(path.join(dir, "app.ts"), "export const v = 1;\n");
-  execFileSync("git", ["add", "app.ts"], { cwd: dir, stdio: "ignore" });
-  execFileSync("git", ["commit", "-m", "init"], { cwd: dir, stdio: "ignore" });
-  return dir;
-}
+const makeGitRepo = (name = "repo") =>
+  sandbox.makeGitRepo({ prefix: `wb-${name}-`, files: { "app.ts": "export const v = 1;\n" } });
 
 afterEach(async () => {
   while (servers.length > 0) {

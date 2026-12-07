@@ -20,7 +20,6 @@ import type { ApprovalBroker } from "../approval_broker.ts";
 import { type CustomCommandBuilder, type TimeoutReason } from "../harness_cmd.ts";
 import type { DriverCapabilities, DriverResolveContext, RunDriverId, SteerResult } from "../drivers/types.ts";
 import type { RunDriverPlan } from "../drivers/registry.ts";
-import { type RunLedgerEntry } from "../ledger.ts";
 import { recordModelRunOutcome } from "../telemetry.ts";
 import { RunTraceCollector } from "../trace_collector.ts";
 import type { HarnessId, HarnessInfo, HubObservabilityConfig, ModelTarget, RoutingConfig } from "../types.ts";
@@ -256,7 +255,7 @@ export interface ExecutorHost {
     resumeIdleTimer: () => void;
     clearTimers: () => void;
   };
-  dispatchRunSidecars(outcome: TelemetryOutcomeInput, ledgerEntry: RunLedgerEntry): void;
+  dispatchRunSidecars(outcome: TelemetryOutcomeInput): void;
   getHarnesses(forceRefresh?: boolean, quickOnly?: boolean): Promise<HarnessInfo[]>;
   resolveProjectRouting(projectRoot: string): RoutingConfig;
   getActiveRuns(root?: string): Array<

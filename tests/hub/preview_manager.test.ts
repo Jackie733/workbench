@@ -15,28 +15,18 @@ import { HubExecutor } from "../../src/hub/executor.ts";
 import { PreviewManager } from "../../src/hub/preview.ts";
 import { buildInitialProjectRouting } from "../../src/hub/routing.ts";
 import { createProjectApiHandler } from "../../src/server/project_api.ts";
+import { createTestSandbox } from "../helpers/fixtures.ts";
 
-const tempDirs: string[] = [];
+const sandbox = createTestSandbox("wb-preview-");
+const { tempDirs } = sandbox;
 const managers: PreviewManager[] = [];
 const origHubEnv = process.env.WORKBENCH_HUB_DIR;
 
-function makeTempHub(): void {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wb-preview-hub-"));
-  tempDirs.push(dir);
-  process.env.WORKBENCH_HUB_DIR = dir;
-}
-
-function makeGitRepo(name: string): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), `wb-preview-${name}-`));
-  tempDirs.push(dir);
-  execFileSync("git", ["init"], { cwd: dir, stdio: "ignore" });
-  execFileSync("git", ["config", "user.name", "Test"], { cwd: dir, stdio: "ignore" });
-  execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: dir, stdio: "ignore" });
-  fs.writeFileSync(path.join(dir, "app.ts"), "export const v = 1;\n");
-  execFileSync("git", ["add", "app.ts"], { cwd: dir, stdio: "ignore" });
-  execFileSync("git", ["commit", "-m", "init"], { cwd: dir, stdio: "ignore" });
-  return dir;
-}
+const makeTempHub = (): void => {
+  sandbox.makeTempHub("wb-preview-hub-");
+};
+const makeGitRepo = (name: string) =>
+  sandbox.makeGitRepo({ prefix: `wb-preview-${name}-`, files: { "app.ts": "export const v = 1;\n" } });
 
 function isPidAlive(pid: number): boolean {
   try {

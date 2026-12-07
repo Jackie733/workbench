@@ -45,17 +45,6 @@ export function resolveEffectiveOutputLanguage(options: {
   return detectLanguageFromText(options.contextText);
 }
 
-export function formatOutputLanguageLabel(lang: OutputLanguage): string {
-  switch (lang) {
-    case "zh-CN":
-      return "简体中文 (zh-CN)";
-    case "en":
-      return "English (en)";
-    case "auto":
-      return "跟随需求语言 (auto)";
-  }
-}
-
 export function buildOutputLanguageDirective(
   lang: ResolvedOutputLanguage,
   scope: "plan" | "review" | "ask" | "all" = "all",

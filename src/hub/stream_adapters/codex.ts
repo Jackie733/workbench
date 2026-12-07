@@ -1,60 +1,39 @@
-import { sanitizeOutput } from "../../core/validate.ts";
-import { CLI_NOISE_RE, extractTouchedFiles, extractWbCommand, formatToolInputBounded, formatToolOutputBounded, formatTraceTextBounded, normalizeUsageOpenAi, summarizeToolInput, type AdapterLineResult, type HarnessStreamAdapter, type PartialTraceEvent } from "./shared.ts";
+import {
+  buildTextEvent,
+  buildToolEndEvent,
+  buildToolStartEvent,
+  emptyResult,
+  errorLineResult,
+  extractTouchedFiles,
+  extractWbCommand,
+  normalizeUsageOpenAi,
+  parseJsonEventLine,
+  rawLineResult,
+  summarizeToolInput,
+  type AdapterLineResult,
+  type HarnessStreamAdapter,
+  type PartialTraceEvent,
+} from "./shared.ts";
 
 export class CodexStreamAdapter implements HarnessStreamAdapter {
   private turnIndex = 0;
   private itemStarts = new Map<string, number>();
 
   feedLine(rawLine: string): AdapterLineResult {
-    const trimmed = rawLine.trim();
-    if (!trimmed || CLI_NOISE_RE.test(trimmed)) {
-      return { events: [], displayText: "", replyText: null };
-    }
-    if (!trimmed.startsWith("{")) {
-      return {
-        events: [{ type: "raw.line", stream: "stdout", text: sanitizeOutput(trimmed, 8192).text }],
-        displayText: `${trimmed}\n`,
-        replyText: null,
-      };
-    }
-
-    let evt: Record<string, unknown>;
-    try {
-      evt = JSON.parse(trimmed) as Record<string, unknown>;
-    } catch {
-      return {
-        events: [{ type: "raw.line", stream: "stdout", text: sanitizeOutput(trimmed, 8192).text }],
-        displayText: `${trimmed}\n`,
-        replyText: null,
-      };
-    }
-
-    if (typeof evt.type !== "string") {
-      return {
-        events: [{ type: "raw.line", stream: "stdout", text: sanitizeOutput(trimmed, 8192).text }],
-        displayText: `${trimmed}\n`,
-        replyText: null,
-      };
-    }
+    const parsed = parseJsonEventLine(rawLine);
+    if ("result" in parsed) return parsed.result;
+    const { evt, trimmed } = parsed;
+    if (typeof evt.type !== "string") return rawLineResult(trimmed);
 
     const type = evt.type;
     if (type === "thread.started") {
       const sessionId = typeof evt.thread_id === "string" ? evt.thread_id : undefined;
-      return {
-        events: [],
-        displayText: sessionId ? `session id: ${sessionId}\n` : "",
-        replyText: null,
-        sessionId,
-      };
+      return { events: [], displayText: sessionId ? `session id: ${sessionId}\n` : "", replyText: null, sessionId };
     }
 
     if (type === "turn.started") {
       this.turnIndex++;
-      return {
-        events: [{ type: "turn.start", turnIndex: this.turnIndex }],
-        displayText: "",
-        replyText: null,
-      };
+      return { events: [{ type: "turn.start", turnIndex: this.turnIndex }], displayText: "", replyText: null };
     }
 
     if (type === "item.started" && evt.item && typeof evt.item === "object") {
@@ -62,24 +41,21 @@ export class CodexStreamAdapter implements HarnessStreamAdapter {
       const callId = typeof item.id === "string" ? item.id : `item-${this.turnIndex}-${Date.now()}`;
       this.itemStarts.set(callId, Date.now());
       const itemType = String(item.type ?? "");
+      const turn = Math.max(1, this.turnIndex);
       if (itemType === "command_execution") {
         const command = typeof item.command === "string" ? item.command : "";
         const wbCommand = extractWbCommand("bash", { command });
-        const cat = wbCommand ? "wb_cli" : "bash";
-        const inp = formatToolInputBounded({ command });
         return {
           events: [
-            {
-              type: "tool.start",
-              turnIndex: Math.max(1, this.turnIndex),
+            buildToolStartEvent({
+              turnIndex: turn,
               callId,
               toolName: "exec",
-              category: cat,
+              category: wbCommand ? "wb_cli" : "bash",
               summary: command.replace(/\s+/g, " ").trim().slice(0, 90),
-              ...(inp.text !== undefined ? { inputText: inp.text } : {}),
-              ...(inp.truncated ? { inputTruncated: true } : {}),
-              ...(wbCommand ? { wbCommand } : {}),
-            },
+              rawInput: { command },
+              wbCommand,
+            }),
           ],
           displayText: "",
           replyText: null,
@@ -87,29 +63,26 @@ export class CodexStreamAdapter implements HarnessStreamAdapter {
       }
       if (itemType === "mcp_tool_call") {
         const toolName = typeof item.tool === "string" ? item.tool : typeof item.name === "string" ? item.name : "mcp_tool";
-        const inp = formatToolInputBounded(item.arguments ?? item.input);
-        const wbCommand = extractWbCommand(toolName, item.arguments ?? item.input);
-        const files = extractTouchedFiles(toolName, item.arguments ?? item.input).all;
+        const rawInput = item.arguments ?? item.input;
+        const wbCommand = extractWbCommand(toolName, rawInput);
         return {
           events: [
-            {
-              type: "tool.start",
-              turnIndex: Math.max(1, this.turnIndex),
+            buildToolStartEvent({
+              turnIndex: turn,
               callId,
               toolName,
               category: wbCommand ? "wb_cli" : "mcp",
-              summary: summarizeToolInput(item.arguments ?? item.input),
-              ...(inp.text !== undefined ? { inputText: inp.text } : {}),
-              ...(inp.truncated ? { inputTruncated: true } : {}),
-              ...(files.length > 0 ? { filesTouched: files } : {}),
-              ...(wbCommand ? { wbCommand } : {}),
-            },
+              summary: summarizeToolInput(rawInput),
+              rawInput,
+              files: extractTouchedFiles(toolName, rawInput).all,
+              wbCommand,
+            }),
           ],
           displayText: "",
           replyText: null,
         };
       }
-      return { events: [], displayText: "", replyText: null };
+      return emptyResult();
     }
 
     if (type === "item.completed" && evt.item && typeof evt.item === "object") {
@@ -117,31 +90,19 @@ export class CodexStreamAdapter implements HarnessStreamAdapter {
       const callId = typeof item.id === "string" ? item.id : `item-${this.turnIndex}`;
       const startedAt = this.itemStarts.get(callId);
       if (startedAt !== undefined) this.itemStarts.delete(callId);
-      const reportedDurationMs =
-        typeof item.duration_ms === "number" && Number.isFinite(item.duration_ms) && item.duration_ms >= 0
-          ? Math.round(item.duration_ms)
-          : typeof item.durationMs === "number" && Number.isFinite(item.durationMs) && item.durationMs >= 0
-            ? Math.round(item.durationMs)
+      const rawDur = item.duration_ms ?? item.durationMs;
+      const durationMs =
+        typeof rawDur === "number" && Number.isFinite(rawDur) && rawDur >= 0
+          ? Math.round(rawDur)
+          : startedAt !== undefined
+            ? Math.max(0, Date.now() - startedAt)
             : undefined;
-      const durationMs = reportedDurationMs ?? (startedAt !== undefined ? Math.max(0, Date.now() - startedAt) : undefined);
       const itemType = String(item.type ?? "");
       const turn = Math.max(1, this.turnIndex);
 
       if (itemType === "reasoning" && typeof item.text === "string" && item.text.trim()) {
         const clean = item.text.trim();
-        const bounded = formatTraceTextBounded(clean);
-        return {
-          events: [
-            {
-              type: "thinking",
-              turnIndex: turn,
-              text: bounded.text,
-              ...(bounded.truncated ? { truncated: true } : {}),
-            },
-          ],
-          displayText: `thinking\n${clean}\n`,
-          replyText: null,
-        };
+        return { events: [buildTextEvent("thinking", turn, clean)], displayText: `thinking\n${clean}\n`, replyText: null };
       }
 
       if (itemType === "command_execution") {
@@ -149,38 +110,26 @@ export class CodexStreamAdapter implements HarnessStreamAdapter {
         const rawOut = typeof item.aggregated_output === "string" ? item.aggregated_output : typeof item.output === "string" ? item.output : "";
         const exitCode = typeof item.exit_code === "number" ? item.exit_code : null;
         const wbCommand = extractWbCommand("bash", { command });
-        const cat = wbCommand ? "wb_cli" : "bash";
-        const boundedOut = formatToolOutputBounded(rawOut);
+        const category = wbCommand ? "wb_cli" : "bash";
+        const summary = command.replace(/\s+/g, " ").trim().slice(0, 90);
         const events: PartialTraceEvent[] = [];
         if (startedAt === undefined) {
-          const inp = formatToolInputBounded({ command });
-          events.push({
-            type: "tool.start",
+          events.push(buildToolStartEvent({ turnIndex: turn, callId, toolName: "exec", category, summary, rawInput: { command }, wbCommand }));
+        }
+        events.push(
+          buildToolEndEvent({
             turnIndex: turn,
             callId,
             toolName: "exec",
-            category: cat,
-            summary: command.replace(/\s+/g, " ").trim().slice(0, 90),
-            ...(inp.text !== undefined ? { inputText: inp.text } : {}),
-            ...(inp.truncated ? { inputTruncated: true } : {}),
-            ...(wbCommand ? { wbCommand } : {}),
-          });
-        }
-        events.push({
-          type: "tool.end",
-          turnIndex: turn,
-          callId,
-          toolName: "exec",
-          category: cat,
-          summary: command.replace(/\s+/g, " ").trim().slice(0, 90),
-          ...(boundedOut.output !== undefined ? { output: boundedOut.output } : {}),
-          ...(boundedOut.outputBytes !== undefined ? { outputBytes: boundedOut.outputBytes } : {}),
-          ...(boundedOut.outputTruncated ? { outputTruncated: true } : {}),
-          ...(exitCode !== null && exitCode !== 0 ? { isError: true } : {}),
-          exitCode,
-          ...(durationMs !== undefined ? { durationMs } : {}),
-          ...(wbCommand ? { wbCommand } : {}),
-        });
+            category,
+            summary,
+            rawOutput: rawOut,
+            isError: exitCode !== null && exitCode !== 0,
+            exitCode,
+            durationMs,
+            wbCommand,
+          }),
+        );
         const statusTxt = exitCode === 0 || exitCode === null ? "succeeded" : `exited ${exitCode}`;
         const durTxt = durationMs !== undefined ? ` in ${durationMs}ms` : "";
         return {
@@ -192,33 +141,12 @@ export class CodexStreamAdapter implements HarnessStreamAdapter {
 
       if (itemType === "file_change") {
         const changes = Array.isArray(item.changes) ? item.changes : [];
-        const files = changes
-          .map((c) => (c && typeof c === "object" ? String((c as Record<string, unknown>).path ?? "") : ""))
-          .filter(Boolean);
+        const files = changes.map((c) => (c && typeof c === "object" ? String((c as Record<string, unknown>).path ?? "") : "")).filter(Boolean);
         const summary = files.slice(0, 3).join(", ") + (files.length > 3 ? ` (+${files.length - 3})` : "");
-        const inp = formatToolInputBounded({ changes });
         return {
           events: [
-            {
-              type: "tool.start",
-              turnIndex: turn,
-              callId,
-              toolName: "file_change",
-              category: "write",
-              summary,
-              ...(inp.text !== undefined ? { inputText: inp.text } : {}),
-              ...(files.length > 0 ? { filesTouched: files } : {}),
-            },
-            {
-              type: "tool.end",
-              turnIndex: turn,
-              callId,
-              toolName: "file_change",
-              category: "write",
-              summary,
-              output: summary,
-              ...(files.length > 0 ? { filesTouched: files } : {}),
-            },
+            buildToolStartEvent({ turnIndex: turn, callId, toolName: "file_change", category: "write", summary, rawInput: { changes }, files }),
+            { type: "tool.end", turnIndex: turn, callId, toolName: "file_change", category: "write", summary, output: summary, ...(files.length > 0 ? { filesTouched: files } : {}) },
           ],
           displayText: summary ? `🔧 file_change (${summary})\n` : "",
           replyText: null,
@@ -227,27 +155,22 @@ export class CodexStreamAdapter implements HarnessStreamAdapter {
 
       if (itemType === "mcp_tool_call") {
         const toolName = typeof item.tool === "string" ? item.tool : typeof item.name === "string" ? item.name : "mcp_tool";
-        const wbCommand = extractWbCommand(toolName, item.arguments ?? item.input);
-        const files = extractTouchedFiles(toolName, item.arguments ?? item.input).all;
-        const boundedOut = formatToolOutputBounded(item.result ?? item.output ?? item.error);
-        const isError = Boolean(item.error) || item.status === "failed";
+        const rawInput = item.arguments ?? item.input;
+        const wbCommand = extractWbCommand(toolName, rawInput);
         return {
           events: [
-            {
-              type: "tool.end",
+            buildToolEndEvent({
               turnIndex: turn,
               callId,
               toolName,
               category: wbCommand ? "wb_cli" : "mcp",
-              summary: summarizeToolInput(item.arguments ?? item.input),
-              ...(boundedOut.output !== undefined ? { output: boundedOut.output } : {}),
-              ...(boundedOut.outputBytes !== undefined ? { outputBytes: boundedOut.outputBytes } : {}),
-              ...(boundedOut.outputTruncated ? { outputTruncated: true } : {}),
-              ...(isError ? { isError: true } : {}),
-              ...(durationMs !== undefined ? { durationMs } : {}),
-              ...(files.length > 0 ? { filesTouched: files } : {}),
-              ...(wbCommand ? { wbCommand } : {}),
-            },
+              summary: summarizeToolInput(rawInput),
+              rawOutput: item.result ?? item.output ?? item.error,
+              isError: Boolean(item.error) || item.status === "failed",
+              durationMs,
+              files: extractTouchedFiles(toolName, rawInput).all,
+              wbCommand,
+            }),
           ],
           displayText: `🔧 调用工具: ${toolName}\n`,
           replyText: null,
@@ -255,46 +178,20 @@ export class CodexStreamAdapter implements HarnessStreamAdapter {
       }
 
       if (itemType === "web_search") {
-        const query = typeof item.query === "string" ? item.query : "";
+        const summary = (typeof item.query === "string" ? item.query : "").slice(0, 90);
         return {
           events: [
-            {
-              type: "tool.start",
-              turnIndex: turn,
-              callId,
-              toolName: "web_search",
-              category: "web",
-              summary: query.slice(0, 90),
-            },
-            {
-              type: "tool.end",
-              turnIndex: turn,
-              callId,
-              toolName: "web_search",
-              category: "web",
-              summary: query.slice(0, 90),
-            },
+            { type: "tool.start", turnIndex: turn, callId, toolName: "web_search", category: "web", summary },
+            { type: "tool.end", turnIndex: turn, callId, toolName: "web_search", category: "web", summary },
           ],
-          displayText: `🔧 web_search (${query.slice(0, 90)})\n`,
+          displayText: `🔧 web_search (${summary})\n`,
           replyText: null,
         };
       }
 
       if (itemType === "agent_message" && typeof item.text === "string" && item.text.trim()) {
         const clean = item.text.trim();
-        const bounded = formatTraceTextBounded(clean);
-        return {
-          events: [
-            {
-              type: "assistant.message",
-              turnIndex: turn,
-              text: bounded.text,
-              ...(bounded.truncated ? { truncated: true } : {}),
-            },
-          ],
-          displayText: `codex\n${clean}\n`,
-          replyText: clean,
-        };
+        return { events: [buildTextEvent("assistant.message", turn, clean)], displayText: `codex\n${clean}\n`, replyText: clean };
       }
     }
 
@@ -309,28 +206,14 @@ export class CodexStreamAdapter implements HarnessStreamAdapter {
       const delta = String(evt.delta ?? itemObj?.delta ?? "");
       if (delta) {
         const isReasoning = type === "reasoning.delta" || itemObj?.type === "reasoning";
-        if (isReasoning) {
-          return { events: [], displayText: "", replyText: null, thinkingDelta: delta };
-        }
-        return { events: [], displayText: "", replyText: null, textDelta: delta };
+        return { ...emptyResult(), ...(isReasoning ? { thinkingDelta: delta } : { textDelta: delta }) };
       }
     }
 
     if (type === "turn.completed") {
-      const turn = Math.max(1, this.turnIndex);
-      const usage =
-        evt.usage && typeof evt.usage === "object"
-          ? normalizeUsageOpenAi(evt.usage as Record<string, unknown>)
-          : undefined;
+      const usage = evt.usage && typeof evt.usage === "object" ? normalizeUsageOpenAi(evt.usage as Record<string, unknown>) : undefined;
       return {
-        events: [
-          {
-            type: "turn.end",
-            turnIndex: turn,
-            // turn.completed usage is cumulative across requests, not a context-window sample.
-            usage,
-          },
-        ],
+        events: [{ type: "turn.end", turnIndex: Math.max(1, this.turnIndex), usage }],
         displayText: usage ? `tokens used\n${usage.totalTokens}\n` : "",
         replyText: null,
       };
@@ -343,18 +226,10 @@ export class CodexStreamAdapter implements HarnessStreamAdapter {
           : evt.error && typeof evt.error === "object" && typeof (evt.error as { message?: unknown }).message === "string"
             ? (evt.error as { message: string }).message
             : trimmed;
-      return {
-        events: [{ type: "run.error", message: sanitizeOutput(errMsg, 2000).text }],
-        displayText: `❌ ${errMsg}\n`,
-        replyText: null,
-      };
+      return errorLineResult(errMsg);
     }
 
-    return {
-      events: [{ type: "raw.line", stream: "stdout", text: sanitizeOutput(trimmed, 4096).text }],
-      displayText: "",
-      replyText: null,
-    };
+    return rawLineResult(trimmed, { maxLen: 4096, displayText: "" });
   }
 
   flush(): AdapterLineResult | null {

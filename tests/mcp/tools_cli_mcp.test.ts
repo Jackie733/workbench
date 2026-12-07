@@ -7,21 +7,12 @@ import { acceptRequirement, approveDesign, createRequirement, initProject, propo
 import { handleMcpMessage } from "../../src/mcp/server.ts";
 import { observeGitSnapshot } from "../../src/core/git.ts";
 import { runVerification } from "../../src/core/runner.ts";
+import { createTestSandbox } from "../helpers/fixtures.ts";
 
-const tempDirs: string[] = [];
+const sandbox = createTestSandbox("wb-mcp-test-");
+const { tempDirs } = sandbox;
 const CLI_ENTRY = path.resolve(import.meta.dir, "../../src/cli/index.ts");
-
-function initGitRepo(): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wb-mcp-test-"));
-  tempDirs.push(dir);
-  execFileSync("git", ["init"], { cwd: dir, stdio: "ignore" });
-  execFileSync("git", ["config", "user.name", "Test"], { cwd: dir, stdio: "ignore" });
-  execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: dir, stdio: "ignore" });
-  fs.writeFileSync(path.join(dir, "index.ts"), "export const v = 1;\n");
-  execFileSync("git", ["add", "index.ts"], { cwd: dir, stdio: "ignore" });
-  execFileSync("git", ["commit", "-m", "init"], { cwd: dir, stdio: "ignore" });
-  return dir;
-}
+const initGitRepo = () => sandbox.makeGitRepo({ prefix: "wb-mcp-test-", files: { "index.ts": "export const v = 1;\n" } });
 
 function runCliSubprocess(root: string, args: string[]): { status: number; stdout: string; stderr: string } {
   const res = spawnSync("bun", ["run", CLI_ENTRY, "--root", root, "--json", ...args], {

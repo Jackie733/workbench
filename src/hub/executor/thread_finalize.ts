@@ -1,16 +1,10 @@
 import { appendThreadMessage, extractThreadActions, recordThreadAgentRun, updateThreadProviderSession } from "../../core/threads.ts";
-import { MAX_RUN_LOG_BYTES, type AgentRunRecord, type ProjectThread, type RequirementDetail, type RunDispatchReason, type RunHandoffMode } from "../../core/types.ts";
-import { clipHeadTailUtf8 } from "../../core/validate.ts";
-import { isSessionExpiredError } from "../harness_cmd.ts";
-import { shouldFallbackToHeadless } from "../drivers/headless_driver.ts";
-import type { RunLedgerEntry } from "../ledger.ts";
-import { resolveQuotaPool } from "../pricing.ts";
-import { detectModelUnavailableError, detectRateLimitOrQuotaError, resolveRouteCandidates } from "../routing.ts";
-import { isUnsupportedJsonFlagError } from "../stream_adapters.ts";
+import { type AgentRunRecord, type ProjectThread, type RequirementDetail, type RunDispatchReason, type RunHandoffMode } from "../../core/types.ts";
+import type { resolveQuotaPool } from "../pricing.ts";
 import type { RunTraceCollector } from "../trace_collector.ts";
 import type { ModelTarget } from "../types.ts";
-import { extractNativeSessionIdFromLog } from "./helpers.ts";
-import { globalActiveRunIds, MAX_AUTO_FALLBACK_ATTEMPTS, MAX_RESUME_CONTEXT_TOKENS, type ActiveJob, type ExecutorHost, type StartThreadRunInput, type TelemetryOutcomeInput } from "./types.ts";
+import { dispatchRunSidecarsAndEmitFinished, evaluateRunDiagnostics, selectAutoFallbackCandidate } from "./shared_run.ts";
+import { globalActiveRunIds, MAX_AUTO_FALLBACK_ATTEMPTS, MAX_RESUME_CONTEXT_TOKENS, type ActiveJob, type ExecutorHost, type StartThreadRunInput } from "./types.ts";
 
 export async function finalizeThreadRun({
   host, input, base, threadId, runId, target, job, poolInfo, startedAt,
@@ -67,58 +61,35 @@ export async function finalizeThreadRun({
   try {
     flushOutput();
 
-    endedAt = Date.now();
-    durationMs = Math.max(0, endedAt - startedAt);
-    const assembledLog = (host.runLogs.get(runId) ?? "") + (spawnErr ? `\n[spawn error] ${spawnErr}\n` : "");
-    rawLog =
-      Buffer.byteLength(assembledLog, "utf8") > MAX_RUN_LOG_BYTES
-        ? clipHeadTailUtf8(assembledLog, 1_500_000, 2_500_000).text
-        : assembledLog;
-    host.runLogs.set(runId, rawLog);
-
-    const diagnosticLog = [readDiagnosticLog(), spawnErr, rpcOpts?.errorMessage].filter(Boolean).join("\n");
-    rateLimited = !job.cancelled && !job.timedOut && detectRateLimitOrQuotaError(diagnosticLog, exitCode);
-    modelUnavailable = !job.cancelled && !job.timedOut && detectModelUnavailableError(diagnosticLog, exitCode);
-    sessionExpired =
-      canResumeSameHarness &&
-      !input.forceFreshSession &&
-      !job.cancelled &&
-      !job.timedOut &&
-      !spawnErr &&
-      isSessionExpiredError(diagnosticLog, exitCode);
-    shouldFallbackFromRpc = shouldFallbackToHeadless({
-      rpcStdio: useRpcStdio,
+    const diag = evaluateRunDiagnostics({
+      host,
+      runId,
+      target,
+      job,
+      startedAt,
+      canResumeSameHarness,
+      useRpcStdio,
+      structuredJsonEnabled,
+      forceFreshSession: input.forceFreshSession,
       disableRpcStdio: input.disableRpcStdio,
-      cancelled: job.cancelled,
-      timedOut: job.timedOut,
-      spawnErr,
+      forcePlainText: input.forcePlainText,
+      readDiagnosticLog,
+      readSessionId,
       exitCode,
-      handshakeFailed: rpcOpts?.handshakeFailed,
+      spawnErr,
+      rpcOpts,
     });
-    if (shouldFallbackFromRpc) {
-      host.rpcFallbackHarnesses.add(target.harness);
-    }
-    shouldRetryPlainText =
-      !shouldFallbackFromRpc &&
-      structuredJsonEnabled &&
-      !input.forcePlainText &&
-      !job.cancelled &&
-      !job.timedOut &&
-      !spawnErr &&
-      exitCode !== 0 &&
-      durationMs < 5000 &&
-      isUnsupportedJsonFlagError(diagnosticLog);
-    if (shouldRetryPlainText) {
-      host.plainTextFallbackHarnesses.add(target.harness);
-    }
-
-    status = job.cancelled
-      ? "cancelled"
-      : exitCode === 0 && !spawnErr && !job.timedOut
-        ? "succeeded"
-        : "failed";
-
-    nativeSessionId = readSessionId() ?? extractNativeSessionIdFromLog(diagnosticLog);
+    endedAt = diag.endedAt;
+    durationMs = diag.durationMs;
+    rawLog = diag.rawLog;
+    rateLimited = diag.rateLimited;
+    modelUnavailable = diag.modelUnavailable;
+    sessionExpired = diag.sessionExpired;
+    shouldFallbackFromRpc = diag.shouldFallbackFromRpc;
+    shouldRetryPlainText = diag.shouldRetryPlainText;
+    status = diag.status;
+    nativeSessionId = diag.nativeSessionId;
+    const { diagnosticLog } = diag;
     errorSummary =
       status === "failed"
         ? shouldFallbackFromRpc
@@ -273,102 +244,33 @@ export async function finalizeThreadRun({
     globalActiveRunIds.delete(runId);
   }
 
-  if (!shouldFallbackFromRpc && !shouldRetryPlainText && !sessionExpired) {
-    const outcome: TelemetryOutcomeInput = {
-      harness: target.harness,
-      model: target.model,
-      action: "ask",
-      status,
-      durationMs,
-      quotaPool: poolInfo.quotaPool,
-      rateLimited,
-      timedOut: job.timedOut,
-      modelFallback: job.modelFallback === true,
-      modelUnavailable,
-      now: endedAt,
-      ...(traceSummary.usage?.totalTokens ? { tokens: traceSummary.usage.totalTokens } : {}),
-      ...(traceSummary.usage?.cacheReadTokens ? { cacheReadTokens: traceSummary.usage.cacheReadTokens } : {}),
-      apiCostUsd: traceSummary.cost.apiCostUsd,
-      equivalentCostUsd: traceSummary.cost.equivalentCostUsd,
-      toolCalls: traceSummary.toolCallsCount,
-    };
-    const ledgerEntry: RunLedgerEntry = {
-      schemaVersion: 1,
-      runId,
-      projectRoot: base,
-      requirementId: focusedReq?.state.id ?? "",
-      threadId,
-      requirementTitle: focusedReq?.state.title,
-      action: "ask",
-      harness: target.harness,
-      model: target.model,
-      ...(job.effectiveModel ? { effectiveModel: job.effectiveModel } : {}),
-      ...(job.modelFallback ? { modelFallback: true } : {}),
-      ...(target.reasoningEffort ? { reasoningEffort: target.reasoningEffort } : {}),
-      quotaPool: poolInfo.quotaPool,
-      billingMode: poolInfo.billingMode,
-      status,
-      dispatchReason,
-      handoffMode,
-      startedAt,
-      endedAt,
-      durationMs,
-      llmDurationMs: traceSummary.llmDurationMs,
-      toolDurationMs: traceSummary.toolDurationMs,
-      ...(traceSummary.ttftMs !== undefined ? { ttftMs: traceSummary.ttftMs } : {}),
-      ...(traceSummary.usage ? { usage: traceSummary.usage, usageSource: "reported" as const } : {}),
-      apiCostUsd: traceSummary.cost.apiCostUsd,
-      equivalentCostUsd: traceSummary.cost.equivalentCostUsd,
-      costSource: traceSummary.cost.costSource,
-      turnsCount: traceSummary.turnsCount,
-      toolCallsCount: traceSummary.toolCallsCount,
-      toolErrorCount: traceSummary.toolErrorCount,
-      compactionCount: traceSummary.compactionCount,
-      ...(traceSummary.peakContextTokens !== undefined ? { peakContextTokens: traceSummary.peakContextTokens } : {}),
-      contextWindow: traceSummary.contextWindow,
-      ...(rateLimited ? { rateLimited: true } : {}),
-      ...(job.timedOut ? { timedOut: true } : {}),
-      specChanged: false,
-      codeChanged: false,
-    };
-    host.dispatchRunSidecars(outcome, ledgerEntry);
-  }
-
-  host.traceCollectors.delete(runId);
-
-  host.emit({
-    type: "agent.run.finished",
+  dispatchRunSidecarsAndEmitFinished({
+    host,
     root: base,
     requirementId: "",
+    ledgerRequirementId: focusedReq?.state.id ?? "",
+    requirementTitle: focusedReq?.state.title,
     threadId,
+    updatedReason: "thread.updated",
     runId,
     action: "ask",
-    harness: target.harness,
-    model: target.model,
-    ...(job.effectiveModel ? { effectiveModel: job.effectiveModel } : {}),
-    ...(job.modelFallback ? { modelFallback: true } : {}),
+    target,
+    job,
+    poolInfo,
+    dispatchReason,
+    handoffMode,
+    startedAt,
+    endedAt,
+    durationMs,
+    exitCode,
     status,
     rateLimited,
+    modelUnavailable,
+    shouldSkipSidecars: shouldFallbackFromRpc || shouldRetryPlainText || sessionExpired,
     errorSummary,
-    exitCode,
-    durationMs,
-    metrics: {
-      ...traceSummary,
-      quotaPool: poolInfo.quotaPool,
-      billingMode: poolInfo.billingMode,
-      specChanged: false,
-      codeChanged: false,
-    },
-    at: endedAt,
-  });
-  host.emit({
-    type: "workbench.updated",
-    reason: "thread.updated",
-    root: base,
-    requirementId: "",
-    threadId,
-    runId,
-    at: endedAt,
+    traceSummary,
+    specChanged: false,
+    codeChanged: false,
   });
 
   const alreadyRunning = () => host.getActiveRuns(base).some((r) => r.threadId === threadId);
@@ -424,21 +326,16 @@ export async function finalizeThreadRun({
     !alreadyRunning()
   ) {
     try {
-      const availHarnesses = await host.getHarnesses(false);
-      const latestRouting = host.resolveProjectRouting(base);
-      const fallbackPool = resolveRouteCandidates(latestRouting, availHarnesses, "ask", tier);
-      const nextFailedTargets = Array.from(
-        new Set([...(input.failedTargets ?? []), `${target.harness}::${target.model}`]),
-      );
-      const nextFailedPools = rateLimited
-        ? Array.from(new Set([...(input.failedQuotaPools ?? []), poolInfo.quotaPool]))
-        : [...(input.failedQuotaPools ?? [])];
-      const fallbackCandidate = fallbackPool.find((c) => {
-        const key = `${c.harness}::${c.model}`;
-        if (nextFailedTargets.includes(key)) return false;
-        const cPool = resolveQuotaPool(c.harness, c.model).quotaPool;
-        if (nextFailedPools.includes(cPool)) return false;
-        return availHarnesses.some((h) => h.id === c.harness && h.installed) || Boolean(host.commandBuilder);
+      const { candidate: fallbackCandidate, nextFailedTargets, nextFailedPools } = await selectAutoFallbackCandidate({
+        host,
+        root: base,
+        action: "ask",
+        tier,
+        target,
+        quotaPool: poolInfo.quotaPool,
+        rateLimited,
+        failedTargets: input.failedTargets,
+        failedQuotaPools: input.failedQuotaPools,
       });
       if (fallbackCandidate) {
         void host.startThreadRun({

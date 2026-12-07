@@ -14,6 +14,7 @@ import {
 } from "../routing.ts";
 import { isModelCoolingDown } from "../telemetry.ts";
 import type { HarnessInfo, ModelTarget } from "../types.ts";
+import { selectAutoFallbackCandidate } from "./shared_run.ts";
 import { checkAutoLoopBudget } from "./helpers.ts";
 import { MAX_AUTO_FALLBACK_ATTEMPTS, MAX_AUTO_HEAL_ATTEMPTS, type ActiveJob, type ExecutorHost, type StartRunInput } from "./types.ts";
 
@@ -507,21 +508,16 @@ export async function continueRequirementRun({
 
   if (shouldAutoFallback && !alreadyRunning()) {
     try {
-      const availHarnesses = await host.getHarnesses(false);
-      const latestRouting = host.resolveProjectRouting(base);
-      const fallbackPool = resolveRouteCandidates(latestRouting, availHarnesses, input.action, tier);
-      const nextFailedTargets = Array.from(
-        new Set([...(input.failedTargets ?? []), `${target.harness}::${target.model}`]),
-      );
-      const nextFailedPools = rateLimited
-        ? Array.from(new Set([...(input.failedQuotaPools ?? []), poolInfo.quotaPool]))
-        : [...(input.failedQuotaPools ?? [])];
-      const fallbackCandidate = fallbackPool.find((c) => {
-        const key = `${c.harness}::${c.model}`;
-        if (nextFailedTargets.includes(key)) return false;
-        const cPool = resolveQuotaPool(c.harness, c.model).quotaPool;
-        if (nextFailedPools.includes(cPool)) return false;
-        return isHarnessRunnable(c.harness, availHarnesses);
+      const { candidate: fallbackCandidate, nextFailedTargets, nextFailedPools } = await selectAutoFallbackCandidate({
+        host,
+        root: base,
+        action: input.action,
+        tier,
+        target,
+        quotaPool: poolInfo.quotaPool,
+        rateLimited,
+        failedTargets: input.failedTargets,
+        failedQuotaPools: input.failedQuotaPools,
       });
       if (fallbackCandidate) {
         const dispatched = await dispatchContinuation({

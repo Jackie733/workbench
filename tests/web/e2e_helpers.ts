@@ -1,24 +1,34 @@
+import { afterAll, afterEach, beforeAll } from "bun:test";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { WorkbenchServerHandle } from "../../src/server/index.ts";
+import { startWorkbenchServer, type WorkbenchServerHandle } from "../../src/server/index.ts";
 import { resolveTestBrowser } from "./browser_env.ts";
 
 export interface BrowserPage {
-  setViewport(vp: { width: number; height: number }): Promise<void>;
+  setViewport(vp: { width: number; height: number; isMobile?: boolean; hasTouch?: boolean }): Promise<void>;
   goto(url: string, opts?: { waitUntil?: string }): Promise<unknown>;
+  reload(opts?: { waitUntil?: string }): Promise<unknown>;
+  url(): string;
   waitForSelector(sel: string, opts?: { timeout?: number }): Promise<unknown>;
   waitForFunction(
-    fn: string | ((...args: unknown[]) => boolean),
+    fn: string | ((...args: any[]) => unknown),
     opts?: { timeout?: number },
     ...args: unknown[]
+  ): Promise<unknown>;
+  waitForNavigation(opts?: { waitUntil?: string; timeout?: number }): Promise<unknown>;
+  waitForNetworkIdle(opts?: { idleTime?: number; concurrency?: number; timeout?: number }): Promise<void>;
+  waitForResponse(
+    predicate: (res: { url(): string; status(): number; request(): { method(): string } }) => boolean | Promise<boolean>,
+    opts?: { timeout?: number },
   ): Promise<unknown>;
   click(sel: string): Promise<void>;
   select(sel: string, ...values: string[]): Promise<string[]>;
   type(sel: string, text: string): Promise<void>;
   evaluate<T>(fn: (...args: any[]) => T, ...args: any[]): Promise<T>;
   evaluateOnNewDocument(fn: (...args: any[]) => void, ...args: any[]): Promise<unknown>;
+  screenshot(opts: { path: string; fullPage?: boolean }): Promise<unknown>;
   mouse: {
     move(x: number, y: number, opts?: { steps?: number }): Promise<void>;
     down(): Promise<void>;
@@ -259,4 +269,65 @@ export async function installHeldRunStart(page: BrowserPage): Promise<void> {
       release = null;
     };
   });
+}
+
+/** Registers beforeAll/afterEach/afterAll hooks and exposes shared hub/repo/server/page helpers for browser suites. */
+export function useBrowserSuite(defaultHubPrefix = "wb-e2e-hub-") {
+  const tempDirs: string[] = [];
+  const servers: WorkbenchServerHandle[] = [];
+  const origHubDir = process.env.WORKBENCH_HUB_DIR;
+  let browser: BrowserInstance | null = null;
+
+  beforeAll(async () => {
+    browser = await launchE2eBrowser();
+  }, 15_000);
+
+  afterEach(() => {
+    cleanupE2eResources(servers, tempDirs, origHubDir);
+  });
+
+  afterAll(async () => {
+    await closeE2eBrowser(browser);
+  }, 15_000);
+
+  return {
+    tempDirs,
+    servers,
+    get browser() {
+      return browser;
+    },
+    makeTempDir(prefix = defaultHubPrefix): string {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+      tempDirs.push(dir);
+      return dir;
+    },
+    makeTempHub(prefix = defaultHubPrefix): string {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+      tempDirs.push(dir);
+      process.env.WORKBENCH_HUB_DIR = dir;
+      return dir;
+    },
+    initGitRepo(): string {
+      return initGitRepoIn(tempDirs);
+    },
+    async startServer(opts: Parameters<typeof startWorkbenchServer>[0]): Promise<WorkbenchServerHandle> {
+      const server = await startWorkbenchServer(opts);
+      servers.push(server);
+      return server;
+    },
+    async withPage<T>(
+      fn: (page: BrowserPage, pageErrors: string[]) => Promise<T>,
+      viewport: { width: number; height: number } | null = { width: 1280, height: 800 },
+    ): Promise<T> {
+      const page = await browser!.newPage();
+      const pageErrors: string[] = [];
+      page.on("pageerror", (err: Error) => pageErrors.push(err.message));
+      try {
+        if (viewport) await page.setViewport(viewport);
+        return await fn(page, pageErrors);
+      } finally {
+        await page.close();
+      }
+    },
+  };
 }

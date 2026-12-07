@@ -1,7 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import {
@@ -23,45 +21,16 @@ import { applyProviderSessionCursor, reserveProviderSessionCursor } from "../../
 import { evaluateApproval } from "../../src/core/validity.ts";
 import { HubExecutor } from "../../src/hub/executor.ts";
 import type { HarnessInfo } from "../../src/hub/types.ts";
+import { createTestSandbox, makeTestHarness } from "../helpers/fixtures.ts";
 
-const tempDirs: string[] = [];
-const origHubDir = process.env.WORKBENCH_HUB_DIR;
+const sandbox = createTestSandbox("wb-dl-req-");
+const makeTempDir = (prefix: string) => fs.realpathSync(sandbox.makeTempDir(prefix));
+const makeGitRepo = () =>
+  fs.realpathSync(sandbox.makeGitRepo({ prefix: "wb-dl-req-", branch: "main", files: { "app.ts": "export const v = 1;\n" } }));
+const makeHarness = (id: HarnessInfo["id"], model: string) =>
+  makeTestHarness(id, { subscription: "Pro", models: [{ id: model, tier: "balanced", source: "detected" }] });
 
-function makeTempDir(prefix: string): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-  tempDirs.push(dir);
-  return fs.realpathSync(dir);
-}
-
-function makeGitRepo(): string {
-  const dir = makeTempDir("wb-dl-req-");
-  execFileSync("git", ["init", "-b", "main"], { cwd: dir, stdio: "ignore" });
-  execFileSync("git", ["config", "user.name", "Test"], { cwd: dir, stdio: "ignore" });
-  execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: dir, stdio: "ignore" });
-  fs.writeFileSync(path.join(dir, "app.ts"), "export const v = 1;\n");
-  execFileSync("git", ["add", "app.ts"], { cwd: dir, stdio: "ignore" });
-  execFileSync("git", ["commit", "-m", "init"], { cwd: dir, stdio: "ignore" });
-  return dir;
-}
-
-function makeHarness(id: HarnessInfo["id"], model: string): HarnessInfo {
-  return {
-    id,
-    label: id,
-    subscription: "Pro",
-    installed: true,
-    executable: id,
-    models: [{ id: model, tier: "balanced", source: "detected" }],
-    defaultModel: model,
-    detectedAt: Date.now(),
-  };
-}
-
-afterEach(() => {
-  if (origHubDir === undefined) delete process.env.WORKBENCH_HUB_DIR;
-  else process.env.WORKBENCH_HUB_DIR = origHubDir;
-  while (tempDirs.length > 0) fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
-});
+afterEach(() => sandbox.cleanup());
 
 describe("WB-26: requirement dual-layer context handoff & dispatch fencing", () => {
   test("preserves coding native session across A -> B -> A switch with delta runs, isolates design -> implement, invalidates on revisePlan, and fences stale dispatches", async () => {

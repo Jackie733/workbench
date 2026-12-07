@@ -157,17 +157,3 @@ export async function withCodeRootLock<T>(
     lease.release();
   }
 }
-
-/** Inspects active locks on a canonical `codeRoot` (primarily for diagnostics and tests). */
-export function inspectCodeRootLocks(codeRoot: string): {
-  writer: CodeRootLockOwner | null;
-  readers: CodeRootLockOwner[];
-} {
-  const canonicalDir = canonicalRoot(codeRoot);
-  const bucket = rootBuckets.get(canonicalDir);
-  if (!bucket) return { writer: null, readers: [] };
-  return {
-    writer: bucket.writer ? { ...bucket.writer.owner } : null,
-    readers: Array.from(bucket.readers.values()).map((r) => ({ ...r.owner })),
-  };
-}

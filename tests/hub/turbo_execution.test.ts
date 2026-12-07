@@ -22,7 +22,6 @@ import {
   extractDesignContextManifest,
 } from "../../src/hub/context_pack.ts";
 import { buildExecutionPrompt, HubExecutor } from "../../src/hub/executor.ts";
-import { appendRunLedger, computeTuningReport } from "../../src/hub/ledger.ts";
 import {
   buildInitialProjectRouting,
   estimateRequirementComplexity,
@@ -539,91 +538,5 @@ describe("Turbo Execution Optimization Engine (L1–L5)", () => {
     await authorizeFastTrack(repo, "REQ-001");
     await runAllVerifications(repo, "REQ-001");
     await acceptRequirement(repo, "REQ-001", { currentCodeSnapshotHash: (await observeGitSnapshot(repo))!.fingerprint });
-
-    appendRunLedger({
-      schemaVersion: 1,
-      runId: "RUN-T1",
-      projectRoot: repo,
-      requirementId: "REQ-001",
-      action: "design",
-      harness: "qodercn",
-      model: "GLM-5.3-Flash",
-      quotaPool: "qoder-cn",
-      billingMode: "subscription",
-      status: "succeeded",
-      dispatchReason: "route_primary",
-      handoffMode: "first_run",
-      startedAt: Date.now() - 10_000,
-      endedAt: Date.now() - 6_000,
-      durationMs: 4_000,
-      llmDurationMs: 3_500,
-      toolDurationMs: 500,
-      usage: {
-        inputTokens: 10_000,
-        uncachedInputTokens: 2_000,
-        cacheReadTokens: 8_000,
-        cacheWriteTokens: 0,
-        outputTokens: 500,
-        reasoningTokens: 100,
-        totalTokens: 10_600,
-      },
-      usageSource: "reported",
-      apiCostUsd: 0,
-      equivalentCostUsd: 0.002,
-      costSource: "estimated",
-      turnsCount: 2,
-      toolCallsCount: 3,
-      toolErrorCount: 0,
-      compactionCount: 0,
-      specChanged: true,
-      codeChanged: false,
-    });
-    appendRunLedger({
-      schemaVersion: 1,
-      runId: "RUN-T2",
-      projectRoot: repo,
-      requirementId: "REQ-001",
-      action: "implement",
-      harness: "qodercn",
-      model: "GLM-5.3-Flash",
-      quotaPool: "qoder-cn",
-      billingMode: "subscription",
-      status: "succeeded",
-      dispatchReason: "session_affinity",
-      handoffMode: "native_resume",
-      startedAt: Date.now() - 5_000,
-      endedAt: Date.now() - 2_000,
-      durationMs: 3_000,
-      llmDurationMs: 2_500,
-      toolDurationMs: 500,
-      usage: {
-        inputTokens: 10_000,
-        uncachedInputTokens: 1_000,
-        cacheReadTokens: 9_000,
-        cacheWriteTokens: 0,
-        outputTokens: 400,
-        reasoningTokens: 0,
-        totalTokens: 10_400,
-      },
-      usageSource: "reported",
-      apiCostUsd: 0,
-      equivalentCostUsd: 0.001,
-      costSource: "estimated",
-      turnsCount: 2,
-      toolCallsCount: 5,
-      toolErrorCount: 0,
-      compactionCount: 0,
-      specChanged: false,
-      codeChanged: true,
-    });
-
-    const report = computeTuningReport({ roots: [repo], hubDir: activeHubDir });
-    const fastTrack = report.byTrack.find((g) => g.key === "fast_track")!;
-    expect(fastTrack.acceptedCount).toBe(1);
-    expect(fastTrack.avgRunDurationMsPerAccepted).toBe(7_000);
-    expect(fastTrack.avgToolCallsPerRun).toBe(4);
-    expect(fastTrack.cacheHitRate).toBe(0.85);
-    expect(fastTrack.nativeResumeRate).toBe(1);
-    expect(fastTrack.avgEquivalentCostUsdPerAccepted).toBe(0.003);
   });
 });
