@@ -175,6 +175,20 @@ describe("Flow Phase 2 real Chromium E2E (WB-18, WB-19, WB-20)", () => {
       );
       expect(goalText).toBe("原始目标：导出报表支持自定义列与格式");
 
+      // 1b. originalGoal content supports collapse and expand
+      await page.click('[data-testid="toggle-original-goal-btn"]');
+      await page.waitForSelector('[data-testid="original-goal-collapsed"]', { timeout: 5_000 });
+      const collapsedTextGone = await page.evaluate(
+        () => document.querySelector('[data-testid="original-goal-text"]') === null,
+      );
+      expect(collapsedTextGone).toBe(true);
+      await page.click('[data-testid="toggle-original-goal-btn"]');
+      await page.waitForSelector('[data-testid="original-goal-text"]', { timeout: 5_000 });
+      const expandedText = await page.evaluate(
+        () => document.querySelector('[data-testid="original-goal-text"]')?.textContent?.trim() ?? "",
+      );
+      expect(expandedText).toBe("原始目标：导出报表支持自定义列与格式");
+
       // 2. Non-modal inline decision card: initially unanswered -> direct-approve disabled
       await page.waitForSelector('[data-testid="decision-card"]', { timeout: 10_000 });
       const initialDisabled = await page.evaluate(

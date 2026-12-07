@@ -2176,7 +2176,7 @@
 
 .goal-quote { border-left: 2px solid color-mix(in srgb, var(--foreground) 22%, transparent); padding: 4px 0 4px 14px; margin-bottom: 18px; }
 .design-summary-card { border-left: 2.5px solid color-mix(in srgb, var(--accent) 55%, var(--border)); padding: 10px 14px; margin-bottom: 18px; background: color-mix(in srgb, var(--surface-subtle) 60%, transparent); border-radius: 0 6px 6px 0; }
-.design-collapsed-box { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 12px 14px; border: 1px dashed var(--border); border-radius: 8px; background: color-mix(in srgb, var(--surface-subtle) 45%, transparent); }
+.design-collapsed-box, .goal-collapsed-box { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 12px 14px; border: 1px dashed var(--border); border-radius: 8px; background: color-mix(in srgb, var(--surface-subtle) 45%, transparent); }
 .adopted-decisions-bar { border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); padding: 10px 0; margin-bottom: 16px; }
 
 /* Vertical Timeline Rail */

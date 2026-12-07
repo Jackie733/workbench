@@ -104,9 +104,18 @@ export function SpecDesignTab({
   const collapseDesignByDefault = shouldCollapseDesignByDefault(designSummary);
   const [designBodyOverride, setDesignBodyOverride] = useState<boolean | null>(null);
   const designBodyExpanded = designBodyOverride ?? !collapseDesignByDefault;
+  const [goalExpanded, setGoalExpanded] = useState(true);
+  const goalLineCount = useMemo(
+    () => (s.originalGoal ? s.originalGoal.split("\n").length : 0),
+    [s.originalGoal],
+  );
 
   useEffect(() => {
     setDesignBodyOverride(null);
+  }, [s.id]);
+
+  useEffect(() => {
+    setGoalExpanded(true);
   }, [s.id]);
 
   useEffect(() => {
@@ -397,10 +406,40 @@ export function SpecDesignTab({
             <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
               <Icon icon={Lock} size={14} /> {t(language, "spec.frozen")}
             </span>
+            {goalExpanded && (
+              <Button
+                size="xs"
+                variant="ghost"
+                type="button"
+                data-testid="toggle-original-goal-btn"
+                aria-expanded={goalExpanded}
+                onClick={() => setGoalExpanded(false)}
+              >
+                {t(language, "spec.collapseOriginalGoal")}
+              </Button>
+            )}
           </div>
-          <div className="text-[13.5px] leading-relaxed text-foreground/90 whitespace-pre-wrap break-words" data-testid="original-goal-text">
-            {s.originalGoal}
-          </div>
+          {goalExpanded ? (
+            <div className="text-[13.5px] leading-relaxed text-foreground/90 whitespace-pre-wrap break-words" data-testid="original-goal-text">
+              {s.originalGoal}
+            </div>
+          ) : (
+            <div className="goal-collapsed-box" data-testid="original-goal-collapsed">
+              <span className="text-[13px] text-muted-foreground">
+                {t(language, "spec.originalGoalCollapsedHint", { lines: goalLineCount })}
+              </span>
+              <Button
+                size="xs"
+                variant="outline"
+                type="button"
+                data-testid="toggle-original-goal-btn"
+                aria-expanded={goalExpanded}
+                onClick={() => setGoalExpanded(true)}
+              >
+                {t(language, "spec.expandOriginalGoal", { lines: goalLineCount })}
+              </Button>
+            </div>
+          )}
         </section>
       )}
 
