@@ -1,9 +1,17 @@
+import { createHash } from "node:crypto";
 import { WorkbenchError } from "../errors.ts";
 import { canonicalRoot } from "../fs.ts";
-import { mutateRequirement } from "../store.ts";
+import {
+  listChildRequirementIds,
+  mutateRequirement,
+  readRequirementStateOnly,
+} from "../store.ts";
+import { deriveRequirementCompletion, summarizeParentAggregate } from "../completion.ts";
 import {
   type BaselineSnapshot,
   type NeedsHumanState,
+  type ParentAggregateStatus,
+  type RequirementCompletion,
   type RequirementDetail,
   type RequirementState,
   type TimelineEventKind,
@@ -11,6 +19,7 @@ import {
 } from "../types.ts";
 import { normalizeReason, sanitizeOutput, validateMarkdownContent } from "../validate.ts";
 import { computeDecisionsHash, computeSpecHash, evaluateApproval } from "../validity.ts";
+import { inspectSandboxUnsavedWork } from "../worktree/inspect.ts";
 import { getProjectStatus } from "./project.ts";
 import { getRequirement } from "./queries.ts";
 import { createRequirement } from "./requirements.ts";
@@ -356,6 +365,171 @@ export async function reopenRequirement(
               ? "退回编码阶段（保留既有方案批准，历史验收记录仅作存档）"
               : "重新打开需求（历史批准与验收仅作存档，不自动复用）",
             reason,
+          ),
+        ),
+      },
+    };
+  });
+
+  return toDetail(bundle, input.currentCodeSnapshotHash ?? null);
+}
+
+interface ParentChildSnapshot {
+  id: string;
+  title: string;
+  stage: RequirementState["stage"];
+  completion: RequirementCompletion;
+  acceptanceAt: number;
+  codeSnapshotHash: string;
+  landedCommit: string | null;
+}
+
+function loadParentChildren(base: string, parentId: string): {
+  children: ParentChildSnapshot[];
+  aggregate: ParentAggregateStatus;
+} {
+  const children: ParentChildSnapshot[] = listChildRequirementIds(base, parentId).map((childId) => {
+    const state = readRequirementStateOnly(base, childId);
+    return {
+      id: state.id,
+      title: state.title,
+      stage: state.stage,
+      completion: deriveRequirementCompletion(state),
+      acceptanceAt: state.acceptance?.acceptedAt ?? 0,
+      codeSnapshotHash: state.acceptance?.codeSnapshotHash ?? "",
+      landedCommit: state.deliverySettlement?.landedCommit ?? null,
+    };
+  });
+  return { children, aggregate: summarizeParentAggregate(children) };
+}
+
+function assertParentOpen(state: RequirementState): void {
+  if (state.stage === "done") {
+    throw new WorkbenchError("invalid_transition", "父需求已完成，无需再次收口", { reason: "already_done" });
+  }
+  if (state.stage === "cancelled") {
+    throw new WorkbenchError("invalid_transition", "已取消的父需求不能收口", { reason: "cancelled" });
+  }
+}
+
+function assertParentCloseable(state: RequirementState, aggregate: ParentAggregateStatus): void {
+  assertParentOpen(state);
+  if (aggregate.childCount === 0) {
+    throw new WorkbenchError("invalid_transition", "父需求没有子需求，不满足收口条件", { reason: "no_children" });
+  }
+  if (aggregate.completedCount === 0) {
+    throw new WorkbenchError("invalid_transition", "父需求没有任何已完成的子需求，不满足收口条件", {
+      reason: "no_completed_child",
+    });
+  }
+  if (!aggregate.ready) {
+    const pendingIds = aggregate.pending.map((item) => item.id);
+    throw new WorkbenchError(
+      "invalid_transition",
+      `仍有 ${aggregate.pending.length} 条子需求未交付完成：${pendingIds.join("、")}`,
+      { reason: "children_incomplete", pending: aggregate.pending, pendingIds },
+    );
+  }
+}
+
+function assertParentSandboxClean(
+  sandbox: { hasUnsavedWork: boolean; aheadCount: number; dirtyFiles: string[] } | null | undefined,
+): void {
+  if (sandbox && (sandbox.hasUnsavedWork || sandbox.aheadCount > 0)) {
+    throw new WorkbenchError("invalid_transition", "父需求沙箱存在未清理的本地改动或未交付提交，请先清理或丢弃沙箱改动", {
+      reason: "dirty_sandbox",
+      dirtyFiles: sandbox.dirtyFiles,
+      aheadCount: sandbox.aheadCount,
+    });
+  }
+}
+
+/**
+ * Human-only aggregate close-out: marks a parent requirement done when every effective
+ * child has been delivered. This never creates delivery commits, sandboxes, or code snapshots.
+ */
+export async function completeParentRequirement(
+  root: string,
+  id: string,
+  input: {
+    expectedRevision?: number;
+    note?: string;
+    currentCodeSnapshotHash?: string | null;
+    activeRunIds?: string[];
+    sandbox?: { hasUnsavedWork: boolean; aheadCount: number; dirtyFiles: string[] } | null;
+  } = {},
+): Promise<RequirementDetail> {
+  const base = canonicalRoot(root);
+  const preState = readRequirementStateOnly(base, id);
+  assertParentOpen(preState);
+  if (input.activeRunIds && input.activeRunIds.length > 0) {
+    throw new WorkbenchError("invalid_transition", "父需求仍有运行中的 Agent 任务，请先停止任务再收口", {
+      reason: "active_runs",
+      runIds: input.activeRunIds,
+    });
+  }
+  assertParentSandboxClean(input.sandbox);
+  assertParentCloseable(preState, loadParentChildren(base, id).aggregate);
+  const note = input.note?.trim() ? normalizeReason(input.note, "收口备注") : undefined;
+
+  const bundle = await mutateRequirement(base, id, input.expectedRevision, (current, now) => {
+    const { state } = current;
+    // 锁外采集的沙箱事实可能已过期：在提交临界区重新采集，避免等待项目锁期间新增改动绕过门禁。
+    assertParentSandboxClean(inspectSandboxUnsavedWork(base, id));
+    const { children, aggregate } = loadParentChildren(base, id);
+    assertParentCloseable(state, aggregate);
+
+    const completedChildren = children.filter(
+      (child) => child.stage === "done" && child.completion.status === "complete",
+    );
+    const cancelledChildren = children.filter((child) => child.stage === "cancelled");
+    const evidenceHash = createHash("sha256")
+      .update(
+        completedChildren
+          .map(
+            (child) =>
+              `${child.id}:${child.acceptanceAt}:${child.codeSnapshotHash}:${child.landedCommit ?? ""}`,
+          )
+          .sort()
+          .join("\n"),
+      )
+      .digest("hex");
+    const detailParts = [
+      note ? `收口备注：${note}` : "",
+      cancelledChildren.length > 0
+        ? `已忽略 ${cancelledChildren.length} 条取消子需求：${cancelledChildren.map((child) => child.id).join("、")}`
+        : "",
+      `参与收口子需求：${completedChildren.map((child) => child.id).sort().join("、")}`,
+    ].filter(Boolean);
+
+    return {
+      state: {
+        ...state,
+        stage: "done",
+        lastFeedback: null,
+        needsHuman: null,
+        acceptance: {
+          acceptedAt: now,
+          specHash: state.specHash,
+          // 聚合证据指纹，不是代码验收快照。
+          codeSnapshotHash: evidenceHash,
+          verificationIds: [],
+          ...(note ? { note } : {}),
+          aggregate: {
+            childIds: completedChildren.map((child) => child.id).sort(),
+            cancelledChildIds: cancelledChildren.map((child) => child.id).sort(),
+            completedAt: now,
+            evidenceHash,
+          },
+        },
+        timeline: appendTimeline(
+          state.timeline,
+          makeEvent(
+            now,
+            "parent_completed",
+            "human",
+            `全部 ${completedChildren.length} 条子需求已完成，父需求聚合收口`,
+            detailParts.join("\n"),
           ),
         ),
       },

@@ -4,6 +4,7 @@ import {
   applyDecisionSelectionsToItems,
   approveDesign,
   authorizeFastTrack,
+  completeParentRequirement,
   getProjectStatus,
   getRequirement,
   requestChanges,
@@ -22,7 +23,13 @@ import { getSandboxForRequirement, resolveCodeRoot } from "../../core/sandbox.ts
 import { type CriterionInput } from "../../core/types.ts";
 import { REASONING_EFFORTS, type ReasoningEffort } from "../../hub/types.ts";
 import { isRecord } from "../../core/validate.ts";
-import { createOrReuseWorktree, resetSandboxToBaseHead, syncRequirementMirrorToSandbox } from "../../core/worktree.ts";
+import {
+  cleanupSandboxOnCancel,
+  createOrReuseWorktree,
+  inspectSandboxUnsavedWork,
+  resetSandboxToBaseHead,
+  syncRequirementMirrorToSandbox,
+} from "../../core/worktree.ts";
 import { ProjectApiContext, jsonResponse, readBody, readStringArray } from "./shared.ts";
 
 function parseDecisionSelections(raw: unknown): DecisionSelectionInput[] {
@@ -332,11 +339,20 @@ export async function handleRequirementWorkflowRoutes(req: Request, url: URL, me
   if (method === "POST" && sub === "verify") {
     const body = await readBody(req);
     const timeoutMs = typeof body.timeoutMs === "number" ? body.timeoutMs : undefined;
+    // 父需求收口前的可选总回归允许在 planning 阶段记录验证证据，并且必须连同可选条件一起运行；
+    // 普通验证仍只跑必需条件，避免可选副作用命令被意外执行。
+    const isParentClose = body.purpose === "parent_close";
+    const allowPlanning = isParentClose;
     deps.broadcastUi({ type: "verify.started", root: base, id, at: Date.now() });
     try {
       if (body.all === true || typeof body.command !== "string") {
         const force = body.force !== false;
-        const res = await runAllVerifications(base, id, { timeoutMs, force });
+        const res = await runAllVerifications(base, id, {
+          timeoutMs,
+          force,
+          allowPlanning,
+          includeOptional: isParentClose,
+        });
         deps.broadcastUi({ type: "workbench.updated", reason: "verified", root: base, id, at: Date.now() });
         return jsonResponse({ detail: res.detail, runs: res.runs.map((r) => r.record) });
       }
@@ -347,12 +363,44 @@ export async function handleRequirementWorkflowRoutes(req: Request, url: URL, me
         command: body.command,
         criterionIds,
         timeoutMs,
+        allowPlanning,
       });
       deps.broadcastUi({ type: "workbench.updated", reason: "verified", root: base, id, at: Date.now() });
       return jsonResponse({ detail: res.detail, runs: [res.record] });
     } finally {
       deps.broadcastUi({ type: "verify.finished", root: base, id, at: Date.now() });
     }
+  }
+
+  if (method === "POST" && sub === "complete-parent") {
+    const body = await readBody(req);
+    // 运行事实只从内存执行器读取；只读咨询（ask）不阻塞收口。
+    const activeRunIds = deps.executor
+      .getActiveRuns(base)
+      .filter((run) => run.requirementId === id && run.action !== "ask")
+      .map((run) => run.id);
+    const sandboxInfo = inspectSandboxUnsavedWork(base, id);
+    const sandbox = sandboxInfo.hasSandbox
+      ? {
+          hasUnsavedWork: sandboxInfo.hasUnsavedWork,
+          aheadCount: sandboxInfo.aheadCount,
+          dirtyFiles: sandboxInfo.dirtyFiles,
+        }
+      : null;
+    const detail = await completeParentRequirement(base, id, {
+      expectedRevision: typeof body.expectedRevision === "number" ? body.expectedRevision : undefined,
+      note: typeof body.note === "string" ? body.note : undefined,
+      activeRunIds,
+      sandbox,
+    });
+    deps.previewManager?.stopPreview(base, id, "cleanup");
+    const sandboxCleanup =
+      sandboxInfo.hasSandbox && !sandboxInfo.hasUnsavedWork
+        ? cleanupSandboxOnCancel(base, id, {})
+        : undefined;
+    deps.broadcastUi({ type: "workbench.updated", reason: "parent.completed", root: base, id, at: Date.now() });
+    deps.broadcastUi({ type: "hub.updated", reason: "parent.completed", root: base, id, at: Date.now() });
+    return jsonResponse({ detail, ...(sandboxCleanup ? { sandboxCleanup } : {}) });
   }
 
   if (method === "POST" && sub === "accept") {

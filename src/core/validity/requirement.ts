@@ -225,6 +225,62 @@ export function evaluateRequirement(
     const snap = options.acceptanceSnapshot ?? null;
     const snapStatus: AcceptanceArtifactStatus =
       options.acceptanceSnapshotStatus ?? (snap ? "available" : acc.snapshot ? "missing" : "none");
+
+    // 聚合收口不是代码验收：明确返回 aggregated，避免误判为“历史快照缺失”。
+    if (acc.aggregate) {
+      const verifications = evaluateVerifications(state, currentCodeSnapshotHash);
+      const coverage = evaluateCriteriaCoverage(state, verifications, currentCodeSnapshotHash);
+      const acceptanceGate = { ok: true, blockers: [] as string[] };
+      const { banner, needsDecision, decisionReason, decisionReasonKey, decisionReasonParams } = deriveActionBanner(
+        state,
+        approval,
+        coverage,
+        acceptanceGate,
+        reviewValidity,
+        verifications,
+        currentCodeSnapshotHash,
+      );
+      const provenance: EvidenceProvenance = {
+        context: "aggregated",
+        coverageSource: verifications.length > 0 ? "live" : "unavailable",
+        artifactStatus: "none",
+        reason: null,
+        reasonKey: "core.evidence.aggregateClose",
+        acceptedAt: acc.acceptedAt,
+        snapshotId: null,
+        snapshotPath: null,
+        snapshotCapturedAt: null,
+        specHash: acc.specHash,
+        codeSnapshotHash: acc.codeSnapshotHash,
+        verificationIds: [...acc.verificationIds],
+        diffStatus: "unavailable",
+        diffBytes: 0,
+        diffTruncated: false,
+        fileCount: 0,
+        commitCount: 0,
+        baselineHead: state.baseline?.head ?? null,
+        observedHead: null,
+        scopeNote: null,
+      };
+      return {
+        approval,
+        verifications,
+        coverage,
+        acceptanceGate,
+        reviewValidity,
+        designReviewValidity,
+        baselineOnlyWarning,
+        banner,
+        needsDecision,
+        decisionReason,
+        ...(decisionReasonKey ? { decisionReasonKey } : {}),
+        ...(decisionReasonParams ? { decisionReasonParams } : {}),
+        evidenceContext: "aggregated",
+        provenance,
+        aggregateClose: acc.aggregate,
+      };
+    }
+
     const snapMatches =
       snap !== null &&
       snapStatus === "available" &&

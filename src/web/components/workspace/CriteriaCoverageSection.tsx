@@ -52,16 +52,26 @@ export function CriteriaCoverageSection({
           {validity.evidenceContext !== "live" && (
             <Badge
               size="sm"
-              variant={validity.evidenceContext === "accepted" ? "success" : "warning"}
+              variant={
+                validity.evidenceContext === "accepted" || validity.evidenceContext === "aggregated"
+                  ? "success"
+                  : "warning"
+              }
               data-testid="coverage-context-badge"
             >
               <Icon
-                icon={validity.evidenceContext === "accepted" ? ShieldCheck : AlertTriangle}
+                icon={
+                  validity.evidenceContext === "accepted" || validity.evidenceContext === "aggregated"
+                    ? ShieldCheck
+                    : AlertTriangle
+                }
                 size={14}
               />{" "}
-              {validity.evidenceContext === "accepted"
-                ? t(language, "spec.coverageAccepted")
-                : t(language, "spec.coverageLegacy")}
+              {validity.evidenceContext === "aggregated"
+                ? t(language, "spec.coverageAggregated")
+                : validity.evidenceContext === "accepted"
+                  ? t(language, "spec.coverageAccepted")
+                  : t(language, "spec.coverageLegacy")}
             </Badge>
           )}
         </div>

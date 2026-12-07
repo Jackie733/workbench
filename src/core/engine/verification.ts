@@ -38,6 +38,8 @@ export async function recordVerification(
     record: VerificationRecord;
     rawLog: string;
     currentCodeSnapshotHash?: string | null;
+    /** 父需求收口前的可选总回归允许在 planning 阶段记录证据。 */
+    allowPlanning?: boolean;
   },
 ): Promise<RequirementDetail> {
   const record = validateVerificationRecord(input.record);
@@ -46,7 +48,7 @@ export async function recordVerification(
     if (state.stage === "done" || state.stage === "cancelled") {
       throw new WorkbenchError("invalid_transition", `终态需求（${state.stage}）不能记录新的验证结果`);
     }
-    if (state.stage !== "coding") {
+    if (state.stage !== "coding" && !(input.allowPlanning === true && state.stage === "planning")) {
       throw new WorkbenchError(
         "approval_required",
         `当前阶段（${state.stage}）不能记录验证证据；必须先获得人类方案批准并进入编码阶段`,
@@ -215,6 +217,19 @@ export async function getRequirementDiff(
   const { state } = bundle;
 
   if (state.stage === "done" && !options.live) {
+    if (state.acceptance?.aggregate) {
+      return {
+        context: "aggregated",
+        status: "unavailable",
+        reason: "聚合收口没有独立的代码差异快照；请查看各子需求的验收证据",
+        reasonKey: "core.diff.aggregateClose",
+        acceptedAt: state.acceptance.acceptedAt,
+        snapshotId: null,
+        snapshotCapturedAt: null,
+        scopeNote: null,
+        observation: null,
+      };
+    }
     if (bundle.acceptanceSnapshotStatus === "available" && bundle.acceptanceSnapshot) {
       const snap = bundle.acceptanceSnapshot;
       const obs = buildSnapshotGitObservation(snap);

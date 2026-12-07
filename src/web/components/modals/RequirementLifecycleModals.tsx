@@ -8,6 +8,7 @@ import {
   submitAcceptance,
   submitAcceptOverride,
   submitLifecycle,
+  submitParentComplete,
   submitRevisePlan,
 } from "../../queries.ts";
 import { t } from "../../i18n.ts";
@@ -141,6 +142,91 @@ export function AcceptModal({ m, common }: { m: ModalVariant<"accept"> | ModalVa
           }
         >
           {t(language, ordinary ? "accept.exitAccept" : "acceptOverride.confirm")}
+        </AsyncButton>
+      </DialogFooter>
+    </ModalShell>
+  );
+}
+
+export function ParentCompleteModal({ m, common }: { m: ModalVariant<"parent_complete">; common: ModalCommonProps }) {
+  const { language, busy, setModal, close, detail, runLocked } = common;
+  const aggregate = detail?.parentAggregate;
+  const hasCommandCriteria = Boolean(detail?.state.criteria.some((criterion) => Boolean(criterion.command)));
+  return (
+    <ModalShell onClose={close} testId="parent-complete-modal" hasExplicitTitle>
+      <DialogHeader>
+        <DialogTitle className="flex items-center gap-2">
+          <span>{t(language, "parentComplete.title")}</span>
+        </DialogTitle>
+        <DialogDescription>{t(language, "parentComplete.desc")}</DialogDescription>
+      </DialogHeader>
+      <DialogPanel className="space-y-3">
+        {runLocked && <RunLockNotice />}
+        {detail && (
+          <div
+            className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md border bg-muted/35 px-3 py-2 text-xs text-muted-foreground tabular-nums"
+            data-testid="parent-complete-recap"
+          >
+            <span className="font-mono font-medium text-foreground">{detail.state.id}</span>
+            <span>·</span>
+            <span>
+              {t(language, "parentComplete.recap", {
+                completed: aggregate?.completedCount ?? 0,
+                cancelled: aggregate?.cancelledCount ?? 0,
+              })}
+            </span>
+          </div>
+        )}
+        <div>
+          <Label htmlFor="parent-complete-note" className="mb-1 block text-xs text-muted-foreground font-normal">
+            {t(language, "parentComplete.noteLabel")}
+          </Label>
+          <Textarea
+            id="parent-complete-note"
+            data-testid="parent-complete-note"
+            value={m.note}
+            placeholder={t(language, "parentComplete.notePlaceholder")}
+            onChange={(e) =>
+              setModal((prev) => (prev?.kind === "parent_complete" ? { ...prev, note: e.target.value } : prev))
+            }
+          />
+        </div>
+        {hasCommandCriteria && (
+          <Label className="flex items-start gap-2 text-[13px] font-normal">
+            <Checkbox
+              data-testid="parent-complete-run-verify"
+              checked={m.runVerification}
+              onCheckedChange={(checked) =>
+                setModal((prev) =>
+                  prev?.kind === "parent_complete" ? { ...prev, runVerification: Boolean(checked) } : prev,
+                )
+              }
+            />
+            <span>
+              <span className="block">{t(language, "parentComplete.runVerify")}</span>
+              <span className="muted xs mt-0.5 block font-normal">
+                {t(language, "parentComplete.verifyHint")}
+              </span>
+            </span>
+          </Label>
+        )}
+      </DialogPanel>
+      <DialogFooter>
+        <Button variant="ghost" type="button" onClick={close}>
+          {t(language, "common.cancel")}
+        </Button>
+        <AsyncButton
+          variant="default"
+          type="button"
+          data-testid="confirm-parent-complete-btn"
+          disabled={busy || runLocked}
+          onAction={() =>
+            detail
+              ? submitParentComplete(detail, m.note, { runVerification: m.runVerification })
+              : undefined
+          }
+        >
+          {t(language, "parentComplete.confirm")}
         </AsyncButton>
       </DialogFooter>
     </ModalShell>

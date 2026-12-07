@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ChevronRight, Lock, Pencil, Trash2 } from "lucide-react";
+import { ChevronRight, Lock, Pencil, ShieldCheck, Trash2 } from "lucide-react";
 import type { RequirementDetail } from "../../../core/types.ts";
 import { api } from "../../api.ts";
-import { t } from "../../i18n.ts";
+import { formatDateTime, t } from "../../i18n.ts";
 import {
   dispatchDesignReview,
   guardRequirementRunLock,
@@ -884,6 +884,37 @@ export function SpecDesignTab({
             </div>
             <CollapsiblePanel>
               <div className="doc-collapsible-body divide-y divide-border">
+                {d.state.acceptance?.aggregate && (
+                  <div className="flex items-center gap-2 px-2 py-2 text-xs text-muted-foreground" data-testid="parent-closed-badge">
+                    <Badge size="sm" variant="success">
+                      <Icon icon={ShieldCheck} size={14} />
+                      {t(language, "spec.parentClosedBadge", {
+                        time: formatDateTime(language, d.state.acceptance.aggregate.completedAt),
+                      })}
+                    </Badge>
+                  </div>
+                )}
+                {!d.state.acceptance?.aggregate &&
+                  d.parentAggregate?.ready &&
+                  d.state.stage !== "done" &&
+                  d.state.stage !== "cancelled" && (
+                    <div
+                      className="flex flex-wrap items-center justify-between gap-2 px-2 py-2"
+                      data-testid="parent-complete-card"
+                    >
+                      <span className="text-[13px]">{t(language, "spec.parentReadyHint")}</span>
+                      <Button
+                        type="button"
+                        variant="default"
+                        size="sm"
+                        data-testid="parent-complete-card-btn"
+                        disabled={busy || runLocked}
+                        onClick={() => setModal({ kind: "parent_complete", note: "", runVerification: false })}
+                      >
+                        {t(language, "spec.parentCloseBtn")}
+                      </Button>
+                    </div>
+                  )}
                 {d.subRequirements.map((child) => {
                   const meta = STAGE_META[child.stage];
                   return (

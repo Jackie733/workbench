@@ -110,6 +110,8 @@ export type {
   ApprovalRecord,
   ReviewDisposition,
   AcceptanceRecord,
+  AggregateAcceptance,
+  ParentAggregateStatus,
   BaselineSnapshot,
   TimelineEventKind,
   DiscussionKind,

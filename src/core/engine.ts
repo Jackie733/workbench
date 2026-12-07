@@ -58,6 +58,7 @@ export {
   spawnSubRequirements,
   requestChanges,
   cancelRequirement,
+  completeParentRequirement,
   reopenRequirement,
   saveHandoffMarkdown,
   syncRequirementBaseline,

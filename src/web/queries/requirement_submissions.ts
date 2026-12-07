@@ -313,6 +313,43 @@ export async function submitLifecycle(
   }
 }
 
+/** 人类确认后收口父需求；可选先运行父需求自身的总回归命令。 */
+export async function submitParentComplete(
+  detail: RequirementDetail,
+  note: string,
+  opts: { runVerification: boolean },
+): Promise<void> {
+  const requestProjectId = useUiStore.getState().activeProjectId;
+  const id = detail.state.id;
+  if (guardRequirementRunLock(id)) return;
+  const ui = useUiStore.getState();
+  const modalInstanceId = ui.modalInstanceId;
+  let expectedRevision = detail.state.revision;
+
+  if (opts.runVerification && detail.state.criteria.some((criterion) => Boolean(criterion.command))) {
+    const verified = await runBusy(() => api.verify(id, { all: true, purpose: "parent_close" }, requestProjectId));
+    if (!verified) return;
+    const failedCount = verified.runs.filter((run) => !run.passed).length;
+    if (failedCount > 0) {
+      ui.showToastKey("toast.parentVerifyFailed", { failed: failedCount }, true);
+      return;
+    }
+    expectedRevision = verified.detail.state.revision;
+    ui.showToastKey("toast.parentVerifyPassed");
+  }
+
+  const trimmedNote = note.trim();
+  const res = await runBusy(() =>
+    api.completeParent(id, {
+      expectedRevision,
+      ...(trimmedNote ? { note: trimmedNote } : {}),
+    }, requestProjectId),
+  );
+  if (!res) return;
+  if (useUiStore.getState().activeProjectId === requestProjectId) ui.closeModal(modalInstanceId);
+  ui.showToastKey("toast.parentCompleted", { id });
+}
+
 export async function submitAnnotation(
   reqId: string,
   anchor: string,
