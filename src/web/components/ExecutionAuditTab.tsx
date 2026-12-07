@@ -201,7 +201,7 @@ function ExecutionAuditTabInner({
       <section className="doc-section">
         <div className="doc-section-head">
           <h3>{t(language, "audit.runsTableTitle")}</h3>
-          <Button size="xs" variant="ghost" type="button" onClick={() => void openHandoff(d.state.id)}>
+          <Button size="xs" variant="ghost" type="button" data-testid="view-handoff-btn" onClick={() => void openHandoff(d.state.id)}>
             {t(language, "timeline.viewHandoff")}
           </Button>
         </div>

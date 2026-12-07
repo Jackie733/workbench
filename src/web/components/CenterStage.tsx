@@ -35,6 +35,7 @@ import {
   renameProjectThread,
   runBusy,
   sendProjectThreadMessage,
+  setRequirementTierAction,
   startNewProjectThread,
   useActiveThreadId,
   useDeliveryQuery,
@@ -56,6 +57,7 @@ import {
   formatDurationHuman,
   getPendingRefineAnnotations,
 } from "../state.ts";
+import { useDraftStore } from "../stores/draftStore.ts";
 import { useStreamStore } from "../stores/streamStore.ts";
 import { useUiStore } from "../stores/uiStore.ts";
 import { AttachmentGallery } from "./AttachmentGallery.tsx";
@@ -66,6 +68,7 @@ import { ChatEmptyState, ChatMessage } from "./chat/index.ts";
 import { ConsoleMarkdown } from "./ConsoleMarkdown.tsx";
 import { DiscussStreamCard } from "./DiscussStreamCard.tsx";
 import { Icon } from "./Icon.tsx";
+import { ApprovalInlineList } from "./right-drawer/ApprovalInlineCard.tsx";
 import { useDrawerRunIds } from "./right-drawer/streamHooks.ts";
 import { ThreadActionList } from "./ThreadActionCard.tsx";
 import { Alert, AlertDescription } from "./ui/alert.tsx";
@@ -74,6 +77,7 @@ import { Badge } from "./ui/badge.tsx";
 import { Button } from "./ui/button.tsx";
 import { Input } from "./ui/input.tsx";
 import { ScrollArea } from "./ui/scroll-area.tsx";
+import { InlineDecisionCard } from "./workspace/InlineDecisionCard.tsx";
 import { WorkspaceLoadingState } from "./WorkspaceLoadingState.tsx";
 import type { ConfirmApproval } from "./workspace/shared.tsx";
 
@@ -120,6 +124,8 @@ export function CenterStage() {
   const showToastKey = useUiStore((s) => s.showToastKey);
   const triggerAnchorHighlight = useUiStore((s) => s.triggerAnchorHighlight);
   const focusedRunTrack = useUiStore((s) => s.focusedRunTrack);
+  const focusRunTrack = useUiStore((s) => s.focusRunTrack);
+  const setComposerIntent = useDraftStore((s) => s.setComposerIntent);
 
   const activeRuns = useStreamStore((s) => s.activeRuns);
   const pendingApprovalsByRun = useStreamStore((s) => s.pendingApprovalsByRun);
@@ -169,13 +175,15 @@ export function CenterStage() {
   const [confirmingDeleteThread, setConfirmingDeleteThread] = useState(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const feedViewportRef = useRef<HTMLDivElement | null>(null);
+  const pendingCardRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => () => clearTimeout(copyTimerRef.current), []);
 
   useEffect(() => {
     setApprovalConfirm(null);
     setTimelineFilter("all");
-  }, [activeProjectId, selectedId, d?.state.stage]);
+    setComposerIntent(null);
+  }, [activeProjectId, selectedId, d?.state.stage, setComposerIntent]);
 
   useEffect(() => {
     setRenamingThread(false);
@@ -239,10 +247,10 @@ export function CenterStage() {
           entry: disc,
         });
       }
-      // Also include thread messages specifically tied to this requirement (or active thread if shared)
+      // 严格隔离：需求视图只展示显式绑定当前需求的对话消息，避免未绑定需求的项目自由聊天串流进来。
       const threadMsgs = thread?.messages ?? [];
       for (const msg of threadMsgs) {
-        if (msg.focusedReqId && msg.focusedReqId !== d.state.id) continue;
+        if (msg.focusedReqId !== d.state.id) continue;
         items.push({
           kind: "thread_msg",
           at: msg.at,
@@ -433,11 +441,6 @@ export function CenterStage() {
   const canMerge = Boolean(s?.stage === "done" && !pendingWrapup && !mergedPr && reqData?.sandbox && deliveryPreview?.canMergeLocal);
   const canSyncPr = Boolean(s?.stage === "done" && s.github?.pr);
   const canApplySandbox = Boolean(s?.stage === "done" && !pendingWrapup && !mergedPr && reqData?.sandbox);
-  const deliveryOptions = canMerge || canSyncPr || canApplySandbox;
-  const stageMenuLabel = t(
-    language,
-    deliveryOptions && filteredOtherActions.length === 0 ? "ws.deliveryOptions" : "ws.actionDetails",
-  );
 
   const openDeliverModal = (preferPr?: boolean, explicitMode?: "local" | "pr" | "local_merge") => {
     if (!s || guardRequirementRunLock(s.id)) return;
@@ -531,12 +534,32 @@ export function CenterStage() {
     }
   };
 
+  const focusComposerInput = () => {
+    if (typeof window === "undefined") return;
+    requestAnimationFrame(() => {
+      const el = document.getElementById("discuss-input") as HTMLTextAreaElement | null;
+      el?.focus();
+    });
+  };
+
   const runBannerAction = (action: BannerAction) => {
     if (!d) return;
     const label = translateRef(language, action.labelKey, action.label, action.labelParams);
     const run = (resetSandbox: boolean) => handleBannerAction(d, action.id, { resetSandbox });
+    if (action.id === "request_changes") {
+      setMoreMenuOpen(false);
+      setComposerIntent({ kind: "request_changes", reqId: d.state.id, dispatchAgent: true });
+      focusComposerInput();
+      return;
+    }
+    if (action.id === "revise_plan") {
+      setMoreMenuOpen(false);
+      setComposerIntent({ kind: "revise_plan", reqId: d.state.id, dispatchAgent: true });
+      focusComposerInput();
+      return;
+    }
     if (action.id === "focus_manual_checks") {
-      if (workspaceTab !== "spec" && workspaceTab !== "changes") setWorkspaceTab("spec");
+      if (workspaceTab !== "changes") setWorkspaceTab("changes");
       setDrawerOpen(true);
       if (typeof window !== "undefined") {
         window.setTimeout(() => {
@@ -553,6 +576,19 @@ export function CenterStage() {
       return confirmApproval(label, run);
     }
     return run(false);
+  };
+
+  const hasPendingApprovals = pendingApprovals.length > 0;
+  const hasPendingDecisions = Boolean(
+    d && !isArchived && s?.stage === "planning" && (s.pendingDecisions?.length ?? 0) > 0,
+  );
+  const scrollToPendingCard = () => {
+    pendingCardRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+  };
+  const scrollToLiveRun = () => {
+    if (!activeTaskRun) return;
+    setTimelineFilter("all");
+    focusRunTrack(activeTaskRun.id);
   };
 
   const isImplOrAccept = s?.stage === "coding";
@@ -575,18 +611,11 @@ export function CenterStage() {
           onTimelineFilterChange={setTimelineFilter}
           filteredOtherActions={filteredOtherActions}
           allStageActionIds={allStageActionIds}
-          canRunModel={canRunModel}
-          canMerge={canMerge}
-          canSyncPr={canSyncPr}
           canApplySandbox={canApplySandbox}
-          deliveryOptions={deliveryOptions}
-          stageMenuLabel={stageMenuLabel}
           isGiteeProject={isGiteeProject}
           isArchived={isArchived}
           completionStatus={completionStatus}
           onRunBannerAction={runBannerAction}
-          onOpenDeliverModal={openDeliverModal}
-          onSyncPrStatus={syncPrStatus}
           onApplySandboxChanges={applySandboxChanges}
           onOpenRestoreDialog={openRestoreDialog}
         />
@@ -713,7 +742,7 @@ export function CenterStage() {
         }}
       >
         <div className="center-timeline-inner">
-          {timelineItems.length === 0 && !activeStreamRunId && !activeError ? (
+          {timelineItems.length === 0 && !activeStreamRunId && !activeError && !hasPendingApprovals && !hasPendingDecisions ? (
             <ChatEmptyState
               icon={<Icon icon={MessageSquare} size={16} />}
               title={d ? d.state.title : t(language, "drawer.tab.discuss")}
@@ -992,6 +1021,33 @@ export function CenterStage() {
 
           {activeStreamRunId && <LiveDiscussStreamSlot runId={activeStreamRunId} language={language} />}
 
+          {(hasPendingApprovals || hasPendingDecisions) && (
+            <div ref={pendingCardRef} className="center-timeline-interactive-slot" data-testid="timeline-interactive-card">
+              {hasPendingApprovals ? (
+                <section className="timeline-approval-card" data-testid="timeline-approval-card">
+                  <div className="flex items-center gap-2 mb-2">
+                    <Badge size="sm" variant="warning">
+                      <span>{t(language, "sidebar.inboxApprovalBadge")}</span>
+                      <span data-testid="drawer-console-approval-badge">{pendingApprovals.length}</span>
+                    </Badge>
+                    <span className="text-xs font-medium text-foreground">
+                      {t(language, "sidebar.inboxApprovalSub", { count: pendingApprovals.length })}
+                    </span>
+                  </div>
+                  <ApprovalInlineList items={pendingApprovals} language={language} />
+                </section>
+              ) : hasPendingDecisions && d ? (
+                <section className="timeline-decision-card" data-testid="timeline-decision-card">
+                  <InlineDecisionCard
+                    d={d}
+                    runLocked={runningThis}
+                    confirmApproval={confirmApproval}
+                  />
+                </section>
+              ) : null}
+            </div>
+          )}
+
           {!activeStreamRunId && activeError && (
             <Alert variant="error" className="text-xs" data-testid="discuss-ask-error-card">
               <Icon icon={AlertTriangle} size={14} />
@@ -1076,6 +1132,9 @@ export function CenterStage() {
         canReview={canReview}
         canSyncCompletion={canSyncCompletion}
         canDeliver={canDeliver}
+        canMerge={canMerge}
+        canSyncPr={canSyncPr}
+        canApplySandbox={canApplySandbox}
         pendingWrapup={pendingWrapup}
         canRetryLocalWrapup={canRetryLocalWrapup}
         prPlatformLabel={prPlatformLabel}
@@ -1086,11 +1145,19 @@ export function CenterStage() {
         canResetSandbox={canResetSandbox}
         dirtyBaseline={dirtyBaseline}
         onClearApprovalConfirm={() => setApprovalConfirm(null)}
-        onConfirmApproval={confirmApproval}
         onRunBannerAction={runBannerAction}
         onSyncCompletion={syncCompletion}
         onOpenDeliverModal={openDeliverModal}
+        onSyncPrStatus={syncPrStatus}
+        onApplySandboxChanges={applySandboxChanges}
         onOpenRestoreDialog={openRestoreDialog}
+        onScrollToPendingCard={scrollToPendingCard}
+        onScrollToLiveRun={scrollToLiveRun}
+        onChangeTier={
+          d && !isArchived && !isReadonlyStage
+            ? (nextTier) => setRequirementTierAction(d, nextTier)
+            : undefined
+        }
       />
     </div>
   );

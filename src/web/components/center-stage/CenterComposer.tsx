@@ -3,12 +3,14 @@ import {
   AlertTriangle,
   ArrowUp,
   ChevronDown,
-  ChevronUp,
+  CornerDownLeft,
   Loader2,
+  Lock,
   Paperclip,
-  Search,
+  RotateCcw,
   ShieldAlert,
   Square,
+  Wrench,
   X,
 } from "lucide-react";
 import {
@@ -20,12 +22,17 @@ import {
   type BannerAction,
   type PendingApprovalItem,
   type RequirementDetail,
+  type RequirementTier,
 } from "../../../core/types.ts";
 import { api } from "../../api.ts";
-
-type RequirementDetailPayload = Awaited<ReturnType<typeof api.getRequirement>>;
-type DeliveryPreviewPayload = Awaited<ReturnType<typeof api.getDelivery>>;
-import { describeClientErrorRef, t, translateRef, type LocalizedError, type UiLanguage } from "../../i18n.ts";
+import {
+  describeClientErrorRef,
+  formatAgentActionLabel,
+  t,
+  translateRef,
+  type LocalizedError,
+  type UiLanguage,
+} from "../../i18n.ts";
 import {
   ATTACHMENT_ACCEPT_ATTR,
   extractClipboardFiles,
@@ -36,27 +43,46 @@ import {
 import {
   cancelRun,
   cancelThreadRunAction,
+  resolveEffectiveRouting,
   runRefineFromDrawer,
   sendProjectThreadMessage,
   steerRequirementRunAction,
   steerThreadRunAction,
+  submitFeedback,
+  submitRevisePlan,
   triggerActiveRun,
+  useHubStateQuery,
+  useProjectQuery,
 } from "../../queries.ts";
-import { useDraftStore } from "../../stores/draftStore.ts";
+import { activeRunnerChoice, formatReviewFixFeedback } from "../../state.ts";
+import { resolveRunnerOverride, useDraftStore } from "../../stores/draftStore.ts";
 import { useStreamStore } from "../../stores/streamStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
 import { Icon } from "../Icon.tsx";
-import { RunnerSelect } from "../Primitives.tsx";
-import { ApprovalInlineList } from "../right-drawer/ApprovalInlineCard.tsx";
+import { LiveTimer, RunnerSelect } from "../Primitives.tsx";
 import { Alert, AlertDescription } from "../ui/alert.tsx";
 import { AsyncButton } from "../ui/async-button.tsx";
 import { Badge } from "../ui/badge.tsx";
 import { Button } from "../ui/button.tsx";
+import { Checkbox } from "../ui/checkbox.tsx";
 import { Composer, ComposerActionGroup, ComposerActions, ComposerHeader, ComposerInput } from "../ui/composer.tsx";
-import { InlineDecisionCard } from "../workspace/InlineDecisionCard.tsx";
-import { ApprovalConfirmation, BannerText, LiveAgentRows, type ConfirmApproval } from "../workspace/shared.tsx";
+import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu.tsx";
+import { ReviewActionButton } from "../ui/ReviewActionButton.tsx";
+import { ApprovalConfirmation, BannerText } from "../workspace/shared.tsx";
+
+type RequirementDetailPayload = Awaited<ReturnType<typeof api.getRequirement>>;
+type DeliveryPreviewPayload = Awaited<ReturnType<typeof api.getDelivery>>;
 
 const EMPTY_ATTACHMENTS: AttachmentMeta[] = [];
+
+const LEAD_DISPATCH_ACTIONS = new Set<string>([
+  "dispatch_design",
+  "approve_and_implement",
+  "authorize_fast_track",
+  "dispatch_implement",
+  "dispatch_fix",
+  "dispatch_fix_review",
+]);
 
 export function CenterComposer({
   d,
@@ -77,6 +103,9 @@ export function CenterComposer({
   canReview,
   canSyncCompletion,
   canDeliver,
+  canMerge,
+  canSyncPr,
+  canApplySandbox,
   pendingWrapup,
   canRetryLocalWrapup,
   prPlatformLabel,
@@ -87,11 +116,15 @@ export function CenterComposer({
   canResetSandbox,
   dirtyBaseline,
   onClearApprovalConfirm,
-  onConfirmApproval,
   onRunBannerAction,
   onSyncCompletion,
   onOpenDeliverModal,
+  onSyncPrStatus,
+  onApplySandboxChanges,
   onOpenRestoreDialog,
+  onScrollToPendingCard,
+  onScrollToLiveRun,
+  onChangeTier,
 }: {
   d: RequirementDetail | null;
   reqData?: RequirementDetailPayload;
@@ -111,6 +144,9 @@ export function CenterComposer({
   canReview: boolean;
   canSyncCompletion: boolean;
   canDeliver: boolean;
+  canMerge: boolean;
+  canSyncPr: boolean;
+  canApplySandbox: boolean;
   pendingWrapup: boolean;
   canRetryLocalWrapup: boolean;
   prPlatformLabel: string;
@@ -121,11 +157,15 @@ export function CenterComposer({
   canResetSandbox: boolean;
   dirtyBaseline: boolean;
   onClearApprovalConfirm: () => void;
-  onConfirmApproval: ConfirmApproval;
   onRunBannerAction: (action: BannerAction) => Promise<void> | void;
   onSyncCompletion: () => Promise<void>;
   onOpenDeliverModal: (preferPr?: boolean, explicitMode?: "local" | "pr" | "local_merge") => void;
+  onSyncPrStatus: () => Promise<void>;
+  onApplySandboxChanges: () => Promise<void>;
   onOpenRestoreDialog: () => void;
+  onScrollToPendingCard: () => void;
+  onScrollToLiveRun: () => void;
+  onChangeTier?: (nextTier: RequirementTier) => Promise<void> | void;
 }) {
   const reqId = d?.state.id ?? "";
   const projKey = activeProjectId || "__local__";
@@ -134,11 +174,31 @@ export function CenterComposer({
   const threadDraft = useDraftStore((s) => s.threadDraftByProject[projKey] ?? "");
   const rawThreadAnchor = useDraftStore((s) => s.threadAnchorByProject[projKey] ?? null);
   const threadAttachments = useDraftStore((s) => s.threadAttachmentsByProject[projKey] ?? EMPTY_ATTACHMENTS);
+  const composerIntent = useDraftStore((s) => s.composerIntent);
+  const runnerOverrides = useDraftStore((s) => s.runnerOverrides);
   const setThreadDraft = useDraftStore((s) => s.setThreadDraft);
   const setThreadAnchor = useDraftStore((s) => s.setThreadAnchor);
   const setThreadAttachments = useDraftStore((s) => s.setThreadAttachments);
   const setDiscussDraft = useDraftStore((s) => s.setDiscussDraft);
   const setDiscussAnchor = useDraftStore((s) => s.setDiscussAnchor);
+  const setComposerIntent = useDraftStore((s) => s.setComposerIntent);
+
+  const { data: hub } = useHubStateQuery();
+  const { data: project } = useProjectQuery(activeProjectId ?? hub?.activeProjectId ?? null);
+  const routing = resolveEffectiveRouting(project);
+  const leadOverride = resolveRunnerOverride(runnerOverrides, d ? defaultAct : "ask");
+  const leadChoice = activeRunnerChoice(
+    leadOverride?.key ?? "",
+    routing,
+    d ? defaultAct : "ask",
+    leadOverride?.effort ?? "",
+    d?.state.tier ?? "standard",
+  );
+  const leadModelFull =
+    leadChoice.harness && leadChoice.model ? `${leadChoice.harness}/${leadChoice.model}` : "";
+
+  const activeIntent =
+    d && composerIntent && composerIntent.reqId === d.state.id && !isArchived ? composerIntent : null;
 
   const activeAnchor =
     rawThreadAnchor && (!rawThreadAnchor.reqId || rawThreadAnchor.reqId === reqId)
@@ -163,7 +223,7 @@ export function CenterComposer({
   const canSteer = Boolean(steerableStreamRun || steerableTaskRun);
 
   const [steerSending, setSteerSending] = useState(false);
-  const [trayCollapsed, setTrayCollapsed] = useState(false);
+  const [intentSubmitting, setIntentSubmitting] = useState(false);
   const [attachmentUploading, setAttachmentUploading] = useState(false);
   const [attachmentError, setAttachmentError] = useState<LocalizedError | null>(null);
   const [attachmentPreviews, setAttachmentPreviews] = useState<Record<string, string>>({});
@@ -171,13 +231,6 @@ export function CenterComposer({
   const attachmentInputRef = useRef<HTMLInputElement | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const dragDepthRef = useRef(0);
-
-  // Auto-expand tray when high-priority approvals or confirmation appear
-  useEffect(() => {
-    if (pendingApprovals.length > 0 || approvalConfirm) {
-      setTrayCollapsed(false);
-    }
-  }, [pendingApprovals.length, approvalConfirm]);
 
   useEffect(() => {
     if (consoleSteerFocusNonce === 0) return;
@@ -296,6 +349,25 @@ export function CenterComposer({
     }
   };
 
+  const handleIntentSubmit = async () => {
+    if (!activeIntent || !d || intentSubmitting || busy || Boolean(activeTaskRun)) return;
+    const text = threadDraft.trim();
+    if (!text) return;
+    setIntentSubmitting(true);
+    try {
+      if (activeIntent.kind === "request_changes") {
+        await submitFeedback(d, text, activeIntent.dispatchAgent);
+      } else {
+        await submitRevisePlan(d, text, activeIntent.dispatchAgent);
+      }
+      setComposerIntent(null);
+      setThreadDraft(activeProjectId, "");
+      if (reqId) setDiscussDraft(reqId, "");
+    } finally {
+      setIntentSubmitting(false);
+    }
+  };
+
   const stopActiveRun = () => {
     if (activeThreadRunId && activeThreadId) {
       return cancelThreadRunAction(activeThreadId, activeThreadRunId);
@@ -319,7 +391,9 @@ export function CenterComposer({
     d && !isArchived && s?.stage === "planning" && (s.pendingDecisions?.length ?? 0) > 0,
   );
   const showDockedTray = Boolean(d || hasPendingApprovals);
-  const hasAttachmentsOrAnchor = Boolean(activeAnchor || threadAttachments.length > 0 || attachmentError);
+  const hasDeliveryOptions = canMerge || canSyncPr || canApplySandbox;
+  const hasAttachmentsOrAnchor = Boolean(activeIntent || activeAnchor || threadAttachments.length > 0 || attachmentError);
+  const canSubmitIntent = Boolean(activeIntent && !busy && !runningThis && !intentSubmitting && threadDraft.trim());
   const canSendComposer =
     !busy &&
     !attachmentUploading &&
@@ -328,6 +402,22 @@ export function CenterComposer({
 
   const renderBannerAction = (action: BannerAction, variant: "default" | "outline") => {
     const label = translateRef(language, action.labelKey, action.label, action.labelParams);
+    if (action.id === "dispatch_review" || action.id === "dispatch_design_review") {
+      return (
+        <ReviewActionButton
+          key={`${reqId}:${action.id}`}
+          label={label}
+          testId={`action-${action.id}`}
+          variant={variant}
+          disabled={busy || runningThis || Boolean(action.disabledReason)}
+          onAction={() => onRunBannerAction(action)}
+        />
+      );
+    }
+    const modelHint =
+      LEAD_DISPATCH_ACTIONS.has(action.id) && leadModelFull
+        ? `${label} · ${leadModelFull}`
+        : label;
     return (
       <AsyncButton
         key={`${reqId}:${action.id}`}
@@ -336,7 +426,7 @@ export function CenterComposer({
         type="button"
         data-testid={`action-${action.id}`}
         disabled={busy || runningThis || Boolean(action.disabledReason)}
-        title={action.disabledReason ?? label}
+        title={action.disabledReason ?? modelHint}
         onAction={() => onRunBannerAction(action)}
       >
         <span className="truncate">{label}</span>
@@ -350,7 +440,7 @@ export function CenterComposer({
         Boolean(pairedAction),
         Boolean(canReview && showInlineReviewBtn),
         Boolean(canSyncCompletion),
-        Boolean(canDeliver),
+        Boolean(canDeliver || hasDeliveryOptions),
       ].filter(Boolean).length
     : 0;
   const bannerTone = d?.validity.banner.tone ?? "info";
@@ -363,11 +453,20 @@ export function CenterComposer({
           ? "success"
           : "info";
 
-  const trayTitle = hasPendingApprovals
-    ? t(language, "sidebar.inboxApprovalSub", { count: pendingApprovals.length })
-    : hasPendingDecisions
-      ? t(language, "decisions.cardTitle", { count: s?.pendingDecisions?.length ?? 0 })
-      : headline;
+  const intentPlaceholder = activeIntent
+    ? activeIntent.kind === "revise_plan"
+      ? t(language, "revisePlan.placeholder")
+      : t(language, "feedback.placeholder")
+    : t(
+        language,
+        canSteer
+          ? "drawer.steerComposerPlaceholder"
+          : !d
+            ? "drawer.placeholderProject"
+            : isImplOrAccept
+              ? "drawer.placeholderFix"
+              : "drawer.placeholder",
+      );
 
   return (
     <div
@@ -399,17 +498,25 @@ export function CenterComposer({
         if (files.length > 0) void addThreadAttachments(files);
       }}
     >
-      <div className={`center-composer-shell ${canSteer ? "is-steering" : ""}`}>
+      <div className={`center-composer-shell ${canSteer ? "is-steering" : ""} ${activeIntent ? "is-intent" : ""}`}>
         <Composer
           className="center-composer-form rounded-2xl border-0 bg-transparent shadow-none focus-within:ring-0"
           value={threadDraft}
-          submitDisabled={canSteer ? steerSending || !threadDraft.trim() : !canSendComposer}
+          submitDisabled={
+            activeIntent
+              ? !canSubmitIntent
+              : canSteer
+                ? steerSending || !threadDraft.trim()
+                : !canSendComposer
+          }
           onValueChange={(next) => {
             setThreadDraft(activeProjectId, next);
             if (reqId) setDiscussDraft(reqId, next);
           }}
           onSubmit={() => {
-            if (canSteer) {
+            if (activeIntent) {
+              void handleIntentSubmit();
+            } else if (canSteer) {
               void handleSteerSubmit();
             } else if (canSendComposer) {
               void sendProjectThreadMessage({ focusedReqId: reqId || null });
@@ -424,99 +531,91 @@ export function CenterComposer({
               {showDockedTray && (
                 <div className="center-tray-section">
                   {hasPendingApprovals ? (
-                    <>
-                      <div className="center-tray-bar">
-                        <div className="center-tray-bar-left">
-                          <Button
+                    <div className="center-tray-bar">
+                      <div className="center-tray-bar-left">
+                        <Button
+                          size="xs"
+                          type="button"
+                          variant="ghost"
+                          className="h-6 px-1.5"
+                          data-testid="banner-approval-btn"
+                          onClick={onScrollToPendingCard}
+                        >
+                          <Badge size="sm" variant="warning">
+                            <Icon icon={ShieldAlert} size={14} />
+                            <span>{t(language, "sidebar.inboxApprovalBadge")}</span>
+                            <span>{pendingApprovals.length}</span>
+                          </Badge>
+                        </Button>
+                        <button
+                          type="button"
+                          className="center-tray-title hover:underline text-left truncate"
+                          onClick={onScrollToPendingCard}
+                        >
+                          {t(language, "sidebar.inboxApprovalSub", { count: pendingApprovals.length })}
+                        </button>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <Button
+                          size="xs"
+                          type="button"
+                          variant="outline"
+                          onClick={onScrollToPendingCard}
+                        >
+                          {t(language, "center.jumpToCard")}
+                        </Button>
+                        {activeTaskRun && d && (
+                          <AsyncButton
                             size="xs"
                             type="button"
-                            variant="ghost"
-                            className="h-6 px-1.5"
-                            data-testid="banner-approval-btn"
-                            onClick={() => setTrayCollapsed(false)}
+                            variant="destructive"
+                            data-testid="workspace-stop-run-btn"
+                            onAction={() => cancelRun(d.state.id, activeTaskRun.id)}
                           >
-                            <Badge size="sm" variant="warning">
-                              <Icon icon={ShieldAlert} size={14} />
-                              <span>{t(language, "sidebar.inboxApprovalBadge")}</span>
-                              <span data-testid="drawer-console-approval-badge">{pendingApprovals.length}</span>
-                            </Badge>
-                          </Button>
-                          <span className="center-tray-title">{trayTitle}</span>
-                        </div>
-                        <div className="flex shrink-0 items-center gap-1">
-                          {activeTaskRun && d && (
-                            <AsyncButton
-                              size="sm"
-                              type="button"
-                              variant="destructive"
-                              data-testid="workspace-stop-run-btn"
-                              onAction={() => cancelRun(d.state.id, activeTaskRun.id)}
-                            >
-                              <Icon icon={Square} size={14} />
-                              <span>{t(language, "drawer.stop")}</span>
-                            </AsyncButton>
-                          )}
-                          <Button
-                            size="icon-xs"
-                            type="button"
-                            variant="ghost"
-                            aria-label={t(language, trayCollapsed ? "center.trayExpand" : "center.trayCollapse")}
-                            onClick={() => setTrayCollapsed((prev) => !prev)}
-                          >
-                            <Icon icon={trayCollapsed ? ChevronUp : ChevronDown} size={14} />
-                          </Button>
-                        </div>
+                            <Icon icon={Square} size={14} />
+                            <span>{t(language, "drawer.stop")}</span>
+                          </AsyncButton>
+                        )}
                       </div>
-                      {!trayCollapsed && (
-                        <div className="center-tray-body">
-                          <ApprovalInlineList items={pendingApprovals} language={language} />
-                        </div>
-                      )}
-                    </>
+                    </div>
                   ) : hasPendingDecisions && d ? (
-                    <>
-                      <div className="center-tray-bar">
-                        <div className="center-tray-bar-left">
-                          <Badge size="sm" variant="warning">
-                            {t(language, "sidebar.inboxDecisionBadge")}
-                          </Badge>
-                          <span className="center-tray-title">{trayTitle}</span>
-                        </div>
-                        <div className="flex shrink-0 items-center gap-1">
-                          {activeTaskRun && d && (
-                            <AsyncButton
-                              size="sm"
-                              type="button"
-                              variant="destructive"
-                              data-testid="workspace-stop-run-btn"
-                              onAction={() => cancelRun(d.state.id, activeTaskRun.id)}
-                            >
-                              <Icon icon={Square} size={14} />
-                              <span>{t(language, "drawer.stop")}</span>
-                            </AsyncButton>
-                          )}
-                          <Button
-                            size="icon-xs"
-                            type="button"
-                            variant="ghost"
-                            aria-label={t(language, trayCollapsed ? "center.trayExpand" : "center.trayCollapse")}
-                            onClick={() => setTrayCollapsed((prev) => !prev)}
-                          >
-                            <Icon icon={trayCollapsed ? ChevronUp : ChevronDown} size={14} />
-                          </Button>
-                        </div>
+                    <div className="center-tray-bar">
+                      <div className="center-tray-bar-left">
+                        <Badge size="sm" variant="warning">
+                          {t(language, "sidebar.inboxDecisionBadge")}
+                        </Badge>
+                        <button
+                          type="button"
+                          className="center-tray-title hover:underline text-left truncate"
+                          onClick={onScrollToPendingCard}
+                        >
+                          {t(language, "decisions.cardTitle", { count: s?.pendingDecisions?.length ?? 0 })}
+                        </button>
                       </div>
-                      {!trayCollapsed && (
-                        <div className="center-tray-body is-decision-body">
-                          <InlineDecisionCard
-                            d={d}
-                            runLocked={runningThis}
-                            confirmApproval={onConfirmApproval}
-                            compact
-                          />
-                        </div>
-                      )}
-                    </>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <Button
+                          size="xs"
+                          type="button"
+                          variant="outline"
+                          data-testid="jump-decision-card-btn"
+                          onClick={onScrollToPendingCard}
+                        >
+                          {t(language, "center.jumpToCard")}
+                        </Button>
+                        {activeTaskRun && (
+                          <AsyncButton
+                            size="xs"
+                            type="button"
+                            variant="destructive"
+                            data-testid="workspace-stop-run-btn"
+                            onAction={() => cancelRun(d.state.id, activeTaskRun.id)}
+                          >
+                            <Icon icon={Square} size={14} />
+                            <span>{t(language, "drawer.stop")}</span>
+                          </AsyncButton>
+                        )}
+                      </div>
+                    </div>
                   ) : d ? (
                     isArchived ? (
                       <div className="center-tray-bar" data-testid="archived-requirement-banner">
@@ -531,89 +630,180 @@ export function CenterComposer({
                           {t(language, "archive.restore")}
                         </Button>
                       </div>
+                    ) : activeTaskRun ? (
+                      <div
+                        className="center-tray-bar"
+                        data-testid="live-agent-banner"
+                      >
+                        <div className="center-tray-bar-left min-w-0">
+                          <span className="status-dot info pulse" aria-hidden="true" />
+                          <button
+                            type="button"
+                            className="inline-flex items-center gap-2 min-w-0 text-left text-xs font-medium text-foreground hover:underline"
+                            onClick={onScrollToLiveRun}
+                          >
+                            <span className="shrink-0">
+                              {formatAgentActionLabel(language, activeTaskRun.action)}
+                            </span>
+                            <span className="truncate font-mono text-muted-foreground font-normal">
+                              {activeTaskRun.harness}/{activeTaskRun.model}
+                            </span>
+                          </button>
+                          <LiveTimer startedAt={activeTaskRun.startedAt} />
+                          <span
+                            className="ws-lock-summary text-xs text-muted-foreground inline-flex items-center gap-1 shrink-0"
+                            data-testid="run-lock-hint"
+                            role="status"
+                            title={t(language, "ws.runLockHint")}
+                          >
+                            <Icon icon={Lock} size={14} />
+                            <span>{t(language, "ws.runLockShort")}</span>
+                          </span>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <AsyncButton
+                            size="xs"
+                            type="button"
+                            variant="destructive"
+                            data-testid="workspace-stop-run-btn"
+                            onAction={() => cancelRun(d.state.id, activeTaskRun.id)}
+                          >
+                            <Icon icon={Square} size={14} />
+                            <span>{t(language, "drawer.stop")}</span>
+                          </AsyncButton>
+                        </div>
+                      </div>
                     ) : (
                       <div
-                        className={`center-tray-banner ${runningThis ? "is-running" : ""}`}
+                        className="center-tray-banner"
                         data-testid="action-banner"
                       >
-                        {activeTaskRun ? (
-                          <LiveAgentRows run={activeTaskRun} headline={headline} />
-                        ) : (
-                          <div className={`center-tray-bar ${trayActionCount >= 2 ? "is-stacked" : ""}`}>
-                            <div className="center-tray-bar-left min-w-0">
-                              <span className={`status-dot ${bannerDotTone}`} aria-hidden="true" />
-                              <BannerText text={headline} />
-                              {stageContext && (
-                                <span
-                                  className="text-xs text-muted-foreground truncate"
-                                  data-testid={stageContext.testId}
-                                  title={stageContext.text}
-                                >
-                                  · {stageContext.text}
-                                </span>
-                              )}
-                              {runResult && (
-                                <span
-                                  className="center-tray-meta text-xs text-muted-foreground shrink-0"
-                                  data-testid="workspace-run-result"
-                                >
-                                  {runResult}
-                                </span>
-                              )}
-                            </div>
-                            <div className="center-tray-actions">
-                              {d.validity.banner.primaryAction && renderBannerAction(d.validity.banner.primaryAction, "default")}
-                              {pairedAction && renderBannerAction(pairedAction, "outline")}
-                              {canReview && showInlineReviewBtn && (
-                                <AsyncButton
-                                  size="sm"
-                                  variant="outline"
-                                  type="button"
-                                  data-testid="run-review-btn"
-                                  disabled={busy || runningThis}
-                                  title={t(language, "ws.crossReview")}
-                                  aria-label={t(language, "ws.crossReview")}
-                                  onAction={() => triggerActiveRun(d.state.id, "review")}
-                                >
-                                  <Icon icon={Search} size={14} />
-                                  <span>{t(language, "ws.crossReview")}</span>
-                                </AsyncButton>
-                              )}
-                              {canSyncCompletion && (
-                                <AsyncButton size="sm" type="button" data-testid="sync-wrapup-btn" disabled={busy} onAction={onSyncCompletion}>
-                                  <span className="truncate">
-                                    {t(
-                                      language,
-                                      !d.state.github?.pr && !canRetryLocalWrapup
-                                        ? "ws.verifyDelivery"
-                                        : pendingWrapup || canRetryLocalWrapup
-                                          ? "ws.wrapupSync"
-                                          : "ws.syncPr",
-                                    )}
-                                  </span>
-                                </AsyncButton>
-                              )}
-                              {canDeliver && (
-                                <Button
-                                  size="sm"
-                                  variant={d.state.delivery ? "outline" : "default"}
-                                  type="button"
-                                  data-testid="open-deliver-btn"
-                                  disabled={busy}
-                                  onClick={() => onOpenDeliverModal(Boolean(reqData?.sandbox && deliveryPreview?.canCreatePr))}
-                                >
-                                  <span className="truncate">
-                                    {reqData?.sandbox && deliveryPreview?.canCreatePr
-                                      ? d.state.github?.pr?.state === "open"
-                                        ? t(language, "ws.deliverPrAppend")
-                                        : t(language, "ws.deliverPrCreatePlatform", { platform: prPlatformLabel })
-                                      : t(language, d.state.delivery ? "ws.deliverMore" : "ws.deliverStart")}
-                                  </span>
-                                </Button>
-                              )}
-                            </div>
+                        <div className={`center-tray-bar ${trayActionCount >= 2 ? "is-stacked" : ""}`}>
+                          <div className="center-tray-bar-left min-w-0">
+                            <span className={`status-dot ${bannerDotTone}`} aria-hidden="true" />
+                            <BannerText text={headline} />
+                            {stageContext && (
+                              <span
+                                className="text-xs text-muted-foreground truncate"
+                                data-testid={stageContext.testId}
+                                title={stageContext.text}
+                              >
+                                · {stageContext.text}
+                              </span>
+                            )}
+                            {runResult && (
+                              <span
+                                className="center-tray-meta text-xs text-muted-foreground shrink-0"
+                                data-testid="workspace-run-result"
+                              >
+                                {runResult}
+                              </span>
+                            )}
                           </div>
-                        )}
+                          <div className="center-tray-actions">
+                            {d.validity.banner.primaryAction && renderBannerAction(d.validity.banner.primaryAction, "default")}
+                            {pairedAction && renderBannerAction(pairedAction, "outline")}
+                            {canReview && showInlineReviewBtn && (
+                              <ReviewActionButton
+                                label={t(language, "ws.crossReview")}
+                                testId="run-review-btn"
+                                variant="outline"
+                                disabled={busy || runningThis}
+                                onAction={() => triggerActiveRun(d.state.id, "review")}
+                              />
+                            )}
+                            {canSyncCompletion && (
+                              <AsyncButton size="sm" type="button" data-testid="sync-wrapup-btn" disabled={busy} onAction={onSyncCompletion}>
+                                <span className="truncate">
+                                  {t(
+                                    language,
+                                    !d.state.github?.pr && !canRetryLocalWrapup
+                                      ? "ws.verifyDelivery"
+                                      : pendingWrapup || canRetryLocalWrapup
+                                        ? "ws.wrapupSync"
+                                        : "ws.syncPr",
+                                  )}
+                                </span>
+                              </AsyncButton>
+                            )}
+                            {(canDeliver || hasDeliveryOptions) && (
+                              <span className="inline-flex items-stretch shrink-0">
+                                {canDeliver && (
+                                  <Button
+                                    size="sm"
+                                    variant={d.state.delivery ? "outline" : "default"}
+                                    type="button"
+                                    className={hasDeliveryOptions ? "rounded-r-none border-r-0" : undefined}
+                                    data-testid="open-deliver-btn"
+                                    disabled={busy}
+                                    onClick={() => onOpenDeliverModal(Boolean(reqData?.sandbox && deliveryPreview?.canCreatePr))}
+                                  >
+                                    <span className="truncate">
+                                      {reqData?.sandbox && deliveryPreview?.canCreatePr
+                                        ? d.state.github?.pr?.state === "open"
+                                          ? t(language, "ws.deliverPrAppend")
+                                          : t(language, "ws.deliverPrCreatePlatform", { platform: prPlatformLabel })
+                                        : t(language, d.state.delivery ? "ws.deliverMore" : "ws.deliverStart")}
+                                    </span>
+                                  </Button>
+                                )}
+                                {hasDeliveryOptions && (
+                                  <Menu>
+                                    <MenuTrigger
+                                      render={
+                                        <Button
+                                          size={canDeliver ? "icon-sm" : "sm"}
+                                          variant={canDeliver && !d.state.delivery ? "default" : "outline"}
+                                          type="button"
+                                          className={canDeliver ? "rounded-l-none px-1.5" : undefined}
+                                          data-testid="deliver-options-menu-btn"
+                                          disabled={busy || runningThis}
+                                          aria-label={t(language, "ws.deliveryOptions")}
+                                          title={t(language, "ws.deliveryOptions")}
+                                        >
+                                          {!canDeliver && <span>{t(language, "ws.deliveryOptions")}</span>}
+                                          <Icon icon={ChevronDown} size={14} />
+                                        </Button>
+                                      }
+                                    />
+                                    <MenuPopup align="end" side="top" sideOffset={6} className="min-w-44">
+                                      {canMerge && (
+                                        <MenuItem
+                                          nativeButton
+                                          disabled={busy || runningThis}
+                                          onClick={() => onOpenDeliverModal(false, "local_merge")}
+                                          render={<button type="button" data-testid="merge-local-btn" />}
+                                        >
+                                          {t(language, "ws.mergeLocalBtn")}
+                                        </MenuItem>
+                                      )}
+                                      {canSyncPr && (
+                                        <MenuItem
+                                          nativeButton
+                                          disabled={busy || runningThis}
+                                          onClick={() => void onSyncPrStatus()}
+                                          render={<button type="button" data-testid="sync-pr-btn" />}
+                                        >
+                                          {t(language, reqData?.sandbox ? "ws.syncPrCleanup" : "ws.syncPr")}
+                                        </MenuItem>
+                                      )}
+                                      {canApplySandbox && (
+                                        <MenuItem
+                                          nativeButton
+                                          disabled={busy || runningThis}
+                                          onClick={() => void onApplySandboxChanges()}
+                                          render={<button type="button" data-testid="apply-sandbox-btn" />}
+                                        >
+                                          {t(language, deliveryPreview?.canCreatePr ? "ws.applySandboxLocal" : "ws.applySandbox")}
+                                        </MenuItem>
+                                      )}
+                                    </MenuPopup>
+                                  </Menu>
+                                )}
+                              </span>
+                            )}
+                          </div>
+                        </div>
                       </div>
                     )
                   ) : null}
@@ -635,6 +825,70 @@ export function CenterComposer({
 
               {hasAttachmentsOrAnchor && (
                 <div className="center-composer-context-strip">
+                  {activeIntent && (
+                    <div className="composer-intent-bar" data-testid="composer-intent-bar">
+                      <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
+                        <Badge size="sm" variant={activeIntent.kind === "revise_plan" ? "warning" : "info"}>
+                          <Icon icon={activeIntent.kind === "revise_plan" ? RotateCcw : Wrench} size={14} />
+                          <span>
+                            {t(
+                              language,
+                              activeIntent.kind === "revise_plan"
+                                ? "center.intent.revisePlan"
+                                : "center.intent.requestChanges",
+                            )}
+                          </span>
+                        </Badge>
+                        {activeIntent.kind === "request_changes" && d?.state.reviewReport && (
+                          <Button
+                            size="xs"
+                            type="button"
+                            variant="ghost"
+                            className="h-6 px-2 text-xs"
+                            data-testid="composer-intent-fill-review-btn"
+                            onClick={() => {
+                              const filled = formatReviewFixFeedback(d.state.reviewReport!);
+                              setThreadDraft(activeProjectId, filled);
+                              if (reqId) setDiscussDraft(reqId, filled);
+                            }}
+                          >
+                            {t(language, "feedback.fillReview")}
+                          </Button>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <label className="inline-flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer select-none">
+                          <Checkbox
+                            data-testid="composer-intent-dispatch-checkbox"
+                            checked={activeIntent.dispatchAgent}
+                            onCheckedChange={(checked) =>
+                              setComposerIntent({ ...activeIntent, dispatchAgent: Boolean(checked) })
+                            }
+                          />
+                          <span>
+                            {t(
+                              language,
+                              activeIntent.kind === "revise_plan"
+                                ? "center.intent.dispatchDesign"
+                                : "center.intent.dispatchFix",
+                            )}
+                          </span>
+                        </label>
+                        <Button
+                          size="icon-xs"
+                          type="button"
+                          variant="ghost"
+                          data-testid="composer-intent-clear-btn"
+                          aria-label={t(language, "common.cancel")}
+                          title={t(language, "common.cancel")}
+                          onClick={() => setComposerIntent(null)}
+                        >
+                          <Icon icon={X} size={14} />
+                        </Button>
+                      </div>
+                    </div>
+                  )}
+
                   {activeAnchor && (
                     <span className="discuss-anchor-pill" data-testid="composer-active-anchor">
                       <span className="truncate max-w-[240px]">{activeAnchor}</span>
@@ -689,16 +943,7 @@ export function CenterComposer({
             data-testid="discuss-input"
             className="center-composer-textarea"
             rows={2}
-            placeholder={t(
-              language,
-              canSteer
-                ? "drawer.steerComposerPlaceholder"
-                : !d
-                  ? "drawer.placeholderProject"
-                  : isImplOrAccept
-                    ? "drawer.placeholderFix"
-                    : "drawer.placeholder",
-            )}
+            placeholder={intentPlaceholder}
             onPaste={(event) => {
               if (activeStreamRunId || canSteer) return;
               const files = extractClipboardFiles(event.clipboardData, language);
@@ -718,6 +963,8 @@ export function CenterComposer({
                   compact
                   popoverSide="top"
                   popoverAlign="start"
+                  onChangeTier={onChangeTier}
+                  tierDisabled={busy || runningThis}
                 />
               )}
               <input
@@ -736,7 +983,7 @@ export function CenterComposer({
                 data-testid="composer-attach-btn"
                 aria-label={t(language, "attachment.addAria")}
                 title={t(language, "attachment.addAria")}
-                disabled={busy || attachmentUploading || Boolean(activeStreamRunId || canSteer)}
+                disabled={busy || attachmentUploading || Boolean(activeStreamRunId || canSteer || activeIntent)}
                 onClick={() => attachmentInputRef.current?.click()}
               >
                 <Icon icon={attachmentUploading ? Loader2 : Paperclip} size={14} className={attachmentUploading ? "spin" : undefined} />
@@ -744,66 +991,93 @@ export function CenterComposer({
             </ComposerActionGroup>
 
             <ComposerActionGroup align="end">
-              {d && !isArchived && (
+              {activeIntent ? (
                 <AsyncButton
                   size="sm"
                   type="button"
-                  variant="outline"
-                  data-action="run-refine"
-                  data-testid="run-refine-btn"
-                  disabled={busy || Boolean(activeTaskRun) || isReadonlyStage}
-                  title={t(language, isImplOrAccept ? "drawer.refineCodeBtnTitle" : "drawer.refineBtnTitle")}
-                  onAction={() => runRefineFromDrawer(d.state.id)}
-                >
-                  {t(language, isImplOrAccept ? "drawer.refineCodeShort" : "drawer.refineShort")}
-                </AsyncButton>
-              )}
-
-              {canSteer && (
-                <Button
-                  size="sm"
-                  type="button"
                   variant="default"
-                  data-action="steer-ask"
-                  data-testid="steer-ask-btn"
-                  aria-label={t(language, "drawer.steerSendAria")}
-                  title={t(language, "drawer.steerSendAria")}
-                  disabled={steerSending || !threadDraft.trim()}
-                  onClick={() => void handleSteerSubmit()}
+                  data-testid="composer-intent-submit-btn"
+                  disabled={!canSubmitIntent}
+                  onAction={handleIntentSubmit}
                 >
-                  <Icon icon={steerSending ? Loader2 : ArrowUp} size={14} className={steerSending ? "spin" : undefined} />
-                  <span>{t(language, "drawer.steerSend")}</span>
-                </Button>
-              )}
+                  <Icon icon={CornerDownLeft} size={14} />
+                  <span>
+                    {t(
+                      language,
+                      activeIntent.kind === "revise_plan"
+                        ? "revisePlan.confirm"
+                        : "feedback.submit",
+                    )}
+                  </span>
+                </AsyncButton>
+              ) : (
+                <>
+                  {d && !isArchived && (
+                    <AsyncButton
+                      size="sm"
+                      type="button"
+                      variant="outline"
+                      data-action="run-refine"
+                      data-testid="run-refine-btn"
+                      disabled={busy || Boolean(activeTaskRun) || isReadonlyStage}
+                      title={
+                        leadModelFull
+                          ? `${t(language, isImplOrAccept ? "drawer.refineCodeBtnTitle" : "drawer.refineBtnTitle")} · ${leadModelFull}`
+                          : t(language, isImplOrAccept ? "drawer.refineCodeBtnTitle" : "drawer.refineBtnTitle")
+                      }
+                      onAction={() => runRefineFromDrawer(d.state.id)}
+                    >
+                      {t(language, isImplOrAccept ? "drawer.refineCodeShort" : "drawer.refineShort")}
+                    </AsyncButton>
+                  )}
 
-              {activeStreamRunId ? (
-                <AsyncButton
-                  size="icon-sm"
-                  type="button"
-                  variant="destructive"
-                  data-action="stop-ask"
-                  data-testid="stop-ask-btn"
-                  aria-label={t(language, "drawer.stopAsk")}
-                  title={t(language, "drawer.stopAsk")}
-                  onAction={stopActiveRun}
-                >
-                  <Icon icon={Square} size={14} />
-                </AsyncButton>
-              ) : !canSteer ? (
-                <AsyncButton
-                  size="icon-sm"
-                  type="button"
-                  variant="default"
-                  data-action="run-ask"
-                  data-testid="run-ask-btn"
-                  aria-label={t(language, "drawer.sendAskAria")}
-                  title={t(language, "drawer.sendAskAria")}
-                  disabled={busy || attachmentUploading || !canSendComposer}
-                  onAction={() => sendProjectThreadMessage({ focusedReqId: reqId || null })}
-                >
-                  <Icon icon={ArrowUp} size={14} />
-                </AsyncButton>
-              ) : null}
+                  {canSteer && (
+                    <Button
+                      size="sm"
+                      type="button"
+                      variant="default"
+                      data-action="steer-ask"
+                      data-testid="steer-ask-btn"
+                      aria-label={t(language, "drawer.steerSendAria")}
+                      title={t(language, "drawer.steerSendAria")}
+                      disabled={steerSending || !threadDraft.trim()}
+                      onClick={() => void handleSteerSubmit()}
+                    >
+                      <Icon icon={steerSending ? Loader2 : ArrowUp} size={14} className={steerSending ? "spin" : undefined} />
+                      <span>{t(language, "drawer.steerSend")}</span>
+                    </Button>
+                  )}
+
+                  {activeStreamRunId ? (
+                    <AsyncButton
+                      size="icon-sm"
+                      type="button"
+                      variant="destructive"
+                      data-action="stop-ask"
+                      data-testid="stop-ask-btn"
+                      aria-label={t(language, "drawer.stopAsk")}
+                      title={t(language, "drawer.stopAsk")}
+                      onAction={stopActiveRun}
+                    >
+                      <Icon icon={Square} size={14} />
+                    </AsyncButton>
+                  ) : !canSteer ? (
+                    <AsyncButton
+                      size="icon-sm"
+                      type="button"
+                      variant="default"
+                      data-action="run-ask"
+                      data-testid="run-ask-btn"
+                      aria-label={t(language, "drawer.sendAskAria")}
+                      title={leadModelFull ? `${t(language, "drawer.sendAskAria")} · ${leadModelFull}` : t(language, "drawer.sendAskAria")}
+                      disabled={!canSendComposer}
+                      onAction={() => sendProjectThreadMessage({ focusedReqId: reqId || null })}
+                    >
+                      <Icon icon={ArrowUp} size={14} />
+                    </AsyncButton>
+                  ) : null}
+                </>
+              )}
             </ComposerActionGroup>
           </ComposerActions>
         </Composer>

@@ -21,11 +21,22 @@ import { Badge } from "./ui/badge.tsx";
 import { Button } from "./ui/button.tsx";
 import { Popover, PopoverDescription, PopoverPopup, PopoverTitle, PopoverTrigger } from "./ui/popover.tsx";
 
-export function WorkspaceSandbox({ d, sandbox, drift, running }: {
+export function WorkspaceSandbox({
+  d,
+  sandbox,
+  drift,
+  running,
+  canApplySandbox = false,
+  applyLabel,
+  onApplySandboxChanges,
+}: {
   d: RequirementDetail;
   sandbox: SandboxRecord;
   drift?: SandboxDriftInfo | null;
   running: boolean;
+  canApplySandbox?: boolean;
+  applyLabel?: string;
+  onApplySandboxChanges?: () => Promise<void>;
 }) {
   const language = useUiStore((s) => s.language);
   const activeProjectId = useUiStore((s) => s.activeProjectId);
@@ -270,6 +281,87 @@ export function WorkspaceSandbox({ d, sandbox, drift, running }: {
             </div>
           </section>
         )}
+        {canApplySandbox && onApplySandboxChanges && (
+          <section className="mt-3 pt-2.5 border-t border-border" data-testid="sandbox-apply-section">
+            <div className="ws-popup-actions mt-0">
+              <AsyncButton
+                size="xs"
+                variant="outline"
+                type="button"
+                data-testid="sandbox-apply-btn"
+                disabled={disabled}
+                onAction={onApplySandboxChanges}
+              >
+                {applyLabel ?? t(language, "ws.applySandbox")}
+              </AsyncButton>
+            </div>
+          </section>
+        )}
+      </PopoverPopup>
+    </Popover>
+  );
+}
+
+/**
+ * 未启用独立沙箱时的统一 Git 工作区入口：
+ * 将原本藏在 `...` 菜单里的「启用沙箱」统一收口到顶栏 Git/Sandbox 胶囊中。
+ */
+export function WorkspaceSandboxEnableButton({
+  reqId,
+  running,
+}: {
+  reqId: string;
+  running: boolean;
+}) {
+  const language = useUiStore((s) => s.language);
+  const busy = useUiStore((s) => s.busy);
+  const showToastKey = useUiStore((s) => s.showToastKey);
+  const disabled = busy || running;
+
+  return (
+    <Popover>
+      <PopoverTrigger
+        data-testid="sandbox-status-btn"
+        title={t(language, "ws.sandboxOffTitle")}
+        aria-label={t(language, "ws.sandboxOffTitle")}
+        render={
+          <Button
+            size="sm"
+            variant="ghost"
+            type="button"
+            className="ws-sandbox-trigger text-muted-foreground hover:text-foreground"
+          />
+        }
+      >
+        <Icon icon={GitBranch} size={14} />
+        <span className="truncate">{t(language, "ws.sandboxOffLabel")}</span>
+      </PopoverTrigger>
+      <PopoverPopup align="end" className="ws-popup-content w-80 max-w-(--available-width)">
+        <PopoverTitle>{t(language, "ws.sandboxOffTitle")}</PopoverTitle>
+        <PopoverDescription className="mt-1">
+          {t(language, "ws.sandboxOffDesc")}
+        </PopoverDescription>
+        <div className="ws-popup-actions">
+          <AsyncButton
+            size="xs"
+            type="button"
+            data-testid="menu-enable-sandbox-btn"
+            disabled={disabled}
+            onAction={async () => {
+              const requestProjectId = useUiStore.getState().activeProjectId;
+              if (guardRequirementRunLock(reqId)) return;
+              const out = await runBusy(() => api.createRequirementSandbox(reqId, undefined, requestProjectId));
+              if (out) {
+                showToastKey("ws.sandboxEnabledToast", {
+                  id: reqId,
+                  branch: out.sandbox.branch,
+                });
+              }
+            }}
+          >
+            {t(language, "ws.menu.enableSandbox")}
+          </AsyncButton>
+        </div>
       </PopoverPopup>
     </Popover>
   );

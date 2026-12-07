@@ -65,7 +65,6 @@ beforeEach(() => {
     busy: false,
     selectedId: null,
     drawerOpen: false,
-    drawerTab: "discuss",
     activeThreadIdByProject: {},
   });
   setApiProjectScope(PROJECT_KEY);

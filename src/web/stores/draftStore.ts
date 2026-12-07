@@ -9,6 +9,31 @@ export interface RunnerOverride {
   effort: ReasoningEffort | "";
 }
 
+export type ComposerIntent =
+  | { kind: "request_changes"; reqId: string; dispatchAgent: boolean }
+  | { kind: "revise_plan"; reqId: string; dispatchAgent: boolean };
+
+export const LEAD_RUNNER_ACTIONS: readonly AgentAction[] = ["ask", "design", "implement", "fix"];
+
+/**
+ * 按角色解析模型覆盖：
+ * - `review` 属于独立异构审查角色，绝不继承主程覆盖；
+ * - 其余主程动作（ask / design / implement / fix）共享统一的主程会话模型覆盖，保证所选即所跑。
+ */
+export function resolveRunnerOverride(
+  overrides: Partial<Record<AgentAction, RunnerOverride>>,
+  action: AgentAction,
+): RunnerOverride | undefined {
+  if (action === "review") return overrides.review;
+  const direct = overrides[action];
+  if (direct && (direct.key || direct.effort)) return direct;
+  for (const candidate of ["implement", "design", "fix", "ask"] as const) {
+    const found = overrides[candidate];
+    if (found && (found.key || found.effort)) return found;
+  }
+  return undefined;
+}
+
 const RUNNER_OVERRIDES_KEY_PREFIX = "wb-runner-overrides::";
 const VALID_ACTIONS = new Set<string>(AGENT_ACTIONS);
 const VALID_EFFORTS = new Set<string>(REASONING_EFFORTS);
@@ -76,11 +101,13 @@ export interface DraftStoreState {
   threadDraftByProject: Record<string, string>;
   threadAnchorByProject: Record<string, { reqId?: string; anchor: string } | null>;
   threadAttachmentsByProject: Record<string, AttachmentMeta[]>;
+  composerIntent: ComposerIntent | null;
 
   setProjectScope: (projectId: string | null) => void;
   setSelectedRunnerKey: (key: string, action?: AgentAction) => void;
   setSelectedEffort: (effort: ReasoningEffort | "", action?: AgentAction) => void;
   clearRunnerOverrides: (action?: AgentAction) => void;
+  setComposerIntent: (intent: ComposerIntent | null) => void;
   startEditSpec: (title: string, body: string, criteria: CriterionDraft[]) => void;
   cancelEditSpec: () => void;
   setSpecDraftTitle: (title: string) => void;
@@ -124,6 +151,7 @@ export const useDraftStore = create<DraftStoreState>((set) => ({
   threadDraftByProject: {},
   threadAnchorByProject: {},
   threadAttachmentsByProject: {},
+  composerIntent: null,
 
   setProjectScope: (projectScopeId) =>
     set((s) => {
@@ -133,6 +161,7 @@ export const useDraftStore = create<DraftStoreState>((set) => ({
         runnerOverrides: loadRunnerOverrides(projectScopeId),
         selectedRunnerKey: "",
         selectedEffort: "",
+        composerIntent: null,
         consoleSteerDraftByReq: {},
         discussDraftByReq: {},
         discussAnchorByReq: {},
@@ -142,47 +171,65 @@ export const useDraftStore = create<DraftStoreState>((set) => ({
   setSelectedRunnerKey: (selectedRunnerKey, action) =>
     set((s) => {
       if (!action) return { selectedRunnerKey };
+      const targetActions: readonly AgentAction[] =
+        action === "review" ? ["review"] : LEAD_RUNNER_ACTIONS;
       const nextOverrides: Partial<Record<AgentAction, RunnerOverride>> = {
         ...s.runnerOverrides,
-        [action]: { key: selectedRunnerKey, effort: "" },
       };
-      if (!selectedRunnerKey) {
-        delete nextOverrides[action];
+      for (const act of targetActions) {
+        if (!selectedRunnerKey) {
+          delete nextOverrides[act];
+        } else {
+          nextOverrides[act] = { key: selectedRunnerKey, effort: "" };
+        }
       }
       persistRunnerOverrides(s.projectScopeId, nextOverrides);
       return {
-        selectedRunnerKey,
+        ...(action !== "review" ? { selectedRunnerKey, selectedEffort: "" as const } : {}),
         runnerOverrides: nextOverrides,
       };
     }),
   setSelectedEffort: (selectedEffort, action) =>
     set((s) => {
       if (!action) return { selectedEffort };
-      const existingKey = s.runnerOverrides[action]?.key ?? "";
+      const targetActions: readonly AgentAction[] =
+        action === "review" ? ["review"] : LEAD_RUNNER_ACTIONS;
+      const existingKey = resolveRunnerOverride(s.runnerOverrides, action)?.key ?? "";
       const nextOverrides: Partial<Record<AgentAction, RunnerOverride>> = {
         ...s.runnerOverrides,
-        [action]: { key: existingKey, effort: selectedEffort },
       };
-      if (!existingKey && !selectedEffort) {
-        delete nextOverrides[action];
+      for (const act of targetActions) {
+        if (!existingKey && !selectedEffort) {
+          delete nextOverrides[act];
+        } else {
+          nextOverrides[act] = { key: existingKey, effort: selectedEffort };
+        }
       }
       persistRunnerOverrides(s.projectScopeId, nextOverrides);
       return {
-        selectedEffort,
+        ...(action !== "review" ? { selectedEffort } : {}),
         runnerOverrides: nextOverrides,
       };
     }),
   clearRunnerOverrides: (action) =>
     set((s) => {
       if (action) {
+        const targetActions: readonly AgentAction[] =
+          action === "review" ? ["review"] : LEAD_RUNNER_ACTIONS;
         const nextOverrides = { ...s.runnerOverrides };
-        delete nextOverrides[action];
+        for (const act of targetActions) {
+          delete nextOverrides[act];
+        }
         persistRunnerOverrides(s.projectScopeId, nextOverrides);
-        return { runnerOverrides: nextOverrides };
+        return {
+          ...(action !== "review" ? { selectedRunnerKey: "", selectedEffort: "" as const } : {}),
+          runnerOverrides: nextOverrides,
+        };
       }
       persistRunnerOverrides(s.projectScopeId, {});
       return { runnerOverrides: {}, selectedRunnerKey: "", selectedEffort: "" };
     }),
+  setComposerIntent: (composerIntent) => set({ composerIntent }),
 
   startEditSpec: (specDraftTitle, specDraftBody, specDraftCriteria) =>
     set({ editingSpec: true, specDraftTitle, specDraftBody, specDraftCriteria }),

@@ -459,16 +459,21 @@ describe("工作区模型选择按项目持久化", () => {
       expect(useDraftStore.getState().runnerOverrides).toEqual({});
       useDraftStore.getState().setSelectedRunnerKey("agy::gemini-4-argon", "implement");
 
-      // Switch back to proj-a and verify proj-a's selection is restored from localStorage
+      // Switch back to proj-a and verify proj-a's unified lead selection is restored from localStorage (isolated from proj-b & review)
       useDraftStore.getState().setProjectScope("proj-a");
       expect(useDraftStore.getState().runnerOverrides.design).toEqual({
         key: "codex::gpt-6.2-sol",
         effort: "high",
       });
-      expect(useDraftStore.getState().runnerOverrides.implement).toBeUndefined();
+      expect(useDraftStore.getState().runnerOverrides.implement).toEqual({
+        key: "codex::gpt-6.2-sol",
+        effort: "high",
+      });
+      expect(useDraftStore.getState().runnerOverrides.review).toBeUndefined();
 
       useDraftStore.getState().clearRunnerOverrides("design");
       expect(useDraftStore.getState().runnerOverrides.design).toBeUndefined();
+      expect(useDraftStore.getState().runnerOverrides.implement).toBeUndefined();
     } finally {
       if (prevStorage === undefined) {
         delete (globalThis as { localStorage?: unknown }).localStorage;

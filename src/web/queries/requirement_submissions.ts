@@ -334,11 +334,7 @@ export async function submitAnnotation(
       anchor,
     });
     if (started && useUiStore.getState().activeProjectId === requestProjectId) {
-      if (useUiStore.getState().activeProjectId === requestProjectId) ui.closeModal(modalInstanceId);
-      if (useUiStore.getState().activeProjectId === requestProjectId) {
-        ui.setDrawerOpen(true);
-        ui.setDrawerTab("discuss");
-      }
+      ui.closeModal(modalInstanceId);
     }
   } else {
     const out = await runBusy(() =>
@@ -346,10 +342,6 @@ export async function submitAnnotation(
     );
     if (out) {
       if (useUiStore.getState().activeProjectId === requestProjectId) ui.closeModal(modalInstanceId);
-      if (useUiStore.getState().activeProjectId === requestProjectId) {
-        ui.setDrawerOpen(true);
-        ui.setDrawerTab("discuss");
-      }
       ui.showToastKey("toast.annotationQueued");
 
     }

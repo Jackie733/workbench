@@ -61,7 +61,6 @@ export function DiffViewerPanel({
   const storeSetDiffViewMode = useUiStore((s) => s.setDiffViewMode);
   const storeSetDiffFileQuery = useUiStore((s) => s.setDiffFileQuery);
   const setDrawerOpen = useUiStore((s) => s.setDrawerOpen);
-  const setDrawerTab = useUiStore((s) => s.setDrawerTab);
   const setWorkspaceTab = useUiStore((s) => s.setWorkspaceTab);
   const showToastKey = useUiStore((s) => s.showToastKey);
 
@@ -199,12 +198,8 @@ export function DiffViewerPanel({
                 type="button"
                 data-testid={tid("dock-diff-to-drawer-btn")}
                 onClick={() => {
-                  if (inDrawer) {
-                    setWorkspaceTab("diff");
-                  } else {
-                    setDrawerOpen(true);
-                    setDrawerTab("diff");
-                  }
+                  setWorkspaceTab("diff");
+                  if (!inDrawer) setDrawerOpen(true);
                 }}
               >
                 {inDrawer ? t(language, "changes.openInMain") : t(language, "changes.dockToDrawer")}

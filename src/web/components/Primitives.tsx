@@ -248,6 +248,8 @@ export function RunnerSelect({
   compact = false,
   popoverSide,
   popoverAlign,
+  onChangeTier,
+  tierDisabled = false,
 }: {
   stageAction: AgentAction;
   testId: string;
@@ -255,6 +257,8 @@ export function RunnerSelect({
   compact?: boolean;
   popoverSide?: "top" | "bottom";
   popoverAlign?: "start" | "center" | "end";
+  onChangeTier?: (nextTier: RequirementTier) => Promise<void> | void;
+  tierDisabled?: boolean;
 }) {
   return (
     <ModelRunnerBar
@@ -264,6 +268,8 @@ export function RunnerSelect({
       compact={compact}
       popoverSide={popoverSide}
       popoverAlign={popoverAlign}
+      onChangeTier={onChangeTier}
+      tierDisabled={tierDisabled}
     />
   );
 }

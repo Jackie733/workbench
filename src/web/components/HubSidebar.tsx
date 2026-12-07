@@ -367,9 +367,6 @@ export function HubSidebar({ layoutRef }: { layoutRef?: RefObject<HTMLDivElement
           if (group.requirementId) {
             await openRequirement(group.requirementId);
           }
-          const ui = useUiStore.getState();
-          ui.setDrawerTab("console");
-          ui.setDrawerOpen(true);
         },
       });
     }

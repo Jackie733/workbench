@@ -32,9 +32,10 @@ const COMPONENT_FILES = [
   "Topbar.tsx",
   "HubSidebar.tsx",
   "HomeView.tsx",
-  "WorkspaceView.tsx",
+  "CenterStage.tsx",
+  ...componentModules("center-stage"),
+  "RightInspector.tsx",
   ...componentModules("workspace"),
-  "RightDrawer.tsx",
   ...componentModules("right-drawer"),
   "DiscussStreamCard.tsx",
   "ConsoleOutput.tsx",
@@ -52,6 +53,7 @@ const COMPONENT_FILES = [
 const UI_COMPONENT_FILES = [
   "ui/ModelPickerMenu.tsx",
   "ui/ModelRunnerBar.tsx",
+  "ui/ReviewActionButton.tsx",
   "ui/RoutingModelPicker.tsx",
 ] as const;
 

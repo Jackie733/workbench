@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } fr
 import type { ActionId } from "../../src/core/types/validity.ts";
 import type { AgentRunRecord, RequirementDetail } from "../../src/core/types.ts";
 import { defaultActionForRequirement } from "../../src/web/state.ts";
-import { handleBannerAction, submitFeedback } from "../../src/web/queries.ts";
+import { dispatchDesignReview, handleBannerAction, resolveActiveRunnerSelection, submitFeedback } from "../../src/web/queries.ts";
 import { queryClient } from "../../src/web/queries/client.ts";
 import { queryRefreshQueue } from "../../src/web/queries/updates.ts";
 import { useDraftStore } from "../../src/web/stores/draftStore.ts";
@@ -64,7 +64,7 @@ function installFetch(detail: RequirementDetail, run: AgentRunRecord): Call[] {
     );
     const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
     calls.push({ path: url.pathname, body });
-    if (url.pathname.endsWith("/run")) {
+    if (url.pathname.endsWith("/run") || url.pathname.endsWith("/design-review")) {
       return jsonResponse({
         run,
         detail,
@@ -178,6 +178,43 @@ describe("操作卡片模型选择透传", () => {
       model: "DeepSeek-Flash",
       reasoningEffort: "high",
       message: "补充边界校验信息后继续修复",
+    });
+  });
+
+  test("Composer 切换主程模型后，ask/design/implement/fix 全部统一生效，且不污染独立审查角色", () => {
+    useDraftStore.getState().setSelectedRunnerKey("qodercn::DeepSeek-Flash", "design");
+    useDraftStore.getState().setSelectedEffort("high", "design");
+
+    for (const act of ["ask", "design", "implement", "fix"] as const) {
+      expect(resolveActiveRunnerSelection("REQ-001", act, { projectId: "proj" })).toMatchObject({
+        harness: "qodercn",
+        model: "DeepSeek-Flash",
+        reasoningEffort: "high",
+      });
+    }
+    // 独立审查角色不得继承主程覆盖
+    expect(resolveActiveRunnerSelection("REQ-001", "review", { projectId: "proj" })).toEqual({});
+  });
+
+  test("在审查按钮原地切换 Reviewer 模型仅影响 review / design-review，不污染主程模型", async () => {
+    useDraftStore.getState().setSelectedRunnerKey("qodercn::DeepSeek-Flash", "implement");
+    useDraftStore.getState().setSelectedRunnerKey("codex::gpt-5.2-review", "review");
+
+    expect(resolveActiveRunnerSelection("REQ-001", "implement", { projectId: "proj" })).toMatchObject({
+      harness: "qodercn",
+      model: "DeepSeek-Flash",
+    });
+    expect(resolveActiveRunnerSelection("REQ-001", "review", { projectId: "proj" })).toMatchObject({
+      harness: "codex",
+      model: "gpt-5.2-review",
+    });
+
+    const run = makeRun("RUN-design-review", "review");
+    const calls = installFetch(fixture.detail, run);
+    await dispatchDesignReview("REQ-001");
+    expect(calls[0]).toMatchObject({
+      path: "/api/requirements/REQ-001/design-review",
+      body: { harness: "codex", model: "gpt-5.2-review" },
     });
   });
 });

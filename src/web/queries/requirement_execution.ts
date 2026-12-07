@@ -3,7 +3,7 @@ import type { AgentAction, AgentRunRecord, CascadeSyncItemResult, DriverCapabili
 import type { ModelTarget } from "../../hub/types.ts";
 import { api, ApiClientError, type HubStateResponse, type ProjectInfoResponse } from "../api.ts";
 import { activeRunnerChoice, formatReviewFixFeedback, getModelEffortCapability, type Scope } from "../state.ts";
-import { useDraftStore } from "../stores/draftStore.ts";
+import { resolveRunnerOverride, useDraftStore } from "../stores/draftStore.ts";
 import { useStreamStore } from "../stores/streamStore.ts";
 import { useUiStore } from "../stores/uiStore.ts";
 import { queryClient, queryKeys, resolveRunScope, runBusy } from "./client.ts";
@@ -35,10 +35,6 @@ export function recordStartedRun(
     opts.requestStartedAt,
   );
   const ui = useUiStore.getState();
-  if (opts.openDrawer !== false && ui.activeProjectId === requestProjectId) {
-    ui.setDrawerOpen(true);
-    ui.setDrawerTab(action === "ask" ? "discuss" : "console");
-  }
   ui.showToastKey("toast.runStarted", {
     target: `${target.harness}/${target.model}${target.reasoningEffort ? ` [${target.reasoningEffort}]` : ""}`,
     action,
@@ -65,8 +61,13 @@ export function resolveActiveRunnerSelection(
   const hub = queryClient.getQueryData<HubStateResponse>(queryKeys.hubState);
   const project = queryClient.getQueryData<ProjectInfoResponse>(queryKeys.project(scope.projectId));
   const drafts = useUiStore.getState().activeProjectId === requestProjectId ? useDraftStore.getState().runnerOverrides : {};
-  const override =
-    opts?.runnerActionKey && drafts[opts.runnerActionKey]?.key ? drafts[opts.runnerActionKey] : drafts[action];
+  const effectiveAction =
+    action === "review"
+      ? "review"
+      : opts?.runnerActionKey && opts.runnerActionKey !== "review"
+        ? opts.runnerActionKey
+        : action;
+  const override = resolveRunnerOverride(drafts, effectiveAction);
   const selectedRunnerKey = override?.key ?? "";
   const selectedEffort = override?.effort ?? "";
   const cachedReq = queryClient.getQueryData<{ detail?: RequirementDetail }>(
@@ -342,8 +343,6 @@ export async function setRequirementTierAction(
       },
       requestStartedAt,
     );
-    ui.setDrawerOpen(true);
-    ui.setDrawerTab("console");
     ui.showToastKey("toast.runStarted", {
       target: `${res.target.harness}/${res.target.model}${res.target.reasoningEffort ? ` [${res.target.reasoningEffort}]` : ""}`,
       action: "fix",
@@ -433,26 +432,7 @@ export async function dispatchSyncBaseWithAgent(
     `2. 执行 git merge --no-edit ${drift.mainHead}，手工解决冲突并保留当前需求全部功能与主干新增改动，完成后提交合并（若 stash 过请 pop）；\n` +
     `3. 运行 wb verify ${id} --all。`;
   const scope = resolveRunScope();
-  const hub = queryClient.getQueryData<HubStateResponse>(queryKeys.hubState);
-  const project = queryClient.getQueryData<ProjectInfoResponse>(queryKeys.project(scope.projectId));
-  const drafts = useDraftStore.getState().runnerOverrides;
-  const override = drafts.fix;
-  const selectedRunnerKey = override?.key ?? "";
-  const selectedEffort = override?.effort ?? "";
-  const choice = activeRunnerChoice(
-    selectedRunnerKey,
-    resolveEffectiveRouting(project),
-    "fix",
-    selectedEffort,
-    detail.state.tier ?? "standard",
-  );
-  const effortCap = getModelEffortCapability(hub?.harnesses ?? [], choice.harness, choice.model);
-  const effectiveEffort =
-    effortCap.mode === "configurable"
-      ? choice.effort && effortCap.efforts.includes(choice.effort)
-        ? choice.effort
-        : undefined
-      : undefined;
+  const runner = resolveActiveRunnerSelection(id, "fix", { projectId: requestProjectId });
 
   let requestStartedAt = 0;
   const res = await runBusy(() => {
@@ -460,9 +440,9 @@ export async function dispatchSyncBaseWithAgent(
     return api.syncResolveSandbox(id, {
       approveFirst: detail.state.stage === "planning" && Boolean(detail.state.designHash),
       expectedRevision: detail.state.revision,
-      harness: selectedRunnerKey ? choice.harness : undefined,
-      model: selectedRunnerKey ? choice.model : undefined,
-      reasoningEffort: effectiveEffort,
+      harness: runner.harness,
+      model: runner.model,
+      reasoningEffort: runner.reasoningEffort,
       message: msg,
     }, requestProjectId);
   });
@@ -474,8 +454,6 @@ export async function dispatchSyncBaseWithAgent(
       ...(scope.projectId ? { projectId: scope.projectId } : {}),
       ...(scope.projectRoot ? { root: scope.projectRoot } : {}),
     }, requestStartedAt);
-    ui.setDrawerOpen(true);
-    ui.setDrawerTab("console");
     ui.showToastKey("toast.runStarted", {
       target: `${res.target.harness}/${res.target.model}${res.target.reasoningEffort ? ` [${res.target.reasoningEffort}]` : ""}`,
       action: "fix",
@@ -512,8 +490,6 @@ export async function reviseDecisionsAndDispatch(
       },
       requestStartedAt,
     );
-    ui.setDrawerOpen(true);
-    ui.setDrawerTab("console");
   }
 
   ui.showToastKey("decisions.revisedToast");
@@ -525,10 +501,17 @@ export async function dispatchDesignReview(reqId: string): Promise<void> {
   if (guardRequirementRunLock(reqId)) return;
   const scope = resolveRunScope();
   const ui = useUiStore.getState();
+  const runner = resolveActiveRunnerSelection(reqId, "review", { projectId: requestProjectId });
   let requestStartedAt = 0;
   const res = await runBusy(() => {
     requestStartedAt = Date.now();
-    return api.triggerDesignReview(reqId, undefined, requestProjectId);
+    return api.triggerDesignReview(
+      reqId,
+      runner.harness && runner.model
+        ? { harness: runner.harness, model: runner.model }
+        : undefined,
+      requestProjectId,
+    );
   });
   if (res) {
     useStreamStore.getState().setRunStarted(
@@ -540,8 +523,6 @@ export async function dispatchDesignReview(reqId: string): Promise<void> {
       },
       requestStartedAt,
     );
-    ui.setDrawerOpen(true);
-    ui.setDrawerTab("console");
     ui.showToastKey("toast.runStarted", {
       target: `${res.target.harness}/${res.target.model}${res.target.reasoningEffort ? ` [${res.target.reasoningEffort}]` : ""}`,
       action: "review",

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { AgentAction, AgentRunRecord, RequirementDetail } from "../../src/core/types.ts";
-import { TimelineRunsTab } from "../../src/web/components/WorkspaceView.tsx";
+import { TimelineRunsTab } from "../../src/web/components/ExecutionAuditTab.tsx";
 import { AGENT_RUN_TONE } from "../../src/web/state.ts";
 
 function makeRun(id: string, action: AgentAction, status: AgentRunRecord["status"]): AgentRunRecord {

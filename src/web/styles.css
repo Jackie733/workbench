@@ -4077,6 +4077,40 @@ p.insights-coverage { margin-bottom: 10px; }
   box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
+.center-composer-shell.is-intent {
+  border-color: color-mix(in srgb, var(--warning-foreground, var(--accent)) 45%, var(--border));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--warning-soft, var(--accent-soft)) 65%, transparent);
+}
+
+.composer-intent-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  flex-wrap: wrap;
+}
+
+.center-timeline-interactive-slot {
+  margin-top: 4px;
+}
+
+.timeline-approval-card,
+.timeline-decision-card {
+  border: 1px solid color-mix(in srgb, var(--warning-foreground, var(--border)) 28%, var(--border));
+  border-radius: 12px;
+  padding: 12px 14px;
+  background: color-mix(in srgb, var(--warning-soft, var(--surface-subtle)) 38%, var(--surface-elevated));
+}
+
+.timeline-decision-card .decision-panel {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  margin: 0;
+  box-shadow: none;
+}
+
 .center-composer-header {
   display: flex;
   flex-direction: column;
@@ -4295,6 +4329,34 @@ p.insights-coverage { margin-bottom: 10px; }
 
 .right-inspector-head [data-slot="tabs"] {
   padding-bottom: 0;
+}
+
+.right-inspector-meta-strip {
+  padding: 7px 16px;
+  border-bottom: 1px solid var(--border);
+  background: color-mix(in srgb, var(--surface-subtle) 60%, var(--background));
+  flex-shrink: 0;
+}
+
+.inspector-meta-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--background);
+  font-size: var(--fs-meta);
+  color: var(--muted-foreground);
+  text-decoration: none;
+  cursor: pointer;
+  transition: color 120ms ease, border-color 120ms ease, background 120ms ease;
+}
+
+.inspector-meta-link:hover {
+  color: var(--foreground);
+  border-color: color-mix(in srgb, var(--foreground) 22%, var(--border));
+  background: var(--surface-elevated);
 }
 
 .right-inspector-tabs-list [data-slot="tabs-tab"] {

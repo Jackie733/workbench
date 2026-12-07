@@ -46,7 +46,9 @@ describe("REQ-001 coss UI 统一提示契约（无浏览器环境）", () => {
       "src/web/queries",
       "src/web/components/Modals.tsx",
       "src/web/components/modals",
-      "src/web/components/WorkspaceView.tsx",
+      "src/web/components/CenterStage.tsx",
+      "src/web/components/center-stage",
+      "src/web/components/RightInspector.tsx",
       "src/web/components/workspace",
     ].flatMap(sourceFiles)) {
       const src = read(rel);

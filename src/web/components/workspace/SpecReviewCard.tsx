@@ -25,7 +25,7 @@ export function SpecReviewCard({
   const language = useUiStore((s) => s.language);
   const busy = useUiStore((s) => s.busy);
   const setDrawerOpen = useUiStore((s) => s.setDrawerOpen);
-  const setDrawerTab = useUiStore((s) => s.setDrawerTab);
+  const setWorkspaceTab = useUiStore((s) => s.setWorkspaceTab);
   const { state: s, validity } = d;
   const revValid = validity.reviewValidity;
   const isReviewCurrent = revValid.effectiveState === "current";
@@ -136,8 +136,8 @@ export function SpecReviewCard({
             type="button"
             data-testid="review-compare-diff-btn"
             onClick={() => {
+              setWorkspaceTab("diff");
               setDrawerOpen(true);
-              setDrawerTab("diff");
             }}
           >
             {t(language, "changes.dockToDrawer")}

@@ -126,7 +126,11 @@ describe("REQ-019 P0 关键按钮接入范围", () => {
   });
 
   test("工作区保存、Review、验证、沙箱与交付按钮已接入", () => {
-    const workspace = readModuleGroup("src/web/components/WorkspaceView.tsx", "src/web/components/workspace");
+    const workspace = [
+      readModuleGroup("src/web/components/CenterStage.tsx", "src/web/components/center-stage"),
+      readModuleGroup("src/web/components/RightInspector.tsx", "src/web/components/workspace"),
+      read("src/web/components/ui/ReviewActionButton.tsx"),
+    ].join("\n");
     for (const testId of [
       "save-spec-btn",
       "save-design-btn",
@@ -139,26 +143,29 @@ describe("REQ-019 P0 关键按钮接入范围", () => {
       "evidence-rerun-btn-",
       "manual-verify-btn",
       "screenshot-recapture",
-      "run-review-btn",
-      "action-${",
     ]) {
       expectAsyncAction(workspace, testId);
     }
+    expect(workspace).toContain("ReviewActionButton");
+    expect(workspace).toContain('testId="run-review-btn"');
+    expect(workspace).toContain('data-testid={`action-${action.id}`}');
+    const reviewBtnSrc = read("src/web/components/ui/ReviewActionButton.tsx");
+    expect(reviewBtnSrc).toContain("<AsyncButton");
   });
 
-  test("首页、右侧抽屉与路由设置按钮已接入", () => {
+  test("首页、中栏会话与路由设置按钮已接入", () => {
     const home = read("src/web/components/HomeView.tsx");
     expectAsyncAction(home, "req-sync-sandbox-btn-");
 
-    const drawer = readModuleGroup("src/web/components/RightDrawer.tsx", "src/web/components/right-drawer");
+    const centerStage = readModuleGroup("src/web/components/CenterStage.tsx", "src/web/components/center-stage");
     for (const testId of [
       "run-ask-btn",
       "run-refine-btn",
       "adopt-discussion-btn",
       "cancel-run-btn",
-      "retry-fallback-btn",
+      "composer-intent-submit-btn",
     ]) {
-      expectAsyncAction(drawer, testId);
+      expectAsyncAction(centerStage, testId);
     }
 
     const routing = readModuleGroup("src/web/components/RoutingSettingsModal.tsx", "src/web/components/routing");

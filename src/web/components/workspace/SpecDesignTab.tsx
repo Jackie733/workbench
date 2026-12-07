@@ -25,6 +25,7 @@ import { Button } from "../ui/button.tsx";
 import { Checkbox } from "../ui/checkbox.tsx";
 import { Input } from "../ui/input.tsx";
 import { Label } from "../ui/label.tsx";
+import { ReviewActionButton } from "../ui/ReviewActionButton.tsx";
 import { Textarea } from "../ui/textarea.tsx";
 import { InlineDecisionCard } from "./InlineDecisionCard.tsx";
 import { SpecReviewCard } from "./SpecReviewCard.tsx";
@@ -59,8 +60,6 @@ export function SpecDesignTab({
   const setModal = useUiStore((s) => s.setModal);
   const showToast = useUiStore((s) => s.showToast);
   const showToastKey = useUiStore((s) => s.showToastKey);
-  const setDrawerOpen = useUiStore((s) => s.setDrawerOpen);
-  const setDrawerTab = useUiStore((s) => s.setDrawerTab);
   const setMoreMenuOpen = useUiStore((s) => s.setMoreMenuOpen);
   const setDesignComparePrev = useUiStore((s) => s.setDesignComparePrev);
   const setDesignCompareText = useUiStore((s) => s.setDesignCompareText);
@@ -360,8 +359,6 @@ export function SpecDesignTab({
               setThreadDraft(activeProjectId, nextThreadDraft);
               setDiscussAnchor(s.id, selectionBar.anchor);
               setDiscussDraft(s.id, nextReqDraft);
-              setDrawerOpen(true);
-              setDrawerTab("discuss");
               setSelectionBar(null);
               window.getSelection()?.removeAllRanges();
               setTimeout(() => {
@@ -519,16 +516,14 @@ export function SpecDesignTab({
                   {t(language, "designReview.reviseBtn")}
                 </AsyncButton>
               )}
-              <AsyncButton
+              <ReviewActionButton
+                label={t(language, "designReview.triggerBtn")}
+                testId="dispatch-design-review-btn"
                 size="xs"
                 variant="outline"
-                type="button"
-                data-testid="dispatch-design-review-btn"
                 disabled={busy || runLocked}
                 onAction={() => dispatchDesignReview(s.id)}
-              >
-                {t(language, "designReview.triggerBtn")}
-              </AsyncButton>
+              />
             </div>
           </div>
           {!s.designReviewReport && (

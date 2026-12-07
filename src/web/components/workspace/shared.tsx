@@ -1,13 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import { Lock, ShieldAlert } from "lucide-react";
-import type { AgentRunRecord, DriverCapabilities, RequirementDetail, ReviewVerifiedCheck, Stage } from "../../../core/types.ts";
+import type { RequirementDetail, ReviewVerifiedCheck, Stage } from "../../../core/types.ts";
 import { t } from "../../i18n.ts";
-import { cancelRun } from "../../queries.ts";
 import { STAGE_META } from "../../state.ts";
-import { useStreamStore } from "../../stores/streamStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
-import { Icon } from "../Icon.tsx";
-import { LiveTimer, ModalShell } from "../Primitives.tsx";
+import { ModalShell } from "../Primitives.tsx";
 import { AsyncButton } from "../ui/async-button.tsx";
 import { Badge } from "../ui/badge.tsx";
 import { Button } from "../ui/button.tsx";
@@ -72,17 +68,6 @@ export function StageStepper({ d, running }: { d: RequirementDetail; running: bo
     </div>
     </ScrollArea>
   );
-}
-
-function latestOutputLine(log: string): string {
-  let end = log.length;
-  while (end > 0) {
-    const start = log.lastIndexOf("\n", end - 1) + 1;
-    const line = log.slice(start, end).trim();
-    if (line && !line.startsWith("$ ")) return line.slice(0, 140);
-    end = start - 1;
-  }
-  return "";
 }
 
 export function WorkspaceTitle({ title }: { title: string }) {
@@ -190,112 +175,6 @@ export function ApprovalConfirmation({
         </AsyncButton>
       </DialogFooter>
     </ModalShell>
-  );
-}
-
-export function LiveAgentRows({ run, headline }: { run: AgentRunRecord & { capabilities?: DriverCapabilities }; headline: string }) {
-  const language = useUiStore((s) => s.language);
-  const setDrawerTab = useUiStore((s) => s.setDrawerTab);
-  const setDrawerOpen = useUiStore((s) => s.setDrawerOpen);
-  const focusConsoleSteer = useUiStore((s) => s.focusConsoleSteer);
-  const selectedId = useUiStore((s) => s.selectedId);
-  const latestOutput = useStreamStore((s) => latestOutputLine(s.liveRunLogs[run.id] ?? ""));
-  const liveSteerMode = useStreamStore((s) => s.activeRuns[run.id]?.capabilities?.steerMode);
-  const pendingApprovalCount = useStreamStore((s) => s.pendingApprovalsByRun[run.id]?.length ?? 0);
-  const steerMode = run.capabilities?.steerMode ?? liveSteerMode;
-  const canSteer = steerMode === "native_mid_turn" || steerMode === "cancel_and_continue";
-
-  const actionLabels: Record<string, string> = {
-    design: t(language, "live.action.design"),
-    implement: t(language, "live.action.implement"),
-    fix: t(language, "live.action.fix"),
-    review: t(language, "live.action.review"),
-    ask: t(language, "live.action.ask"),
-  };
-  const latestLine = latestOutput || t(language, "live.waiting");
-  const heading = t(language, "live.heading", { action: actionLabels[run.action] ?? run.action });
-  const model = `${run.harness}/${run.effectiveModel ?? run.model}`;
-  const modelHint = run.modelFallback && run.effectiveModel
-    ? `${run.harness}/${run.model} · ${t(language, "live.fallback", { model: run.effectiveModel })}`
-    : model;
-
-  return (
-    <>
-      <div className="ws-execution-row" data-testid="live-agent-banner">
-        <div className="ws-live-heading">
-          <span className="pulse-dot" aria-hidden="true" />
-          <strong className="truncate" title={heading}>{heading}</strong>
-        </div>
-        <div className="ws-inline-actions">
-          <LiveTimer startedAt={run.startedAt} />
-          {pendingApprovalCount > 0 && (
-            <Button
-              size="sm"
-              variant="destructive"
-              type="button"
-              data-testid="banner-approval-btn"
-              onClick={() => {
-                if (selectedId) {
-                  useStreamStore.getState().setSelectedRunForReq(selectedId, run.id);
-                }
-                setDrawerOpen(true);
-                setDrawerTab("console");
-              }}
-            >
-              <Icon icon={ShieldAlert} size={14} />
-              <span>{t(language, "approval.bannerWaiting", { count: pendingApprovalCount })}</span>
-            </Button>
-          )}
-          {canSteer && (
-            <Button
-              size="sm"
-              variant="outline"
-              type="button"
-              data-testid="banner-steer-btn"
-              onClick={() => {
-                if (selectedId) {
-                  useStreamStore.getState().setSelectedRunForReq(selectedId, run.id);
-                }
-                focusConsoleSteer();
-              }}
-            >
-              {t(language, "live.steer")}
-            </Button>
-          )}
-          <Button
-            size="sm"
-            variant="destructive"
-            type="button"
-            data-testid="workspace-stop-run-btn"
-            onClick={() => selectedId && void cancelRun(selectedId, run.id)}
-          >
-            {t(language, "live.stop")}
-          </Button>
-        </div>
-      </div>
-      <div className="ws-execution-row ws-live-context">
-        <Badge variant={run.modelFallback ? "warning" : "info"} title={modelHint}>
-          <span className="truncate">{run.modelFallback ? t(language, "live.fallback", { model }) : model}</span>
-        </Badge>
-        <button
-          type="button"
-          className="ws-live-preview truncate"
-          data-testid="live-banner-preview"
-          title={`${latestLine} · ${t(language, "live.previewHint")}`}
-          aria-label={`${latestLine} · ${t(language, "live.previewHint")}`}
-          onClick={() => {
-            setDrawerOpen(true);
-            setDrawerTab("console");
-          }}
-        >
-          {latestLine}
-        </button>
-        <span className="ws-live-stage truncate" title={headline}>{headline}</span>
-        <span className="ws-lock-summary" data-testid="run-lock-hint" role="status" title={t(language, "ws.runLockHint")}>
-          <Icon icon={Lock} size={14} /> {t(language, "ws.runLockShort")}
-        </span>
-      </div>
-    </>
   );
 }
 

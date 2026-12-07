@@ -156,39 +156,26 @@ suite("REQ-012 Web E2E run lock & reconnect recovery flows", () => {
       const requestsAtLock = writeRequests.length;
 
       expect(await tabsTop()).toBe(idleTabsTop);
-      expect(await page.evaluate(() => ["action-run_all_verifications", "action-dispatch_implement", "banner-runner-select", "run-review-btn"]
+      expect(await page.evaluate(() => ["action-run_all_verifications", "action-dispatch_implement", "run-review-btn"]
         .every((id) => !document.querySelector(`[data-testid="${id}"]`)))).toBe(true);
 
-      // 「更多」可打开：写入项禁用，只读项可用。
+      // 文档原地编辑、沙箱启用与「更多」里的写入项在运行期间禁用，只读审计与交接简报可用。
+      expect(await disabled('[data-action="start-edit-spec"]')).toBe(true);
+      await clickReady(page, '[data-testid="sandbox-status-btn"]');
+      await page.waitForSelector('[data-testid="menu-enable-sandbox-btn"]', { timeout: 5000 });
+      expect(await disabled('[data-testid="menu-enable-sandbox-btn"]')).toBe(true);
+      await page.keyboard.press("Escape");
+
       await clickReady(page, '[data-testid="more-menu-btn"]');
       await page.waitForSelector('[data-testid="more-menu"]', { timeout: 5000 });
-      expect(await page.evaluate(() => Boolean(document.querySelector('[data-testid="more-menu-lock-hint"]')))).toBe(true);
-      expect(await disabled('[data-testid="menu-edit-req-btn"]')).toBe(true);
-      expect(await disabled('[data-testid="menu-enable-sandbox-btn"]')).toBe(true);
-      const handoffEnabled = await page.evaluate(() => {
-        const buttons = Array.from(document.querySelectorAll('[data-testid="more-menu"] [role="menuitem"]'));
-        const target = buttons.find((b) => (b.textContent ?? "").includes("查看交接简报")) as HTMLElement | undefined;
-        return Boolean(target && !target.hasAttribute("data-disabled") && target.getAttribute("aria-disabled") !== "true");
-      });
-      expect(handoffEnabled).toBe(true);
-      await page.evaluate(() => {
-        const buttons = Array.from(document.querySelectorAll('[data-testid="more-menu"] [role="menuitem"]'));
-        (buttons.find((b) => (b.textContent ?? "").includes("查看交接简报")) as HTMLElement | undefined)?.click();
-      });
-      await page.waitForSelector('[data-testid="handoff-modal"]', { timeout: 5000 });
-      await closeModal("handoff-modal");
+      expect(await disabled('[data-testid="menu-revise-plan-btn"]')).toBe(true);
+      expect(await disabled('[data-testid="menu-cancel-btn"]')).toBe(true);
+      await page.keyboard.press("Escape");
 
-      // 键盘打开「更多」并用只读项进入交接简报（禁用项被跳过）。
-      await page.evaluate(() => (document.querySelector('[data-testid="more-menu-btn"]') as HTMLButtonElement | null)?.focus());
-      await page.keyboard.press("Enter");
-      await page.waitForSelector('[data-testid="more-menu"]', { timeout: 5000 });
-      for (let i = 0; i < 6; i++) {
-        const focused = await page.evaluate(() => document.activeElement?.textContent ?? "");
-        if (focused.includes("查看交接简报")) break;
-        await page.keyboard.press("ArrowDown");
-      }
-      expect(await page.evaluate(() => document.activeElement?.textContent ?? "")).toContain("查看交接简报");
-      await page.keyboard.press("Enter");
+      await clickReady(page, '[data-testid="tab-audit"]');
+      await page.waitForSelector('[data-testid="view-handoff-btn"]', { timeout: 5000 });
+      expect(await disabled('[data-testid="view-handoff-btn"]')).toBe(false);
+      await clickReady(page, '[data-testid="view-handoff-btn"]');
       await page.waitForSelector('[data-testid="handoff-modal"]', { timeout: 5000 });
       await closeModal("handoff-modal");
 
@@ -197,7 +184,7 @@ suite("REQ-012 Web E2E run lock & reconnect recovery flows", () => {
       expect(writeRequests.length).toBe(requestsAtLock);
       expect(started.length).toBe(1);
 
-      // 只读标签页、已有日志与实时终端仍可用，终止按钮保持可用。
+      // 只读标签页、已有日志与实时运行轨道仍可用，终止按钮保持可用。
       await clickReady(page, '[data-testid="tab-changes"]');
       await page.waitForSelector('[data-testid="manual-verify-btn"]', { timeout: 5000 });
       expect(await disabled('[data-testid="manual-verify-btn"]')).toBe(true);
@@ -207,13 +194,6 @@ suite("REQ-012 Web E2E run lock & reconnect recovery flows", () => {
       await page.waitForSelector(".timeline-item", { timeout: 5000 });
       await clickReady(page, '[data-testid="tab-spec"]');
       await page.waitForSelector('[data-testid="save-spec-btn"], [data-action="start-edit-spec"]', { timeout: 5000 });
-      // 实时日志预览本身就是终端入口：切到「探讨」后点击预览应一键回到终端流。
-      await clickReady(page, '[data-testid="drawer-tab-discuss"]');
-      await clickReady(page, '[data-testid="live-banner-preview"]');
-      await page.waitForFunction(
-        () => document.querySelector('[data-testid="drawer-tab-console"]')?.getAttribute("aria-selected") === "true",
-        { timeout: 5000 },
-      );
       await page.waitForSelector('[data-testid="cancel-run-btn"]', { timeout: 5000 });
       expect(await disabled('[data-testid="cancel-run-btn"]')).toBe(false);
 
@@ -227,10 +207,7 @@ suite("REQ-012 Web E2E run lock & reconnect recovery flows", () => {
       );
       expect(await page.evaluate(() => Boolean(document.querySelector('[data-testid="live-agent-banner"]')))).toBe(false);
       expect(await page.evaluate(() => Boolean(document.querySelector('[data-testid="run-lock-hint"]')))).toBe(false);
-      await clickReady(page, '[data-testid="more-menu-btn"]');
-      await page.waitForSelector('[data-testid="more-menu"]', { timeout: 5000 });
-      expect(await disabled('[data-testid="menu-edit-req-btn"]')).toBe(false);
-      await page.keyboard.press("Escape");
+      expect(await disabled('[data-action="start-edit-spec"]')).toBe(false);
 
       // 返回 Alpha：运行仍在，随后主动终止并按真实状态恢复。
       const alphaId = await projectId("RunLockAlpha");
@@ -250,11 +227,7 @@ suite("REQ-012 Web E2E run lock & reconnect recovery flows", () => {
       await page.waitForSelector('[data-testid="banner-runner-select"]', { timeout: 8000 });
       expect(await tabsTop()).toBe(idleTabsTop);
       expect(finished.length).toBe(1);
-
-      await clickReady(page, '[data-testid="more-menu-btn"]');
-      await page.waitForSelector('[data-testid="more-menu"]', { timeout: 5000 });
-      expect(await disabled('[data-testid="menu-edit-req-btn"]')).toBe(false);
-      await page.keyboard.press("Escape");
+      expect(await disabled('[data-action="start-edit-spec"]')).toBe(false);
 
       expect(pageErrors).toEqual([]);
     } finally {
@@ -372,7 +345,6 @@ suite("REQ-012 Web E2E run lock & reconnect recovery flows", () => {
       // 3. 主动终止后恢复。
       await clickReady(page, '[data-testid="tab-spec"]');
       await startRun(3);
-      await clickReady(page, '[data-testid="live-banner-preview"]');
       await clickReady(page, '[data-testid="cancel-run-btn"]');
       await waitUnlocked();
 

@@ -1,5 +1,5 @@
 import React, { useMemo, useRef, useState } from "react";
-import { ChevronsUpDown, Gauge } from "lucide-react";
+import { ChevronsUpDown, Gauge, Zap } from "lucide-react";
 import type { AgentAction, RequirementTier } from "../../../core/types.ts";
 import type { ReasoningEffort } from "../../../hub/types.ts";
 import { t } from "../../i18n.ts";
@@ -9,8 +9,9 @@ import {
   collectModelOptions,
   effortLabel,
   getModelEffortCapability,
+  routedTargetForAction,
 } from "../../state.ts";
-import { useDraftStore } from "../../stores/draftStore.ts";
+import { resolveRunnerOverride, useDraftStore } from "../../stores/draftStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
 import { cn } from "../../lib/utils.ts";
 import { Icon } from "../Icon.tsx";
@@ -27,6 +28,8 @@ export function ModelRunnerBar({
   compact = false,
   popoverSide,
   popoverAlign,
+  onChangeTier,
+  tierDisabled = false,
 }: {
   stageAction: AgentAction;
   testId: string;
@@ -34,6 +37,8 @@ export function ModelRunnerBar({
   compact?: boolean;
   popoverSide?: "top" | "bottom";
   popoverAlign?: "start" | "center" | "end";
+  onChangeTier?: (nextTier: RequirementTier) => Promise<void> | void;
+  tierDisabled?: boolean;
 }) {
   const language = useUiStore((s) => s.language);
   const activeProjectId = useUiStore((s) => s.activeProjectId);
@@ -42,7 +47,8 @@ export function ModelRunnerBar({
   const harnesses = hub?.harnesses ?? [];
   const routing = resolveEffectiveRouting(project);
 
-  const override = useDraftStore((s) => s.runnerOverrides[stageAction]);
+  const runnerOverrides = useDraftStore((s) => s.runnerOverrides);
+  const override = resolveRunnerOverride(runnerOverrides, stageAction);
   const selectedRunnerKey = override?.key ?? "";
   const selectedEffort = override?.effort ?? "";
   const setSelectedRunnerKey = useDraftStore((s) => s.setSelectedRunnerKey);
@@ -68,7 +74,63 @@ export function ModelRunnerBar({
   const effortValue =
     selectedEffort && efforts.includes(selectedEffort) ? selectedEffort : "";
 
+  const standardTarget = routedTargetForAction(routing, stageAction, "standard");
+  const sotaTarget = routedTargetForAction(routing, stageAction, "sota");
+  const showTierShortcuts = Boolean(onChangeTier && stageAction !== "review");
+
   const shortcuts = useMemo<ModelPickerShortcut[]>(() => {
+    if (showTierShortcuts && onChangeTier) {
+      const formatTarget = (target: typeof standardTarget) =>
+        target?.harness ? ` (${target.harness}/${target.model})` : "";
+      const list: ModelPickerShortcut[] = [
+        {
+          key: tier === "standard" ? "default" : "tier-standard",
+          value: `__auto__ 默认路由 标准主程 standard default routing ${standardTarget?.harness ?? ""} ${standardTarget?.model ?? ""}`,
+          content: (
+            <span className="inline-flex items-center gap-1.5 min-w-0">
+              <span>{t(language, "tier.standard")}</span>
+              <span className="truncate font-mono text-muted-foreground font-normal">
+                {formatTarget(standardTarget)}
+              </span>
+            </span>
+          ),
+          selected: selectedRunnerKey === "" && tier === "standard",
+          onSelect: () => {
+            if (selectedRunnerKey !== "") {
+              setSelectedRunnerKey("", stageAction);
+            }
+            if (tier !== "standard" && !tierDisabled) {
+              void onChangeTier("standard");
+            }
+            setOpen(false);
+          },
+        },
+        {
+          key: tier === "sota" ? "default" : "tier-sota",
+          value: `__auto__ sota 最强主程 escalate default routing ${sotaTarget?.harness ?? ""} ${sotaTarget?.model ?? ""}`,
+          content: (
+            <span className="inline-flex items-center gap-1.5 min-w-0">
+              <Icon icon={Zap} size={14} className="shrink-0 text-amber-500" />
+              <span>{t(language, "tier.sota")}</span>
+              <span className="truncate font-mono text-muted-foreground font-normal">
+                {formatTarget(sotaTarget)}
+              </span>
+            </span>
+          ),
+          selected: selectedRunnerKey === "" && tier === "sota",
+          onSelect: () => {
+            if (selectedRunnerKey !== "") {
+              setSelectedRunnerKey("", stageAction);
+            }
+            if (tier !== "sota" && !tierDisabled) {
+              void onChangeTier("sota");
+            }
+            setOpen(false);
+          },
+        },
+      ];
+      return list;
+    }
     return [
       {
         key: "default",
@@ -85,18 +147,35 @@ export function ModelRunnerBar({
         },
       },
     ];
-  }, [language, choice.harness, choice.model, selectedRunnerKey, setSelectedRunnerKey, stageAction]);
+  }, [
+    language,
+    choice.harness,
+    choice.model,
+    selectedRunnerKey,
+    setSelectedRunnerKey,
+    stageAction,
+    showTierShortcuts,
+    onChangeTier,
+    tier,
+    tierDisabled,
+    standardTarget,
+    sotaTarget,
+  ]);
 
+  const defaultPrefix =
+    tier === "sota" && stageAction !== "review"
+      ? "SOTA"
+      : t(language, "runner.default");
   const currentDisplay = selectedRunnerKey
     ? `${choice.harness}/${choice.model}`
     : choice.harness
-      ? `${t(language, "runner.default")} (${choice.harness}/${choice.model ?? ""})`
+      ? `${defaultPrefix} (${choice.harness}/${choice.model ?? ""})`
       : t(language, "runner.defaultRoute");
 
   const compactDisplay = selectedRunnerKey
     ? (choice.model ?? choice.harness)
     : choice.model
-      ? `${t(language, "runner.default")} · ${choice.model}`
+      ? `${defaultPrefix} · ${choice.model}`
       : t(language, "runner.defaultRoute");
 
   const resolvedSide = popoverSide ?? (compact ? "top" : "bottom");

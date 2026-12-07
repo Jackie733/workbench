@@ -266,9 +266,9 @@ export async function jumpToRequirementFromInsights(projectId: string | undefine
     const latestUi = useUiStore.getState();
     latestUi.setMainView("workspace");
     latestUi.setSelectedId(null);
+    latestUi.setSuppressDefaultSelection(true);
+    latestUi.setThreadFocusMode(true);
     latestUi.setActiveThreadId(targetProjectId ?? latestUi.activeProjectId, reqId);
-    latestUi.setDrawerOpen(true);
-    latestUi.setDrawerTab("discuss");
     return;
   }
   await openRequirement(reqId);

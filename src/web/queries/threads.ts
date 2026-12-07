@@ -11,7 +11,7 @@ import type {
 } from "../../core/types.ts";
 import { api, ApiClientError, type HubStateResponse, type ProjectInfoResponse } from "../api.ts";
 import { activeRunnerChoice, getModelEffortCapability, getPendingRefineAnnotations } from "../state.ts";
-import { useDraftStore } from "../stores/draftStore.ts";
+import { resolveRunnerOverride, useDraftStore } from "../stores/draftStore.ts";
 import { useStreamStore } from "../stores/streamStore.ts";
 import { useUiStore } from "../stores/uiStore.ts";
 import { queryClient, queryKeys, resolveRunScope, runBusy } from "./client.ts";
@@ -190,7 +190,7 @@ export async function sendProjectThreadMessage(opts?: {
 
   const hub = queryClient.getQueryData<HubStateResponse>(queryKeys.hubState);
   const project = queryClient.getQueryData<ProjectInfoResponse>(queryKeys.project(scope.projectId));
-  const override = draft.runnerOverrides.ask;
+  const override = resolveRunnerOverride(draft.runnerOverrides, "ask");
   const selectedRunnerKey = override?.key ?? "";
   const selectedEffort = override?.effort ?? "";
   const cachedReq = focusedReqId
@@ -277,10 +277,6 @@ export async function sendProjectThreadMessage(opts?: {
   if (isDraftSend && useUiStore.getState().activeProjectId === scope.projectId && attachmentIds.length > 0) {
     const sentIds = new Set(attachmentIds);
     draft.setThreadAttachments(scope.projectId, (prev) => prev.filter((meta) => !sentIds.has(meta.id)));
-  }
-  if (useUiStore.getState().activeProjectId === scope.projectId) {
-    ui.setDrawerOpen(true);
-    ui.setDrawerTab("discuss");
   }
 
   return true;

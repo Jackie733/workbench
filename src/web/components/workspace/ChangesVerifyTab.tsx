@@ -36,8 +36,6 @@ export function ChangesVerifyTab({
   const busy = useUiStore((s) => s.busy);
   const expandedLogs = useUiStore((s) => s.expandedLogs);
   const showToastKey = useUiStore((s) => s.showToastKey);
-  const setDrawerOpen = useUiStore((s) => s.setDrawerOpen);
-  const setDrawerTab = useUiStore((s) => s.setDrawerTab);
 
   const [manualCmd, setManualCmd] = useState("");
   const [manualCriteria, setManualCriteria] = useState("");
@@ -268,8 +266,6 @@ export function ChangesVerifyTab({
               data-testid="verify-dock-diff-btn"
               onClick={() => {
                 setWorkspaceTab("diff");
-                setDrawerOpen(true);
-                setDrawerTab("diff");
               }}
             >
               {t(language, "accept.viewDiffBtn")}

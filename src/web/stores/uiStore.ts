@@ -23,7 +23,6 @@ import {
 import {
   initialTheme,
   type DiffViewMode,
-  type DrawerTab,
   type MainView,
   type ModalState,
   type ProjectGroupMode,
@@ -122,7 +121,6 @@ export interface UiStoreState {
   expandedLogs: Record<string, string>;
   drawerOpen: boolean;
   drawerWidth: number;
-  drawerTab: DrawerTab;
   threadFocusMode: boolean;
   focusedRunTrack: { runId: string; nonce: number } | null;
   consoleSteerFocusNonce: number;
@@ -169,7 +167,6 @@ export interface UiStoreState {
   setDrawerOpen: (open: boolean) => void;
   setDrawerWidth: (width: number) => void;
   resetDrawerWidth: () => void;
-  setDrawerTab: (tab: DrawerTab) => void;
   setThreadFocusMode: (focus: boolean) => void;
   focusRunTrack: (runId: string) => void;
   focusConsoleSteer: () => void;
@@ -223,7 +220,6 @@ export const useUiStore = create<UiStoreState>((set) => ({
   expandedLogs: {},
   drawerOpen: true,
   drawerWidth: initialDrawerWidth(),
-  drawerTab: "discuss",
   threadFocusMode: false,
   focusedRunTrack: null,
   consoleSteerFocusNonce: 0,
@@ -314,7 +310,6 @@ export const useUiStore = create<UiStoreState>((set) => ({
     writeStorageItem("wb-drawer-width", "0");
     set({ drawerWidth: 0 });
   },
-  setDrawerTab: (drawerTab) => set({ drawerTab }),
   setThreadFocusMode: (threadFocusMode) => set({ threadFocusMode }),
   focusRunTrack: (runId) =>
     set((s) => ({

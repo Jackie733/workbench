@@ -16,20 +16,25 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  ExternalLink,
   FileDiff,
   FileText,
   GitBranch,
   History,
+  Link2,
   MessageSquare,
   PanelRightClose,
   Trash2,
+  Zap,
 } from "lucide-react";
-import { t } from "../i18n.ts";
+import { formatPrStateLabel, t } from "../i18n.ts";
 import { useCollapsePhase } from "../lib/utils.ts";
 import {
   deleteAnnotationAction,
+  openRequirement,
   resolveAnnotationAction,
   runRefineFromDrawer,
+  setRequirementTierAction,
   useHubStateQuery,
   useProjectQuery,
   useRequirementQuery,
@@ -241,7 +246,30 @@ export const RightInspector = memo(function RightInspector({
         Boolean(d.validity.baselineOnlyWarning && d.validity.coverage.requiredPassed > 0) ||
         Boolean(d.validity.manualCheckPending)),
   );
+  const verifyDotTone = useMemo(() => {
+    if (!d || d.state.stage !== "coding") return null;
+    const hasFailedVerify = d.validity.coverage.items.some((item) => item.state === "failed");
+    const rev = d.state.reviewReport;
+    const revState = d.validity.reviewValidity.effectiveState;
+    if (hasFailedVerify || (rev?.verdict === "block" && (revState === "current" || revState === "stale"))) {
+      return "error";
+    }
+    if (d.validity.manualCheckPending || revState === "stale" || (revState === "current" && rev?.verdict === "concern")) {
+      return "warning";
+    }
+    if (d.validity.acceptanceGate.ok) return "success";
+    return null;
+  }, [d]);
+  const runCount = d?.state.agentRuns?.length ?? 0;
   const isReadonlyStage = d ? d.state.stage === "done" || d.state.stage === "cancelled" || Boolean(d.state.archivedAt) : true;
+  const hasMetaStrip = Boolean(
+    d &&
+      (d.state.parentId ||
+        d.state.github?.issue ||
+        d.state.github?.pr ||
+        d.state.tier === "sota" ||
+        (d.state.stage !== "done" && d.state.lastFeedback)),
+  );
   const confirmApproval: ConfirmApproval = (_label, run) => run(false);
 
   const bounds = computeInspectorBounds(workspaceRef?.current ?? null);
@@ -326,19 +354,27 @@ export const RightInspector = memo(function RightInspector({
                   <TabsTab value="changes" className="grow-0" data-testid="tab-changes">
                     <Icon icon={GitBranch} size={14} />
                     <span>{t(language, "ws.tab.changes")}</span>
+                    {verifyDotTone && (
+                      <span
+                        className={`status-dot ${verifyDotTone}`}
+                        aria-hidden="true"
+                        data-testid="tab-changes-status-dot"
+                      />
+                    )}
                   </TabsTab>
-                  {workspaceTab === "audit" && (
-                    <TabsTab value="audit" className="grow-0" data-testid="tab-audit">
-                      <Icon icon={BarChart3} size={14} />
-                      <span>{t(language, "ws.tab.audit")}</span>
-                    </TabsTab>
-                  )}
-                  {workspaceTab === "timeline" && (
-                    <TabsTab value="timeline" className="grow-0" data-testid="tab-timeline">
-                      <Icon icon={History} size={14} />
-                      <span>{t(language, "ws.tab.timeline")}</span>
-                    </TabsTab>
-                  )}
+                  <TabsTab value="audit" className="grow-0" data-testid="tab-audit">
+                    <Icon icon={BarChart3} size={14} />
+                    <span>{t(language, "ws.tab.audit")}</span>
+                    {runCount > 0 && (
+                      <span className="ml-0.5 text-xs text-muted-foreground tabular-nums">
+                        {runCount}
+                      </span>
+                    )}
+                  </TabsTab>
+                  <TabsTab value="timeline" className="grow-0" data-testid="tab-timeline">
+                    <Icon icon={History} size={14} />
+                    <span>{t(language, "ws.tab.timeline")}</span>
+                  </TabsTab>
                 </TabsList>
               </ScrollArea>
             </Tabs>
@@ -355,6 +391,78 @@ export const RightInspector = memo(function RightInspector({
               <Icon icon={PanelRightClose} size={14} />
             </Button>
           </div>
+
+          {d && hasMetaStrip && (
+            <div className="right-inspector-meta-strip" data-testid="inspector-meta-strip">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {d.state.tier === "sota" && (
+                  <Badge
+                    size="sm"
+                    variant="warning"
+                    render={
+                      !isReadonlyStage ? (
+                        <button
+                          type="button"
+                          disabled={busy || runningThis}
+                          data-testid="ws-tier-badge"
+                          title={t(language, "tier.toggleTitle")}
+                          onClick={() => void setRequirementTierAction(d, "standard")}
+                        />
+                      ) : undefined
+                    }
+                  >
+                    <Icon icon={Zap} size={14} />
+                    <span>{t(language, "tier.sota")}</span>
+                  </Badge>
+                )}
+                {d.state.parentId && (
+                  <button
+                    type="button"
+                    className="inspector-meta-link"
+                    data-testid="ws-parent-link"
+                    onClick={() => void openRequirement(d.state.parentId!)}
+                  >
+                    <Icon icon={Link2} size={14} />
+                    <span>{t(language, "ws.parentLink", { id: d.state.parentId })}</span>
+                  </button>
+                )}
+                {d.state.github?.issue && (
+                  <a
+                    href={d.state.github.issue.url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inspector-meta-link"
+                    data-testid="ws-github-issue-link"
+                    title={d.state.github.issue.title}
+                  >
+                    <Icon icon={ExternalLink} size={14} />
+                    <span>Issue #{d.state.github.issue.number}</span>
+                  </a>
+                )}
+                {d.state.github?.pr && (
+                  <a
+                    href={d.state.github.pr.url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inspector-meta-link"
+                    data-testid="ws-github-pr-link"
+                    title={d.state.github.pr.title}
+                  >
+                    <Icon icon={ExternalLink} size={14} />
+                    <span>
+                      PR #{d.state.github.pr.number} · {formatPrStateLabel(language, d.state.github.pr.state)}
+                    </span>
+                  </a>
+                )}
+              </div>
+              {d.state.stage !== "done" && d.state.lastFeedback && (
+                <div className="text-xs text-muted-foreground mt-1 line-clamp-2" data-testid="inspector-last-feedback">
+                  <strong className="text-foreground/80">{t(language, "ws.lastFeedback")}</strong>{" "}
+                  <span>{d.state.lastFeedback}</span>
+                </div>
+              )}
+            </div>
+          )}
 
           {d && (
             <ScrollArea
@@ -450,14 +558,6 @@ export const RightInspector = memo(function RightInspector({
                     </section>
                   )}
 
-                  {showAcceptancePanel && (
-                    <AcceptanceSummaryPanel
-                      key={d.state.id}
-                      d={d}
-                      runLocked={runningThis}
-                      onOpenDiff={() => setWorkspaceTab("diff")}
-                    />
-                  )}
                   <SpecDesignTab
                     activeProjectId={effectiveProjectId}
                     d={d}
