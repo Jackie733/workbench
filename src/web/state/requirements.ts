@@ -155,7 +155,7 @@ export function defaultActionForRequirement(d: RequirementDetail): AgentAction {
   const act = d.validity.banner.primaryAction?.id;
   if (act === "dispatch_fix" || act === "dispatch_fix_review" || act === "escalate_sota") return "fix";
   if (act === "dispatch_review") return "review";
-  if (act === "dispatch_implement" || act === "approve_and_implement") return "implement";
+  if (act === "dispatch_implement" || act === "approve_and_implement" || act === "authorize_fast_track") return "implement";
   if (d.validity.acceptanceGate.ok) return "review";
   if (d.state.stage === "coding") return "implement";
   return "design";

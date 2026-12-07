@@ -2,6 +2,7 @@ import type { GiteeIssueItem } from "../../core/gitee.ts";
 import type { AgentAction, RequirementDetail, RequirementKind, RequirementTier } from "../../core/types.ts";
 import { api } from "../api.ts";
 import { resolveWarningParam } from "../i18n.ts";
+import { defaultActionForRequirement } from "../state.ts";
 import { useUiStore } from "../stores/uiStore.ts";
 import { runBusy } from "./client.ts";
 import { triggerActiveRun } from "./requirement_execution.ts";
@@ -211,7 +212,15 @@ export async function submitFeedback(
     if (useUiStore.getState().activeProjectId === requestProjectId) ui.closeModal(modalInstanceId);
 
     ui.showToastKey("toast.changesRecordedFix");
-    if (dispatchAgent) await triggerActiveRun(detail.state.id, targetAction, { message: feedback, projectId: requestProjectId });
+    if (dispatchAgent) {
+      await triggerActiveRun(detail.state.id, targetAction, {
+        message: feedback,
+        projectId: requestProjectId,
+        // 继续修复的运行动作可能是 fix/design，但顶部卡片绑定的是当前横幅主操作；
+        // 按卡片展示的动作键读取模型，防止回落到 drafts[targetAction]。
+        runnerActionKey: defaultActionForRequirement(detail),
+      });
+    }
   }
 }
 

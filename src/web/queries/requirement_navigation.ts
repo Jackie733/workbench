@@ -1,5 +1,6 @@
 import type { RequirementDetail } from "../../core/types.ts";
 import { api, type HubStateResponse } from "../api.ts";
+import { defaultActionForRequirement } from "../state.ts";
 import { useStreamStore } from "../stores/streamStore.ts";
 import { useUiStore } from "../stores/uiStore.ts";
 import { queryClient, queryKeys, runBusy } from "./client.ts";
@@ -91,7 +92,12 @@ export async function handleBannerAction(
         }, requestProjectId),
       );
       if (res) {
-        await triggerActiveRun(id, "implement", { projectId: requestProjectId });
+        // 卡片当前展示的是 primaryAction 对应的模型；快速通道实际以 implement 运行，
+        // 必须显式继承卡片动作键，避免退回 drafts["implement"] 的默认/残留选择。
+        await triggerActiveRun(id, "implement", {
+          projectId: requestProjectId,
+          runnerActionKey: defaultActionForRequirement(detail),
+        });
       }
       break;
     }
