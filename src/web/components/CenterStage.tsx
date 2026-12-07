@@ -70,7 +70,6 @@ import { ChatEmptyState, ChatMessage } from "./chat/index.ts";
 import { ConsoleMarkdown } from "./ConsoleMarkdown.tsx";
 import { DiscussStreamCard } from "./DiscussStreamCard.tsx";
 import { Icon } from "./Icon.tsx";
-import { ApprovalInlineList } from "./right-drawer/ApprovalInlineCard.tsx";
 import { useDrawerRunIds } from "./right-drawer/streamHooks.ts";
 import { ThreadActionList } from "./ThreadActionCard.tsx";
 import { Alert, AlertDescription } from "./ui/alert.tsx";
@@ -1091,30 +1090,15 @@ export function CenterStage() {
 
           {activeStreamRunId && <LiveDiscussStreamSlot runId={activeStreamRunId} language={language} />}
 
-          {(hasPendingApprovals || hasPendingDecisions) && (
+          {hasPendingDecisions && d && (
             <div ref={pendingCardRef} className="center-timeline-interactive-slot" data-testid="timeline-interactive-card">
-              {hasPendingApprovals ? (
-                <section className="timeline-approval-card" data-testid="timeline-approval-card">
-                  <div className="flex items-center gap-2 mb-2">
-                    <Badge size="sm" variant="warning">
-                      <span>{t(language, "sidebar.inboxApprovalBadge")}</span>
-                      <span data-testid="drawer-console-approval-badge">{pendingApprovals.length}</span>
-                    </Badge>
-                    <span className="text-xs font-medium text-foreground">
-                      {t(language, "sidebar.inboxApprovalSub", { count: pendingApprovals.length })}
-                    </span>
-                  </div>
-                  <ApprovalInlineList items={pendingApprovals} language={language} />
-                </section>
-              ) : hasPendingDecisions && d ? (
-                <section className="timeline-decision-card" data-testid="timeline-decision-card">
-                  <InlineDecisionCard
-                    d={d}
-                    runLocked={runningThis}
-                    confirmApproval={confirmApproval}
-                  />
-                </section>
-              ) : null}
+              <section className="timeline-decision-card" data-testid="timeline-decision-card">
+                <InlineDecisionCard
+                  d={d}
+                  runLocked={runningThis}
+                  confirmApproval={confirmApproval}
+                />
+              </section>
             </div>
           )}
 

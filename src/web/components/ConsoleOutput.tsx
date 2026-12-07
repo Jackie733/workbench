@@ -12,6 +12,8 @@ import {
   Info,
   Layers,
   Loader2,
+  Maximize2,
+  Minimize2,
   Search,
   Sparkles,
   Terminal,
@@ -39,8 +41,9 @@ import { RadioGroupPrimitive, RadioPrimitive } from "./ui/radio-group.tsx";
 import { ScrollArea } from "./ui/scroll-area.tsx";
 import { SegmentedControl, SegmentedControlItem } from "./ui/segmented-control.tsx";
 import {
+  compactSingleLineText,
   formatSmartToolInput,
-  formatToolSummaryCompact,
+  formatToolRowDisplay,
   pairTraceEvents,
   toolCategoryIcon,
   toolCategoryLabel,
@@ -105,6 +108,7 @@ export const ConsoleOutput = memo(function ConsoleOutput({
   const [collapseOverrides, setCollapseOverrides] = useState<Record<string, boolean>>({});
   const [copied, setCopied] = useState(false);
   const [showJumpBottom, setShowJumpBottom] = useState(false);
+  const [tallView, setTallView] = useState(false);
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const isAtBottomRef = useRef(true);
@@ -157,6 +161,7 @@ export const ConsoleOutput = memo(function ConsoleOutput({
     setTraceFilter("all");
     setShowAllTraceItems(false);
     setShowAllBlocks(false);
+    setTallView(false);
     isAtBottomRef.current = true;
     setShowJumpBottom(false);
   }, [runId]);
@@ -325,6 +330,33 @@ export const ConsoleOutput = memo(function ConsoleOutput({
               type="button"
               size="icon-xs"
               variant="ghost"
+              data-testid="console-toggle-height-btn"
+              title={
+                tallView
+                  ? language === "en"
+                    ? "Compact height"
+                    : "收起高度"
+                  : language === "en"
+                    ? "Expand height"
+                    : "展开更高视图"
+              }
+              aria-label={
+                tallView
+                  ? language === "en"
+                    ? "Compact height"
+                    : "收起高度"
+                  : language === "en"
+                    ? "Expand height"
+                    : "展开更高视图"
+              }
+              onClick={() => setTallView((prev) => !prev)}
+            >
+              <Icon icon={tallView ? Minimize2 : Maximize2} size={14} />
+            </Button>
+            <Button
+              type="button"
+              size="icon-xs"
+              variant="ghost"
               data-testid="console-copy-btn"
               title={t(language, copied ? "console.copied" : "console.copy")}
               aria-label={t(language, copied ? "console.copied" : "console.copy")}
@@ -424,9 +456,11 @@ export const ConsoleOutput = memo(function ConsoleOutput({
         </Alert>
       )}
 
-      <div className={`console-shell ${compact ? "is-compact" : ""}`}>
+      <div className={`console-shell ${compact ? "is-compact" : ""} ${compact && tallView ? "is-tall" : ""}`}>
         <ScrollArea
           className="console-log h-auto"
+          scrollFade={compact}
+          overscrollContain={compact}
           viewportProps={{
             "data-testid": "console-log-output",
             ref: scrollRef,
@@ -450,31 +484,32 @@ export const ConsoleOutput = memo(function ConsoleOutput({
               ) : (
                 <>
                   {hiddenTraceCount > 0 && (
-                    <div className="flex justify-center py-1.5">
-                      <Button
-                        type="button"
-                        size="xs"
-                        variant="outline"
-                        onClick={() => setShowAllTraceItems(true)}
-                      >
+                    <button
+                      type="button"
+                      className="trace-earlier-btn"
+                      onClick={() => setShowAllTraceItems(true)}
+                    >
+                      <span className="trace-earlier-line" aria-hidden="true" />
+                      <span>
                         {language === "en"
-                          ? `Show ${hiddenTraceCount} earlier trace events`
-                          : `展开更早的 ${hiddenTraceCount} 条轨迹事件`}
-                      </Button>
-                    </div>
+                          ? `Show ${hiddenTraceCount} earlier events`
+                          : `展开更早的 ${hiddenTraceCount} 条轨迹`}
+                      </span>
+                      <span className="trace-earlier-line" aria-hidden="true" />
+                    </button>
                   )}
                   {visibleTraceItems.map((item) => {
                   const renderToolCard = (tool: PairedToolCall) => {
                     const expanded = collapseOverrides[tool.id] ?? tool.isError;
                     const toneCls = tool.isError ? "tone-danger" : tool.ended ? "tone-success" : "tone-info";
                     const CatIcon = toolCategoryIcon(tool.category);
-                    const compactSummary = formatToolSummaryCompact(tool);
+                    const rowDisplay = formatToolRowDisplay(tool, language);
                     // Defer JSON.parse smart input formatting until a tool card is actually expanded.
                     const smartInput = expanded ? formatSmartToolInput(tool) : null;
                     return (
                       <div
                         key={tool.id}
-                        className={`console-block trace-tool-card ${toneCls}`}
+                        className={`console-block trace-tool-card cat-${tool.category} ${toneCls} ${expanded ? "is-expanded" : ""}`}
                         data-testid="trace-tool-card"
                         data-tool-name={tool.toolName}
                       >
@@ -485,18 +520,30 @@ export const ConsoleOutput = memo(function ConsoleOutput({
                           onClick={() => toggleBlock(tool.id, expanded)}
                         >
                           <span className="console-fold-left">
-                            <Icon icon={expanded ? ChevronDown : ChevronRight} size={14} />
+                            <Icon
+                              icon={expanded ? ChevronDown : ChevronRight}
+                              size={14}
+                              className="trace-row-chevron"
+                            />
                             {!tool.ended && isRunning ? (
-                              <Icon icon={Loader2} size={14} className="spin" />
+                              <Icon icon={Loader2} size={14} className="spin trace-row-icon" />
                             ) : (
-                              <Icon icon={CatIcon} size={14} />
+                              <Icon icon={CatIcon} size={14} className="trace-row-icon" />
                             )}
-                            <span className="console-fold-title">{tool.toolName}</span>
-                            <span className="trace-cat-badge">{toolCategoryLabel(language, tool.category)}</span>
-                            {tool.wbCommand && <Badge size="sm" variant="info">wb</Badge>}
-                            <span className="console-fold-summary" title={tool.summary}>
-                              {compactSummary}
+                            <span className="console-fold-title" title={tool.toolName}>
+                              {rowDisplay.label}
                             </span>
+                            {!compact && (
+                              <span className="trace-cat-badge">{toolCategoryLabel(language, tool.category)}</span>
+                            )}
+                            {tool.wbCommand && rowDisplay.label !== "wb" && (
+                              <Badge size="sm" variant="info">wb</Badge>
+                            )}
+                            {rowDisplay.detail && (
+                              <span className="console-fold-summary" title={rowDisplay.fullDetail}>
+                                {rowDisplay.detail}
+                              </span>
+                            )}
                           </span>
                           <span className="console-fold-meta">
                             {tool.isError
@@ -654,18 +701,26 @@ export const ConsoleOutput = memo(function ConsoleOutput({
                   if (ev.type === "thinking") {
                     const key = `think-${ev.seq}`;
                     const expanded = collapseOverrides[key] ?? false;
+                    const thinkingPreview = compactSingleLineText(ev.text).slice(0, 140);
                     return (
-                      <div key={key} className="console-block console-block-thinking">
+                      <div key={key} className={`console-block console-block-thinking ${expanded ? "is-expanded" : ""}`}>
                         <button
                           type="button"
                           className="console-fold-btn"
+                          aria-expanded={expanded}
                           onClick={() => toggleBlock(key, expanded)}
                         >
                           <span className="console-fold-left">
-                            <Icon icon={expanded ? ChevronDown : ChevronRight} size={14} />
-                            <Icon icon={Sparkles} size={14} />
+                            <Icon
+                              icon={expanded ? ChevronDown : ChevronRight}
+                              size={14}
+                              className="trace-row-chevron"
+                            />
+                            <Icon icon={Sparkles} size={14} className="trace-row-icon is-thinking" />
                             <span className="console-fold-title">{t(language, "console.thinking")}</span>
-                            <span className="console-fold-summary">{ev.text.slice(0, 100)}</span>
+                            <span className="console-fold-summary" title={thinkingPreview}>
+                              {thinkingPreview}
+                            </span>
                           </span>
                         </button>
                         {expanded && (
@@ -867,18 +922,19 @@ export const ConsoleOutput = memo(function ConsoleOutput({
           ) : (
             <div className="console-blocks" data-testid="console-blocks">
               {hiddenBlocksCount > 0 && (
-                <div className="flex justify-center py-1.5">
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="outline"
-                    onClick={() => setShowAllBlocks(true)}
-                  >
+                <button
+                  type="button"
+                  className="trace-earlier-btn"
+                  onClick={() => setShowAllBlocks(true)}
+                >
+                  <span className="trace-earlier-line" aria-hidden="true" />
+                  <span>
                     {language === "en"
                       ? `Show ${hiddenBlocksCount} earlier log blocks`
                       : `展开更早的 ${hiddenBlocksCount} 条日志块`}
-                  </Button>
-                </div>
+                  </span>
+                  <span className="trace-earlier-line" aria-hidden="true" />
+                </button>
               )}
               {visibleBlocks.map((block) => {
                 const Glyph = blockIcon(block.kind, block.tone);

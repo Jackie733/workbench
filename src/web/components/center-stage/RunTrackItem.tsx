@@ -172,7 +172,7 @@ export const RunTrackItem = memo(function RunTrackItem({
                     <AsyncButton
                       size="icon-xs"
                       type="button"
-                      variant="destructive"
+                      variant="destructive-outline"
                       data-action="cancel-run"
                       data-testid="cancel-run-btn"
                       title={t(language, "drawer.stop")}

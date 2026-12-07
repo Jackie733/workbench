@@ -3,6 +3,8 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ConsoleMarkdown } from "../../src/web/components/ConsoleMarkdown.tsx";
 import { ConsoleOutput } from "../../src/web/components/ConsoleOutput.tsx";
+import { ApprovalDockPanel } from "../../src/web/components/center-stage/ApprovalDockPanel.tsx";
+import { formatToolRowDisplay } from "../../src/web/components/consoleOutput/traceModel.ts";
 import { parseConsoleLog, reconstructAgyTraceEvents, shortenDisplayPath, stripAnsi } from "../../src/web/lib/consoleFormat.ts";
 
 describe("stripAnsi", () => {
@@ -534,5 +536,108 @@ describe("ConsoleOutput SSR rendering", () => {
     const blocks = parseConsoleLog(log);
     expect(blocks[0]?.kind).toBe("tool_call");
     expect(blocks[0]?.meta?.command).toBe("echo hi | cat");
+  });
+
+  test("normalizes raw shell commands in toolName and renders borderless compact trace controls", () => {
+    const row = formatToolRowDisplay(
+      {
+        id: "t-1",
+        seq: 1,
+        ts: 1,
+        turnIndex: 1,
+        callId: "c-1",
+        toolName: "cd /home/tsien/code/workbench && grep -rn \"foo\" src/web",
+        category: "bash",
+        summary: "cd /home/tsien/code/workbench && grep -rn \"foo\" src/web",
+        ended: true,
+        isError: false,
+        durationMs: 52,
+      },
+      "zh-CN",
+    );
+    expect(row.label).toBe("命令");
+    expect(row.detail).toBe('grep -rn "foo" src/web');
+    expect(row.fullDetail).toContain("cd /home/tsien/code/workbench");
+
+    const html = renderToStaticMarkup(
+      createElement(ConsoleOutput, {
+        runId: "RUN-COMPACT",
+        rawLog: "",
+        hasTrace: true,
+        compact: true,
+        language: "zh-CN",
+        traceEvents: [
+          {
+            seq: 1,
+            ts: 1,
+            type: "tool.start",
+            turnIndex: 1,
+            callId: "c-1",
+            toolName: "cd /home/tsien/code/workbench && grep -rn \"foo\" src/web",
+            category: "bash",
+            summary: "cd /home/tsien/code/workbench && grep -rn \"foo\" src/web",
+          },
+          {
+            seq: 2,
+            ts: 53,
+            type: "tool.end",
+            turnIndex: 1,
+            callId: "c-1",
+            toolName: "cd /home/tsien/code/workbench && grep -rn \"foo\" src/web",
+            category: "bash",
+            summary: "cd /home/tsien/code/workbench && grep -rn \"foo\" src/web",
+            durationMs: 52,
+            isError: false,
+          },
+        ],
+      }),
+    );
+
+    expect(html).toContain('data-testid="console-toggle-height-btn"');
+    expect(html).toContain("grep -rn &quot;foo&quot; src/web");
+    expect(html).not.toContain('class="trace-cat-badge"');
+  });
+
+  test("renders docked approval panel without duplicating raw command in header and collapses extra target paths", () => {
+    const html = renderToStaticMarkup(
+      createElement(ApprovalDockPanel, {
+        language: "zh-CN",
+        items: [
+          {
+            approvalId: "apr-1",
+            runId: "RUN-1",
+            root: "/home/tsien/code/workbench",
+            requirementId: "REQ-064",
+            action: "implement",
+            harness: "codex",
+            title: "Run python3",
+            summary: "python3 - <<'PY'",
+            toolName: "cd /home/tsien/code/workbench && python3 - <<'PY' import re",
+            kind: "command",
+            riskLevel: "medium",
+            ruleKey: "cmd:python3",
+            reason: "未命中自动放行白名单的命令，需人类确认是否执行",
+            command: "cd /home/tsien/code/workbench && python3 - <<'PY'\nimport re\nPY",
+            paths: [
+              "/home/tsien/code/workbench",
+              "/home/tsien/code/workbench/.workbench/items/REQ-064/spec.md",
+              "/home/tsien/code/workbench/.workbench/items/REQ-064/design.md",
+              "/home/tsien/code/workbench/src/web/styles.css",
+            ],
+            requestedAt: 1,
+          },
+        ],
+      }),
+    );
+
+    expect(html).toContain('data-testid="banner-approval-btn"');
+    expect(html).toContain('data-testid="approval-inline-card"');
+    expect(html).toContain('data-testid="approval-allow-once-btn"');
+    expect(html).toContain('data-testid="approval-allow-for-run-btn"');
+    expect(html).toContain('data-testid="approval-allow-all-btn"');
+    expect(html).toContain('data-testid="approval-reason-input"');
+    expect(html).toContain('data-testid="approval-deny-btn"');
+    expect(html).not.toContain('class="approval-dock-tool"');
+    expect(html).toContain("+1");
   });
 });

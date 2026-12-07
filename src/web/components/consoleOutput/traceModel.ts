@@ -119,6 +119,79 @@ export function formatToolSummaryCompact(tool: PairedToolCall): string {
   return shortenDisplayPath(raw);
 }
 
+const LEADING_CD_RE = /^cd\s+(?:"[^"]+"|'[^']+'|\S+)\s*&&\s*/;
+
+export function compactSingleLineText(value: string): string {
+  return value.replace(/\s+/g, " ").trim();
+}
+
+export function stripLeadingCdPrefix(command: string): string {
+  const single = compactSingleLineText(command);
+  const stripped = single.replace(LEADING_CD_RE, "").trim();
+  return stripped || single;
+}
+
+function looksLikeRawCommand(name: string): boolean {
+  const trimmed = name.trim();
+  if (!trimmed) return false;
+  return (
+    trimmed.length > 28 ||
+    /[\s/&|;`$]/.test(trimmed) ||
+    trimmed.startsWith("cd ")
+  );
+}
+
+/**
+ * Formats a tool call row into a crisp short semantic label + single-line truncated detail,
+ * preventing raw shell commands embedded in toolName from overflowing or duplicating summary.
+ */
+export function formatToolRowDisplay(
+  tool: PairedToolCall,
+  language: UiLanguage,
+): { label: string; detail: string; fullDetail: string } {
+  const rawName = compactSingleLineText(tool.toolName);
+  const rawSummary = compactSingleLineText(tool.summary);
+
+  if (tool.category === "bash" || tool.category === "wb_cli") {
+    const commandSource = rawSummary || (looksLikeRawCommand(rawName) ? rawName : "");
+    const label = tool.wbCommand
+      ? "wb"
+      : looksLikeRawCommand(rawName) || !rawName
+        ? toolCategoryLabel(language, "bash")
+        : rawName;
+    const detail = commandSource ? stripLeadingCdPrefix(commandSource) : "";
+    return {
+      label,
+      detail,
+      fullDetail: commandSource || rawName,
+    };
+  }
+
+  const compactSummary = rawSummary ? shortenDisplayPath(rawSummary) : "";
+  if (!rawName) {
+    return {
+      label: toolCategoryLabel(language, tool.category),
+      detail: compactSummary,
+      fullDetail: rawSummary,
+    };
+  }
+
+  // Avoid duplicating summary when harness already concatenated it into toolName (e.g. "Search foo").
+  const normalizedLower = rawName.toLowerCase();
+  const detail =
+    compactSummary &&
+    !normalizedLower.includes(compactSummary.toLowerCase()) &&
+    !normalizedLower.includes(rawSummary.toLowerCase())
+      ? compactSummary
+      : "";
+
+  return {
+    label: rawName,
+    detail,
+    fullDetail: rawSummary || rawName,
+  };
+}
+
 export function formatSmartToolInput(tool: PairedToolCall): { commandPreview?: string; rawInput?: string } {
   const raw = tool.inputText?.trim();
   if (!raw) return {};

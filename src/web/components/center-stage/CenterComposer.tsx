@@ -11,7 +11,6 @@ import {
   MessageSquarePlus,
   Paperclip,
   RotateCcw,
-  ShieldAlert,
   Square,
   Wrench,
   X,
@@ -74,6 +73,7 @@ import { Composer, ComposerActionGroup, ComposerActions, ComposerHeader, Compose
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu.tsx";
 import { ReviewActionButton } from "../ui/ReviewActionButton.tsx";
 import { ApprovalConfirmation, BannerText } from "../workspace/shared.tsx";
+import { ApprovalDockPanel } from "./ApprovalDockPanel.tsx";
 
 type RequirementDetailPayload = Awaited<ReturnType<typeof api.getRequirement>>;
 type DeliveryPreviewPayload = Awaited<ReturnType<typeof api.getDelivery>>;
@@ -542,7 +542,7 @@ export function CenterComposer({
         if (files.length > 0) void addThreadAttachments(files);
       }}
     >
-      <div className={`center-composer-shell ${activeIntent ? "is-intent" : ""}`}>
+      <div className={`center-composer-shell ${activeIntent ? "is-intent" : ""} ${hasPendingApprovals ? "is-approval-docked" : ""}`}>
         <Composer
           className="center-composer-form rounded-2xl border-0 bg-transparent shadow-none focus-within:ring-0"
           value={threadDraft}
@@ -585,53 +585,17 @@ export function CenterComposer({
               {showDockedTray && (
                 <div className="center-tray-section">
                   {hasPendingApprovals ? (
-                    <div className="center-tray-bar">
-                      <div className="center-tray-bar-left">
-                        <Button
-                          size="xs"
-                          type="button"
-                          variant="ghost"
-                          className="h-6 px-1.5"
-                          data-testid="banner-approval-btn"
-                          onClick={onScrollToPendingCard}
-                        >
-                          <Badge size="sm" variant="warning">
-                            <Icon icon={ShieldAlert} size={14} />
-                            <span>{t(language, "sidebar.inboxApprovalBadge")}</span>
-                            <span>{pendingApprovals.length}</span>
-                          </Badge>
-                        </Button>
-                        <button
-                          type="button"
-                          className="center-tray-title hover:underline text-left truncate"
-                          onClick={onScrollToPendingCard}
-                        >
-                          {t(language, "sidebar.inboxApprovalSub", { count: pendingApprovals.length })}
-                        </button>
-                      </div>
-                      <div className="flex shrink-0 items-center gap-1.5">
-                        <Button
-                          size="xs"
-                          type="button"
-                          variant="outline"
-                          onClick={onScrollToPendingCard}
-                        >
-                          {t(language, "center.jumpToCard")}
-                        </Button>
-                        {activeTaskRun && d && (
-                          <AsyncButton
-                            size="xs"
-                            type="button"
-                            variant="destructive"
-                            data-testid="workspace-stop-run-btn"
-                            onAction={() => cancelRun(d.state.id, activeTaskRun.id)}
-                          >
-                            <Icon icon={Square} size={14} />
-                            <span>{t(language, "drawer.stop")}</span>
-                          </AsyncButton>
-                        )}
-                      </div>
-                    </div>
+                    <ApprovalDockPanel
+                      items={pendingApprovals}
+                      language={language}
+                      onStopRun={
+                        activeTaskRun && d
+                          ? () => cancelRun(d.state.id, activeTaskRun.id)
+                          : activeStreamRunId
+                            ? stopActiveRun
+                            : undefined
+                      }
+                    />
                   ) : hasPendingDecisions && d ? (
                     <div className="center-tray-bar">
                       <div className="center-tray-bar-left">
@@ -1028,8 +992,8 @@ export function CenterComposer({
           <ComposerInput
             id="discuss-input"
             data-testid="discuss-input"
-            className="center-composer-textarea"
-            rows={2}
+            className={`center-composer-textarea ${hasPendingApprovals ? "is-subdued" : ""}`}
+            rows={hasPendingApprovals ? 1 : 2}
             placeholder={intentPlaceholder}
             onKeyDown={(event) => {
               if (mentionQuery === null) return;
