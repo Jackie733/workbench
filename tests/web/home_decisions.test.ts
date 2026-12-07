@@ -233,6 +233,128 @@ describe("IDE 默认需求选中、项目排序与分类", () => {
     expect(Array.from(res.pendingIdSet).sort()).toEqual(["REQ-010", "REQ-012"]);
     expect(res.pendingDecisions.map((i) => i.id)).toEqual(["REQ-012", "REQ-010"]);
   });
+
+  test("执行中需求不再沉底：更新更早仍在运行也排在普通活跃之前", () => {
+    const runningItem = summary("REQ-051", {
+      stage: "coding",
+      needsDecision: false,
+      decisionReason: null,
+      decisionReasonKey: undefined,
+      updatedAt: 1000,
+    });
+    const newer = summary("REQ-060", { stage: "planning", needsDecision: false, decisionReason: null, decisionReasonKey: undefined, updatedAt: 5000 });
+    const newest = summary("REQ-061", { stage: "planning", needsDecision: false, decisionReason: null, decisionReasonKey: undefined, updatedAt: 6000 });
+
+    const res = orderUnifiedRequirements({
+      allItems: [newest, runningItem, newer],
+      scope: "active",
+      runs: [run("REQ-051", { action: "implement" })],
+      projectId: "proj-a",
+    });
+    expect(res.items.map((i) => i.id)).toEqual(["REQ-051", "REQ-061", "REQ-060"]);
+  });
+
+  test("活跃视图完整优先级链：阻塞待拍板 > 其他待拍板 > 执行中 > 普通活跃", () => {
+    const ordinary = summary("REQ-020", {
+      stage: "coding",
+      needsDecision: false,
+      decisionReason: null,
+      decisionReasonKey: undefined,
+      updatedAt: 9000,
+    });
+    const runningItem = summary("REQ-021", {
+      stage: "coding",
+      needsDecision: false,
+      decisionReason: null,
+      decisionReasonKey: undefined,
+      updatedAt: 200,
+    });
+    const pending = summary("REQ-022", {
+      stage: "planning",
+      needsDecision: true,
+      decisionReasonKey: "core.decision.reviewPending",
+      updatedAt: 300,
+    });
+    const blocked = summary("REQ-023", {
+      stage: "coding",
+      needsDecision: true,
+      decisionReasonKey: "core.decision.reviewBlock",
+      updatedAt: 100,
+    });
+
+    const res = orderUnifiedRequirements({
+      allItems: [ordinary, runningItem, pending, blocked],
+      scope: "active",
+      runs: [run("REQ-021", { action: "review" })],
+      projectId: "proj-a",
+    });
+    expect(res.items.map((i) => i.id)).toEqual(["REQ-023", "REQ-022", "REQ-021", "REQ-020"]);
+    expect(res.pendingDecisions.map((i) => i.id)).toEqual(["REQ-023", "REQ-022"]);
+  });
+
+  test("只读 ask 与跨项目运行不获得执行中优先级", () => {
+    const askItem = summary("REQ-030", {
+      stage: "coding",
+      needsDecision: false,
+      decisionReason: null,
+      decisionReasonKey: undefined,
+      updatedAt: 100,
+    });
+    const otherProjectItem = summary("REQ-031", {
+      stage: "coding",
+      needsDecision: false,
+      decisionReason: null,
+      decisionReasonKey: undefined,
+      updatedAt: 200,
+    });
+    const ordinary = summary("REQ-032", {
+      stage: "coding",
+      needsDecision: false,
+      decisionReason: null,
+      decisionReasonKey: undefined,
+      updatedAt: 800,
+    });
+
+    const res = orderUnifiedRequirements({
+      allItems: [askItem, otherProjectItem, ordinary],
+      scope: "active",
+      runs: [run("REQ-030", { action: "ask" }), run("REQ-031", { action: "implement", projectId: "proj-b" })],
+      projectId: "proj-a",
+    });
+    expect(res.items.map((i) => i.id)).toEqual(["REQ-032", "REQ-031", "REQ-030"]);
+  });
+
+  test("执行中且仍待拍板的需求只在执行中档出现一次", () => {
+    const runningPending = summary("REQ-040", {
+      stage: "coding",
+      needsDecision: true,
+      decisionReasonKey: "core.decision.reviewPending",
+      updatedAt: 500,
+    });
+    const pending = summary("REQ-041", {
+      stage: "planning",
+      needsDecision: true,
+      decisionReasonKey: "core.decision.reviewPending",
+      updatedAt: 600,
+    });
+    const ordinary = summary("REQ-042", {
+      stage: "coding",
+      needsDecision: false,
+      decisionReason: null,
+      decisionReasonKey: undefined,
+      updatedAt: 9000,
+    });
+
+    const res = orderUnifiedRequirements({
+      allItems: [runningPending, pending, ordinary],
+      scope: "active",
+      runs: [run("REQ-040", { action: "review" })],
+      projectId: "proj-a",
+    });
+    expect(res.items.map((i) => i.id)).toEqual(["REQ-041", "REQ-040", "REQ-042"]);
+    expect(res.pendingDecisions.map((i) => i.id)).toEqual(["REQ-041"]);
+    expect(res.pendingIdSet.has("REQ-040")).toBe(false);
+  });
 });
 
 describe("accepted requirement completion in the queue", () => {

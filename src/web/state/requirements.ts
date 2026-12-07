@@ -20,7 +20,7 @@ export interface UnifiedRequirementListOptions {
 }
 
 /**
- * 统一需求队列：待拍板需求置顶，阻塞项优先，并保持每条需求只出现一次。
+ * 统一需求队列：待拍板需求置顶，阻塞项优先，执行中需求次之，并保持每条需求只出现一次。
  */
 export function orderUnifiedRequirements(options: UnifiedRequirementListOptions): {
   items: RequirementSummary[];
@@ -29,7 +29,8 @@ export function orderUnifiedRequirements(options: UnifiedRequirementListOptions)
 } {
   const { allItems, scope, runs, projectId } = options;
   const activeItems = filterRequirementsByScope(allItems, "active");
-  const pendingDecisions = partitionPendingDecisions(activeItems, runs, projectId).humanPending.sort((a, b) => {
+  const runList = Array.from(runs);
+  const pendingDecisions = partitionPendingDecisions(activeItems, runList, projectId).humanPending.sort((a, b) => {
     const aBlock = isBlockingDecisionRequirement(a) ? 0 : 1;
     const bBlock = isBlockingDecisionRequirement(b) ? 0 : 1;
     if (aBlock !== bBlock) return aBlock - bBlock;
@@ -42,9 +43,19 @@ export function orderUnifiedRequirements(options: UnifiedRequirementListOptions)
   }
 
   if (scope === "active") {
+    // 预先算出执行中的需求集合，避免在比较器里反复扫描运行列表。
+    const runningIdSet = new Set<string>();
+    for (const item of activeItems) {
+      if (pendingIdSet.has(item.id)) continue;
+      if (findActiveRequirementRun(runList, item.id, projectId)) {
+        runningIdSet.add(item.id);
+      }
+    }
+
     const priority = (item: RequirementSummary): number => {
-      if (!pendingIdSet.has(item.id)) return 2;
-      return isBlockingDecisionRequirement(item) ? 0 : 1;
+      if (pendingIdSet.has(item.id)) return isBlockingDecisionRequirement(item) ? 0 : 1;
+      if (runningIdSet.has(item.id)) return 2;
+      return 3;
     };
     const items = [...activeItems].sort((a, b) => {
       const pa = priority(a);
