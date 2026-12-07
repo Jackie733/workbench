@@ -87,6 +87,7 @@ export {
   quickAcceptAndDeliver,
   submitAcceptOverride,
   submitLifecycle,
+  submitParentComplete,
   submitAnnotation,
   resolveAnnotationAction,
   deleteAnnotationAction,

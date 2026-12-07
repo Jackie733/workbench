@@ -188,6 +188,13 @@ export async function handleBannerAction(
       ui.setModal({ kind: "accept", reason: "" });
       break;
     }
+    case "complete_parent":
+      ui.setModal({
+        kind: "parent_complete",
+        note: "",
+        runVerification: false,
+      });
+      break;
     case "reopen":
       ui.setModal({
         kind: "lifecycle",

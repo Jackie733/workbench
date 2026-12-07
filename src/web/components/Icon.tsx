@@ -97,6 +97,7 @@ export const BANNER_ACTION_ICONS = {
   sync_base: RefreshCw,
   accept: Check,
   accept_override: AlertTriangle,
+  complete_parent: Check,
   reopen: RotateCcw,
 } satisfies Record<ActionId, LucideIcon>;
 

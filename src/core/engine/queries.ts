@@ -1,6 +1,6 @@
 import { WorkbenchError } from "../errors.ts";
 import { canonicalRoot, resolveSafePath } from "../fs.ts";
-import { deriveRequirementCompletion, matchesRequirementScope } from "../completion.ts";
+import { deriveRequirementCompletion, matchesRequirementScope, summarizeParentAggregate } from "../completion.ts";
 import {
   listAgentRuns,
   listChildRequirementIds,
@@ -123,7 +123,35 @@ export function getRequirement(
     }
   }
   subRequirements.sort((a, b) => b.updatedAt - a.updatedAt || b.id.localeCompare(a.id));
-  return subRequirements.length > 0 ? { ...detail, subRequirements } : detail;
+  if (subRequirements.length === 0) return detail;
+  const parentAggregate = summarizeParentAggregate(subRequirements);
+  const parentOpen = detail.state.stage !== "done" && detail.state.stage !== "cancelled";
+  if (!parentAggregate.ready || !parentOpen) {
+    return { ...detail, subRequirements, parentAggregate };
+  }
+  return {
+    ...detail,
+    subRequirements,
+    parentAggregate,
+    validity: {
+      ...detail.validity,
+      banner: {
+        headline: `全部 ${parentAggregate.completedCount} 条有效子需求已完成交付，可一键收口父需求`,
+        headlineKey: "core.banner.parentReady",
+        headlineParams: {
+          count: parentAggregate.completedCount,
+          cancelled: parentAggregate.cancelledCount,
+        },
+        tone: "success",
+        primaryAction: {
+          id: "complete_parent",
+          label: "一键收口父需求",
+          labelKey: "core.action.completeParent",
+        },
+        secondaryActions: [],
+      },
+    },
+  };
 }
 
 export function getDesignHistoryVersion(root: string, id: string, version: number): string {

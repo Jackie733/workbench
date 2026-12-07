@@ -1,5 +1,5 @@
-import { isRecord, assertSafeExtensionKeys, isSafeInt, SHA256_RE, TOKEN_ID_RE, SNAPSHOT_PATH_RE, isSafeText, isSafeHttpsUrl } from "./primitives.ts";
-import { type ApprovalRecord, TRACKS, type Track, type ReviewDisposition, type AcceptanceRecord, type BaselineSnapshot, type Criterion, type NeedsHumanSource, type ManualCriterionCheck, type DecisionItem, type AdoptedDecision, type NeedsHumanState } from "../types/requirement.ts";
+import { isRecord, assertSafeExtensionKeys, isSafeInt, SHA256_RE, TOKEN_ID_RE, SNAPSHOT_PATH_RE, REQUIREMENT_ID_RE, isSafeText, isSafeHttpsUrl } from "./primitives.ts";
+import { type ApprovalRecord, TRACKS, type Track, type ReviewDisposition, type AcceptanceRecord, type AggregateAcceptance, type BaselineSnapshot, type Criterion, type NeedsHumanSource, type ManualCriterionCheck, type DecisionItem, type AdoptedDecision, type NeedsHumanState } from "../types/requirement.ts";
 import { WorkbenchError } from "../errors.ts";
 import type { AcceptanceSnapshotReference, VerificationRecord } from "../types/evidence.ts";
 import { ACCEPTANCE_SNAPSHOT_SCHEMA_VERSION, MAX_REASON_CHARS, MAX_CRITERIA } from "../types/shared.ts";
@@ -71,6 +71,27 @@ function validateReviewDisposition(raw: unknown): ReviewDisposition | undefined 
   return raw as unknown as ReviewDisposition;
 }
 
+function validateAggregateAcceptance(raw: unknown, acceptedAt: number): AggregateAcceptance | undefined {
+  if (raw === undefined) return undefined;
+  if (!isRecord(raw)) throw new WorkbenchError("corrupt_record", "acceptance.aggregate 字段无效");
+  assertSafeExtensionKeys(raw, "acceptance.aggregate");
+  const validIds = (value: unknown): value is string[] =>
+    Array.isArray(value) &&
+    value.length <= 2000 &&
+    value.every((id) => typeof id === "string" && REQUIREMENT_ID_RE.test(id));
+  if (
+    !validIds(raw.childIds) ||
+    !validIds(raw.cancelledChildIds) ||
+    !isSafeInt(raw.completedAt, 0) ||
+    raw.completedAt !== acceptedAt ||
+    typeof raw.evidenceHash !== "string" ||
+    !SHA256_RE.test(raw.evidenceHash)
+  ) {
+    throw new WorkbenchError("corrupt_record", "acceptance.aggregate 记录损坏");
+  }
+  return raw as unknown as AggregateAcceptance;
+}
+
 export function validateAcceptance(raw: unknown): AcceptanceRecord | null {
   if (raw === null) return null;
   if (!isRecord(raw)) throw new WorkbenchError("corrupt_record", "acceptance 字段无效");
@@ -90,6 +111,7 @@ export function validateAcceptance(raw: unknown): AcceptanceRecord | null {
   }
   validateReviewDisposition(raw.reviewDisposition);
   validateAcceptanceSnapshotReference(raw.snapshot);
+  validateAggregateAcceptance(raw.aggregate, raw.acceptedAt);
   return raw as unknown as AcceptanceRecord;
 }
 

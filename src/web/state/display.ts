@@ -115,6 +115,24 @@ export function describeEvidenceContext(
     };
   }
 
+  if (p.context === "aggregated") {
+    const childCount = validity.aggregateClose?.childIds.length ?? 0;
+    const evidenceHash = p.codeSnapshotHash ? p.codeSnapshotHash.slice(0, 8) : "-";
+    return {
+      isHistorical: true,
+      tone: "success",
+      title: t(language, "evidence.title.aggregated"),
+      acceptedAtText,
+      provenanceText: t(language, "evidence.provenance.aggregated", {
+        count: formatNumber(language, childCount),
+        hash: evidenceHash,
+      }),
+      unavailableReason: null,
+      truncationFlags,
+      scopeNote: null,
+    };
+  }
+
   if (p.context === "legacy-unavailable") {
     const shortSpec = p.specHash ? p.specHash.slice(0, 8) : "-";
     const shortSnap = p.codeSnapshotHash ? p.codeSnapshotHash.slice(0, 8) : "-";

@@ -27,6 +27,8 @@ export interface RunVerificationInput {
   timeoutMs?: number;
   /** Optional parent write lease ID when invoked inside an active coding run's post-gate. */
   lockLeaseId?: string;
+  /** 父需求收口前的可选总回归允许在 planning 阶段记录证据。 */
+  allowPlanning?: boolean;
   /** Optional progress callback invoked while waiting on shared heavy verification locks. */
   onProgress?: (line: string) => void;
 }
@@ -353,6 +355,7 @@ export async function runVerification(
         record,
         rawLog: fullSanitized.text,
         currentCodeSnapshotHash: postSnapshot.fingerprint,
+        ...(input.allowPlanning ? { allowPlanning: true } : {}),
       });
 
       if (passed && isVerifyCacheEnabled(codeRoot)) {
@@ -396,6 +399,7 @@ export async function runAllVerifications(
     failFast?: boolean;
     parallelFast?: boolean;
     lockLeaseId?: string;
+    allowPlanning?: boolean;
     onProgress?: (line: string) => void;
   } = {},
 ): Promise<{ detail: RequirementDetail; runs: RunVerificationResult[] }> {
@@ -509,6 +513,7 @@ export async function runAllVerifications(
               record,
               rawLog: rawWithNote.text,
               currentCodeSnapshotHash: currentSnap.fingerprint,
+              ...(options.allowPlanning ? { allowPlanning: true } : {}),
             });
             return { detail: latestDetail, record, log: rawWithNote.text, reused: true };
           }
@@ -619,6 +624,7 @@ export async function runAllVerifications(
             record,
             rawLog: fullSanitized.text,
             currentCodeSnapshotHash: postSnapshot.fingerprint,
+            ...(options.allowPlanning ? { allowPlanning: true } : {}),
           });
 
           if (passed && isVerifyCacheEnabled(codeRoot)) {

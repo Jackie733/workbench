@@ -125,6 +125,17 @@ export interface ReviewDisposition {
   acceptedRisks?: string[];
 }
 
+/** Aggregated close-out evidence when a parent requirement completes because all effective children delivered. */
+export interface AggregateAcceptance {
+  /** 参与本次收口的“已完成”子需求，按编号排序，保证证据指纹稳定。 */
+  childIds: string[];
+  /** 被忽略的已取消子需求，保留审计信息。 */
+  cancelledChildIds: string[];
+  completedAt: number;
+  /** 对 childIds 对应的验收时间、代码快照与落地提交计算的 SHA-256。 */
+  evidenceHash: string;
+}
+
 export interface AcceptanceRecord {
   acceptedAt: number;
   specHash: string;
@@ -137,6 +148,22 @@ export interface AcceptanceRecord {
   reviewDisposition?: ReviewDisposition;
   /** Reference to the immutable evidence artifact captured at acceptance; absent on legacy records. */
   snapshot?: AcceptanceSnapshotReference | null;
+  /** Present when this completion is an aggregate close-out rather than a code acceptance. */
+  aggregate?: AggregateAcceptance;
+}
+
+/** Derived parent progress across direct children; never persisted. */
+export interface ParentAggregateStatus {
+  childCount: number;
+  completedCount: number;
+  cancelledCount: number;
+  pending: Array<{
+    id: string;
+    title: string;
+    stage: Stage;
+    completionStatus: RequirementCompletion["status"];
+  }>;
+  ready: boolean;
 }
 
 export interface BaselineSnapshot {
@@ -180,7 +207,8 @@ export type TimelineEventKind =
   | "agent_handoff"
   | "design_review_submitted"
   | "requirement_archived"
-  | "requirement_restored";
+  | "requirement_restored"
+  | "parent_completed";
 
 export type DiscussionKind = "chat" | "annotation" | "refine_summary" | "steer";
 
@@ -316,4 +344,6 @@ export interface RequirementDetail {
   acceptanceSnapshot?: AcceptanceSnapshot | null;
   /** Child requirements spawned from this requirement (populated on detail reads). */
   subRequirements?: RequirementSummary[];
+  /** Derived aggregate progress across direct children (populated on detail reads). */
+  parentAggregate?: ParentAggregateStatus;
 }

@@ -26,6 +26,7 @@ import { RequirementRestoreDialog } from "./modals/RequirementRestoreDialog.tsx"
 import {
   AcceptModal,
   LifecycleModal,
+  ParentCompleteModal,
   RevisePlanModal,
   SpawnChildrenModal,
 } from "./modals/RequirementLifecycleModals.tsx";
@@ -151,6 +152,7 @@ export function ActiveModal({ m }: { m: NonNullable<ModalState> }) {
   if (m.kind === "accept" || m.kind === "accept_override") return <AcceptModal m={m} common={common} />;
   if (m.kind === "revise_plan") return <RevisePlanModal m={m} common={common} />;
   if (m.kind === "lifecycle") return <LifecycleModal m={m} common={common} />;
+  if (m.kind === "parent_complete") return <ParentCompleteModal m={m} common={common} />;
   if (m.kind === "link_issue") return <LinkIssueModal m={m} common={common} />;
   if (m.kind === "deliver") return <DeliverModal m={m} common={common} />;
   if (m.kind === "spawn_children") return <SpawnChildrenModal m={m} common={common} />;

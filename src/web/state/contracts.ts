@@ -53,6 +53,7 @@ export type ModalState =
       openDeliverAfter?: boolean;
     }
   | { kind: "lifecycle"; action: "cancel" | "reopen"; reason: string; preserveApproval?: boolean }
+  | { kind: "parent_complete"; note: string; runVerification: boolean }
   | {
       kind: "add_project";
       browse: BrowseResponse | null;

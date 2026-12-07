@@ -1,5 +1,5 @@
 import type { VerificationRecord } from "./evidence.ts";
-import type { Criterion, Stage } from "./requirement.ts";
+import type { AggregateAcceptance, Criterion, Stage } from "./requirement.ts";
 import type { DiffEvidenceStatus, GitObservation } from "./git.ts";
 
 export type EffectiveVerificationState = "passed" | "failed" | "stale" | "unknown";
@@ -54,7 +54,7 @@ export interface AcceptanceGate {
   blockerRefs?: UiMessageRef[];
 }
 
-export type EvidenceContext = "live" | "accepted" | "legacy-unavailable";
+export type EvidenceContext = "live" | "accepted" | "aggregated" | "legacy-unavailable";
 
 export type AcceptanceArtifactStatus = "none" | "available" | "missing" | "corrupt";
 
@@ -132,6 +132,7 @@ export type ActionId =
   | "sync_base"
   | "accept"
   | "accept_override"
+  | "complete_parent"
   | "reopen";
 
 export interface BannerAction {
@@ -199,4 +200,6 @@ export interface ValidityReport {
   decisionReasonParams?: UiMessageParams;
   evidenceContext: EvidenceContext;
   provenance: EvidenceProvenance;
+  /** Aggregated close-out evidence when completion came from child delivery instead of code acceptance. */
+  aggregateClose?: AggregateAcceptance;
 }

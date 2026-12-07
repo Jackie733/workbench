@@ -670,7 +670,7 @@ export const api = {
     postJson<{ run: AgentRunRecord; detail: RequirementDetail; summary?: RequirementSummary; target: ModelTarget }>(withProjectParam(`/api/requirements/${encodeURIComponent(id)}/design-review`, projectId), input ?? {}),
   verify: (
     id: string,
-    input: { command?: string; criterionIds?: string[]; all?: boolean; timeoutMs?: number }, projectId?: string | null
+    input: { command?: string; criterionIds?: string[]; all?: boolean; timeoutMs?: number; purpose?: "parent_close" }, projectId?: string | null
   ) =>
     postJson<{ detail: RequirementDetail; summary?: RequirementSummary; runs: VerificationRecord[] }>(withProjectParam(`/api/requirements/${encodeURIComponent(id)}/verify`, projectId), input),
   accept: (
@@ -683,6 +683,11 @@ export const api = {
     }, projectId?: string | null
   ) =>
     postJson<{ detail: RequirementDetail; summary?: RequirementSummary; githubSyncWarning?: string; githubSyncWarningRef?: StructuredMessageRef }>(withProjectParam(`/api/requirements/${encodeURIComponent(id)}/accept`, projectId), input),
+  completeParent: (id: string, input: { expectedRevision?: number; note?: string }, projectId?: string | null) =>
+    postJson<{ detail: RequirementDetail; summary?: RequirementSummary }>(
+      withProjectParam(`/api/requirements/${encodeURIComponent(id)}/complete-parent`, projectId),
+      input,
+    ),
   getDelivery: (projectId: string | null, id: string, signal?: AbortSignal) =>
     requestJson<DeliveryPreview>(withProjectParam(`/api/requirements/${encodeURIComponent(id)}/delivery`, projectId), { signal }),
   deliver: (

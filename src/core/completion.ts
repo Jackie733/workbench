@@ -1,4 +1,11 @@
-import type { DeliverySettlement, RequirementCompletion, RequirementScope, RequirementState, Stage } from "./types.ts";
+import type {
+  DeliverySettlement,
+  ParentAggregateStatus,
+  RequirementCompletion,
+  RequirementScope,
+  RequirementState,
+  Stage,
+} from "./types.ts";
 
 export function pendingDeliverySettlement(acceptedAt: number): DeliverySettlement {
   return {
@@ -17,6 +24,8 @@ export function pendingDeliverySettlement(acceptedAt: number): DeliverySettlemen
 export function deriveRequirementCompletion(state: RequirementState): RequirementCompletion {
   if (state.stage !== "done") return { status: "not_accepted", reason: null };
   if (!state.acceptance) return { status: "unknown", reason: "缺少验收记录" };
+  // 聚合收口：完成事实来自全部有效子需求的交付证据，不依赖父需求自身代码验收与交付。
+  if (state.acceptance.aggregate) return { status: "complete", reason: null };
   const settlement = state.deliverySettlement;
   if (settlement && settlement.acceptedAt === state.acceptance.acceptedAt) {
     if (!settlement.landedCommit || settlement.landedAt === null) {
@@ -37,6 +46,38 @@ export function deriveRequirementCompletion(state: RequirementState): Requiremen
   }
   if (state.github?.pr) return { status: "pending_delivery", reason: null };
   return { status: "unknown", reason: "历史记录缺少目标主干交付证据" };
+}
+
+/**
+ * Aggregates direct-child delivery state for a parent requirement.
+ * Cancelled children never block close-out, but at least one genuinely delivered child is required.
+ */
+export function summarizeParentAggregate(
+  children: ReadonlyArray<{
+    id: string;
+    title: string;
+    stage: Stage;
+    completion?: RequirementCompletion;
+  }>,
+): ParentAggregateStatus {
+  const nonCancelled = children.filter((c) => c.stage !== "cancelled");
+  const completed = nonCancelled.filter(
+    (c) => c.stage === "done" && c.completion?.status === "complete",
+  );
+  return {
+    childCount: children.length,
+    completedCount: completed.length,
+    cancelledCount: children.length - nonCancelled.length,
+    pending: nonCancelled
+      .filter((c) => !(c.stage === "done" && c.completion?.status === "complete"))
+      .map((c) => ({
+        id: c.id,
+        title: c.title,
+        stage: c.stage,
+        completionStatus: c.completion?.status ?? "not_accepted",
+      })),
+    ready: children.length > 0 && completed.length >= 1 && completed.length === nonCancelled.length,
+  };
 }
 
 export function completionProgress(completion: RequirementCompletion): { text: string; key: string } {
