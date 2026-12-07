@@ -256,6 +256,38 @@ describe("durable delivery settlement", () => {
     expect(fs.readFileSync(path.join(repo, "main-only.ts"), "utf8")).toContain("123");
   });
 
+  test("overlapping target edits settle via the provider merge commit parent", async () => {
+    const { repo, sandbox } = await acceptedSandbox();
+    git(repo, "push", "origin", sandbox.branch);
+    const merger = temp("wb-settlement-overlap-");
+    git(merger, "clone", "--branch", "main", git(repo, "remote", "get-url", "origin"), ".");
+    git(merger, "config", "user.name", "Remote Merger");
+    git(merger, "config", "user.email", "merger@example.com");
+    // Target advances on the same delivered path before the PR merges.
+    fs.writeFileSync(path.join(merger, "feature.ts"), "export const feature = 0;\nexport const targetTweak = true;\n");
+    git(merger, "add", "feature.ts");
+    git(merger, "commit", "-m", "target edits delivered path");
+    let conflicted = false;
+    try {
+      git(merger, "merge", "--no-ff", "--no-edit", `origin/${sandbox.branch}`);
+    } catch {
+      conflicted = true;
+    }
+    expect(conflicted).toBe(true);
+    fs.writeFileSync(path.join(merger, "feature.ts"), "export const feature = 1;\nexport const targetTweak = true;\n");
+    git(merger, "add", "feature.ts");
+    git(merger, "commit", "--no-edit");
+    git(merger, "push", "origin", "main");
+    const candidate = git(merger, "rev-parse", "HEAD");
+    // The merge combines both sides, so its tree cannot equal the accepted tree.
+    expect(git(merger, "rev-list", "--parents", "-n", "1", "HEAD").split(" ")).toHaveLength(3);
+    const settled = await syncSandboxPrAndCleanup(repo, "REQ-001", {}, githubPr(sandbox, candidate));
+    expect(settled.detail.completion?.status).toBe("complete");
+    expect(settled.detail.state.deliverySettlement?.landedCommit).toBe(candidate);
+    expect(settled.cleanedSandbox).toBe(true);
+    expect(getSandboxForRequirement(repo, "REQ-001")).toBeNull();
+  });
+
   test("squash cleanup retains dirty files and extra commits until only delivered content remains", async () => {
     const { repo, sandbox } = await acceptedSandbox();
     const commit = squashOnRemote(repo, sandbox);

@@ -225,6 +225,21 @@ function treesMatchAtPaths(base: string, source: string, landed: string, paths: 
   return true;
 }
 
+/** A provider merge commit lists the PR head as a direct parent. When that parent
+ * is the accepted delivery commit, the merge landed it even if conflict resolution
+ * combined overlapping target edits, so per-file equality with the landed tree
+ * no longer applies. */
+function isAcceptedMergeParent(base: string, mergeCommit: string, acceptedHead: string): boolean {
+  try {
+    const parents = execFileSync("git", [
+      "-C", base, "rev-list", "--parents", "-n", "1", mergeCommit,
+    ], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim().split(/\s+/).slice(1);
+    return parents.length > 1 && parents.includes(acceptedHead);
+  } catch {
+    return false;
+  }
+}
+
 /** Capture actual files, not the sandbox index, without staging or committing
  * user work. Unlike drift's best-effort snapshot, failures must reject cleanup. */
 function captureBusinessWorkingTree(wt: string): string {
@@ -749,7 +764,11 @@ export async function syncSandboxPrAndCleanup(
         const acceptedBase = readRequirementBundle(base, reqId).acceptanceSnapshot?.git.baselineHead ??
           current.state.baseline?.head ?? sandbox?.baseHead ?? null;
         const candidate = mergeCommit && isGitAncestor(base, mergeCommit, remoteHead) ? mergeCommit : remoteHead;
+        const acceptedHead = deliveredCommit ?? sandboxHead;
+        const mergedAcceptedHead = mergeCommit !== null && candidate === mergeCommit && acceptedHead !== null &&
+          isAcceptedMergeParent(base, mergeCommit, acceptedHead);
         const proof = (
+          mergedAcceptedHead ||
           await computeSelectedFilesContentTreeFingerprint(base, [], candidate) === acceptedHash ||
           (deliveredCommit && businessDeltaIsDelivered(base, deliveredCommit, acceptedBase, candidate)) ||
           (sandboxHead && businessDeltaIsDelivered(base, sandboxHead, sandbox?.baseHead ?? acceptedBase, candidate))
