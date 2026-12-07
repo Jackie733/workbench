@@ -2,7 +2,7 @@
 
 工作台采用四层正交权限体系，同时覆盖 Headless CLI、ACP 与 Codex App Server：
 
-1. **Layer 1 · 隔离与 OS 沙箱底座**：编码默认在独立 Git Worktree 沙箱运行；对无双向审批通道的 `headless_cli` 驱动，macOS 下自动以 `sandbox-exec`（Seatbelt）锁定写边界并屏蔽宿主凭据目录（可通过 `WORKBENCH_DISABLE_OS_SANDBOX=1` 关闭）。
+1. **Layer 1 · 隔离与 OS 沙箱底座**：编码默认在独立 Git Worktree 沙箱运行；对无双向审批通道的 `headless_cli` 驱动，macOS 下自动以 `sandbox-exec`（Seatbelt）、Linux 下自动以 `bwrap`（Bubblewrap）锁定写边界并屏蔽宿主凭据目录（可通过 `WORKBENCH_DISABLE_OS_SANDBOX=1` 关闭）。
 2. **Layer 2 · 启动期物理裁剪**：所有 Agent 子进程统一注入 `GIT_CONFIG_COUNT` 禁推规则（物理封死 `git push` 到任意远端）与本机 `NO_PROXY`（保证本地桥接与预览请求不误走代理），并自动注入已探测到的本机浏览器环境。
 3. **Layer 3 · 自治档位与协议仲裁**：支持项目级 `routing.autonomyMode`（默认 `sandbox_auto`）：
    - `sandbox_auto`（默认）：L0 硬红线始终静默拒绝；Worktree/沙箱内常规开发、构建、测试命令（含 `cd`、`export`、`printenv`、`bun -e`、heredoc、单层 `{a,b}`、`grep -E` 与本机浏览器/工具链只读缓存）零弹窗放行；仅对破坏性操作或越界访问请求人类确认，并支持 `allow_all_for_run`（本轮全信任，仍严守 L0 硬红线）。

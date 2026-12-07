@@ -7,7 +7,9 @@ import { ApprovalBroker } from "../../src/hub/approval_broker.ts";
 import { normalizeRoutingConfig, resolveEffectiveAutonomyMode } from "../../src/hub/routing.ts";
 import {
   buildAgentGitGuardEnv,
-  isMacOsSandboxAvailable,
+  buildLinuxBwrapArgs,
+  isLinuxBwrapSandboxAvailable,
+  isOsSandboxAvailable,
   wrapSpawnWithOsSandbox,
 } from "../../src/hub/sandbox_guard.ts";
 
@@ -309,7 +311,7 @@ describe("hub/autonomy_and_sandbox", () => {
     expect(pushError).toContain("disabled");
   });
 
-  test.skipIf(!isMacOsSandboxAvailable())("Layer 1 macOS OS sandbox allows worktree writes and denies writes outside allowed roots", () => {
+  test.skipIf(!isOsSandboxAvailable())("Layer 1 OS sandbox allows worktree writes and denies writes outside allowed roots", () => {
     const allowedDir = makeTempDir("wb-sbx-allow-");
     const forbiddenPath = path.join(os.homedir(), `.wb-sandbox-should-fail-${Date.now()}`);
     const allowedFile = path.join(allowedDir, "ok.txt");
@@ -319,7 +321,7 @@ describe("hub/autonomy_and_sandbox", () => {
         command: process.execPath,
         args: [
           "-e",
-          `const fs = require("node:fs"); fs.writeFileSync(${JSON.stringify(allowedFile)}, "ok"); let blocked = false; try { fs.writeFileSync(${JSON.stringify(forbiddenPath)}, "nope"); } catch (e) { blocked = e.code === "EPERM" || e.code === "EACCES"; } console.log(JSON.stringify({ ok: fs.readFileSync(${JSON.stringify(allowedFile)}, "utf8"), blocked }));`,
+          `const fs = require("node:fs"); fs.writeFileSync(${JSON.stringify(allowedFile)}, "ok"); let blocked = false; try { fs.writeFileSync(${JSON.stringify(forbiddenPath)}, "nope"); } catch (e) { blocked = e.code === "EPERM" || e.code === "EACCES" || e.code === "EROFS"; } console.log(JSON.stringify({ ok: fs.readFileSync(${JSON.stringify(allowedFile)}, "utf8"), blocked }));`,
         ],
         displayCommand: "bun -e test",
         stdioPipe: false,
@@ -330,5 +332,114 @@ describe("hub/autonomy_and_sandbox", () => {
     const out = execFileSync(wrapped.spawn.command, wrapped.spawn.args, { encoding: "utf8" }).trim();
     expect(JSON.parse(out)).toEqual({ ok: "ok", blocked: true });
     expect(fs.existsSync(forbiddenPath)).toBe(false);
+  });
+
+  test.skipIf(!isLinuxBwrapSandboxAvailable())("Layer 1 Linux bwrap sandbox enforces write boundaries, read-only mode, credential masks, and kill switch", () => {
+    const varTmpAvailable = fs.existsSync("/var/tmp");
+    const baseTmp = varTmpAvailable ? "/var/tmp" : os.tmpdir();
+    const allowedDir = fs.realpathSync(fs.mkdtempSync(path.join(baseTmp, "wb-bwrap-allow-")));
+    tempDirs.push(allowedDir);
+    const siblingDeniedDir = fs.realpathSync(fs.mkdtempSync(path.join(baseTmp, "wb-bwrap-deny-")));
+    tempDirs.push(siblingDeniedDir);
+
+    const allowedFile = path.join(allowedDir, "ok.txt");
+    const deniedSiblingFile = path.join(siblingDeniedDir, "nope.txt");
+
+    // 1. Write mode: only explicit allowedWriteRoots under read-only /var/tmp is writable.
+    const wrappedWrite = wrapSpawnWithOsSandbox(
+      {
+        command: process.execPath,
+        args: [
+          "-e",
+          `const fs = require("node:fs");
+           fs.writeFileSync(${JSON.stringify(allowedFile)}, "ok");
+           let siblingErr = null;
+           try { fs.writeFileSync(${JSON.stringify(deniedSiblingFile)}, "nope"); } catch (e) { siblingErr = e.code; }
+           console.log(JSON.stringify({ ok: fs.readFileSync(${JSON.stringify(allowedFile)}, "utf8"), siblingErr }));`,
+        ],
+        displayCommand: "bun -e bwrap-write-test",
+        stdioPipe: false,
+      },
+      { readOnly: false, allowedWriteRoots: [allowedDir] },
+    );
+    expect(wrappedWrite.wrapped).toBe(true);
+    const writeOut = JSON.parse(execFileSync(wrappedWrite.spawn.command, wrappedWrite.spawn.args, { encoding: "utf8" }).trim());
+    expect(writeOut.ok).toBe("ok");
+    if (varTmpAvailable && fs.realpathSync(os.tmpdir()) !== fs.realpathSync("/var/tmp")) {
+      expect(writeOut.siblingErr).toBe("EROFS");
+      expect(fs.existsSync(deniedSiblingFile)).toBe(false);
+    }
+
+    // 2. Read-only mode: allowedDir is no longer writable when omitted from allowedWriteRoots.
+    if (varTmpAvailable && fs.realpathSync(os.tmpdir()) !== fs.realpathSync("/var/tmp")) {
+      const roFile = path.join(allowedDir, "ro-should-fail.txt");
+      const wrappedRo = wrapSpawnWithOsSandbox(
+        {
+          command: process.execPath,
+          args: [
+            "-e",
+            `const fs = require("node:fs"); let err = null; try { fs.writeFileSync(${JSON.stringify(roFile)}, "nope"); } catch (e) { err = e.code; } console.log(JSON.stringify({ err }));`,
+          ],
+          displayCommand: "bun -e bwrap-ro-test",
+          stdioPipe: false,
+        },
+        { readOnly: true, allowedWriteRoots: [] },
+      );
+      expect(wrappedRo.wrapped).toBe(true);
+      const roOut = JSON.parse(execFileSync(wrappedRo.spawn.command, wrappedRo.spawn.args, { encoding: "utf8" }).trim());
+      expect(roOut.err).toBe("EROFS");
+      expect(fs.existsSync(roFile)).toBe(false);
+    }
+
+    // 3. Credential masking takes precedence over writable mounts for both dirs (~/.ssh) and files (~/.netrc).
+    const fakeHome = makeTempDir("wb-bwrap-home-");
+    const fakeSsh = path.join(fakeHome, ".ssh");
+    fs.mkdirSync(fakeSsh, { recursive: true });
+    fs.writeFileSync(path.join(fakeSsh, "id_rsa"), "SUPER_SECRET_KEY");
+    const fakeNetrc = path.join(fakeHome, ".netrc");
+    fs.writeFileSync(fakeNetrc, "machine example.com password secret\n");
+
+    const bwrapArgs = buildLinuxBwrapArgs(
+      {
+        command: process.execPath,
+        args: [
+          "-e",
+          `const fs = require("node:fs");
+           let sshRead = "OK", sshWrite = "OK", netrcRead = "OK", netrcWrite = "OK";
+           try { fs.readdirSync(${JSON.stringify(fakeSsh)}); } catch (e) { sshRead = e.code; }
+           try { fs.writeFileSync(${JSON.stringify(path.join(fakeSsh, "x"))}, "x"); } catch (e) { sshWrite = e.code; }
+           try { fs.readFileSync(${JSON.stringify(fakeNetrc)}, "utf8"); } catch (e) { netrcRead = e.code; }
+           try { fs.writeFileSync(${JSON.stringify(fakeNetrc)}, "x"); } catch (e) { netrcWrite = e.code; }
+           console.log(JSON.stringify({ sshRead, sshWrite, netrcRead, netrcWrite }));`,
+        ],
+        displayCommand: "bun -e bwrap-cred-test",
+        stdioPipe: false,
+      },
+      { readOnly: false, allowedWriteRoots: [fakeHome], homeDir: fakeHome },
+    );
+    const credOut = JSON.parse(execFileSync(wrappedWrite.spawn.command, bwrapArgs, { encoding: "utf8" }).trim());
+    expect(credOut).toEqual({
+      sshRead: "EACCES",
+      sshWrite: "EACCES",
+      netrcRead: "EACCES",
+      netrcWrite: "EACCES",
+    });
+
+    // 4. WORKBENCH_DISABLE_OS_SANDBOX=1 cleanly disables OS sandbox wrapping.
+    const prevDisable = process.env.WORKBENCH_DISABLE_OS_SANDBOX;
+    process.env.WORKBENCH_DISABLE_OS_SANDBOX = "1";
+    try {
+      expect(isLinuxBwrapSandboxAvailable()).toBe(false);
+      expect(isOsSandboxAvailable()).toBe(false);
+      const disabled = wrapSpawnWithOsSandbox(
+        { command: process.execPath, args: ["-v"], displayCommand: "bun -v", stdioPipe: false },
+        { readOnly: false, allowedWriteRoots: [allowedDir] },
+      );
+      expect(disabled.wrapped).toBe(false);
+      expect(disabled.spawn.command).toBe(process.execPath);
+    } finally {
+      if (prevDisable === undefined) delete process.env.WORKBENCH_DISABLE_OS_SANDBOX;
+      else process.env.WORKBENCH_DISABLE_OS_SANDBOX = prevDisable;
+    }
   });
 });
