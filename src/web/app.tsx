@@ -144,14 +144,14 @@ function WorkbenchShell() {
 
   const {
     data: hub,
-    isLoading: hubLoading,
+    isPending: hubPending,
     isError: hubIsError,
     error: hubError,
     refetch: refetchHub,
   } = useHubStateQuery();
   const {
     data: project,
-    isLoading: projectLoading,
+    isPending: projectPending,
     isError: projectIsError,
     error: projectError,
     refetch: refetchProject,
@@ -161,8 +161,8 @@ function WorkbenchShell() {
   const projectReady = Boolean(project?.initialized && !noHubProject);
   const hubLoadError = hubIsError && !hub;
   const projectLoadError = !noHubProject && projectIsError && !project;
-  const workspacePending = (hubLoading && !hub) ||
-    (!noHubProject && projectLoading && !project);
+  const workspacePending = (hubPending && !hub) ||
+    (!noHubProject && projectPending && !project);
   // Reserve the final workspace geometry before project data arrives.
   const workspaceLayout = projectReady || workspacePending || hubLoadError || projectLoadError;
   const showSidebar = Boolean(hub?.hubMode || project?.initialized || workspacePending);

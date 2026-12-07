@@ -148,32 +148,41 @@ function applyHubState(hub: HubStateResponse, snapshotStartedAt: number): void {
   }
 }
 
+async function fetchHubState(signal?: AbortSignal): Promise<HubStateResponse> {
+  // 记录请求发出时间：比它更晚到达的运行事件不能被这份快照回滚。
+  const snapshotStartedAt = Date.now();
+  // 项目计数由 Hub 在后台刷新，不阻塞首屏与项目切换。
+  const hub = await api.getHubState({ signal, stats: false });
+  if (signal?.aborted) {
+    throw signal.reason ?? new DOMException("Aborted", "AbortError");
+  }
+  applyHubState(hub, snapshotStartedAt);
+  void hydratePendingApprovals();
+  return hub;
+}
+
 /**
  * 连接建立后强制拉取一次权威 Hub 快照。
  * react-query 在缓存尚无数据时会复用在途请求（cancelRefetch 也不会中断），
- * 因此不能依赖 refetchQueries，必须真实发出新请求并清理旧的在途查询。
+ * 因此先静默取消旧的在途查询（不写入 CancelledError、不中断加载态），
+ * 再经由 fetchQuery 发起新的权威请求并由 react-query 统一维护 loading/error 状态。
  */
 export async function refreshHubStateAfterConnect(): Promise<void> {
-  await queryClient.cancelQueries({ queryKey: queryKeys.hubState }, { revert: false });
-  const snapshotStartedAt = Date.now();
-  const hub = await api.getHubState({ stats: false });
-  applyHubState(hub, snapshotStartedAt);
-  queryClient.setQueryData(queryKeys.hubState, hub);
-  void hydratePendingApprovals();
+  await queryClient.cancelQueries(
+    { queryKey: queryKeys.hubState, exact: true },
+    { revert: false, silent: true },
+  );
+  await queryClient.fetchQuery({
+    queryKey: queryKeys.hubState,
+    queryFn: ({ signal }) => fetchHubState(signal),
+    staleTime: 0,
+  });
 }
 
 export function useHubStateQuery(enabled = true) {
   return useQuery({
     queryKey: queryKeys.hubState,
-    queryFn: async ({ signal }) => {
-      // 记录请求发出时间：比它更晚到达的运行事件不能被这份快照回滚。
-      const snapshotStartedAt = Date.now();
-      // 项目计数由 Hub 在后台刷新，不阻塞首屏与项目切换。
-      const hub = await api.getHubState({ signal, stats: false });
-      applyHubState(hub, snapshotStartedAt);
-      void hydratePendingApprovals();
-      return hub;
-    },
+    queryFn: ({ signal }) => fetchHubState(signal),
     enabled,
   });
 }

@@ -121,4 +121,81 @@ suite("Hub project edit and remove browser E2E", () => {
       expect(pageErrors).toEqual([]);
     });
   }, 30_000);
+
+  test("reloading the page while /api/hub/state is slow never flashes hub load error or init card", async () => {
+    env.makeTempHub();
+    const repo = env.initGitRepo();
+    await initProject(repo, { name: "Reload Smooth", privacyMode: "local" });
+    const { project } = registerHubProject(repo, { name: "Reload Smooth", activate: true });
+
+    const server = await env.startServer({ root: repo, port: 0, writeDiscovery: false, hubMode: true });
+
+    await env.withPage(async (page, pageErrors) => {
+      await page.evaluateOnNewDocument(() => {
+        const state = {
+          hubStateFetchCount: 0,
+          abortedHubStateFetchCount: 0,
+          errorFlashCount: 0,
+          initCardFlashCount: 0,
+        };
+        (window as unknown as Record<string, unknown>).__wbReloadProbe = state;
+
+        const origFetch = window.fetch.bind(window);
+        window.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+          const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+          if (url.includes("/api/hub/state")) {
+            state.hubStateFetchCount += 1;
+            const signal = init?.signal;
+            return new Promise<Response>((resolve, reject) => {
+              const timer = setTimeout(() => {
+                origFetch(input, init).then(resolve, reject);
+              }, 120);
+              const onAbort = () => {
+                clearTimeout(timer);
+                state.abortedHubStateFetchCount += 1;
+                reject(new DOMException("Aborted", "AbortError"));
+              };
+              if (signal?.aborted) {
+                onAbort();
+              } else {
+                signal?.addEventListener("abort", onAbort, { once: true });
+              }
+            });
+          }
+          return origFetch(input, init);
+        }) as typeof fetch;
+
+        const checkDom = () => {
+          if (document.querySelector('[data-testid="workspace-load-error"]')) {
+            state.errorFlashCount += 1;
+          }
+          if (document.querySelector('[data-testid="init-card"]')) {
+            state.initCardFlashCount += 1;
+          }
+        };
+        const observer = new MutationObserver(checkDom);
+        observer.observe(document, { childList: true, subtree: true });
+      });
+
+      await page.goto(server.url, { waitUntil: "networkidle0" });
+      await page.waitForSelector(`[data-testid="hub-project-${project.id}"]`, { timeout: 5_000 });
+      await page.reload({ waitUntil: "networkidle0" });
+      await page.waitForSelector(`[data-testid="hub-project-${project.id}"]`, { timeout: 5_000 });
+
+      const probe = await page.evaluate(
+        () => (window as unknown as Record<string, {
+          hubStateFetchCount: number;
+          abortedHubStateFetchCount: number;
+          errorFlashCount: number;
+          initCardFlashCount: number;
+        }>).__wbReloadProbe,
+      );
+
+      expect(probe.hubStateFetchCount).toBeGreaterThanOrEqual(2);
+      expect(probe.abortedHubStateFetchCount).toBeGreaterThanOrEqual(1);
+      expect(probe.errorFlashCount).toBe(0);
+      expect(probe.initCardFlashCount).toBe(0);
+      expect(pageErrors).toEqual([]);
+    });
+  }, 30_000);
 });

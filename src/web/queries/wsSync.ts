@@ -465,9 +465,7 @@ export function useWorkbenchWsSync(enabled = true): void {
       {
         onConnected: ({ reconnected }) => {
           // 首次连接与重连都补拉运行快照；初始请求在途时也必须真实发出新请求。
-          void refreshHubStateAfterConnect().catch(() => {
-            void queryClient.refetchQueries({ queryKey: queryKeys.hubState, type: "active" }, { cancelRefetch: true });
-          });
+          void refreshHubStateAfterConnect().catch(() => undefined);
           if (reconnected) {
             compensateConnection();
           }
