@@ -1,6 +1,7 @@
 import type { ChildProcess } from "node:child_process";
-import type { AgentAction, DriverCapabilities, HarnessId, RunTokenUsage, SteerMode } from "../../core/types.ts";
+import type { AgentAction, DriverCapabilities, ElicitationResponsePayload, HarnessId, RunTokenUsage, SteerMode } from "../../core/types.ts";
 import type { ApprovalEvaluationResult, ApprovalRequestInput } from "../approval_broker.ts";
+import type { ElicitationRequestInput } from "../elicitation_broker.ts";
 import type { BuiltCommand } from "../harness_cmd.ts";
 import type { PartialTraceEvent } from "../stream_adapters.ts";
 import type { DiscoveredModel, HarnessInfo, ModelTarget } from "../types.ts";
@@ -75,6 +76,7 @@ export interface DriverAttachOptions {
   onWarning(line: string): void;
   onEffectiveModel?(update: { model?: string; fallback?: boolean }): void;
   onApprovalRequest?: (req: ApprovalRequestInput) => Promise<ApprovalEvaluationResult>;
+  onElicitationRequest?: (req: ElicitationRequestInput) => Promise<ElicitationResponsePayload>;
 }
 
 export interface DriverRunResult {

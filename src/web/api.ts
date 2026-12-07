@@ -12,10 +12,13 @@ import type {
   DeliveryRecord,
   DiscussionEntry,
   DriverCapabilities,
+  ElicitationAction,
+  ElicitationResponsePayload,
   GitRemoteProvider,
   MergeOrderRecommendation,
   OutputLanguage,
   PendingApprovalItem,
+  PendingElicitationItem,
   PrivacyMode,
   ProjectGiteeConfig,
   ProjectGitHubConfig,
@@ -856,6 +859,31 @@ export const api = {
       resolvedApprovalIds?: string[];
     }>(withProjectParam(
         `/api/runs/${encodeURIComponent(runId)}/approvals/${encodeURIComponent(approvalId)}`,
+        projectId,
+      ), body),
+  listPendingElicitations: (opts?: { scope?: "all"; projectId?: string | null; runId?: string }) => {
+    const qs = new URLSearchParams();
+    if (opts?.scope) qs.set("scope", opts.scope);
+    if (opts?.runId) qs.set("runId", opts.runId);
+    const baseUrl = qs.toString() ? `/api/runs/elicitations?${qs.toString()}` : "/api/runs/elicitations";
+    const endpoint = opts?.scope === "all" ? baseUrl : withProjectParam(baseUrl, opts?.projectId);
+    return requestJson<{ elicitations: PendingElicitationItem[] }>(endpoint);
+  },
+  resolveRunElicitation: (
+    runId: string,
+    elicitationId: string,
+    body: ElicitationResponsePayload,
+    projectId?: string | null,
+  ) =>
+    postJson<{
+      ok: boolean;
+      elicitationId: string;
+      runId: string;
+      action: ElicitationAction;
+      waitingCount: number;
+      resolvedAt: number;
+    }>(withProjectParam(
+        `/api/runs/${encodeURIComponent(runId)}/elicitations/${encodeURIComponent(elicitationId)}`,
         projectId,
       ), body),
 };

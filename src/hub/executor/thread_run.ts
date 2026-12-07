@@ -503,6 +503,7 @@ export async function executeThreadRun(
     globalActiveRunIds.add(runId);
   } catch (startupErr) {
     host.approvalBroker.clearRun(runId, "任务启动失败");
+    host.elicitationBroker.clearRun(runId);
     host.traceCollectors.delete(runId);
     host.runLogs.delete(runId);
     host.activeJobs.delete(runId);
@@ -589,6 +590,14 @@ export async function executeThreadRun(
     harness: target.harness,
     autonomyMode: resolveEffectiveAutonomyMode(threadRouting),
   });
+  host.elicitationBroker.registerRun({
+    runId,
+    root: base,
+    requirementId: focusedReq?.state.id ?? "",
+    threadId,
+    action: "ask",
+    harness: target.harness,
+  });
 
   const finalize = async (
     exitCode: number | null,
@@ -598,6 +607,7 @@ export async function executeThreadRun(
     if (finalized) return;
     finalized = true;
     host.approvalBroker.clearRun(runId, "任务已结束");
+    host.elicitationBroker.clearRun(runId);
     clearTimers();
     if (job.killTimer) clearTimeout(job.killTimer);
 

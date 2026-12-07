@@ -7,8 +7,10 @@ import { canonicalRoot } from "../core/fs.ts";
 import type {
   AgentRunRecord,
   ApprovalDecision,
+  ElicitationResponsePayload,
   OutputLanguage,
   PendingApprovalItem,
+  PendingElicitationItem,
   ProjectThread,
   RequirementDetail,
   RunTraceEvent,
@@ -19,6 +21,10 @@ import {
   ApprovalBroker,
   type ApprovalResolvedPayload,
 } from "./approval_broker.ts";
+import {
+  ElicitationBroker,
+  type ElicitationResolvedPayload,
+} from "./elicitation_broker.ts";
 import { discoverHarnesses, discoverHarnessesQuick, getLocalCatalogFingerprint } from "./discovery.ts";
 import type { DriverCapabilities, DriverResolveContext } from "./drivers/types.ts";
 import { DEFAULT_RUN_DRIVERS, RunDriverRegistry, type RunDriverPlan } from "./drivers/registry.ts";
@@ -69,6 +75,7 @@ export class HubExecutor {
   private readonly runLogs = new Map<string, string>();
   private readonly traceCollectors = new Map<string, RunTraceCollector>();
   private readonly approvalBroker: ApprovalBroker;
+  private readonly elicitationBroker: ElicitationBroker;
   private readonly plainTextFallbackHarnesses = new Set<HarnessId>();
   private readonly rpcFallbackHarnesses = new Set<HarnessId>();
   private readonly runDriverRegistry = new RunDriverRegistry(DEFAULT_RUN_DRIVERS);
@@ -113,15 +120,21 @@ export class HubExecutor {
       this.cachedHarnesses = options.initialHarnesses;
       this.lastFullRefreshAt = Date.now();
     }
+    const syncIdleTimerPause = (runId: string) => {
+      const job = this.activeJobs.get(runId);
+      if (!job) return;
+      const totalWaiting =
+        this.approvalBroker.getWaitingApprovalCount(runId) +
+        this.elicitationBroker.getWaitingCount(runId);
+      if (totalWaiting > 0) {
+        job.onPauseIdleTimer?.();
+      } else {
+        job.onResumeIdleTimer?.();
+      }
+    };
     this.approvalBroker = new ApprovalBroker({
-      onPendingCountChanged: (runId, nextCount, prevCount) => {
-        const job = this.activeJobs.get(runId);
-        if (!job) return;
-        if (prevCount === 0 && nextCount > 0) {
-          job.onPauseIdleTimer?.();
-        } else if (prevCount > 0 && nextCount === 0) {
-          job.onResumeIdleTimer?.();
-        }
+      onPendingCountChanged: (runId) => {
+        syncIdleTimerPause(runId);
       },
       onRequested: (item, waitingApprovalCount) => {
         this.traceCollectors.get(item.runId)?.append({
@@ -208,6 +221,49 @@ export class HubExecutor {
           );
       },
     });
+    this.elicitationBroker = new ElicitationBroker({
+      onPendingCountChanged: (runId) => {
+        syncIdleTimerPause(runId);
+      },
+      onRequested: (item, waitingElicitationCount) => {
+        this.activeJobs
+          .get(item.runId)
+          ?.onDisplayNote?.(`[workbench] ❓ 等待人类选择：${item.message}\n`);
+        this.emit({
+          type: "agent.elicitation.requested",
+          root: item.root,
+          requirementId: item.requirementId,
+          ...(item.threadId ? { threadId: item.threadId } : {}),
+          runId: item.runId,
+          elicitation: item,
+          elicitationId: item.elicitationId,
+          waitingElicitationCount,
+          at: item.requestedAt,
+        });
+      },
+      onResolved: (payload) => {
+        const statusNote =
+          payload.action === "accept"
+            ? "✅ 人类已提交选择"
+            : payload.action === "decline"
+              ? "⏭️ 人类已跳过选择"
+              : "⏹️ 选择提问已取消";
+        this.activeJobs
+          .get(payload.runId)
+          ?.onDisplayNote?.(`[workbench] ${statusNote}\n`);
+        this.emit({
+          type: "agent.elicitation.resolved",
+          root: payload.root,
+          requirementId: payload.requirementId,
+          ...(payload.threadId ? { threadId: payload.threadId } : {}),
+          runId: payload.runId,
+          elicitationId: payload.elicitationId,
+          elicitationAction: payload.action,
+          waitingElicitationCount: payload.waitingCount,
+          at: payload.resolvedAt,
+        });
+      },
+    });
   }
 
   subscribe(fn: (ev: RunExecutorEvent) => void): () => void {
@@ -248,6 +304,7 @@ export class HubExecutor {
       job.timedOut = true;
       job.timeoutReason = reason;
       this.approvalBroker.clearRun(job.runId, "任务已超时");
+      this.elicitationBroker.clearRun(job.runId);
       job.onCancel?.();
       this.killProcessGroup(job);
     };
@@ -508,6 +565,19 @@ export class HubExecutor {
     return this.approvalBroker.getWaitingApprovalCount(runId);
   }
 
+  listPendingElicitations(filter?: { root?: string; runId?: string }): PendingElicitationItem[] {
+    return this.elicitationBroker.listPending(filter);
+  }
+
+  resolveRunElicitation(input: {
+    runId: string;
+    elicitationId: string;
+    response: ElicitationResponsePayload;
+    root?: string;
+  }): ElicitationResolvedPayload {
+    return this.elicitationBroker.resolve(input);
+  }
+
   getWaitingApprovalCountByRoot(root: string): number {
     return this.approvalBroker.getWaitingApprovalCountByRoot(root);
   }
@@ -519,6 +589,7 @@ export class HubExecutor {
       runLogs: this.runLogs,
       traceCollectors: this.traceCollectors,
       approvalBroker: this.approvalBroker,
+      elicitationBroker: this.elicitationBroker,
       plainTextFallbackHarnesses: this.plainTextFallbackHarnesses,
       rpcFallbackHarnesses: this.rpcFallbackHarnesses,
       cliEntryPath: this.cliEntryPath,
@@ -709,6 +780,7 @@ export class HubExecutor {
     if (!job) return false;
     job.cancelled = true;
     this.approvalBroker.clearRun(runId, "任务已取消");
+    this.elicitationBroker.clearRun(runId);
     job.onCancel?.();
     this.killProcessGroup(job);
     return true;
@@ -723,6 +795,7 @@ export class HubExecutor {
     this.refreshAbortController?.abort();
     this.refreshAbortController = null;
     this.approvalBroker.clearAll("工作台服务已停止");
+    this.elicitationBroker.clearAll();
     for (const job of this.activeJobs.values()) {
       job.cancelled = true;
       this.killProcessGroup(job);

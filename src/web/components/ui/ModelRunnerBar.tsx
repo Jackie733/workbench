@@ -184,7 +184,7 @@ export function ModelRunnerBar({
   const iconSizeClass = compact ? "size-3.5" : "size-4";
 
   return (
-    <div className={cn("inline-flex items-center flex-wrap", compact ? "gap-1 min-w-0" : "gap-1.5")}>
+    <div className={cn("inline-flex items-center", compact ? "flex-nowrap gap-0.5 min-w-0 shrink" : "flex-wrap gap-1.5")}>
       {/* Keep native select synced & accessible for E2E test selectors */}
       <select
         className="sr-only"
@@ -227,7 +227,7 @@ export function ModelRunnerBar({
                 className={cn(
                   "model-runner-trigger min-w-0 shrink justify-start",
                   compact
-                    ? "h-7 max-w-[180px] rounded-lg px-2 text-muted-foreground hover:text-foreground sm:h-7"
+                    ? "h-7 max-w-[164px] rounded-lg px-2 text-muted-foreground hover:text-foreground sm:h-7"
                     : "max-w-[235px]",
                 )}
                 data-testid={`${testId}-trigger`}
@@ -268,13 +268,13 @@ export function ModelRunnerBar({
 
       {/* Reasoning Effort selector: 3-state adaptive (configurable / locked / unsupported) */}
       {effortCap.mode === "configurable" && (
-        <div className="inline-flex items-center" data-testid={`${testId}-effort-group`}>
+        <div className={cn("inline-flex items-center", compact && "shrink-0")} data-testid={`${testId}-effort-group`}>
           <SimpleSelect
             leadingIcon={<Icon icon={Gauge} size={14} className={cn("shrink-0 opacity-70", iconSizeClass)} />}
             className={cn(
               "w-auto font-mono",
               compact
-                ? "h-7 min-h-7 min-w-[74px] rounded-lg border-transparent bg-transparent px-2 text-xs text-muted-foreground shadow-none before:hidden hover:bg-accent hover:text-foreground dark:bg-transparent sm:text-xs"
+                ? "h-7 min-h-7 min-w-[66px] rounded-lg border-transparent bg-transparent px-1.5 text-xs text-muted-foreground shadow-none before:hidden hover:bg-accent hover:text-foreground dark:bg-transparent sm:text-xs"
                 : "min-w-[96px] text-xs sm:text-xs",
             )}
             data-field="effort-select"

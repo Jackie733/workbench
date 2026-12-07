@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { AlertTriangle, Check, ChevronDown, ChevronRight, Loader2, Search } from "lucide-react";
 import type { RunTraceEvent } from "../../../core/types.ts";
+import { isBriefPreToolCommentary } from "../../../core/reply_segments.ts";
 import { api } from "../../api.ts";
 import { t, type UiLanguage } from "../../i18n.ts";
 import { shortenDisplayPath } from "../../lib/consoleFormat.ts";
@@ -27,6 +28,7 @@ export function ThreadMessageSteps({
   projectId,
   toolCallsCount,
   durationMs,
+  replyText,
   language,
 }: {
   threadId: string;
@@ -34,6 +36,7 @@ export function ThreadMessageSteps({
   projectId: string | null;
   toolCallsCount: number;
   durationMs?: number;
+  replyText?: string;
   language: UiLanguage;
 }) {
   const [open, setOpen] = useState(false);
@@ -68,6 +71,7 @@ export function ThreadMessageSteps({
     let pendingMsgs: string[] = [];
     const thoughts: string[] = [];
 
+    const normalizedReply = (replyText ?? "").trim();
     for (const ev of events) {
       if (ev.type === "thinking" && ev.text.trim()) {
         thoughts.push(ev.text.trim());
@@ -75,7 +79,14 @@ export function ThreadMessageSteps({
         pendingMsgs.push(ev.text.trim());
       } else if (ev.type === "tool.start") {
         if (pendingMsgs.length > 0) {
-          notes.push(...pendingMsgs);
+          for (const msg of pendingMsgs) {
+            if (isBriefPreToolCommentary(msg, ev.toolName)) {
+              notes.push(msg);
+            } else if (!normalizedReply || !normalizedReply.includes(msg.slice(0, 120))) {
+              // 兼容历史已落盘但旧版未拼接到正文的实质性输出，仍以 Markdown 完整可读地展示于步骤区。
+              notes.push(msg);
+            }
+          }
           pendingMsgs = [];
         }
         const idx = tools.length;
@@ -102,7 +113,7 @@ export function ThreadMessageSteps({
     }
 
     return { tools, notes, thoughts };
-  }, [events]);
+  }, [events, replyText]);
 
   const summaryLabel = [
     t(language, "drawer.toolStepsSummary", { count: toolCallsCount }),
@@ -155,11 +166,9 @@ export function ThreadMessageSteps({
                 </div>
               ))}
               {parsed.notes.length > 0 && (
-                <div className="mt-1 flex flex-col gap-1 border-t border-dashed border-border pt-1.5 text-xs text-muted-foreground">
+                <div className="mt-1 flex flex-col gap-1.5 border-t border-dashed border-border pt-1.5">
                   {parsed.notes.map((note, idx) => (
-                    <div key={idx} className="leading-relaxed">
-                      {note}
-                    </div>
+                    <ConsoleMarkdown key={idx} text={note} language={language} variant="thinking" />
                   ))}
                 </div>
               )}

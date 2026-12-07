@@ -525,6 +525,22 @@ export function createHubApiHandler(context: HubApiContext) {
       }
     }
 
+    if (method === "GET" && pathname === "/api/runs/elicitations") {
+      const explicitProject = url.searchParams.get("project") ?? req.headers.get("x-workbench-project");
+      const scope = url.searchParams.get("scope");
+      if (scope === "all" || (hubMode && !explicitProject)) {
+        const runId = url.searchParams.get("runId")?.trim() || undefined;
+        const cfg = hubMode ? readHubConfig() : null;
+        const elicitations = executor
+          .listPendingElicitations({ ...(runId ? { runId } : {}) })
+          .map((item) => {
+            const pid = cfg ? findProjectId(cfg, item.root) : undefined;
+            return pid ? { ...item, projectId: pid } : item;
+          });
+        return jsonResponse({ elicitations });
+      }
+    }
+
     // --- Project-Scoped Routes (?project=<id> or default) ---
     const target = resolveRequestTarget(req, url)!;
     const handled = await handleProjectApi(req, url, target.root);

@@ -1,5 +1,10 @@
 import { useMemo } from "react";
-import type { ApprovalDecision, PendingApprovalItem } from "../../core/types.ts";
+import type {
+  ApprovalDecision,
+  ElicitationResponsePayload,
+  PendingApprovalItem,
+  PendingElicitationItem,
+} from "../../core/types.ts";
 import { ApiClientError, api, type RunTraceResponse } from "../api.ts";
 import {
   findActiveAskRun,
@@ -299,6 +304,45 @@ export async function resolveRunApprovalAction(
     if (err instanceof ApiClientError && err.code === "revision_conflict") {
       useStreamStore.getState().resolvePendingApproval(item.runId, item.approvalId);
       void hydratePendingApprovals();
+      useUiStore.getState().showToastError(err);
+      return { ok: false, conflict: true };
+    }
+    useUiStore.getState().showToastError(err);
+    return { ok: false };
+  }
+}
+
+let pendingElicitationsInFlight: Promise<void> | null = null;
+
+export function hydratePendingElicitations(): Promise<void> {
+  if (pendingElicitationsInFlight) return pendingElicitationsInFlight;
+  const snapshotStartedAt = Date.now();
+  pendingElicitationsInFlight = api
+    .listPendingElicitations({ scope: "all" })
+    .then((res) => {
+      useStreamStore.getState().syncPendingElicitations(res.elicitations, snapshotStartedAt);
+    })
+    .catch(() => {
+      // 提问快照拉取失败不清空已有实时状态，等待下次同步。
+    })
+    .finally(() => {
+      pendingElicitationsInFlight = null;
+    });
+  return pendingElicitationsInFlight;
+}
+
+export async function resolveRunElicitationAction(
+  item: Pick<PendingElicitationItem, "elicitationId" | "runId" | "projectId">,
+  response: ElicitationResponsePayload,
+): Promise<{ ok: boolean; conflict?: boolean }> {
+  try {
+    await api.resolveRunElicitation(item.runId, item.elicitationId, response, item.projectId);
+    useStreamStore.getState().resolvePendingElicitation(item.runId, item.elicitationId);
+    return { ok: true };
+  } catch (err) {
+    if (err instanceof ApiClientError && err.code === "revision_conflict") {
+      useStreamStore.getState().resolvePendingElicitation(item.runId, item.elicitationId);
+      void hydratePendingElicitations();
       useUiStore.getState().showToastError(err);
       return { ok: false, conflict: true };
     }

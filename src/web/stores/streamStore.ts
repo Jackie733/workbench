@@ -1,5 +1,11 @@
 import { create } from "zustand";
-import type { AgentRunRecord, DriverCapabilities, PendingApprovalItem, RunTraceEvent } from "../../core/types.ts";
+import type {
+  AgentRunRecord,
+  DriverCapabilities,
+  PendingApprovalItem,
+  PendingElicitationItem,
+  RunTraceEvent,
+} from "../../core/types.ts";
 
 export type ActiveRunItem = AgentRunRecord & {
   requirementId: string;
@@ -64,6 +70,14 @@ export interface StreamStoreState {
   locallyRequestedApprovals: Record<string, number>;
   /** 已应用的最新待审批快照请求时间。 */
   lastApprovalsSnapshotStartedAt: number;
+  /** 按 runId 分组的待回答交互提问卡片列表（ACP elicitation）。 */
+  pendingElicitationsByRun: Record<string, PendingElicitationItem[]>;
+  /** 已处理的 elicitationId 集合，防止迟到快照复活已处理卡片。 */
+  resolvedElicitations: Record<string, true>;
+  /** 实时 WS 收到提问的时间戳，用于快照回滚守卫。 */
+  locallyRequestedElicitations: Record<string, number>;
+  /** 已应用的最新待提问快照请求时间。 */
+  lastElicitationsSnapshotStartedAt: number;
   liveRunLogs: Record<string, string>;
   /** 内存态 token 级流式增量缓冲（按 runId 隔离，收到对应完整 trace event 或 run 结束时自动清空）。 */
   liveStreamDeltas: Record<string, LiveStreamDelta>;
@@ -83,6 +97,9 @@ export interface StreamStoreState {
   syncPendingApprovals: (approvals: PendingApprovalItem[], snapshotStartedAt?: number) => void;
   upsertPendingApproval: (item: PendingApprovalItem, receivedAt?: number) => void;
   resolvePendingApproval: (runId: string, approvalId: string) => void;
+  syncPendingElicitations: (elicitations: PendingElicitationItem[], snapshotStartedAt?: number) => void;
+  upsertPendingElicitation: (item: PendingElicitationItem, receivedAt?: number) => void;
+  resolvePendingElicitation: (runId: string, elicitationId: string) => void;
   appendRunLog: (runId: string, chunk: string) => void;
   appendRunDelta: (runId: string, channel: "text" | "thinking", delta: string) => void;
   clearRunDelta: (runId: string, channel?: "text" | "thinking") => void;
@@ -172,6 +189,10 @@ export const useStreamStore = create<StreamStoreState>((set) => ({
   resolvedApprovals: {},
   locallyRequestedApprovals: {},
   lastApprovalsSnapshotStartedAt: 0,
+  pendingElicitationsByRun: {},
+  resolvedElicitations: {},
+  locallyRequestedElicitations: {},
+  lastElicitationsSnapshotStartedAt: 0,
   liveRunLogs: {},
   liveStreamDeltas: {},
   askPromptsByRun: {},
@@ -346,6 +367,88 @@ export const useStreamStore = create<StreamStoreState>((set) => ({
         resolvedApprovals: nextResolved,
         locallyRequestedApprovals: nextLocallyRequested,
         activeRuns: nextActive,
+      };
+    }),
+
+  syncPendingElicitations: (elicitations, snapshotStartedAt = Date.now()) =>
+    set((s) => {
+      if (snapshotStartedAt < s.lastElicitationsSnapshotStartedAt) return s;
+      const byId = new Map<string, PendingElicitationItem>();
+      for (const item of elicitations) {
+        if (s.resolvedElicitations[item.elicitationId] || s.finishedRuns[item.runId]) continue;
+        byId.set(item.elicitationId, item);
+      }
+      const nextLocallyRequested: Record<string, number> = {};
+      for (const list of Object.values(s.pendingElicitationsByRun)) {
+        for (const existing of list) {
+          if (s.resolvedElicitations[existing.elicitationId] || s.finishedRuns[existing.runId]) continue;
+          const receivedAt = s.locallyRequestedElicitations[existing.elicitationId];
+          if (receivedAt !== undefined && receivedAt >= snapshotStartedAt) {
+            if (!byId.has(existing.elicitationId)) {
+              byId.set(existing.elicitationId, existing);
+            }
+            nextLocallyRequested[existing.elicitationId] = receivedAt;
+          }
+        }
+      }
+      const nextByRun: Record<string, PendingElicitationItem[]> = {};
+      for (const item of byId.values()) {
+        const arr = nextByRun[item.runId] ?? [];
+        arr.push(item);
+        nextByRun[item.runId] = arr;
+      }
+      for (const arr of Object.values(nextByRun)) {
+        arr.sort((a, b) => a.requestedAt - b.requestedAt || a.elicitationId.localeCompare(b.elicitationId));
+      }
+      return {
+        pendingElicitationsByRun: nextByRun,
+        locallyRequestedElicitations: nextLocallyRequested,
+        lastElicitationsSnapshotStartedAt: snapshotStartedAt,
+      };
+    }),
+
+  upsertPendingElicitation: (item, receivedAt = Date.now()) =>
+    set((s) => {
+      if (s.resolvedElicitations[item.elicitationId] || s.finishedRuns[item.runId]) return s;
+      const prevList = s.pendingElicitationsByRun[item.runId] ?? [];
+      const filtered = prevList.filter((existing) => existing.elicitationId !== item.elicitationId);
+      const nextList = [...filtered, item].sort(
+        (a, b) => a.requestedAt - b.requestedAt || a.elicitationId.localeCompare(b.elicitationId),
+      );
+      return {
+        pendingElicitationsByRun: {
+          ...s.pendingElicitationsByRun,
+          [item.runId]: nextList,
+        },
+        locallyRequestedElicitations: {
+          ...s.locallyRequestedElicitations,
+          [item.elicitationId]: receivedAt,
+        },
+      };
+    }),
+
+  resolvePendingElicitation: (runId, elicitationId) =>
+    set((s) => {
+      const nextResolved: Record<string, true> = { ...s.resolvedElicitations, [elicitationId]: true };
+      const nextLocallyRequested = { ...s.locallyRequestedElicitations };
+      delete nextLocallyRequested[elicitationId];
+      const nextByRun: Record<string, PendingElicitationItem[]> = { ...s.pendingElicitationsByRun };
+      const targetRunIds = runId ? [runId] : Object.keys(nextByRun);
+      for (const rid of targetRunIds) {
+        const list = nextByRun[rid];
+        if (!list) continue;
+        const filtered = list.filter((item) => item.elicitationId !== elicitationId);
+        if (filtered.length === list.length) continue;
+        if (filtered.length === 0) {
+          delete nextByRun[rid];
+        } else {
+          nextByRun[rid] = filtered;
+        }
+      }
+      return {
+        pendingElicitationsByRun: nextByRun,
+        resolvedElicitations: nextResolved,
+        locallyRequestedElicitations: nextLocallyRequested,
       };
     }),
 
@@ -648,6 +751,19 @@ export const useStreamStore = create<StreamStoreState>((set) => ({
           delete nextLocallyRequested[item.approvalId];
         }
       }
+      const staleElicitations = s.pendingElicitationsByRun[runId];
+      const nextPendingElicitations = { ...s.pendingElicitationsByRun };
+      delete nextPendingElicitations[runId];
+      let nextResolvedElicitations = s.resolvedElicitations;
+      let nextLocallyRequestedElicitations = s.locallyRequestedElicitations;
+      if (staleElicitations && staleElicitations.length > 0) {
+        nextResolvedElicitations = { ...s.resolvedElicitations };
+        nextLocallyRequestedElicitations = { ...s.locallyRequestedElicitations };
+        for (const item of staleElicitations) {
+          nextResolvedElicitations[item.elicitationId] = true;
+          delete nextLocallyRequestedElicitations[item.elicitationId];
+        }
+      }
       const nextFinished: Record<string, true> = { ...s.finishedRuns, [runId]: true };
       let nextLogs = s.liveRunLogs;
       let nextTraces = s.runTraces;
@@ -694,6 +810,9 @@ export const useStreamStore = create<StreamStoreState>((set) => ({
         pendingApprovalsByRun: nextPendingApprovals,
         resolvedApprovals: nextResolvedApprovals,
         locallyRequestedApprovals: nextLocallyRequested,
+        pendingElicitationsByRun: nextPendingElicitations,
+        resolvedElicitations: nextResolvedElicitations,
+        locallyRequestedElicitations: nextLocallyRequestedElicitations,
         liveStreamDeltas: nextDeltas,
         askPromptsByRun: nextAskPrompts,
         liveRunMetrics: nextMetrics,

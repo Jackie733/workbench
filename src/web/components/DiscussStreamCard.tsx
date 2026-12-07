@@ -9,6 +9,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import type { AgentRunRecord, RunTraceEvent } from "../../core/types.ts";
+import { isBriefPreToolCommentary } from "../../core/reply_segments.ts";
 import { t, type UiLanguage } from "../i18n.ts";
 import { shortenDisplayPath } from "../lib/consoleFormat.ts";
 import type { LiveStreamDelta } from "../stores/streamStore.ts";
@@ -66,7 +67,8 @@ export function DiscussStreamCard({
     const thinkingBlocks: string[] = [];
     const stepNotes: string[] = [];
     const allAssistantMessages: string[] = [];
-    let postToolAssistantMessages: string[] = [];
+    const retainedAssistantMessages: string[] = [];
+    let pendingAssistantMessages: string[] = [];
     const timelineSegments: Array<
       | { kind: "assistant"; key: string; text: string }
       | { kind: "steer"; key: string; text: string; mode: string }
@@ -78,15 +80,21 @@ export function DiscussStreamCard({
       } else if (ev.type === "assistant.message" && ev.text.trim()) {
         const clean = ev.text.trim();
         allAssistantMessages.push(clean);
-        postToolAssistantMessages.push(clean);
+        pendingAssistantMessages.push(clean);
         timelineSegments.push({ kind: "assistant", key: `asst-${ev.seq}`, text: clean });
       } else if (ev.type === "user.steer" && ev.text.trim()) {
         timelineSegments.push({ kind: "steer", key: `steer-${ev.seq}`, text: ev.text.trim(), mode: ev.mode });
       } else if (ev.type === "tool.start") {
-        // 工具调用之前的过渡旁白归入折叠步骤区，与落盘后的正式答复保持一致。
-        if (postToolAssistantMessages.length > 0) {
-          stepNotes.push(...postToolAssistantMessages);
-          postToolAssistantMessages = [];
+        // 仅简短工具前过渡旁白归入折叠步骤区；实质性正文与交互提问工具前的回复留在主气泡，避免被隐藏。
+        if (pendingAssistantMessages.length > 0) {
+          for (const msg of pendingAssistantMessages) {
+            if (isBriefPreToolCommentary(msg, ev.toolName)) {
+              stepNotes.push(msg);
+            } else {
+              retainedAssistantMessages.push(msg);
+            }
+          }
+          pendingAssistantMessages = [];
         }
         const idx = tools.length;
         toolIndexById.set(ev.callId, idx);
@@ -124,7 +132,11 @@ export function DiscussStreamCard({
 
     const liveText = liveDelta?.text ?? "";
     const hasActiveTool = tools.some((item) => !item.ended);
-    const activeFinalParts = [...postToolAssistantMessages, ...(liveText ? [liveText] : [])];
+    const activeFinalParts = [
+      ...retainedAssistantMessages,
+      ...pendingAssistantMessages,
+      ...(liveText ? [liveText] : []),
+    ];
     const structuredAnswer =
       activeFinalParts.join("\n\n").trim() ||
       (!hasActiveTool && !liveThinking ? (allAssistantMessages[allAssistantMessages.length - 1] ?? "") : "");
@@ -239,11 +251,9 @@ export function DiscussStreamCard({
                     </div>
                   ))}
                   {derived.stepNotes.length > 0 && (
-                    <div className="mt-1 flex flex-col gap-1 border-t border-dashed border-border pt-1.5 text-xs text-muted-foreground">
+                    <div className="mt-1 flex flex-col gap-1.5 border-t border-dashed border-border pt-1.5">
                       {derived.stepNotes.map((note, idx) => (
-                        <div key={idx} className="leading-relaxed">
-                          {note}
-                        </div>
+                        <ConsoleMarkdown key={idx} text={note} language={language} variant="thinking" />
                       ))}
                     </div>
                   )}

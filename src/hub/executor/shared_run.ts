@@ -215,6 +215,7 @@ export function attachAndWatchRunSession(opts: {
     structuredJsonEnabled,
     onActivity: resetIdleTimer,
     onApprovalRequest: (req) => host.approvalBroker.evaluate(runId, req),
+    onElicitationRequest: (req) => host.elicitationBroker.request(runId, req),
     onSessionId: (sid) => {
       capturedSessionId = sid;
     },

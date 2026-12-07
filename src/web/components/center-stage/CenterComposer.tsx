@@ -23,6 +23,7 @@ import {
   type AttachmentMeta,
   type BannerAction,
   type PendingApprovalItem,
+  type PendingElicitationItem,
   type RequirementDetail,
   type RequirementSummary,
   type RequirementTier,
@@ -74,6 +75,7 @@ import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu.tsx";
 import { ReviewActionButton } from "../ui/ReviewActionButton.tsx";
 import { ApprovalConfirmation, BannerText } from "../workspace/shared.tsx";
 import { ApprovalDockPanel } from "./ApprovalDockPanel.tsx";
+import { ElicitationDockPanel } from "./ElicitationDockPanel.tsx";
 
 type RequirementDetailPayload = Awaited<ReturnType<typeof api.getRequirement>>;
 type DeliveryPreviewPayload = Awaited<ReturnType<typeof api.getDelivery>>;
@@ -104,6 +106,7 @@ export function CenterComposer({
   activeAskRunId,
   activeThreadRunId,
   pendingApprovals,
+  pendingElicitations,
   defaultAct,
   headline,
   pairedAction,
@@ -149,6 +152,7 @@ export function CenterComposer({
   activeAskRunId: string | null;
   activeThreadRunId: string | null;
   pendingApprovals: readonly PendingApprovalItem[];
+  pendingElicitations: readonly PendingElicitationItem[];
   defaultAct: AgentAction;
   headline: string;
   pairedAction?: BannerAction;
@@ -432,10 +436,11 @@ export function CenterComposer({
   const isReadonlyStage = stage === "done" || stage === "cancelled";
   const runningThis = Boolean(activeTaskRun);
   const hasPendingApprovals = pendingApprovals.length > 0;
+  const hasPendingElicitations = pendingElicitations.length > 0;
   const hasPendingDecisions = Boolean(
     d && !isArchived && s?.stage === "planning" && (s.pendingDecisions?.length ?? 0) > 0,
   );
-  const showDockedTray = Boolean(d || hasPendingApprovals);
+  const showDockedTray = Boolean(d || hasPendingApprovals || hasPendingElicitations);
   const hasDeliveryOptions = canMerge || canSyncPr || canApplySandbox;
   const hasAttachmentsOrAnchor = Boolean(activeIntent || activeAnchor || threadAttachments.length > 0 || attachmentError);
   const hasDraftText = threadDraft.trim().length > 0;
@@ -547,7 +552,7 @@ export function CenterComposer({
         if (files.length > 0) void addThreadAttachments(files);
       }}
     >
-      <div className={`center-composer-shell ${activeIntent ? "is-intent" : ""} ${hasPendingApprovals ? "is-approval-docked" : ""}`}>
+      <div className={`center-composer-shell ${activeIntent ? "is-intent" : ""} ${hasPendingApprovals ? "is-approval-docked" : ""} ${!hasPendingApprovals && hasPendingElicitations ? "is-elicitation-docked" : ""}`}>
         <Composer
           className="center-composer-form rounded-2xl border-0 bg-transparent shadow-none focus-within:ring-0"
           value={threadDraft}
@@ -584,7 +589,7 @@ export function CenterComposer({
         >
           {(showDockedTray || hasAttachmentsOrAnchor) && (
             <ComposerHeader
-              className={`center-composer-header p-0 gap-0 ${hasPendingApprovals ? "is-approval" : ""}`}
+              className={`center-composer-header p-0 gap-0 ${hasPendingApprovals ? "is-approval" : ""} ${!hasPendingApprovals && hasPendingElicitations ? "is-elicitation" : ""}`}
               data-testid="composer-docked-tray"
             >
               {showDockedTray && (
@@ -598,6 +603,18 @@ export function CenterComposer({
                           ? () => cancelRun(d.state.id, activeTaskRun.id)
                           : activeStreamRunId
                             ? stopActiveRun
+                            : undefined
+                      }
+                    />
+                  ) : hasPendingElicitations ? (
+                    <ElicitationDockPanel
+                      items={pendingElicitations}
+                      language={language}
+                      onStopRun={
+                        activeStreamRunId
+                          ? stopActiveRun
+                          : activeTaskRun && d
+                            ? () => cancelRun(d.state.id, activeTaskRun.id)
                             : undefined
                       }
                     />
@@ -997,8 +1014,8 @@ export function CenterComposer({
           <ComposerInput
             id="discuss-input"
             data-testid="discuss-input"
-            className={`center-composer-textarea ${hasPendingApprovals ? "is-subdued" : ""}`}
-            rows={hasPendingApprovals ? 1 : 2}
+            className={`center-composer-textarea ${hasPendingApprovals || hasPendingElicitations ? "is-subdued" : ""}`}
+            rows={hasPendingApprovals || hasPendingElicitations ? 1 : 2}
             placeholder={intentPlaceholder}
             onKeyDown={(event) => {
               if (mentionQuery === null) return;
@@ -1027,7 +1044,7 @@ export function CenterComposer({
           />
 
           <ComposerActions className="center-composer-actions">
-            <ComposerActionGroup>
+            <ComposerActionGroup className="center-composer-tools">
               {(canRunModel || !d) && (
                 <RunnerSelect
                   stageAction={d ? defaultAct : "ask"}
@@ -1040,107 +1057,112 @@ export function CenterComposer({
                   tierDisabled={busy || runningThis}
                 />
               )}
-              <input
-                ref={attachmentInputRef}
-                type="file"
-                multiple
-                hidden
-                accept={ATTACHMENT_ACCEPT_ATTR}
-                data-testid="composer-attachment-input"
-                onChange={(event) => void addThreadAttachments(Array.from(event.target.files ?? []))}
-              />
-              <Button
-                size="icon-sm"
-                type="button"
-                variant="ghost"
-                data-testid="composer-attach-btn"
-                aria-label={t(language, "attachment.addAria")}
-                title={t(language, "attachment.addAria")}
-                disabled={busy || attachmentUploading || Boolean(activeStreamRunId || canSteer || activeIntent)}
-                onClick={() => attachmentInputRef.current?.click()}
-              >
-                <Icon icon={attachmentUploading ? Loader2 : Paperclip} size={14} className={attachmentUploading ? "spin" : undefined} />
-              </Button>
-              {(allRequirements ?? []).some((r) => r.archivedAt === undefined && r.id !== d?.state.id) && (
+              {(canRunModel || !d) && (
+                <span className="center-composer-divider" aria-hidden="true" />
+              )}
+              <div className="center-composer-util-group">
+                <input
+                  ref={attachmentInputRef}
+                  type="file"
+                  multiple
+                  hidden
+                  accept={ATTACHMENT_ACCEPT_ATTR}
+                  data-testid="composer-attachment-input"
+                  onChange={(event) => void addThreadAttachments(Array.from(event.target.files ?? []))}
+                />
                 <Button
                   size="icon-sm"
                   type="button"
                   variant="ghost"
-                  data-testid="composer-mention-btn"
-                  aria-label={t(language, "drawer.mentionBtnAria")}
-                  title={t(language, "drawer.mentionBtnAria")}
-                  disabled={busy || Boolean(activeStreamRunId || canSteer || activeIntent)}
-                  onClick={() => {
-                    if (mentionQuery !== null) {
-                      setMentionQuery(null);
-                      return;
-                    }
-                    const next = `${threadDraft}${threadDraft && !/\s$/.test(threadDraft) ? " " : ""}@`;
-                    setThreadDraft(activeProjectId, next);
-                    if (reqId) setDiscussDraft(reqId, next);
-                    setMentionQuery("");
-                    setMentionIndex(0);
-                  }}
+                  className="text-muted-foreground hover:text-foreground"
+                  data-testid="composer-attach-btn"
+                  aria-label={t(language, "attachment.addAria")}
+                  title={t(language, "attachment.addAria")}
+                  disabled={busy || attachmentUploading || Boolean(activeStreamRunId || canSteer || activeIntent)}
+                  onClick={() => attachmentInputRef.current?.click()}
                 >
-                  <Icon icon={AtSign} size={14} />
+                  <Icon icon={attachmentUploading ? Loader2 : Paperclip} size={14} className={attachmentUploading ? "spin" : undefined} />
                 </Button>
-              )}
-              {d && onStartNewRequirementThread && (scopedThreads?.length ?? 0) > 0 && (
-                <Menu>
-                  <MenuTrigger
-                    render={
-                      <Button
-                        size="xs"
-                        type="button"
-                        variant="ghost"
-                        className="h-7 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
-                        data-testid="req-thread-switcher-btn"
-                        aria-label={t(language, "drawer.reqThreadsAria")}
-                        disabled={busy || Boolean(activeStreamRunId)}
-                      >
-                        <Icon icon={MessageSquare} size={14} />
-                        <span className="max-w-[110px] truncate">
-                          {activeThreadId
-                            ? scopedThreads?.find((thr) => thr.id === activeThreadId)?.title ||
-                              t(language, "drawer.scopeReq", { id: d.state.id })
-                            : t(language, "drawer.reqNewChat")}
-                        </span>
-                        <Icon icon={ChevronDown} size={14} />
-                      </Button>
-                    }
-                  />
-                  <MenuPopup align="start" side="top" sideOffset={6} className="min-w-52 max-w-72">
-                    <MenuItem
-                      nativeButton
-                      onClick={onStartNewRequirementThread}
-                      render={<button type="button" data-testid="req-new-thread-btn" />}
-                    >
-                      <Icon icon={MessageSquarePlus} size={14} />
-                      <span>{t(language, "drawer.reqNewChat")}</span>
-                    </MenuItem>
-                    {(scopedThreads ?? []).slice(0, 8).map((thr) => (
-                      <MenuItem
-                        key={thr.id}
-                        nativeButton
-                        onClick={() => onSelectRequirementThread?.(thr.id)}
-                        render={<button type="button" data-testid={`req-thread-option-${thr.id}`} />}
-                      >
-                        <Icon icon={MessageSquare} size={14} />
-                        <span className="truncate">{thr.title || thr.id}</span>
-                      </MenuItem>
-                    ))}
-                  </MenuPopup>
-                </Menu>
-              )}
-              <span
-                className="hidden 2xl:inline-flex shrink-0 items-center whitespace-nowrap rounded-md bg-muted/60 px-1.5 py-0.5 text-xs text-muted-foreground select-none"
-                data-testid="composer-scope-indicator"
-              >
-                {d ? t(language, "drawer.scopeReq", { id: d.state.id }) : t(language, "drawer.scopeProject")}
-              </span>
+                {(allRequirements ?? []).some((r) => r.archivedAt === undefined && r.id !== d?.state.id) && (
+                  <Button
+                    size="icon-sm"
+                    type="button"
+                    variant="ghost"
+                    className="text-muted-foreground hover:text-foreground"
+                    data-testid="composer-mention-btn"
+                    aria-label={t(language, "drawer.mentionBtnAria")}
+                    title={t(language, "drawer.mentionBtnAria")}
+                    disabled={busy || Boolean(activeStreamRunId || canSteer || activeIntent)}
+                    onClick={() => {
+                      if (mentionQuery !== null) {
+                        setMentionQuery(null);
+                        return;
+                      }
+                      const next = `${threadDraft}${threadDraft && !/\s$/.test(threadDraft) ? " " : ""}@`;
+                      setThreadDraft(activeProjectId, next);
+                      if (reqId) setDiscussDraft(reqId, next);
+                      setMentionQuery("");
+                      setMentionIndex(0);
+                    }}
+                  >
+                    <Icon icon={AtSign} size={14} />
+                  </Button>
+                )}
+                {d && onStartNewRequirementThread && (scopedThreads?.length ?? 0) > 0 && (() => {
+                  const activeThreadTitle = activeThreadId
+                    ? scopedThreads?.find((thr) => thr.id === activeThreadId)?.title ||
+                      t(language, "drawer.scopeReq", { id: d.state.id })
+                    : t(language, "drawer.reqNewChat");
+                  return (
+                    <Menu>
+                      <MenuTrigger
+                        render={
+                          <Button
+                            size="xs"
+                            type="button"
+                            variant="ghost"
+                            className="center-composer-thread-trigger h-7 gap-1 px-1.5 text-xs text-muted-foreground hover:text-foreground"
+                            data-testid="req-thread-switcher-btn"
+                            aria-label={t(language, "drawer.reqThreadsAria")}
+                            title={`${t(language, "drawer.reqThreadsAria")} · ${activeThreadTitle}`}
+                            disabled={busy || Boolean(activeStreamRunId)}
+                          >
+                            <Icon icon={MessageSquare} size={14} className="shrink-0" />
+                            <span className="center-composer-thread-label truncate">
+                              {activeThreadTitle}
+                            </span>
+                            <Icon icon={ChevronDown} size={14} className="shrink-0 opacity-70" />
+                          </Button>
+                        }
+                      />
+                      <MenuPopup align="start" side="top" sideOffset={6} className="min-w-52 max-w-72">
+                        <MenuItem
+                          nativeButton
+                          onClick={onStartNewRequirementThread}
+                          render={<button type="button" data-testid="req-new-thread-btn" />}
+                        >
+                          <Icon icon={MessageSquarePlus} size={14} />
+                          <span>{t(language, "drawer.reqNewChat")}</span>
+                        </MenuItem>
+                        {(scopedThreads ?? []).slice(0, 8).map((thr) => (
+                          <MenuItem
+                            key={thr.id}
+                            nativeButton
+                            onClick={() => onSelectRequirementThread?.(thr.id)}
+                            render={<button type="button" data-testid={`req-thread-option-${thr.id}`} />}
+                          >
+                            <Icon icon={MessageSquare} size={14} />
+                            <span className="truncate">{thr.title || thr.id}</span>
+                          </MenuItem>
+                        ))}
+                      </MenuPopup>
+                    </Menu>
+                  );
+                })()}
+              </div>
             </ComposerActionGroup>
 
-            <ComposerActionGroup align="end">
+            <ComposerActionGroup align="end" className="center-composer-submit">
               {activeIntent ? (
                 <AsyncButton
                   size="sm"

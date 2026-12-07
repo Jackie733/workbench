@@ -22,6 +22,8 @@ export function eventQueryImpact(event: Record<string, unknown>, hub?: HubStateR
     "agent.run.steered",
     "agent.approval.requested",
     "agent.approval.resolved",
+    "agent.elicitation.requested",
+    "agent.elicitation.resolved",
     "agent.run.metrics",
   ].includes(type)) return null;
   const reason = String(event.reason ?? "");

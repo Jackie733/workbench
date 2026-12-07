@@ -54,6 +54,52 @@ export interface PendingApprovalItem {
   requestedAt: number;
 }
 
+export type ElicitationAction = "accept" | "decline" | "cancel";
+
+export type ElicitationFieldKind = "single_select" | "multi_select" | "text" | "number" | "boolean";
+
+export interface ElicitationOption {
+  value: string;
+  label: string;
+  description?: string;
+}
+
+export interface ElicitationField {
+  key: string;
+  kind: ElicitationFieldKind;
+  title: string;
+  description?: string;
+  required: boolean;
+  options?: ElicitationOption[];
+  defaultValue?: string | number | boolean | string[];
+  /** 可选自定义文本伴随字段键名（如 OpenCode ACP 约定的 `${key}_custom`）。 */
+  customFieldKey?: string;
+  customPlaceholder?: string;
+  minimum?: number;
+  maximum?: number;
+  integer?: boolean;
+}
+
+export interface PendingElicitationItem {
+  elicitationId: string;
+  runId: string;
+  root: string;
+  projectId?: string;
+  requirementId: string;
+  threadId?: string;
+  action: AgentAction;
+  harness: string;
+  toolCallId?: string;
+  message: string;
+  fields: ElicitationField[];
+  requestedAt: number;
+}
+
+export interface ElicitationResponsePayload {
+  action: ElicitationAction;
+  content?: Record<string, string | number | boolean | string[]>;
+}
+
 export type RunDispatchReason =
   | "user"
   | "route_primary"

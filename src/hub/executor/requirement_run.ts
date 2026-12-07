@@ -608,6 +608,13 @@ export async function executeRequirementRun(
     allowedVerificationCommands,
     autonomyMode,
   });
+  host.elicitationBroker.registerRun({
+    runId,
+    root: base,
+    requirementId: id,
+    action: input.action,
+    harness: target.harness,
+  });
 
   const finalize = async (
     exitCode: number | null,
@@ -617,6 +624,7 @@ export async function executeRequirementRun(
     if (finalized) return;
     finalized = true;
     host.approvalBroker.clearRun(runId, "任务已结束");
+    host.elicitationBroker.clearRun(runId);
     clearTimers();
     if (livenessTimer) clearInterval(livenessTimer);
     if (job.killTimer) clearTimeout(job.killTimer);

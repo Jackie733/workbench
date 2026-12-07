@@ -1,8 +1,10 @@
 import type { ChildProcess } from "node:child_process";
 import { StringDecoder } from "node:string_decoder";
-import type { ApprovalKind, ReasoningEffort, RunTokenUsage } from "../../core/types.ts";
+import type { ApprovalKind, ElicitationResponsePayload, ReasoningEffort, RunTokenUsage } from "../../core/types.ts";
+import { createReplySegmentTracker } from "../../core/reply_segments.ts";
 import { sanitizeOutput } from "../../core/validate.ts";
 import type { ApprovalEvaluationResult, ApprovalRequestInput } from "../approval_broker.ts";
+import type { ElicitationRequestInput } from "../elicitation_broker.ts";
 import { buildHarnessIsolationArgs } from "../harness_cmd.ts";
 import {
   classifyToolName,
@@ -46,6 +48,7 @@ export interface AcpSessionOptions {
   onDisplayText?: (text: string) => void;
   onWarning?: (line: string) => void;
   onApprovalRequest?: (req: ApprovalRequestInput) => Promise<ApprovalEvaluationResult>;
+  onElicitationRequest?: (req: ElicitationRequestInput) => Promise<ElicitationResponsePayload>;
 }
 
 export interface AcpHandle {
@@ -235,8 +238,7 @@ export function driveAcpProcess(
   let lastInterruptedReply = "";
   const policy = resolvePermissionPolicy(options);
   const completedRoundReplies: string[] = [];
-  const replySegments: string[] = [];
-  const postToolReplySegments: string[] = [];
+  const replyTracker = createReplySegmentTracker();
   const pendingSteers: Array<{ steerId: string; text: string }> = [];
   const pending = new Map<number, PendingRpc>();
   const activeTools = new Map<string, ActiveToolState>();
@@ -273,8 +275,7 @@ export function driveAcpProcess(
         ...(bounded.truncated ? { truncated: true } : {}),
       });
       options.onDisplayText?.(`${clean}\n`);
-      replySegments.push(clean);
-      postToolReplySegments.push(clean);
+      replyTracker.pushAssistantMessage(clean);
     }
     textBuf = "";
   };
@@ -419,6 +420,48 @@ export function driveAcpProcess(
     }
   };
 
+  const handleElicitationRequest = async (id: unknown, params: Record<string, unknown>) => {
+    const mode = typeof params.mode === "string" ? params.mode : "";
+    const message = typeof params.message === "string" ? params.message : "";
+    const toolCallId = typeof params.toolCallId === "string" && params.toolCallId.trim() ? params.toolCallId.trim() : undefined;
+    const requestedSchema =
+      params.requestedSchema && typeof params.requestedSchema === "object" && !Array.isArray(params.requestedSchema)
+        ? (params.requestedSchema as Record<string, unknown>)
+        : null;
+
+    if (mode !== "form" || !requestedSchema || !options.onElicitationRequest) {
+      writeJsonLine({ jsonrpc: "2.0", id, result: { action: "cancel" } });
+      return;
+    }
+
+    flushBuffers();
+    let response: ElicitationResponsePayload;
+    try {
+      response = await options.onElicitationRequest({
+        ...(toolCallId ? { toolCallId } : {}),
+        message,
+        requestedSchema,
+      });
+    } catch {
+      response = { action: "cancel" };
+    }
+
+    if (closed || cancelled) return;
+    if (response.action === "accept") {
+      writeJsonLine({
+        jsonrpc: "2.0",
+        id,
+        result: { action: "accept", content: response.content ?? {} },
+      });
+    } else {
+      writeJsonLine({
+        jsonrpc: "2.0",
+        id,
+        result: { action: response.action },
+      });
+    }
+  };
+
   const handleSessionUpdate = (params: Record<string, unknown>) => {
     const update = (params.update && typeof params.update === "object" ? params.update : null) as Record<
       string,
@@ -447,8 +490,6 @@ export function driveAcpProcess(
 
     if (kind === "tool_call") {
       flushBuffers();
-      // 工具调用之前的过渡旁白保留在 trace 中供折叠步骤查看，不混入最终正式答复正文。
-      postToolReplySegments.length = 0;
       ensureTurnStarted();
       const callId =
         typeof update.toolCallId === "string" && update.toolCallId
@@ -458,6 +499,8 @@ export function driveAcpProcess(
       const rawTitle = typeof update.title === "string" && update.title.trim() ? update.title.trim() : "";
       const toolKind = typeof update.kind === "string" ? update.kind : "";
       const toolName = rawTitle || toolKind || "tool";
+      // 仅过滤工具前简短过渡旁白；实质性正文与交互提问工具前的输出保留在正式答复中。
+      replyTracker.onToolCall(toolName);
       const rawInput = update.rawInput;
       const summary = summarizeToolInput(rawInput) || rawTitle;
       const category = classifyToolName(toolKind || toolName, rawInput);
@@ -503,10 +546,10 @@ export function driveAcpProcess(
 
       if (!existing && callId) {
         flushBuffers();
-        postToolReplySegments.length = 0;
         const rawTitle = typeof update.title === "string" && update.title.trim() ? update.title.trim() : "";
         const toolKind = typeof update.kind === "string" ? update.kind : "";
         const toolName = rawTitle || toolKind || "tool";
+        replyTracker.onToolCall(toolName);
         const rawInput = update.rawInput;
         const summary = summarizeToolInput(rawInput) || rawTitle;
         const category = classifyToolName(toolKind || toolName, rawInput);
@@ -613,11 +656,13 @@ export function driveAcpProcess(
     const hasId = Object.hasOwn(msg, "id") && msg.id !== undefined && msg.id !== null;
     const hasMethod = typeof msg.method === "string";
 
-    // Server -> Client JSON-RPC request (e.g. session/request_permission)
+    // Server -> Client JSON-RPC request (e.g. session/request_permission, elicitation/create)
     if (hasId && hasMethod) {
       const params = (msg.params && typeof msg.params === "object" ? msg.params : {}) as Record<string, unknown>;
       if (msg.method === "session/request_permission") {
         void handlePermissionRequest(msg.id, params);
+      } else if (msg.method === "elicitation/create") {
+        void handleElicitationRequest(msg.id, params);
       } else {
         writeJsonLine({
           jsonrpc: "2.0",
@@ -728,7 +773,7 @@ export function driveAcpProcess(
     try {
       await sendRequest("initialize", {
         protocolVersion: 1,
-        clientCapabilities: {},
+        clientCapabilities: options.onElicitationRequest ? { elicitation: { form: {} } } : {},
         clientInfo: { name: "workbench", version: "5.0.0" },
       });
 
@@ -921,11 +966,7 @@ export function driveAcpProcess(
           !closed &&
           (!promptErr || (wasCancelledForSteer && isSteerCancelError(promptErr)));
 
-        const currentRoundReply = (
-          postToolReplySegments.join("\n\n").trim() ||
-          replySegments[replySegments.length - 1]?.trim() ||
-          ""
-        ).trim();
+        const currentRoundReply = replyTracker.buildReply();
 
         if (canContinueForSteer) {
           const batch = pendingSteers.splice(0);
@@ -938,8 +979,7 @@ export function driveAcpProcess(
               completedRoundReplies.push(currentRoundReply);
             }
           }
-          replySegments.length = 0;
-          postToolReplySegments.length = 0;
+          replyTracker.reset();
           currentPromptText = batch.length === 1 ? batch[0]!.text : batch.map((item) => item.text).join("\n\n");
           continue;
         }
@@ -1112,5 +1152,6 @@ function mapAcpAttachOptions(options: DriverAttachOptions): AcpSessionOptions {
     onDisplayText: options.onDisplayText,
     onWarning: options.onWarning,
     ...(options.onApprovalRequest ? { onApprovalRequest: options.onApprovalRequest } : {}),
+    ...(options.onElicitationRequest ? { onElicitationRequest: options.onElicitationRequest } : {}),
   };
 }

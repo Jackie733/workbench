@@ -681,4 +681,126 @@ rl.on("line", (line) => {
     expect(finalReply).not.toContain("我先只读核对源码");
     expect(traceTexts).toEqual(["我先只读核对源码。", "正式结论：steer=false"]);
   });
+
+  test("ACP advertises form elicitation, handles elicitation/create round-trip, and keeps substantive answer emitted before question tool", async () => {
+    const scriptDir = fs.mkdtempSync(path.join(os.tmpdir(), "wb-acp-elicit-"));
+    tempDirs.push(scriptDir);
+    const mockScript = path.join(scriptDir, "mock-acp-elicit.mjs");
+    fs.writeFileSync(
+      mockScript,
+      `
+import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+let sawFormCap = false;
+
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.id === 801 && !msg.method) {
+    const choice = msg.result?.action === "accept" ? msg.result?.content?.scope : "cancelled";
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: { sessionId: "ses_elicit", update: { sessionUpdate: "tool_call_update", toolCallId: "tc-q", status: "completed", rawOutput: choice } },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: { sessionId: "ses_elicit", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "已收到你的选择：" + choice + "（cap=" + sawFormCap + "）" } } },
+    });
+    send({ jsonrpc: "2.0", id: globalThis.__promptId, result: { stopReason: "end_turn" } });
+    return;
+  }
+  if (msg.method === "initialize") {
+    sawFormCap = Boolean(msg.params?.clientCapabilities?.elicitation?.form);
+    send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } });
+  } else if (msg.method === "session/new") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "ses_elicit", configOptions: [] } });
+  } else if (msg.method === "session/prompt") {
+    globalThis.__promptId = msg.id;
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: { sessionId: "ses_elicit", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "我先核对源码。" } } },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: { sessionId: "ses_elicit", update: { sessionUpdate: "tool_call", toolCallId: "tc-read", title: "read", kind: "read", rawInput: { path: "spec.md" } } },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: { sessionId: "ses_elicit", update: { sessionUpdate: "tool_call_update", toolCallId: "tc-read", status: "completed", rawOutput: "ok" } },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: { sessionId: "ses_elicit", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "## 结论先说\\n\\n- 选项 A：最小方案\\n- 选项 B：保留实时刷新" } } },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: { sessionId: "ses_elicit", update: { sessionUpdate: "tool_call", toolCallId: "tc-q", title: "question", kind: "other", rawInput: {} } },
+    });
+    send({
+      jsonrpc: "2.0",
+      id: 801,
+      method: "elicitation/create",
+      params: {
+        mode: "form",
+        sessionId: "ses_elicit",
+        toolCallId: "tc-q",
+        message: "请选择收敛方案",
+        requestedSchema: {
+          type: "object",
+          properties: {
+            scope: {
+              type: "string",
+              title: "方案",
+              oneOf: [
+                { const: "A", title: "A. 最小方案" },
+                { const: "B", title: "B. 保留实时刷新" },
+              ],
+            },
+          },
+          required: ["scope"],
+        },
+      },
+    });
+  }
+});
+`,
+      "utf8",
+    );
+
+    const child = spawn(process.execPath, [mockScript], { stdio: ["pipe", "pipe", "pipe"] });
+    let finalReply = "";
+    const receivedPrompts: string[] = [];
+
+    const handle = driveAcpProcess(
+      child,
+      {
+        cwd: scriptDir,
+        prompt: "分析方案",
+        readOnly: true,
+        onElicitationRequest: async (req) => {
+          receivedPrompts.push(req.message);
+          return { action: "accept", content: { scope: "A" } };
+        },
+        onReplyText: (text) => {
+          finalReply = text;
+        },
+      },
+      OPENCODE_ACP_PROFILE,
+    );
+
+    const res = await handle.done;
+    expect(res.exitCode).toBe(0);
+    expect(receivedPrompts).toEqual(["请选择收敛方案"]);
+    expect(finalReply).toContain("## 结论先说");
+    expect(finalReply).toContain("已收到你的选择：A（cap=true）");
+    expect(finalReply).not.toContain("我先核对源码");
+  });
 });

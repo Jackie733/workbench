@@ -1,7 +1,15 @@
 import { compensateConnection, refreshForEvent, resolveEventProject } from "./event_updates.ts";
 import { queryRefreshQueue, refreshQueries } from "./updates.ts";
 import { useEffect } from "react";
-import type { AgentAction, AgentRunRecord, DriverCapabilities, PendingApprovalItem, RunTraceEvent, SteerMode } from "../../core/types.ts";
+import type {
+  AgentAction,
+  AgentRunRecord,
+  DriverCapabilities,
+  PendingApprovalItem,
+  PendingElicitationItem,
+  RunTraceEvent,
+  SteerMode,
+} from "../../core/types.ts";
 import { connectUiWebSocket, type HubStateResponse } from "../api.ts";
 import {
   isAttentionRequirementVisible,
@@ -293,6 +301,28 @@ export function useWorkbenchWsSync(enabled = true): void {
           const approvalId = typeof ev.approvalId === "string" ? ev.approvalId : "";
           if (!approvalId) return;
           useStreamStore.getState().resolvePendingApproval(runId, approvalId);
+          return;
+        }
+
+        if (type === "agent.elicitation.requested") {
+          const raw = ev.elicitation;
+          if (!raw || typeof raw !== "object") return;
+          const item = raw as PendingElicitationItem;
+          if (!item.elicitationId || !item.runId) return;
+          const projectId =
+            item.projectId ?? (typeof ev.projectId === "string" ? ev.projectId : undefined);
+          useStreamStore.getState().upsertPendingElicitation(
+            projectId ? { ...item, projectId } : item,
+            Date.now(),
+          );
+          return;
+        }
+
+        if (type === "agent.elicitation.resolved") {
+          const runId = typeof ev.runId === "string" ? ev.runId : "";
+          const elicitationId = typeof ev.elicitationId === "string" ? ev.elicitationId : "";
+          if (!elicitationId) return;
+          useStreamStore.getState().resolvePendingElicitation(runId, elicitationId);
           return;
         }
 

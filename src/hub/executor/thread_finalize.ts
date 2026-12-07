@@ -57,6 +57,7 @@ export async function finalizeThreadRun({
   let durationMs = Math.max(0, endedAt - startedAt);
 
   host.approvalBroker.clearRun(runId, "任务已结束");
+  host.elicitationBroker.clearRun(runId);
 
   try {
     flushOutput();

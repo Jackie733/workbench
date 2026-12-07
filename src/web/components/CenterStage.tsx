@@ -11,7 +11,14 @@ import {
   Wand2,
   X,
 } from "lucide-react";
-import type { AgentRunRecord, BannerAction, DiscussionEntry, PendingApprovalItem, ThreadMessage } from "../../core/types.ts";
+import type {
+  AgentRunRecord,
+  BannerAction,
+  DiscussionEntry,
+  PendingApprovalItem,
+  PendingElicitationItem,
+  ThreadMessage,
+} from "../../core/types.ts";
 import { api, threadAttachmentUrl } from "../api.ts";
 import {
   describeClientError,
@@ -131,6 +138,7 @@ export function CenterStage() {
 
   const activeRuns = useStreamStore((s) => s.activeRuns);
   const pendingApprovalsByRun = useStreamStore((s) => s.pendingApprovalsByRun);
+  const pendingElicitationsByRun = useStreamStore((s) => s.pendingElicitationsByRun);
   const setLastThreadError = useStreamStore((s) => s.setLastThreadError);
   const setLastAskError = useStreamStore((s) => s.setLastAskError);
 
@@ -221,6 +229,32 @@ export function CenterStage() {
     }
     return out;
   }, [activeStreamRunId, d, effectiveProjectId, pendingApprovalsByRun, project?.root]);
+
+  const pendingElicitations = useMemo(() => {
+    const out: PendingElicitationItem[] = [];
+    const seen = new Set<string>();
+    const add = (item: PendingElicitationItem) => {
+      if (seen.has(item.elicitationId)) return;
+      seen.add(item.elicitationId);
+      out.push(item);
+    };
+    for (const [runId, list] of Object.entries(pendingElicitationsByRun)) {
+      for (const item of list) {
+        if (d) {
+          if (item.requirementId === d.state.id) {
+            if (effectiveProjectId && item.projectId && item.projectId !== effectiveProjectId) continue;
+            if (project?.root && item.root && item.root !== project.root) continue;
+            add(item);
+          } else if (activeStreamRunId && runId === activeStreamRunId) {
+            add(item);
+          }
+        } else if (activeStreamRunId && runId === activeStreamRunId) {
+          add(item);
+        }
+      }
+    }
+    return out;
+  }, [activeStreamRunId, d, effectiveProjectId, pendingElicitationsByRun, project?.root]);
 
   // All runs for this requirement (merging persisted agentRuns + any live running run)
   const requirementRuns = useMemo(() => {
@@ -1058,6 +1092,7 @@ export function CenterStage() {
                       projectId={effectiveProjectId}
                       toolCallsCount={item.toolCallsCount}
                       durationMs={item.durationMs}
+                      replyText={item.message}
                       language={language}
                     />
                   )}
@@ -1186,6 +1221,7 @@ export function CenterStage() {
         activeAskRunId={askRunId}
         activeThreadRunId={threadRunId}
         pendingApprovals={pendingApprovals}
+        pendingElicitations={pendingElicitations}
         defaultAct={defaultAct}
         headline={headline}
         pairedAction={pairedAction}

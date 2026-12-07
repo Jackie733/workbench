@@ -3855,6 +3855,16 @@
   box-shadow: 0 8px 28px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.05);
 }
 
+.center-composer-shell.is-elicitation-docked {
+  border-color: color-mix(in srgb, var(--accent) 34%, var(--border));
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.07), 0 1px 3px rgba(0, 0, 0, 0.04);
+}
+
+[data-theme="dark"] .center-composer-shell.is-elicitation-docked {
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--border));
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+
 .composer-intent-bar {
   display: flex;
   align-items: center;
@@ -3898,6 +3908,198 @@
     var(--surface-elevated) 55%
   );
   border-bottom: 1px solid color-mix(in srgb, var(--border) 90%, transparent);
+}
+
+.center-composer-header.is-elicitation {
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--accent) 5%, var(--surface-elevated)) 0%,
+    var(--surface-elevated) 58%
+  );
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 90%, transparent);
+}
+
+/* Docked Interactive Question / Decision Panel inside CenterComposer */
+.elicitation-dock-panel {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+}
+
+.elicitation-dock-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 12px 6px;
+}
+
+.elicitation-dock-head-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.elicitation-dock-head-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.elicitation-dock-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
+  font-size: 11.5px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.elicitation-dock-count {
+  font-variant-numeric: tabular-nums;
+  opacity: 0.85;
+}
+
+.elicitation-dock-title {
+  min-width: 0;
+  flex: 1;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--foreground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.elicitation-dock-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 4px 12px 8px;
+}
+
+.elicitation-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.elicitation-field-label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--foreground);
+}
+
+.elicitation-field-desc {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--muted-foreground);
+}
+
+.elicitation-options {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.elicitation-option-btn {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--background);
+  color: var(--foreground);
+  cursor: pointer;
+  transition: border-color 120ms ease, background 120ms ease, box-shadow 120ms ease;
+}
+
+.elicitation-option-btn:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+  background: color-mix(in srgb, var(--accent) 4%, var(--background));
+}
+
+.elicitation-option-btn.is-selected {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 8%, var(--background));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 20%, transparent);
+}
+
+.elicitation-option-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  margin-top: 1px;
+  border-radius: 999px;
+  border: 1.5px solid color-mix(in srgb, var(--muted-foreground) 45%, var(--border));
+  color: var(--primary-foreground);
+  flex-shrink: 0;
+  transition: border-color 120ms ease, background 120ms ease;
+}
+
+.elicitation-option-mark.is-multi {
+  border-radius: 4px;
+}
+
+.elicitation-option-btn.is-selected .elicitation-option-mark {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
+.elicitation-option-label {
+  display: block;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--foreground);
+}
+
+.elicitation-option-desc {
+  display: block;
+  margin-top: 2px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--muted-foreground);
+}
+
+.elicitation-text-input {
+  width: 100%;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--background);
+  color: var(--foreground);
+  font-size: 12px;
+  outline: none;
+  transition: border-color 120ms ease;
+}
+
+.elicitation-text-input:focus {
+  border-color: var(--accent);
+}
+
+.elicitation-dock-footer {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px 9px;
+  border-top: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
 }
 
 /* Docked Human Approval Panel inside CenterComposer */
@@ -4304,7 +4506,57 @@
 
 .center-composer-actions {
   border-top: 0 !important;
-  padding: 4px 12px 8px !important;
+  flex-wrap: nowrap !important;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 10px 8px !important;
+}
+
+.center-composer-tools {
+  display: flex;
+  align-items: center;
+  flex: 1 1 auto;
+  min-width: 0;
+  gap: 4px;
+  overflow: hidden;
+}
+
+.center-composer-divider {
+  width: 1px;
+  height: 14px;
+  margin: 0 2px;
+  background: color-mix(in srgb, var(--border) 90%, transparent);
+  flex-shrink: 0;
+}
+
+.center-composer-util-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.center-composer-thread-trigger {
+  flex-shrink: 0;
+}
+
+.center-composer-thread-label {
+  display: none;
+  max-width: 108px;
+}
+
+@container center-composer (min-width: 720px) {
+  .center-composer-thread-label {
+    display: inline;
+  }
+}
+
+.center-composer-submit {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
 }
 
 /* Right Inspector (Borderless Document Flow, Aligned Panel Header) */

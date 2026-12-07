@@ -12,7 +12,7 @@ import { useDraftStore } from "../stores/draftStore.ts";
 import { useStreamStore } from "../stores/streamStore.ts";
 import { useUiStore } from "../stores/uiStore.ts";
 import { queryClient, queryKeys, runBusy } from "./client.ts";
-import { hydratePendingApprovals } from "./runs.ts";
+import { hydratePendingApprovals, hydratePendingElicitations } from "./runs.ts";
 
 export function useAuthStatusQuery() {
   return useQuery({
@@ -158,6 +158,7 @@ async function fetchHubState(signal?: AbortSignal): Promise<HubStateResponse> {
   }
   applyHubState(hub, snapshotStartedAt);
   void hydratePendingApprovals();
+  void hydratePendingElicitations();
   return hub;
 }
 

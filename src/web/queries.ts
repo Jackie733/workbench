@@ -21,7 +21,9 @@ export {
   hydrateRunTrace,
   hydrateThreadRunTrace,
   hydratePendingApprovals,
+  hydratePendingElicitations,
   resolveRunApprovalAction,
+  resolveRunElicitationAction,
   steerRequirementRunAction,
 } from "./queries/runs.ts";
 export {

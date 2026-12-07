@@ -2,6 +2,7 @@ import { createCodexApprovalHook } from "./codex_approval_hook.ts";
 import type { ChildProcess } from "node:child_process";
 import { StringDecoder } from "node:string_decoder";
 import type { RunTokenUsage } from "../core/types.ts";
+import { createReplySegmentTracker } from "../core/reply_segments.ts";
 import { sanitizeOutput } from "../core/validate.ts";
 import {
   canonicalizeTargetPath,
@@ -333,8 +334,7 @@ export function driveCodexAppServerProcess(
   const reasoningDeltas = new Map<string, string>();
   const completedAgentItems = new Set<string>();
   const completedReasoningItems = new Set<string>();
-  const replySegments: string[] = [];
-  const postToolReplySegments: string[] = [];
+  const replyTracker = createReplySegmentTracker();
 
   let resolveTurnCompletion: ((turn: Record<string, unknown>) => void) | null = null;
   let rejectTurnCompletion: ((err: Error) => void) | null = null;
@@ -509,7 +509,7 @@ export function driveCodexAppServerProcess(
     const turn = Math.max(1, turnIndex);
 
     if (itemType === "commandExecution") {
-      postToolReplySegments.length = 0;
+      replyTracker.onToolCall("exec");
       startedToolItems.set(callId, Date.now());
       const command = typeof item.command === "string" ? item.command : "";
       const wbCommand = extractWbCommand("bash", { command });
@@ -529,9 +529,9 @@ export function driveCodexAppServerProcess(
     }
 
     if (itemType === "mcpToolCall" || itemType === "dynamicToolCall") {
-      postToolReplySegments.length = 0;
-      startedToolItems.set(callId, Date.now());
       const toolName = typeof item.tool === "string" ? item.tool : "mcp_tool";
+      replyTracker.onToolCall(toolName);
+      startedToolItems.set(callId, Date.now());
       const argsObj = item.arguments;
       const wbCommand = extractWbCommand(toolName, argsObj);
       const files = extractTouchedFiles(toolName, argsObj).all;
@@ -552,7 +552,7 @@ export function driveCodexAppServerProcess(
     }
 
     if (itemType === "webSearch") {
-      postToolReplySegments.length = 0;
+      replyTracker.onToolCall("web_search");
       startedToolItems.set(callId, Date.now());
       const query = typeof item.query === "string" ? item.query : "";
       options.onTraceEvent?.({
@@ -594,8 +594,7 @@ export function driveCodexAppServerProcess(
         ...(bounded.truncated ? { truncated: true } : {}),
       });
       options.onDisplayText?.(`${clean}\n`);
-      replySegments.push(clean);
-      postToolReplySegments.push(clean);
+      replyTracker.pushAssistantMessage(clean);
       return;
     }
 
@@ -725,7 +724,7 @@ export function driveCodexAppServerProcess(
     }
 
     if (itemType === "fileChange") {
-      postToolReplySegments.length = 0;
+      replyTracker.onToolCall("file_change");
       const changes = Array.isArray(item.changes) ? item.changes : [];
       const files = changes
         .map((c) => (c && typeof c === "object" ? String((c as Record<string, unknown>).path ?? "") : ""))
@@ -1063,8 +1062,7 @@ export function driveCodexAppServerProcess(
           ...(bounded.truncated ? { truncated: true } : {}),
         });
         options.onDisplayText?.(`${clean}\n`);
-        replySegments.push(clean);
-        postToolReplySegments.push(clean);
+        replyTracker.pushAssistantMessage(clean);
       }
       agentMessageDeltas.clear();
 
@@ -1082,11 +1080,7 @@ export function driveCodexAppServerProcess(
       }
       reasoningDeltas.clear();
 
-      const fullReply = (
-        postToolReplySegments.join("\n\n").trim() ||
-        replySegments[replySegments.length - 1]?.trim() ||
-        ""
-      ).trim();
+      const fullReply = replyTracker.buildReply();
       if (fullReply) {
         options.onReplyText?.(fullReply);
       }

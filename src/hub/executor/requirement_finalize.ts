@@ -90,6 +90,7 @@ export async function finalizeRequirementRun({
   let unrelatedTimeoutFiles: string[] | undefined;
 
   host.approvalBroker.clearRun(runId, "任务已结束");
+  host.elicitationBroker.clearRun(runId);
 
   try {
     flushOutput();

@@ -5,8 +5,10 @@ import {
   type AgentRunRecord,
   type ApprovalDecision,
   type ApprovalResolutionStatus,
+  type ElicitationAction,
   type OutputLanguage,
   type PendingApprovalItem,
+  type PendingElicitationItem,
   type ProjectThread,
   type RequirementDetail,
   type HumanAttention,
@@ -17,6 +19,7 @@ import {
   type SteerMode,
 } from "../../core/types.ts";
 import type { ApprovalBroker } from "../approval_broker.ts";
+import type { ElicitationBroker } from "../elicitation_broker.ts";
 import { type CustomCommandBuilder, type TimeoutReason } from "../harness_cmd.ts";
 import type { DriverCapabilities, DriverResolveContext, RunDriverId, SteerResult } from "../drivers/types.ts";
 import type { RunDriverPlan } from "../drivers/registry.ts";
@@ -58,6 +61,8 @@ export interface RunExecutorEvent {
     | "agent.run.steered"
     | "agent.approval.requested"
     | "agent.approval.resolved"
+    | "agent.elicitation.requested"
+    | "agent.elicitation.resolved"
     | "agent.run.metrics"
     | "agent.run.finished"
     | "requirement.attention"
@@ -100,6 +105,10 @@ export interface RunExecutorEvent {
   approvalResolution?: ApprovalResolutionStatus;
   ruleKey?: string;
   waitingApprovalCount?: number;
+  elicitation?: PendingElicitationItem;
+  elicitationId?: string;
+  elicitationAction?: ElicitationAction;
+  waitingElicitationCount?: number;
   metrics?: Partial<AgentRunRecord>;
   status?: AgentRunRecord["status"];
   rateLimited?: boolean;
@@ -236,6 +245,7 @@ export interface ExecutorHost {
   readonly runLogs: Map<string, string>;
   readonly traceCollectors: Map<string, RunTraceCollector>;
   readonly approvalBroker: ApprovalBroker;
+  readonly elicitationBroker: ElicitationBroker;
   readonly plainTextFallbackHarnesses: Set<HarnessId>;
   readonly rpcFallbackHarnesses: Set<HarnessId>;
   readonly cliEntryPath: string;
