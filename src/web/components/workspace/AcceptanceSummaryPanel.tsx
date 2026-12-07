@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { AlertTriangle, ChevronRight, ExternalLink, Play, RefreshCw, ShieldCheck, Square } from "lucide-react";
 import type { RequirementDetail } from "../../../core/types.ts";
 import { api, screenshotUrl } from "../../api.ts";
@@ -11,7 +12,8 @@ import { Badge } from "../ui/badge.tsx";
 import { Button, buttonVariants } from "../ui/button.tsx";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible.tsx";
 import { ManualChecksChecklistCard } from "./ManualChecksChecklistCard.tsx";
-import { latestScenarioScreenshotBatch, screenshotBatchSource, screenshotPhaseBadge } from "./ScreenshotEvidenceSection.tsx";
+import { ScreenshotLightbox } from "./ScreenshotLightbox.tsx";
+import { latestScenarioScreenshotBatch, screenshotBatchSource, screenshotPhaseBadge } from "./screenshotEvidence.ts";
 import { ReviewVerifiedChecksList } from "./shared.tsx";
 
 export function AcceptanceSummaryPanel({
@@ -27,6 +29,7 @@ export function AcceptanceSummaryPanel({
   const activeProjectId = useUiStore((st) => st.activeProjectId);
   const busy = useUiStore((st) => st.busy);
   const setModal = useUiStore((st) => st.setModal);
+  const [lightbox, setLightbox] = useState<{ batchId: string; index: number } | null>(null);
   const { data: diffData } = useDiffQuery(activeProjectId, d.state.id, true, false);
   const { data: previewData } = usePreviewQuery(activeProjectId, d.state.id, true);
   const activeLockRun = useRequirementRunLock(d.state.id);
@@ -49,6 +52,10 @@ export function AcceptanceSummaryPanel({
       ? s.screenshotBatches[s.screenshotBatches.length - 1]
       : null);
   const showScreenshots = Boolean(s.uiRelated || (latestShotBatch && latestShotBatch.shots.length > 0));
+  const activeLightboxBatch = lightbox
+    ? (s.screenshotBatches ?? []).find((batch) => batch.id === lightbox.batchId) ?? null
+    : null;
+  const lightboxHasShots = Boolean(activeLightboxBatch && activeLightboxBatch.shots.length > 0);
   const manualItems = cov.items.filter((item) => isManualChecklistCriterion(item.criterion));
   const manualPending = d.validity.manualCheckPending ?? null;
   const blockingReview = rev?.verdict === "block" && (revState === "current" || revState === "stale");
@@ -314,14 +321,17 @@ export function AcceptanceSummaryPanel({
               {latestShotBatch.shots.slice(0, 4).map((shot) => {
                 const phaseLabel = screenshotPhaseBadge(language, shot.phase);
                 return (
-                  <a
+                  <button
                     key={shot.id}
-                    href={screenshotUrl(s.id, shot.id)}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="group relative block w-32 overflow-hidden rounded-md border border-border bg-muted/30 transition-colors hover:border-primary/50"
+                    type="button"
+                    className="group relative block w-32 cursor-zoom-in overflow-hidden rounded-md border border-border bg-muted/30 p-0 text-left transition-colors hover:border-primary/50"
                     data-testid={`acceptance-screenshot-${shot.id}`}
                     title={shot.label}
+                    aria-label={shot.label}
+                    onClick={() => {
+                      const shotIndex = latestShotBatch.shots.findIndex((item) => item.id === shot.id);
+                      if (shotIndex >= 0) setLightbox({ batchId: latestShotBatch.id, index: shotIndex });
+                    }}
                   >
                     <img
                       src={screenshotUrl(s.id, shot.id)}
@@ -341,7 +351,7 @@ export function AcceptanceSummaryPanel({
                     <div className="truncate px-1.5 py-1 text-xs text-muted-foreground group-hover:text-foreground">
                       {shot.label}
                     </div>
-                  </a>
+                  </button>
                 );
               })}
             </div>
@@ -351,6 +361,16 @@ export function AcceptanceSummaryPanel({
             </div>
           )}
         </div>
+      )}
+
+      {lightboxHasShots && lightbox && activeLightboxBatch && (
+        <ScreenshotLightbox
+          requirementId={s.id}
+          batch={activeLightboxBatch}
+          index={lightbox.index}
+          onIndexChange={(next) => setLightbox((prev) => (prev ? { ...prev, index: next } : prev))}
+          onClose={() => setLightbox(null)}
+        />
       )}
 
       {preview && (preview.state === "running" || preview.state === "failed") && (

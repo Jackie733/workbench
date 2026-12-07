@@ -1,10 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { AlertTriangle, Check, CheckCircle2, Lock, RefreshCw } from "lucide-react";
 import type {
   RequirementDetail,
   ScreenshotBatch,
-  ScreenshotPhase,
-  ScreenshotShot,
   ScreenshotSkipReasonCode,
 } from "../../../core/types.ts";
 import { screenshotUrl } from "../../api.ts";
@@ -13,22 +11,16 @@ import { captureUiScreenshots, guardRequirementRunLock, uploadScenarioScreenshot
 import { formatDateTime } from "../../state.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
 import { Icon } from "../Icon.tsx";
-import { ModalShell } from "../Primitives.tsx";
 import { Alert, AlertDescription } from "../ui/alert.tsx";
 import { AsyncButton } from "../ui/async-button.tsx";
 import { Badge } from "../ui/badge.tsx";
 import { Button } from "../ui/button.tsx";
-import { DialogDescription, DialogHeader, DialogPanel, DialogTitle } from "../ui/dialog.tsx";
+import { ScreenshotLightbox } from "./ScreenshotLightbox.tsx";
+import { screenshotBatchSource, screenshotPhaseBadge } from "./screenshotEvidence.ts";
 
 function pluralScreenshots(language: "zh-CN" | "en", count: number): string {
   return count === 1 ? t(language, "shot.countOne", { count }) : t(language, "shot.countOther", { count });
 }
-
-const SCREENSHOT_PHASE_KEYS: Record<ScreenshotPhase, MessageKey> = {
-  before: "shot.phase.before",
-  after: "shot.phase.after",
-  state: "shot.phase.state",
-};
 
 const SCREENSHOT_TRIGGER_KEYS: Record<ScreenshotBatch["trigger"], MessageKey> = {
   auto_submit: "shot.trigger.auto",
@@ -36,30 +28,6 @@ const SCREENSHOT_TRIGGER_KEYS: Record<ScreenshotBatch["trigger"], MessageKey> = 
   agent_attach: "shot.trigger.agentAttach",
   auto_collect: "shot.trigger.autoCollect",
 };
-
-export function screenshotBatchSource(batch: ScreenshotBatch): "scenario" | "matrix" {
-  return batch.source === "scenario" ? "scenario" : "matrix";
-}
-
-export function latestScenarioScreenshotBatch(
-  batches: ScreenshotBatch[] | undefined,
-  currentCodeSnapshotHash: string | null | undefined,
-): ScreenshotBatch | null {
-  const scenarios = (batches ?? []).filter(
-    (batch) => screenshotBatchSource(batch) === "scenario" && batch.shots.length > 0,
-  );
-  const matching = currentCodeSnapshotHash
-    ? scenarios.filter((batch) => batch.codeSnapshotHash === currentCodeSnapshotHash)
-    : [];
-  const pool = matching.length > 0 ? matching : scenarios;
-  return pool.length > 0
-    ? pool.reduce((latest, batch) => (batch.createdAt > latest.createdAt ? batch : latest))
-    : null;
-}
-
-export function screenshotPhaseBadge(language: "zh-CN" | "en", phase: ScreenshotShot["phase"]): string | null {
-  return phase ? t(language, SCREENSHOT_PHASE_KEYS[phase]) : null;
-}
 
 const SCREENSHOT_REASON_KEYS: Record<ScreenshotSkipReasonCode, MessageKey> = {
   browser_missing: "shot.reason.browser_missing",
@@ -106,26 +74,6 @@ export function ScreenshotEvidenceSection({ d, runLocked }: { d: RequirementDeta
   );
   const canCapture = d.state.stage === "coding";
   const activeBatch = lightbox ? batches.find((batch) => batch.id === lightbox.batchId) ?? null : null;
-  const activeShot = activeBatch && lightbox ? activeBatch.shots[lightbox.index] ?? null : null;
-
-  useEffect(() => {
-    if (!lightbox || !activeBatch) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        setLightbox(null);
-      } else if (event.key === "ArrowLeft") {
-        event.preventDefault();
-        setLightbox((prev) =>
-          prev ? { ...prev, index: (prev.index - 1 + activeBatch.shots.length) % activeBatch.shots.length } : prev,
-        );
-      } else if (event.key === "ArrowRight") {
-        event.preventDefault();
-        setLightbox((prev) => (prev ? { ...prev, index: (prev.index + 1) % activeBatch.shots.length } : prev));
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [lightbox, activeBatch]);
 
   const recapture = async () => {
     if (capturing) return;
@@ -357,93 +305,14 @@ export function ScreenshotEvidenceSection({ d, runLocked }: { d: RequirementDeta
         </>
       )}
 
-      {activeBatch && activeShot && lightbox && (
-        <ModalShell wide hasExplicitTitle onClose={() => setLightbox(null)} testId="screenshot-lightbox">
-          <DialogHeader>
-            <DialogTitle className="text-base">{activeShot.label}</DialogTitle>
-            <DialogDescription>
-              {t(language, "shot.counter", {
-                index: lightbox.index + 1,
-                total: activeBatch.shots.length,
-                viewport: activeShot.viewport,
-                theme: activeShot.theme === "dark" ? t(language, "shot.theme.dark") : t(language, "shot.theme.light"),
-              })}
-            </DialogDescription>
-          </DialogHeader>
-          <DialogPanel>
-            <div className="flex items-center gap-2.5">
-              <Button
-                size="xs"
-                variant="outline"
-                type="button"
-                data-testid="screenshot-lightbox-prev"
-                onClick={() =>
-                  setLightbox((prev) =>
-                    prev
-                      ? { ...prev, index: (prev.index - 1 + activeBatch.shots.length) % activeBatch.shots.length }
-                      : prev,
-                  )
-                }
-              >
-                {t(language, "shot.prev")}
-              </Button>
-              <img
-                className="screenshot-lightbox-image"
-                data-testid="screenshot-lightbox-image"
-                src={screenshotUrl(d.state.id, activeShot.id)}
-                alt={activeShot.label}
-              />
-              <Button
-                size="xs"
-                variant="outline"
-                type="button"
-                data-testid="screenshot-lightbox-next"
-                onClick={() =>
-                  setLightbox((prev) =>
-                    prev ? { ...prev, index: (prev.index + 1) % activeBatch.shots.length } : prev,
-                  )
-                }
-              >
-                {t(language, "shot.next")}
-              </Button>
-            </div>
-            <div className="mt-3 space-y-1.5 text-xs" data-testid="screenshot-lightbox-meta">
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="text-muted-foreground">{t(language, "shot.sourceLabel")}</span>
-                <Badge
-                  variant={screenshotBatchSource(activeBatch) === "scenario" ? "success" : "secondary"}
-                  size="sm"
-                  data-testid="screenshot-lightbox-source"
-                >
-                  {t(
-                    language,
-                    screenshotBatchSource(activeBatch) === "scenario"
-                      ? "shot.source.scenario"
-                      : "shot.source.matrix",
-                  )}
-                </Badge>
-                {activeShot.phase && (
-                  <>
-                    <span className="text-muted-foreground">{t(language, "shot.phaseLabel")}</span>
-                    <Badge variant={activeShot.phase === "before" ? "secondary" : "success"} size="sm">
-                      {t(language, SCREENSHOT_PHASE_KEYS[activeShot.phase])}
-                    </Badge>
-                  </>
-                )}
-              </div>
-              <div data-testid="screenshot-lightbox-description">
-                <span className="text-muted-foreground">{t(language, "shot.descriptionLabelWithColon")}</span>
-                {activeShot.description || t(language, "shot.noDescription")}
-              </div>
-              {activeShot.criterionIds && activeShot.criterionIds.length > 0 && (
-                <div data-testid="screenshot-lightbox-criteria">
-                  <span className="text-muted-foreground">{t(language, "shot.criteriaLabelWithColon")}</span>
-                  {activeShot.criterionIds.join(", ")}
-                </div>
-              )}
-            </div>
-          </DialogPanel>
-        </ModalShell>
+      {activeBatch && lightbox && (
+        <ScreenshotLightbox
+          requirementId={d.state.id}
+          batch={activeBatch}
+          index={lightbox.index}
+          onIndexChange={(next) => setLightbox((prev) => (prev ? { ...prev, index: next } : prev))}
+          onClose={() => setLightbox(null)}
+        />
       )}
     </section>
   );
