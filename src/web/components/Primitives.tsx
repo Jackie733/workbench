@@ -13,6 +13,7 @@ import { Dialog, DialogPopup, DialogTitle } from "./ui/dialog.tsx";
 import { ModelRunnerBar } from "./ui/ModelRunnerBar.tsx";
 import { ScrollArea } from "./ui/scroll-area.tsx";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SimpleSelect } from "./ui/select.tsx";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "./ui/tooltip.tsx";
 
 export function UiLanguageSelect({ className = "", iconOnly = false }: { className?: string; iconOnly?: boolean }) {
   const language = useUiStore((s) => s.language);
@@ -173,30 +174,36 @@ export const MarkdownView = memo(function MarkdownView({
         const rawText = extractNodeText(children).trim().slice(0, 60);
         const anchor = `${ctx.docLabel}#${rawText}`;
         const count = ctx.annotationCounts?.[anchor] ?? 0;
+        const annotateLabel = t(ctx.language, "md.annotateTitle");
         return (
           <div className="md-annot-row" data-anchor-target={anchor}>
             <Tag>{children}</Tag>
-            <Button
-              className={`md-annot-btn ${count > 0 ? "has-count" : ""}`}
-              size="xs"
-              type="button"
-              variant="ghost"
-              data-action="annotate-anchor"
-              data-anchor={anchor}
-              title={t(ctx.language, "md.annotateTitle")}
-              aria-label={t(ctx.language, "md.annotateTitle")}
-              onClick={() => ctx.onAnnotate?.(anchor)}
-            >
-              <span className="md-annot-icon" data-icon-slot="annotate" aria-hidden="true">
-                <Icon icon={MessageSquare} size={14} />
-              </span>
-              {t(ctx.language, "md.annotate")}
-              {count > 0 && (
-                <span className="md-annot-count" data-testid="anchor-annot-count">
-                  {count}
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    className={`md-annot-btn text-muted-foreground hover:text-foreground ${count > 0 ? "has-count" : ""}`}
+                    size={count > 0 ? "xs" : "icon-xs"}
+                    type="button"
+                    variant="ghost"
+                    data-action="annotate-anchor"
+                    data-anchor={anchor}
+                    aria-label={annotateLabel}
+                    onClick={() => ctx.onAnnotate?.(anchor)}
+                  />
+                }
+              >
+                <span className="md-annot-icon" data-icon-slot="annotate" aria-hidden="true">
+                  <Icon icon={MessageSquare} size={14} />
                 </span>
-              )}
-            </Button>
+                {count > 0 && (
+                  <span className="md-annot-count" data-testid="anchor-annot-count">
+                    {count}
+                  </span>
+                )}
+              </TooltipTrigger>
+              <TooltipPopup>{annotateLabel}</TooltipPopup>
+            </Tooltip>
           </div>
         );
       };

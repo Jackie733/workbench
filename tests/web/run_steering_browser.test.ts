@@ -247,7 +247,7 @@ suite("REQ-050: Running Steering Dual-Entry Browser E2E", () => {
       await clickReady(page, '[data-testid="req-row-REQ-001"]');
       await page.waitForSelector('[data-testid="workspace-detail"]', { timeout: 8000 });
 
-      // 1. Start a requirement design run via API -> docked tray shows quick-focus steer button
+      // 1. Start a requirement design run via API -> composer becomes steerable directly with NO redundant banner-steer-btn
       const startRes = await fetch(`${server.url}/api/requirements/REQ-001/run`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -256,20 +256,24 @@ suite("REQ-050: Running Steering Dual-Entry Browser E2E", () => {
       expect(startRes.status).toBe(202);
       await waitForFile(codexReady);
 
-      // Verify docked tray quick-focus steer button appears and focuses unified composer
-      await page.waitForSelector('[data-testid="banner-steer-btn"]', { timeout: 8000 });
-      await clickReady(page, '[data-testid="banner-steer-btn"]');
-
+      await page.waitForSelector('[data-testid="live-agent-banner"]', { timeout: 8000 });
       await page.waitForSelector('[data-testid="steer-ask-btn"]', { timeout: 8000 });
-      await page.waitForFunction(
-        () => document.activeElement === document.querySelector("#discuss-input"),
-        { timeout: 5000 },
-      );
-      const taskAttachDisabled = await page.evaluate(() => {
-        const btn = document.querySelector('[data-testid="composer-attach-btn"]') as HTMLButtonElement | null;
-        return Boolean(btn?.disabled);
+      const taskSteerUi = await page.evaluate(() => {
+        const steerBtn = document.querySelector('[data-testid="steer-ask-btn"]') as HTMLButtonElement | null;
+        const attachBtn = document.querySelector('[data-testid="composer-attach-btn"]') as HTMLButtonElement | null;
+        return {
+          hasBannerSteer: Boolean(document.querySelector('[data-testid="banner-steer-btn"]')),
+          steerText: steerBtn?.textContent?.trim() ?? "",
+          steerDisabledWhenEmpty: Boolean(steerBtn?.disabled),
+          attachDisabled: Boolean(attachBtn?.disabled),
+        };
       });
-      expect(taskAttachDisabled).toBe(true);
+      expect(taskSteerUi).toEqual({
+        hasBannerSteer: false,
+        steerText: "",
+        steerDisabledWhenEmpty: true,
+        attachDisabled: true,
+      });
 
       // 2. Send a valid steer from unified composer -> input clears & trace-user-steer bubble renders live in RunTrackItem
       await page.type("#discuss-input", "控制台实时纠偏：补齐边界说明");
@@ -342,15 +346,23 @@ suite("REQ-050: Running Steering Dual-Entry Browser E2E", () => {
         { timeout: 8000 },
       );
 
-      // 4. Project thread steering: composer remains editable during active ACP thread run, shows steer-ask-btn + stop-ask-btn, disables attachment button
+      // 4. Project thread steering: when input is empty, only stop-ask-btn is shown (no redundant steer button);
+      // typing text switches stop-ask-btn into icon-only steer-ask-btn, and clearing restores stop-ask-btn.
       await page.waitForSelector("#discuss-input", { timeout: 5000 });
-      await page.waitForSelector('[data-testid="steer-ask-btn"]', { timeout: 8000 });
-      await page.waitForSelector('[data-testid="stop-ask-btn"]', { timeout: 5000 });
-      const attachDisabled = await page.evaluate(() => {
-        const btn = document.querySelector('[data-testid="composer-attach-btn"]') as HTMLButtonElement | null;
-        return Boolean(btn?.disabled);
+      await page.waitForSelector('[data-testid="stop-ask-btn"]', { timeout: 8000 });
+      const emptyStreamUi = await page.evaluate(() => {
+        const attachBtn = document.querySelector('[data-testid="composer-attach-btn"]') as HTMLButtonElement | null;
+        return {
+          hasStopBtn: Boolean(document.querySelector('[data-testid="stop-ask-btn"]')),
+          hasSteerBtn: Boolean(document.querySelector('[data-testid="steer-ask-btn"]')),
+          attachDisabled: Boolean(attachBtn?.disabled),
+        };
       });
-      expect(attachDisabled).toBe(true);
+      expect(emptyStreamUi).toEqual({
+        hasStopBtn: true,
+        hasSteerBtn: false,
+        attachDisabled: true,
+      });
 
       // F-5：等待真实成功响应期间继续输入，响应只能清理未被编辑的提交稿。
       await page.evaluate(() => {
@@ -374,6 +386,17 @@ suite("REQ-050: Running Steering Dual-Entry Browser E2E", () => {
         }) as typeof window.fetch;
       });
       await page.type("#discuss-input", "话题实时引导：聚焦性能指标");
+      await page.waitForSelector('[data-testid="steer-ask-btn"]', { timeout: 5000 });
+      const typedStreamUi = await page.evaluate(() => ({
+        hasStopBtn: Boolean(document.querySelector('[data-testid="stop-ask-btn"]')),
+        hasSteerBtn: Boolean(document.querySelector('[data-testid="steer-ask-btn"]')),
+        steerText: document.querySelector('[data-testid="steer-ask-btn"]')?.textContent?.trim() ?? "",
+      }));
+      expect(typedStreamUi).toEqual({
+        hasStopBtn: false,
+        hasSteerBtn: true,
+        steerText: "",
+      });
       await clickReady(page, '[data-testid="steer-ask-btn"]');
       await page.waitForFunction(
         () => (window as typeof window & { steerResponseStatus?: number }).steerResponseStatus === 200,
@@ -408,9 +431,13 @@ suite("REQ-050: Running Steering Dual-Entry Browser E2E", () => {
       await page.evaluate(() => (document.querySelector("#discuss-input") as HTMLTextAreaElement).select());
       await page.keyboard.press("Backspace");
       await page.type("#discuss-input", "成功后应清空的引导");
+      await page.waitForSelector('[data-testid="steer-ask-btn"]', { timeout: 5000 });
       await clickReady(page, '[data-testid="steer-ask-btn"]');
       await page.waitForFunction(
-        () => (document.querySelector("#discuss-input") as HTMLTextAreaElement | null)?.value === "",
+        () =>
+          (document.querySelector("#discuss-input") as HTMLTextAreaElement | null)?.value === "" &&
+          Boolean(document.querySelector('[data-testid="stop-ask-btn"]')) &&
+          !document.querySelector('[data-testid="steer-ask-btn"]'),
         { timeout: 8000 },
       );
 

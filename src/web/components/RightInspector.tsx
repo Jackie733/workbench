@@ -14,7 +14,6 @@ import {
   ArrowUpRight,
   BarChart3,
   Check,
-  ChevronDown,
   ChevronRight,
   ExternalLink,
   FileDiff,
@@ -47,9 +46,11 @@ import { Icon } from "./Icon.tsx";
 import { AsyncButton } from "./ui/async-button.tsx";
 import { Badge } from "./ui/badge.tsx";
 import { Button } from "./ui/button.tsx";
+import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "./ui/collapsible.tsx";
 import { ScrollArea } from "./ui/scroll-area.tsx";
 import { Spinner } from "./ui/spinner.tsx";
 import { Tabs, TabsList, TabsTab } from "./ui/tabs.tsx";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "./ui/tooltip.tsx";
 import { AcceptanceSummaryPanel } from "./workspace/AcceptanceSummaryPanel.tsx";
 import { ChangesVerifyTab } from "./workspace/ChangesVerifyTab.tsx";
 import { SpecDesignTab } from "./workspace/SpecDesignTab.tsx";
@@ -482,79 +483,102 @@ export const RightInspector = memo(function RightInspector({
                 <div className="doc-flow right-inspector-doc">
                   {pendingAnnotations.length > 0 && (
                     <section className="inspector-annotations-bar" data-testid="pending-annotations-queue">
-                      <div className="inspector-annotations-head">
-                        <button
-                          type="button"
-                          className="inline-flex items-center gap-1.5 text-xs font-medium text-foreground"
-                          onClick={() => setAnnotationsExpanded((prev) => !prev)}
-                        >
-                          <Icon icon={annotationsExpanded ? ChevronDown : ChevronRight} size={14} />
-                          <Icon icon={MessageSquare} size={14} className="text-warning-foreground" />
-                          <span>{t(language, "drawer.pending", { count: pendingAnnotations.length })}</span>
-                        </button>
-                        {!isReadonlyStage && (
-                          <AsyncButton
-                            size="xs"
-                            type="button"
-                            variant="outline"
-                            disabled={busy || runningThis}
-                            data-testid="inspector-refine-annotations-btn"
-                            onAction={() => runRefineFromDrawer(d.state.id)}
-                          >
-                            {t(language, d.state.stage === "coding" ? "drawer.refineCodeShort" : "drawer.refineShort")}
-                          </AsyncButton>
-                        )}
-                      </div>
-                      {annotationsExpanded && (
-                        <div className="inspector-annotations-list">
-                          {pendingAnnotations.map((annot) => (
-                            <div key={annot.id} className="inspector-annotation-item" data-testid={`pending-annotation-${annot.id}`}>
-                              <div className="min-w-0 flex-1">
-                                {annot.anchor && (
-                                  <div className="font-mono text-xs text-warning-foreground truncate">{annot.anchor}</div>
-                                )}
-                                <div className="text-xs text-foreground whitespace-pre-wrap break-words">{annot.message}</div>
-                              </div>
-                              <div className="flex shrink-0 items-center gap-1">
-                                {annot.anchor && (
-                                  <Button
-                                    size="xs"
-                                    type="button"
-                                    variant="ghost"
-                                    data-testid={`locate-annotation-${annot.id}`}
-                                    onClick={() => handleLocateAnnotationInChat(annot.anchor!)}
-                                  >
-                                    <Icon icon={ArrowUpRight} size={14} />
-                                    <span>{t(language, "center.pendingAnnotationsJump")}</span>
-                                  </Button>
-                                )}
-                                <AsyncButton
-                                  size="icon-xs"
-                                  type="button"
-                                  variant="ghost"
-                                  title={t(language, "drawer.resolveAnnotation")}
-                                  aria-label={t(language, "drawer.resolveAnnotation")}
-                                  disabled={busy || runningThis}
-                                  onAction={() => resolveAnnotationAction(d.state.id, [annot.id])}
-                                >
-                                  <Icon icon={Check} size={14} />
-                                </AsyncButton>
-                                <AsyncButton
-                                  size="icon-xs"
-                                  type="button"
-                                  variant="ghost"
-                                  title={t(language, "common.delete")}
-                                  aria-label={t(language, "common.delete")}
-                                  disabled={busy || runningThis}
-                                  onAction={() => deleteAnnotationAction(d.state.id, annot.id)}
-                                >
-                                  <Icon icon={Trash2} size={14} />
-                                </AsyncButton>
-                              </div>
-                            </div>
-                          ))}
+                      <Collapsible open={annotationsExpanded} onOpenChange={setAnnotationsExpanded}>
+                        <div className="inspector-annotations-head">
+                          <CollapsibleTrigger className="doc-collapsible-trigger text-xs font-medium text-foreground">
+                            <Icon icon={ChevronRight} size={14} className="doc-collapsible-chevron" />
+                            <Icon icon={MessageSquare} size={14} className="text-warning-foreground" />
+                            <span>{t(language, "drawer.pending", { count: pendingAnnotations.length })}</span>
+                          </CollapsibleTrigger>
+                          {!isReadonlyStage && (
+                            <AsyncButton
+                              size="xs"
+                              type="button"
+                              variant="outline"
+                              disabled={busy || runningThis}
+                              data-testid="inspector-refine-annotations-btn"
+                              onAction={() => runRefineFromDrawer(d.state.id)}
+                            >
+                              {t(language, d.state.stage === "coding" ? "drawer.refineCodeShort" : "drawer.refineShort")}
+                            </AsyncButton>
+                          )}
                         </div>
-                      )}
+                        <CollapsiblePanel>
+                          <div className="inspector-annotations-list">
+                            {pendingAnnotations.map((annot) => {
+                              const annotDisabled = busy || runningThis;
+                              return (
+                                <div key={annot.id} className="inspector-annotation-item" data-testid={`pending-annotation-${annot.id}`}>
+                                  <div className="min-w-0 flex-1">
+                                    {annot.anchor && (
+                                      <div className="font-mono text-xs text-warning-foreground truncate">{annot.anchor}</div>
+                                    )}
+                                    <div className="text-xs text-foreground whitespace-pre-wrap break-words">{annot.message}</div>
+                                  </div>
+                                  <div className="flex shrink-0 items-center gap-0.5">
+                                    {annot.anchor && (
+                                      <Tooltip>
+                                        <TooltipTrigger
+                                          render={
+                                            <Button
+                                              size="icon-xs"
+                                              type="button"
+                                              variant="ghost"
+                                              className="text-muted-foreground hover:text-foreground"
+                                              data-testid={`locate-annotation-${annot.id}`}
+                                              aria-label={t(language, "center.pendingAnnotationsJump")}
+                                              onClick={() => handleLocateAnnotationInChat(annot.anchor!)}
+                                            />
+                                          }
+                                        >
+                                          <Icon icon={ArrowUpRight} size={14} />
+                                        </TooltipTrigger>
+                                        <TooltipPopup>{t(language, "center.pendingAnnotationsJump")}</TooltipPopup>
+                                      </Tooltip>
+                                    )}
+                                    <Tooltip>
+                                      <TooltipTrigger
+                                        render={<span className="inline-flex" tabIndex={annotDisabled ? 0 : undefined} />}
+                                      >
+                                        <AsyncButton
+                                          size="icon-xs"
+                                          type="button"
+                                          variant="ghost"
+                                          className="text-muted-foreground hover:text-foreground"
+                                          aria-label={t(language, "drawer.resolveAnnotation")}
+                                          disabled={annotDisabled}
+                                          onAction={() => resolveAnnotationAction(d.state.id, [annot.id])}
+                                        >
+                                          <Icon icon={Check} size={14} />
+                                        </AsyncButton>
+                                      </TooltipTrigger>
+                                      <TooltipPopup>{t(language, "drawer.resolveAnnotation")}</TooltipPopup>
+                                    </Tooltip>
+                                    <Tooltip>
+                                      <TooltipTrigger
+                                        render={<span className="inline-flex" tabIndex={annotDisabled ? 0 : undefined} />}
+                                      >
+                                        <AsyncButton
+                                          size="icon-xs"
+                                          type="button"
+                                          variant="ghost"
+                                          className="text-muted-foreground hover:text-destructive-foreground"
+                                          aria-label={t(language, "common.delete")}
+                                          disabled={annotDisabled}
+                                          onAction={() => deleteAnnotationAction(d.state.id, annot.id)}
+                                        >
+                                          <Icon icon={Trash2} size={14} />
+                                        </AsyncButton>
+                                      </TooltipTrigger>
+                                      <TooltipPopup>{t(language, "common.delete")}</TooltipPopup>
+                                    </Tooltip>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </CollapsiblePanel>
+                      </Collapsible>
                     </section>
                   )}
 

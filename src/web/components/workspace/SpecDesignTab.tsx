@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Lock } from "lucide-react";
+import { ChevronRight, Lock, Pencil, Trash2 } from "lucide-react";
 import type { RequirementDetail } from "../../../core/types.ts";
 import { api } from "../../api.ts";
 import { t } from "../../i18n.ts";
@@ -23,10 +23,12 @@ import { AsyncButton } from "../ui/async-button.tsx";
 import { Badge } from "../ui/badge.tsx";
 import { Button } from "../ui/button.tsx";
 import { Checkbox } from "../ui/checkbox.tsx";
+import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible.tsx";
 import { Input } from "../ui/input.tsx";
 import { Label } from "../ui/label.tsx";
 import { ReviewActionButton } from "../ui/ReviewActionButton.tsx";
 import { Textarea } from "../ui/textarea.tsx";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip.tsx";
 import { InlineDecisionCard } from "./InlineDecisionCard.tsx";
 import { SpecReviewCard } from "./SpecReviewCard.tsx";
 import {
@@ -104,18 +106,31 @@ export function SpecDesignTab({
   const [designBodyOverride, setDesignBodyOverride] = useState<boolean | null>(null);
   const designBodyExpanded = designBodyOverride ?? !collapseDesignByDefault;
   const [goalExpanded, setGoalExpanded] = useState(true);
+  const [specBodyExpanded, setSpecBodyExpanded] = useState(true);
+  const [designReviewExpanded, setDesignReviewExpanded] = useState(false);
+  const [subReqsExpanded, setSubReqsExpanded] = useState(true);
   const goalLineCount = useMemo(
     () => (s.originalGoal ? s.originalGoal.split("\n").length : 0),
     [s.originalGoal],
   );
+  const specLineCount = useMemo(
+    () => (d.specMarkdown.trim() ? d.specMarkdown.trim().split(/\r?\n/).length : 0),
+    [d.specMarkdown],
+  );
 
   useEffect(() => {
     setDesignBodyOverride(null);
+    setGoalExpanded(true);
+    setSpecBodyExpanded(true);
+    setDesignReviewExpanded(false);
+    setSubReqsExpanded(true);
   }, [s.id]);
 
   useEffect(() => {
-    setGoalExpanded(true);
-  }, [s.id]);
+    if (editingSpec) {
+      setSpecBodyExpanded(true);
+    }
+  }, [editingSpec]);
 
   useEffect(() => {
     if (editingDesign || designComparePrev) {
@@ -147,6 +162,10 @@ export function SpecDesignTab({
   useEffect(() => {
     if (!highlightedAnchor) return;
     if (highlightedAnchor.nonce <= handledHighlightNonceRef.current) return;
+    if (highlightedAnchor.anchor.startsWith("spec.md") && !specBodyExpanded) {
+      setSpecBodyExpanded(true);
+      return;
+    }
     if (highlightedAnchor.anchor.startsWith("design.md") && !designBodyExpanded) {
       setDesignBodyOverride(true);
       return;
@@ -177,7 +196,7 @@ export function SpecDesignTab({
       highlightTimerRef.current = null;
       clearAnchorHighlight();
     }, 1800);
-  }, [highlightedAnchor, clearAnchorHighlight, designBodyExpanded]);
+  }, [highlightedAnchor, clearAnchorHighlight, designBodyExpanded, specBodyExpanded]);
 
   useEffect(() => {
     const dismissSelectionBar = () => setSelectionBar(null);
@@ -396,47 +415,40 @@ export function SpecDesignTab({
 
       {s.originalGoal && (
         <section className="goal-quote" data-testid="original-goal-card">
-          <div className="flex items-center gap-2 mb-1">
-            <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-              {t(language, "spec.originalGoalTitle")}
-            </span>
-            <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
-              <Icon icon={Lock} size={14} /> {t(language, "spec.frozen")}
-            </span>
-            {goalExpanded && (
-              <Button
-                size="xs"
-                variant="ghost"
-                type="button"
+          <Collapsible open={goalExpanded} onOpenChange={setGoalExpanded} className="doc-collapsible">
+            <div className="doc-section-head">
+              <CollapsibleTrigger
+                className="doc-collapsible-trigger"
                 data-testid="toggle-original-goal-btn"
-                aria-expanded={goalExpanded}
-                onClick={() => setGoalExpanded(false)}
+                aria-label={t(
+                  language,
+                  goalExpanded ? "spec.collapseOriginalGoal" : "spec.expandOriginalGoal",
+                  { lines: goalLineCount },
+                )}
               >
-                {t(language, "spec.collapseOriginalGoal")}
-              </Button>
-            )}
-          </div>
-          {goalExpanded ? (
-            <div className="text-[13.5px] leading-relaxed text-foreground/90 whitespace-pre-wrap break-words" data-testid="original-goal-text">
-              {s.originalGoal}
+                <Icon icon={ChevronRight} size={14} className="doc-collapsible-chevron" />
+                <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                  {t(language, "spec.originalGoalTitle")}
+                </span>
+                <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
+                  <Icon icon={Lock} size={14} /> {t(language, "spec.frozen")}
+                </span>
+                {!goalExpanded && (
+                  <span className="doc-collapsible-meta" data-testid="original-goal-collapsed">
+                    {t(language, "spec.linesCount", { lines: goalLineCount })}
+                  </span>
+                )}
+              </CollapsibleTrigger>
             </div>
-          ) : (
-            <div className="goal-collapsed-box" data-testid="original-goal-collapsed">
-              <span className="text-[13px] text-muted-foreground">
-                {t(language, "spec.originalGoalCollapsedHint", { lines: goalLineCount })}
-              </span>
-              <Button
-                size="xs"
-                variant="outline"
-                type="button"
-                data-testid="toggle-original-goal-btn"
-                aria-expanded={goalExpanded}
-                onClick={() => setGoalExpanded(true)}
+            <CollapsiblePanel>
+              <div
+                className="pt-1.5 text-[13.5px] leading-relaxed text-foreground/90 whitespace-pre-wrap break-words"
+                data-testid="original-goal-text"
               >
-                {t(language, "spec.expandOriginalGoal", { lines: goalLineCount })}
-              </Button>
-            </div>
-          )}
+                {s.originalGoal}
+              </div>
+            </CollapsiblePanel>
+          </Collapsible>
         </section>
       )}
 
@@ -552,12 +564,15 @@ export function SpecDesignTab({
                   ))}
                 </div>
               )}
-              <details>
-                <summary className="xs muted" style={{ cursor: "pointer" }}>
-                  {t(language, "designReview.expand")}
-                </summary>
-                <MarkdownView markdown={s.designReviewReport.markdown} className="md-body mt-2" />
-              </details>
+              <Collapsible open={designReviewExpanded} onOpenChange={setDesignReviewExpanded}>
+                <CollapsibleTrigger className="doc-detail-trigger">
+                  <Icon icon={ChevronRight} size={14} className="doc-collapsible-chevron" />
+                  <span>{t(language, "designReview.expand")}</span>
+                </CollapsibleTrigger>
+                <CollapsiblePanel>
+                  <MarkdownView markdown={s.designReviewReport.markdown} className="md-body mt-2" />
+                </CollapsiblePanel>
+              </Collapsible>
             </>
           )}
         </section>
@@ -574,189 +589,238 @@ export function SpecDesignTab({
         </section>
       )}
 
-      <section className="doc-section">
-        <div className="doc-section-head">
-          <h3>{t(language, "spec.title")}</h3>
-          {editingSpec ? (
-            <div className="flex gap-1.5">
-              <Button
-                size="xs"
-                variant="outline"
-                type="button"
-                data-action="start-edit-spec"
-                onClick={() => cancelEditSpec()}
-              >
-                {t(language, "common.cancel")}
-              </Button>
-              <AsyncButton
-                size="xs"
-                type="button"
-                data-testid="save-spec-btn"
-                disabled={busy || runLocked}
-                onAction={saveSpec}
-              >
-                {t(language, "spec.save")}
-              </AsyncButton>
-            </div>
-          ) : (
-            s.stage !== "done" &&
-            s.stage !== "cancelled" && (
-              <Button
-                size="xs"
-                variant="ghost"
-                type="button"
-                data-action="start-edit-spec"
-                disabled={runLocked}
-                onClick={() => {
-                  setMoreMenuOpen(false);
-                  startEditSpec(
-                    s.title,
-                    d.specMarkdown,
-                    s.criteria.map((c) => ({
-                      id: c.id,
-                      description: c.description,
-                      required: c.required,
-                      kind: c.kind,
-                      command: c.command ?? "",
-                      steps: c.steps ?? "",
-                    })),
-                  );
-                }}
-              >
-                {t(language, "spec.edit")}
-              </Button>
-            )
-          )}
-        </div>
-
-        {editingSpec ? (
-          <div data-testid="spec-editor" className="flex flex-col gap-2">
-            <Input
-              id="spec-title-input"
-              value={specDraftTitle}
-              placeholder={t(language, "spec.titlePlaceholder")}
-              onChange={(e) => setSpecDraftTitle(e.target.value)}
-            />
-            <Textarea
-              id="spec-body-input"
-              value={specDraftBody}
-              onChange={(e) => setSpecDraftBody(e.target.value)}
-            />
-            <div style={{ marginTop: 6 }}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
-                <strong style={{ fontSize: 13 }}>{t(language, "spec.criteriaTitle")}</strong>
-                <Button
-                  size="xs"
-                  variant="outline"
-                  type="button"
-                  data-action="add-criterion"
-                  onClick={() =>
-                    setSpecDraftCriteria((prev) => [
-                      ...prev,
-                      { id: `AC-${prev.length + 1}`, description: "", required: true, command: "" },
-                    ])
-                  }
-                >
-                  {t(language, "spec.addCriterion")}
-                </Button>
-              </div>
-              {specDraftCriteria.map((c, idx) => (
-                <div key={idx} className="crit-edit-row" data-criterion-idx={idx}>
-                  <Input
-                    size="sm"
-                    data-crit-field="id"
-                    value={c.id}
-                    placeholder={`AC-${idx + 1}`}
-                    onChange={(e) =>
-                      setSpecDraftCriteria((prev) => {
-                        const next = [...prev];
-                        next[idx] = { ...next[idx]!, id: e.target.value };
-                        return next;
-                      })
-                    }
-                  />
-                  <Input
-                    size="sm"
-                    data-crit-field="description"
-                    value={c.description}
-                    placeholder={t(language, "spec.descriptionPlaceholder")}
-                    onChange={(e) =>
-                      setSpecDraftCriteria((prev) => {
-                        const next = [...prev];
-                        next[idx] = { ...next[idx]!, description: e.target.value };
-                        return next;
-                      })
-                    }
-                  />
-                  <Input
-                    size="sm"
-                    data-crit-field="command"
-                    value={c.kind === "manual" ? (c.steps ?? "") : c.command}
-                    placeholder={
-                      c.kind === "manual"
-                        ? t(language, "spec.stepsPlaceholder")
-                        : t(language, "spec.commandPlaceholder")
-                    }
-                    onChange={(e) =>
-                      setSpecDraftCriteria((prev) => {
-                        const next = [...prev];
-                        next[idx] =
-                          c.kind === "manual"
-                            ? { ...next[idx]!, steps: e.target.value }
-                            : { ...next[idx]!, command: e.target.value };
-                        return next;
-                      })
-                    }
-                  />
-                  <Label className="gap-1.5 text-xs whitespace-nowrap font-normal">
-                    <Checkbox
-                      checked={c.kind === "manual"}
-                      onCheckedChange={(checked) =>
-                        setSpecDraftCriteria((prev) => {
-                          const next = [...prev];
-                          next[idx] = checked
-                            ? { ...next[idx]!, kind: "manual" }
-                            : { ...next[idx]!, kind: "command", steps: undefined };
-                          return next;
-                        })
-                      }
-                    />
-                    {t(language, "spec.manualKindLabel")}
-                  </Label>
-                  <Label className="gap-1.5 text-xs whitespace-nowrap font-normal">
-                    <Checkbox
-                      checked={c.required}
-                      onCheckedChange={(checked) =>
-                        setSpecDraftCriteria((prev) => {
-                          const next = [...prev];
-                          next[idx] = { ...next[idx]!, required: Boolean(checked) };
-                          return next;
-                        })
-                      }
-                    />
-                    {t(language, "common.required")}
-                  </Label>
+      <section className="doc-section" data-testid="spec-doc-section">
+        <Collapsible
+          open={specBodyExpanded || editingSpec}
+          onOpenChange={(next) => {
+            if (!editingSpec) setSpecBodyExpanded(next);
+          }}
+          className="doc-collapsible"
+        >
+          <div className="doc-section-head">
+            <CollapsibleTrigger
+              className="doc-collapsible-trigger"
+              data-testid="toggle-spec-body-btn"
+              disabled={editingSpec}
+              aria-label={t(
+                language,
+                specBodyExpanded || editingSpec ? "spec.collapseSpecBody" : "spec.expandSpecBody",
+                { lines: specLineCount },
+              )}
+            >
+              <Icon icon={ChevronRight} size={14} className="doc-collapsible-chevron" />
+              <h3>{t(language, "spec.title")}</h3>
+              {!(specBodyExpanded || editingSpec) && specLineCount > 0 && (
+                <span className="doc-collapsible-meta" data-testid="spec-body-collapsed">
+                  {t(language, "spec.linesCount", { lines: specLineCount })}
+                </span>
+              )}
+            </CollapsibleTrigger>
+            <div className="doc-section-actions">
+              {editingSpec ? (
+                <div className="flex gap-1.5">
                   <Button
                     size="xs"
-                    variant="ghost"
+                    variant="outline"
                     type="button"
-                    onClick={() => setSpecDraftCriteria((prev) => prev.filter((_, i) => i !== idx))}
+                    data-action="start-edit-spec"
+                    onClick={() => cancelEditSpec()}
                   >
-                    {t(language, "common.delete")}
+                    {t(language, "common.cancel")}
                   </Button>
+                  <AsyncButton
+                    size="xs"
+                    type="button"
+                    data-testid="save-spec-btn"
+                    disabled={busy || runLocked}
+                    onAction={saveSpec}
+                  >
+                    {t(language, "spec.save")}
+                  </AsyncButton>
                 </div>
-              ))}
+              ) : (
+                s.stage !== "done" &&
+                s.stage !== "cancelled" && (
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={<span className="inline-flex" tabIndex={runLocked ? 0 : undefined} />}
+                    >
+                      <Button
+                        size="icon-xs"
+                        variant="ghost"
+                        type="button"
+                        className="text-muted-foreground hover:text-foreground"
+                        data-action="start-edit-spec"
+                        aria-label={t(language, "spec.edit")}
+                        disabled={runLocked}
+                        onClick={() => {
+                          setMoreMenuOpen(false);
+                          startEditSpec(
+                            s.title,
+                            d.specMarkdown,
+                            s.criteria.map((c) => ({
+                              id: c.id,
+                              description: c.description,
+                              required: c.required,
+                              kind: c.kind,
+                              command: c.command ?? "",
+                              steps: c.steps ?? "",
+                            })),
+                          );
+                        }}
+                      >
+                        <Icon icon={Pencil} size={14} />
+                      </Button>
+                    </TooltipTrigger>
+                    <TooltipPopup>{t(language, "spec.edit")}</TooltipPopup>
+                  </Tooltip>
+                )
+              )}
             </div>
           </div>
-        ) : (
-          <MarkdownView
-            markdown={d.specMarkdown}
-            annotatable={!isArchived}
-            docLabel="spec.md"
-            annotationCounts={annotationCounts}
-            onAnnotate={openAnnotate}
-          />
-        )}
+
+          <CollapsiblePanel>
+            <div className="doc-collapsible-body">
+              {editingSpec ? (
+                <div data-testid="spec-editor" className="flex flex-col gap-2">
+                  <Input
+                    id="spec-title-input"
+                    value={specDraftTitle}
+                    placeholder={t(language, "spec.titlePlaceholder")}
+                    onChange={(e) => setSpecDraftTitle(e.target.value)}
+                  />
+                  <Textarea
+                    id="spec-body-input"
+                    value={specDraftBody}
+                    onChange={(e) => setSpecDraftBody(e.target.value)}
+                  />
+                  <div style={{ marginTop: 6 }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+                      <strong style={{ fontSize: 13 }}>{t(language, "spec.criteriaTitle")}</strong>
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        type="button"
+                        data-action="add-criterion"
+                        onClick={() =>
+                          setSpecDraftCriteria((prev) => [
+                            ...prev,
+                            { id: `AC-${prev.length + 1}`, description: "", required: true, command: "" },
+                          ])
+                        }
+                      >
+                        {t(language, "spec.addCriterion")}
+                      </Button>
+                    </div>
+                    {specDraftCriteria.map((c, idx) => (
+                      <div key={idx} className="crit-edit-row" data-criterion-idx={idx}>
+                        <Input
+                          size="sm"
+                          data-crit-field="id"
+                          value={c.id}
+                          placeholder={`AC-${idx + 1}`}
+                          onChange={(e) =>
+                            setSpecDraftCriteria((prev) => {
+                              const next = [...prev];
+                              next[idx] = { ...next[idx]!, id: e.target.value };
+                              return next;
+                            })
+                          }
+                        />
+                        <Input
+                          size="sm"
+                          data-crit-field="description"
+                          value={c.description}
+                          placeholder={t(language, "spec.descriptionPlaceholder")}
+                          onChange={(e) =>
+                            setSpecDraftCriteria((prev) => {
+                              const next = [...prev];
+                              next[idx] = { ...next[idx]!, description: e.target.value };
+                              return next;
+                            })
+                          }
+                        />
+                        <Input
+                          size="sm"
+                          data-crit-field="command"
+                          value={c.kind === "manual" ? (c.steps ?? "") : c.command}
+                          placeholder={
+                            c.kind === "manual"
+                              ? t(language, "spec.stepsPlaceholder")
+                              : t(language, "spec.commandPlaceholder")
+                          }
+                          onChange={(e) =>
+                            setSpecDraftCriteria((prev) => {
+                              const next = [...prev];
+                              next[idx] =
+                                c.kind === "manual"
+                                  ? { ...next[idx]!, steps: e.target.value }
+                                  : { ...next[idx]!, command: e.target.value };
+                              return next;
+                            })
+                          }
+                        />
+                        <Label className="gap-1.5 text-xs whitespace-nowrap font-normal">
+                          <Checkbox
+                            checked={c.kind === "manual"}
+                            onCheckedChange={(checked) =>
+                              setSpecDraftCriteria((prev) => {
+                                const next = [...prev];
+                                next[idx] = checked
+                                  ? { ...next[idx]!, kind: "manual" }
+                                  : { ...next[idx]!, kind: "command", steps: undefined };
+                                return next;
+                              })
+                            }
+                          />
+                          {t(language, "spec.manualKindLabel")}
+                        </Label>
+                        <Label className="gap-1.5 text-xs whitespace-nowrap font-normal">
+                          <Checkbox
+                            checked={c.required}
+                            onCheckedChange={(checked) =>
+                              setSpecDraftCriteria((prev) => {
+                                const next = [...prev];
+                                next[idx] = { ...next[idx]!, required: Boolean(checked) };
+                                return next;
+                              })
+                            }
+                          />
+                          {t(language, "common.required")}
+                        </Label>
+                        <Tooltip>
+                          <TooltipTrigger
+                            render={
+                              <Button
+                                size="icon-xs"
+                                variant="ghost"
+                                type="button"
+                                className="text-muted-foreground hover:text-destructive-foreground"
+                                aria-label={t(language, "common.delete")}
+                                onClick={() => setSpecDraftCriteria((prev) => prev.filter((_, i) => i !== idx))}
+                              />
+                            }
+                          >
+                            <Icon icon={Trash2} size={14} />
+                          </TooltipTrigger>
+                          <TooltipPopup>{t(language, "common.delete")}</TooltipPopup>
+                        </Tooltip>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                <MarkdownView
+                  markdown={d.specMarkdown}
+                  annotatable={!isArchived}
+                  docLabel="spec.md"
+                  annotationCounts={annotationCounts}
+                  onAnnotate={openAnnotate}
+                />
+              )}
+            </div>
+          </CollapsiblePanel>
+        </Collapsible>
       </section>
 
       <RequirementAttachmentsSection
@@ -806,40 +870,47 @@ export function SpecDesignTab({
 
       {d.subRequirements && d.subRequirements.length > 0 && (
         <section className="doc-section" data-testid="sub-requirements-card">
-          <div className="doc-section-head">
-            <h3>
-              {t(language, "spec.subReqsTitle", {
-                done: d.subRequirements.filter((child) => child.stage === "done" && child.completion?.status === "complete").length,
-                total: d.subRequirements.length,
-              })}
-            </h3>
-          </div>
-          <div className="divide-y divide-border">
-            {d.subRequirements.map((child) => {
-              const meta = STAGE_META[child.stage];
-              return (
-                <Button
-                  key={child.id}
-                  type="button"
-                  variant="ghost"
-                  data-testid={`sub-req-link-${child.id}`}
-                  className="w-full justify-between rounded-md text-left px-2 py-2"
-                  onClick={() => void openRequirement(child.id)}
-                >
-                  <span style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
-                    <span className="req-id">{child.id}</span>
-                    <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                      {child.title}
-                    </span>
-                  </span>
-                  <Badge size="sm" variant={mapTone(meta.tone)}>
-                    <Icon icon={STAGE_ICONS[child.stage]} size={14} />
-                    {meta.labels[language]}
-                  </Badge>
-                </Button>
-              );
-            })}
-          </div>
+          <Collapsible open={subReqsExpanded} onOpenChange={setSubReqsExpanded} className="doc-collapsible">
+            <div className="doc-section-head">
+              <CollapsibleTrigger className="doc-collapsible-trigger">
+                <Icon icon={ChevronRight} size={14} className="doc-collapsible-chevron" />
+                <h3>
+                  {t(language, "spec.subReqsTitle", {
+                    done: d.subRequirements.filter((child) => child.stage === "done" && child.completion?.status === "complete").length,
+                    total: d.subRequirements.length,
+                  })}
+                </h3>
+              </CollapsibleTrigger>
+            </div>
+            <CollapsiblePanel>
+              <div className="doc-collapsible-body divide-y divide-border">
+                {d.subRequirements.map((child) => {
+                  const meta = STAGE_META[child.stage];
+                  return (
+                    <Button
+                      key={child.id}
+                      type="button"
+                      variant="ghost"
+                      data-testid={`sub-req-link-${child.id}`}
+                      className="w-full justify-between rounded-md text-left px-2 py-2"
+                      onClick={() => void openRequirement(child.id)}
+                    >
+                      <span style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+                        <span className="req-id">{child.id}</span>
+                        <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                          {child.title}
+                        </span>
+                      </span>
+                      <Badge size="sm" variant={mapTone(meta.tone)}>
+                        <Icon icon={STAGE_ICONS[child.stage]} size={14} />
+                        {meta.labels[language]}
+                      </Badge>
+                    </Button>
+                  );
+                })}
+              </div>
+            </CollapsiblePanel>
+          </Collapsible>
         </section>
       )}
     </div>

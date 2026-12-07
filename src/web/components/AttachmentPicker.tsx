@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ImagePlus, Loader2, X } from "lucide-react";
+import { ChevronRight, ImagePlus, Loader2, X } from "lucide-react";
 import {
   MAX_ATTACHMENT_BYTES,
   MAX_ATTACHMENTS_PER_ITEM,
@@ -19,6 +19,7 @@ import { useUiStore } from "../stores/uiStore.ts";
 import { Icon } from "./Icon.tsx";
 import { Alert, AlertDescription } from "./ui/alert.tsx";
 import { Button } from "./ui/button.tsx";
+import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "./ui/collapsible.tsx";
 
 export interface AttachmentPickerProps {
   value: AttachmentMeta[];
@@ -158,10 +159,15 @@ export function AttachmentPicker({ value, onChange, disabled, scope = "project" 
           </span>
         )}
       </div>
-      <details className="mt-1.5 text-xs text-muted-foreground">
-        <summary className="w-fit cursor-pointer">{t(language, "attachment.formats")}</summary>
-        <p className="mt-1">{t(language, "attachment.hintDetail")}</p>
-      </details>
+      <Collapsible className="mt-1.5 text-xs text-muted-foreground">
+        <CollapsibleTrigger className="doc-detail-trigger">
+          <Icon icon={ChevronRight} size={14} className="doc-collapsible-chevron" />
+          <span>{t(language, "attachment.formats")}</span>
+        </CollapsibleTrigger>
+        <CollapsiblePanel>
+          <p className="mt-1">{t(language, "attachment.hintDetail")}</p>
+        </CollapsiblePanel>
+      </Collapsible>
 
       {error && (
         <Alert variant="error" className="mt-1.5 text-xs" data-testid="attachment-error">

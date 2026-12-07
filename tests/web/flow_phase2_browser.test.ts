@@ -175,13 +175,13 @@ describe("Flow Phase 2 real Chromium E2E (WB-18, WB-19, WB-20)", () => {
       );
       expect(goalText).toBe("原始目标：导出报表支持自定义列与格式");
 
-      // 1b. originalGoal content supports collapse and expand
+      // 1b. originalGoal content supports collapse and expand (coss Collapsible animates before unmounting)
       await page.click('[data-testid="toggle-original-goal-btn"]');
       await page.waitForSelector('[data-testid="original-goal-collapsed"]', { timeout: 5_000 });
-      const collapsedTextGone = await page.evaluate(
+      await page.waitForFunction(
         () => document.querySelector('[data-testid="original-goal-text"]') === null,
+        { timeout: 5_000 },
       );
-      expect(collapsedTextGone).toBe(true);
       await page.click('[data-testid="toggle-original-goal-btn"]');
       await page.waitForSelector('[data-testid="original-goal-text"]', { timeout: 5_000 });
       const expandedText = await page.evaluate(

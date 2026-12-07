@@ -3,6 +3,7 @@ import { Component, Suspense, lazy, useEffect, useMemo, useRef, type ErrorInfo, 
 import { QueryClientProvider } from "@tanstack/react-query";
 import { createRoot } from "react-dom/client";
 import { AnchoredToastProvider, ToastProvider } from "./components/ui/toast.tsx";
+import { TooltipProvider } from "./components/ui/tooltip.tsx";
 import {
   EmptyHubCard,
   EmptyRequirementsCard,
@@ -393,7 +394,9 @@ if (rootEl) {
       <QueryClientProvider client={queryClient}>
         <ToastProvider position="top-right" timeout={4000} limit={4}>
           <AnchoredToastProvider>
-            <AuthGate />
+            <TooltipProvider delay={300}>
+              <AuthGate />
+            </TooltipProvider>
           </AnchoredToastProvider>
         </ToastProvider>
       </QueryClientProvider>

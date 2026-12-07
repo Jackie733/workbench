@@ -393,12 +393,14 @@ export function CenterComposer({
   const showDockedTray = Boolean(d || hasPendingApprovals);
   const hasDeliveryOptions = canMerge || canSyncPr || canApplySandbox;
   const hasAttachmentsOrAnchor = Boolean(activeIntent || activeAnchor || threadAttachments.length > 0 || attachmentError);
-  const canSubmitIntent = Boolean(activeIntent && !busy && !runningThis && !intentSubmitting && threadDraft.trim());
+  const hasDraftText = threadDraft.trim().length > 0;
+  const showSteerSend = canSteer && (hasDraftText || steerSending || !activeStreamRunId);
+  const canSubmitIntent = Boolean(activeIntent && !busy && !runningThis && !intentSubmitting && hasDraftText);
   const canSendComposer =
     !busy &&
     !attachmentUploading &&
     !activeStreamRunId &&
-    (Boolean(threadDraft.trim()) || threadAttachments.length > 0);
+    (hasDraftText || threadAttachments.length > 0);
 
   const renderBannerAction = (action: BannerAction, variant: "default" | "outline") => {
     const label = translateRef(language, action.labelKey, action.label, action.labelParams);
@@ -498,7 +500,7 @@ export function CenterComposer({
         if (files.length > 0) void addThreadAttachments(files);
       }}
     >
-      <div className={`center-composer-shell ${canSteer ? "is-steering" : ""} ${activeIntent ? "is-intent" : ""}`}>
+      <div className={`center-composer-shell ${activeIntent ? "is-intent" : ""}`}>
         <Composer
           className="center-composer-form rounded-2xl border-0 bg-transparent shadow-none focus-within:ring-0"
           value={threadDraft}
@@ -1031,24 +1033,21 @@ export function CenterComposer({
                     </AsyncButton>
                   )}
 
-                  {canSteer && (
+                  {showSteerSend ? (
                     <Button
-                      size="sm"
+                      size="icon-sm"
                       type="button"
                       variant="default"
                       data-action="steer-ask"
                       data-testid="steer-ask-btn"
                       aria-label={t(language, "drawer.steerSendAria")}
                       title={t(language, "drawer.steerSendAria")}
-                      disabled={steerSending || !threadDraft.trim()}
+                      disabled={steerSending || !hasDraftText}
                       onClick={() => void handleSteerSubmit()}
                     >
                       <Icon icon={steerSending ? Loader2 : ArrowUp} size={14} className={steerSending ? "spin" : undefined} />
-                      <span>{t(language, "drawer.steerSend")}</span>
                     </Button>
-                  )}
-
-                  {activeStreamRunId ? (
+                  ) : activeStreamRunId ? (
                     <AsyncButton
                       size="icon-sm"
                       type="button"
@@ -1061,7 +1060,7 @@ export function CenterComposer({
                     >
                       <Icon icon={Square} size={14} />
                     </AsyncButton>
-                  ) : !canSteer ? (
+                  ) : (
                     <AsyncButton
                       size="icon-sm"
                       type="button"
@@ -1075,7 +1074,7 @@ export function CenterComposer({
                     >
                       <Icon icon={ArrowUp} size={14} />
                     </AsyncButton>
-                  ) : null}
+                  )}
                 </>
               )}
             </ComposerActionGroup>

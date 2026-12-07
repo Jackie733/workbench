@@ -138,15 +138,20 @@ export function DiscussStreamCard({
   }, [traceEvents, liveDelta, rawLog]);
 
   const hasSteps = derived.tools.length > 0 || derived.allThinking.length > 0;
+  const isStepActive = Boolean(
+    derived.runningTool ||
+      derived.isStreamingThinking ||
+      (hasSteps && !derived.answerMarkdown && !derived.hasSteer),
+  );
   const stepLabel = derived.runningTool
     ? `${t(language, "drawer.toolStepRunning", { tool: derived.runningTool.toolName })}${
         derived.runningTool.summary ? ` · ${shortenDisplayPath(derived.runningTool.summary)}` : ""
       }`
-    : derived.isStreamingThinking
+    : derived.isStreamingThinking || (hasSteps && !derived.answerMarkdown && !derived.hasSteer && derived.tools.length === 0)
       ? t(language, "drawer.thinkingLive")
       : derived.tools.length > 0
         ? t(language, "drawer.toolStepsSummary", { count: derived.tools.length })
-        : t(language, "drawer.thinkingLive");
+        : t(language, "drawer.thoughtSummary");
 
   return (
     <ChatMessageLayout
@@ -155,16 +160,13 @@ export function DiscussStreamCard({
       data-testid="discuss-stream-card"
     >
       <ChatMessageHeader className="w-full">
-        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+        <div className="flex w-full min-w-0 items-center justify-between gap-2">
           <span className="font-semibold text-foreground">
             {run.harness} · {run.model}
           </span>
-          <Badge variant="info" size="sm" className="gap-1">
-            <Icon icon={Loader2} size={14} className="spin" />
-            <span>{t(language, "drawer.askRunning")}</span>
-            <span className="opacity-55">·</span>
+          <span className="shrink-0 text-xs font-normal text-muted-foreground tabular-nums">
             <LiveTimer startedAt={run.startedAt} />
-          </Badge>
+          </span>
         </div>
       </ChatMessageHeader>
 
@@ -188,7 +190,7 @@ export function DiscussStreamCard({
             >
               <CollapsibleTrigger className="flex w-full items-center gap-1.5 px-2.5 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:text-foreground">
                 <Icon icon={stepsExpanded ? ChevronDown : ChevronRight} size={14} />
-                {derived.runningTool || derived.isStreamingThinking ? (
+                {isStepActive ? (
                   <Icon icon={Loader2} size={14} className="spin shrink-0" />
                 ) : (
                   <Icon icon={Search} size={14} className="shrink-0" />
@@ -266,9 +268,9 @@ export function DiscussStreamCard({
                       <span className="discuss-stream-cursor" aria-hidden="true" />
                     </div>
                   </ChatBubble>
-                ) : (
+                ) : !isStepActive ? (
                   <ChatTypingIndicator label={t(language, "drawer.generatingLive")} />
-                )}
+                ) : null}
               </div>
             ) : derived.answerMarkdown ? (
               <ChatBubble align="start" variant="plain" className="w-full">
@@ -277,11 +279,9 @@ export function DiscussStreamCard({
                   <span className="discuss-stream-cursor" aria-hidden="true" />
                 </div>
               </ChatBubble>
-            ) : (
-              <ChatTypingIndicator
-                label={hasSteps ? t(language, "drawer.generatingLive") : t(language, "drawer.connecting")}
-              />
-            )}
+            ) : !hasSteps ? (
+              <ChatTypingIndicator label={t(language, "drawer.connecting")} />
+            ) : null}
           </div>
         </div>
       </ChatMessageContent>

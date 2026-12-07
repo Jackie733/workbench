@@ -1,4 +1,4 @@
-import { AlertTriangle, ExternalLink, Play, RefreshCw, ShieldCheck, Square } from "lucide-react";
+import { AlertTriangle, ChevronRight, ExternalLink, Play, RefreshCw, ShieldCheck, Square } from "lucide-react";
 import type { RequirementDetail } from "../../../core/types.ts";
 import { api, screenshotUrl } from "../../api.ts";
 import { t } from "../../i18n.ts";
@@ -9,6 +9,7 @@ import { Icon } from "../Icon.tsx";
 import { AsyncButton } from "../ui/async-button.tsx";
 import { Badge } from "../ui/badge.tsx";
 import { Button, buttonVariants } from "../ui/button.tsx";
+import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible.tsx";
 import { ManualChecksChecklistCard } from "./ManualChecksChecklistCard.tsx";
 import { latestScenarioScreenshotBatch, screenshotBatchSource, screenshotPhaseBadge } from "./ScreenshotEvidenceSection.tsx";
 import { ReviewVerifiedChecksList } from "./shared.tsx";
@@ -383,12 +384,17 @@ export function AcceptanceSummaryPanel({
                 <span>{preview.error ?? t(language, "preview.failedTitle")}</span>
               </div>
               {preview.logTail && (
-                <details className="text-xs text-muted-foreground">
-                  <summary className="cursor-pointer select-none">{t(language, "preview.showLogs")}</summary>
-                  <pre className="mt-1 max-h-40 overflow-auto rounded bg-muted/50 p-2 font-mono text-xs whitespace-pre-wrap">
-                    {preview.logTail}
-                  </pre>
-                </details>
+                <Collapsible className="text-xs text-muted-foreground">
+                  <CollapsibleTrigger className="doc-detail-trigger">
+                    <Icon icon={ChevronRight} size={14} className="doc-collapsible-chevron" />
+                    <span>{t(language, "preview.showLogs")}</span>
+                  </CollapsibleTrigger>
+                  <CollapsiblePanel>
+                    <pre className="mt-1 max-h-40 overflow-auto rounded bg-muted/50 p-2 font-mono text-xs whitespace-pre-wrap">
+                      {preview.logTail}
+                    </pre>
+                  </CollapsiblePanel>
+                </Collapsible>
               )}
             </div>
           )}

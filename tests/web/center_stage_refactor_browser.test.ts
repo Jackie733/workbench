@@ -332,6 +332,87 @@ describeBrowser("CenterStage & RightInspector architecture refactor (real Chromi
     await clickReady(page, '[data-testid="banner-runner-select-shortcut-tier-sota"]');
     await page.waitForSelector('[data-testid="inspector-meta-strip"] [data-testid="ws-tier-badge"]', { timeout: 5000 });
 
+    // 9. 验证本次 UI 布局与组件清理：无侧栏「待我处理」、coss Collapsible（含 spec.md 可折叠）、纯图标操作按钮
+    const uiCleanupAudit = await page.evaluate(() => {
+      const iconBtns = [
+        '[data-action="start-edit-spec"]',
+        '[data-testid="start-edit-design-btn"]',
+        '[data-testid="spawn-children-btn"]',
+        '[data-testid="run-criterion-btn-AC-1"]',
+        '[data-testid="review-compare-diff-btn"]',
+        '.md-annot-btn',
+      ].map((sel) => {
+        const el = document.querySelector(sel) as HTMLElement | null;
+        return {
+          sel,
+          exists: Boolean(el),
+          text: el?.textContent?.trim() ?? null,
+          hasAriaLabel: Boolean(el?.getAttribute("aria-label")?.trim()),
+          hasSvg: Boolean(el?.querySelector("svg.ui-icon")),
+        };
+      });
+      return {
+        hasSidebarInbox: Boolean(document.querySelector('[data-testid="sidebar-inbox"]')),
+        hasNativeDetails: Boolean(document.querySelector('[data-testid="right-drawer"] details')),
+        hasLegacyCollapsedBoxes: Boolean(
+          document.querySelector(".goal-collapsed-box, .design-collapsed-box"),
+        ),
+        collapsibleCount: document.querySelectorAll('[data-testid="right-drawer"] [data-slot="collapsible"]').length,
+        hasSpecToggle: Boolean(document.querySelector('[data-testid="toggle-spec-body-btn"]')),
+        iconBtns,
+      };
+    });
+    expect(uiCleanupAudit.hasSidebarInbox).toBe(false);
+    expect(uiCleanupAudit.hasNativeDetails).toBe(false);
+    expect(uiCleanupAudit.hasLegacyCollapsedBoxes).toBe(false);
+    expect(uiCleanupAudit.collapsibleCount).toBeGreaterThanOrEqual(4);
+    expect(uiCleanupAudit.hasSpecToggle).toBe(true);
+    for (const btn of uiCleanupAudit.iconBtns) {
+      expect(btn, `${btn.sel} should be a pure icon button`).toEqual({
+        sel: btn.sel,
+        exists: true,
+        text: "",
+        hasAriaLabel: true,
+        hasSvg: true,
+      });
+    }
+
+    // 10. 验证 spec.md 可通过 coss Collapsible 折叠与展开
+    await clickReady(page, '[data-testid="toggle-spec-body-btn"]');
+    await page.waitForSelector('[data-testid="spec-body-collapsed"]', { timeout: 5000 });
+    await page.waitForFunction(
+      () => !document.querySelector('[data-annotatable-doc="spec.md"]'),
+      { timeout: 5000 },
+    );
+    await clickReady(page, '[data-testid="toggle-spec-body-btn"]');
+    await page.waitForSelector('[data-annotatable-doc="spec.md"]', { timeout: 5000 });
+
+    // 11. 发送一条会话消息并验证流式态无重复 loading，回复底部操作按钮为纯 icon
+    await page.type("#discuss-input", "请确认当前方案边界");
+    await clickReady(page, '[data-testid="run-ask-btn"]');
+    await page.waitForSelector('[data-testid="discuss-agent-msg"]', { timeout: 8000 });
+    const msgActions = await page.evaluate(() =>
+      ["copy-discussion-btn", "discussion-to-annotation-btn", "adopt-discussion-btn"].map((id) => {
+        const el = document.querySelector(`[data-testid="${id}"]`) as HTMLElement | null;
+        return {
+          id,
+          exists: Boolean(el),
+          text: el?.textContent?.trim() ?? null,
+          hasAriaLabel: Boolean(el?.getAttribute("aria-label")?.trim()),
+          hasSvg: Boolean(el?.querySelector("svg.ui-icon")),
+        };
+      }),
+    );
+    for (const action of msgActions) {
+      expect(action, `${action.id} should be icon-only`).toEqual({
+        id: action.id,
+        exists: true,
+        text: "",
+        hasAriaLabel: true,
+        hasSvg: true,
+      });
+    }
+
     expect(pageErrors).toEqual([]);
   }, 45_000);
 });

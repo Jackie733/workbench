@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { ChevronRight, FileDiff } from "lucide-react";
 import type { RequirementDetail, ReviewReport } from "../../../core/types.ts";
 import { t, translateRef } from "../../i18n.ts";
 import { dispatchFixFromReview, handleBannerAction, triggerActiveRun } from "../../queries.ts";
@@ -10,7 +11,9 @@ import { AsyncButton } from "../ui/async-button.tsx";
 import { Badge } from "../ui/badge.tsx";
 import { Button } from "../ui/button.tsx";
 import { Checkbox } from "../ui/checkbox.tsx";
+import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible.tsx";
 import { Label } from "../ui/label.tsx";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip.tsx";
 import { mapTone, ReviewVerifiedChecksList } from "./shared.tsx";
 
 export function SpecReviewCard({
@@ -34,6 +37,9 @@ export function SpecReviewCard({
     const nonLowFindings = findings.filter((finding) => finding.severity !== "low");
     return (nonLowFindings.length > 0 ? nonLowFindings : findings).map((finding) => finding.id);
   });
+  const [detailsOpen, setDetailsOpen] = useState(
+    () => review.verdict !== "pass" && revValid.effectiveState === "current",
+  );
 
   const toggleFinding = (fid: string) => {
     setSelectedFindingIds((prev) => (prev.includes(fid) ? prev.filter((x) => x !== fid) : [...prev, fid]));
@@ -130,18 +136,27 @@ export function SpecReviewCard({
             {t(language, "review.freshRerun")}
           </AsyncButton>
           </>}
-          <Button
-            size="xs"
-            variant="ghost"
-            type="button"
-            data-testid="review-compare-diff-btn"
-            onClick={() => {
-              setWorkspaceTab("diff");
-              setDrawerOpen(true);
-            }}
-          >
-            {t(language, "changes.dockToDrawer")}
-          </Button>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  size="icon-xs"
+                  variant="ghost"
+                  type="button"
+                  className="text-muted-foreground hover:text-foreground"
+                  data-testid="review-compare-diff-btn"
+                  aria-label={t(language, "changes.dockToDrawer")}
+                  onClick={() => {
+                    setWorkspaceTab("diff");
+                    setDrawerOpen(true);
+                  }}
+                />
+              }
+            >
+              <Icon icon={FileDiff} size={14} />
+            </TooltipTrigger>
+            <TooltipPopup>{t(language, "changes.dockToDrawer")}</TooltipPopup>
+          </Tooltip>
         </div>
       </div>
       <div className="text-[14px] font-medium mb-2.5" data-testid="review-summary">{review.summary}</div>
@@ -202,12 +217,15 @@ export function SpecReviewCard({
         </div>
       )}
 
-      <details open={review.verdict !== "pass" && revValid.effectiveState === "current"}>
-        <summary className="xs muted" style={{ cursor: "pointer" }}>
-          {t(language, "review.expand")}
-        </summary>
-        <MarkdownView markdown={review.markdown} className="md-body mt-2" />
-      </details>
+      <Collapsible open={detailsOpen} onOpenChange={setDetailsOpen}>
+        <CollapsibleTrigger className="doc-detail-trigger">
+          <Icon icon={ChevronRight} size={14} className="doc-collapsible-chevron" />
+          <span>{t(language, "review.expand")}</span>
+        </CollapsibleTrigger>
+        <CollapsiblePanel>
+          <MarkdownView markdown={review.markdown} className="md-body mt-2" />
+        </CollapsiblePanel>
+      </Collapsible>
     </section>
   );
 }

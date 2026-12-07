@@ -77,6 +77,7 @@ import { Badge } from "./ui/badge.tsx";
 import { Button } from "./ui/button.tsx";
 import { Input } from "./ui/input.tsx";
 import { ScrollArea } from "./ui/scroll-area.tsx";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "./ui/tooltip.tsx";
 import { InlineDecisionCard } from "./workspace/InlineDecisionCard.tsx";
 import { WorkspaceLoadingState } from "./WorkspaceLoadingState.tsx";
 import type { ConfirmApproval } from "./workspace/shared.tsx";
@@ -898,6 +899,10 @@ export function CenterStage() {
               }
 
               const isCopied = copiedId === item.id;
+              const copyLabel = t(language, isCopied ? "drawer.copied" : "drawer.copyReply");
+              const toAnnotationLabel = t(language, "drawer.toAnnotation");
+              const adoptLabel = t(language, isImplOrAccept ? "drawer.adoptFix" : "drawer.adopt");
+              const adoptDisabled = Boolean(activeTaskRun);
               return (
                 <ChatMessage
                   key={entry.key}
@@ -921,57 +926,76 @@ export function CenterStage() {
                   }
                   bubbleProps={{ variant: "plain", className: "w-full" }}
                   footer={
-                    <div className="flex w-full flex-col gap-1.5 pt-1">
-                      <div className="flex flex-wrap items-center gap-1">
-                        <Button
-                          size="xs"
-                          type="button"
-                          variant="ghost"
-                          className="h-6 px-2 text-xs text-muted-foreground hover:text-foreground"
-                          data-testid="copy-discussion-btn"
-                          onClick={() => void handleCopyReply(item.id, item.message)}
-                        >
-                          <Icon icon={isCopied ? Check : Copy} size={14} />
-                          <span>{t(language, isCopied ? "drawer.copied" : "drawer.copyReply")}</span>
-                        </Button>
-                        {d && !isReadonlyStage && !isArchived && (
-                          <>
+                    <div className="flex w-full flex-wrap items-center gap-1 pt-0.5">
+                      <Tooltip>
+                        <TooltipTrigger
+                          render={
                             <Button
-                              size="xs"
+                              size="icon-xs"
                               type="button"
                               variant="ghost"
-                              className="h-6 px-2 text-xs text-muted-foreground hover:text-foreground"
-                              data-testid="discussion-to-annotation-btn"
-                              onClick={() =>
-                                setModal({
-                                  kind: "annotate_anchor",
-                                  anchor: item.anchor || "design.md",
-                                  message: item.message.slice(0, 600),
-                                  mode: "refine",
-                                })
+                              className="text-muted-foreground hover:text-foreground"
+                              data-testid="copy-discussion-btn"
+                              aria-label={copyLabel}
+                              onClick={() => void handleCopyReply(item.id, item.message)}
+                            />
+                          }
+                        >
+                          <Icon icon={isCopied ? Check : Copy} size={14} />
+                        </TooltipTrigger>
+                        <TooltipPopup>{copyLabel}</TooltipPopup>
+                      </Tooltip>
+                      {d && !isReadonlyStage && !isArchived && (
+                        <>
+                          <Tooltip>
+                            <TooltipTrigger
+                              render={
+                                <Button
+                                  size="icon-xs"
+                                  type="button"
+                                  variant="ghost"
+                                  className="text-muted-foreground hover:text-foreground"
+                                  data-testid="discussion-to-annotation-btn"
+                                  aria-label={toAnnotationLabel}
+                                  onClick={() =>
+                                    setModal({
+                                      kind: "annotate_anchor",
+                                      anchor: item.anchor || "design.md",
+                                      message: item.message.slice(0, 600),
+                                      mode: "refine",
+                                    })
+                                  }
+                                />
                               }
                             >
                               <Icon icon={MessageSquarePlus} size={14} />
-                              <span>{t(language, "drawer.toAnnotation")}</span>
-                            </Button>
-                            <AsyncButton
-                              size="xs"
-                              type="button"
-                              variant="ghost"
-                              className="h-6 px-2 text-xs text-muted-foreground hover:text-foreground"
-                              data-testid="adopt-discussion-btn"
-                              disabled={Boolean(activeTaskRun)}
-                              onAction={() => adoptDiscussion(d.state.id, item.id, item.message)}
+                            </TooltipTrigger>
+                            <TooltipPopup>{toAnnotationLabel}</TooltipPopup>
+                          </Tooltip>
+                          <Tooltip>
+                            <TooltipTrigger
+                              render={<span className="inline-flex" tabIndex={adoptDisabled ? 0 : undefined} />}
                             >
-                              <Icon icon={Wand2} size={14} />
-                              <span>{t(language, isImplOrAccept ? "drawer.adoptFix" : "drawer.adopt")}</span>
-                            </AsyncButton>
-                          </>
-                        )}
-                      </div>
+                              <AsyncButton
+                                size="icon-xs"
+                                type="button"
+                                variant="ghost"
+                                className="text-muted-foreground hover:text-foreground"
+                                data-testid="adopt-discussion-btn"
+                                aria-label={adoptLabel}
+                                disabled={adoptDisabled}
+                                onAction={() => adoptDiscussion(d.state.id, item.id, item.message)}
+                              >
+                                <Icon icon={Wand2} size={14} />
+                              </AsyncButton>
+                            </TooltipTrigger>
+                            <TooltipPopup>{adoptLabel}</TooltipPopup>
+                          </Tooltip>
+                        </>
+                      )}
                       {(item.durationMs !== undefined ||
                         (item.toolCallsCount !== undefined && item.toolCallsCount > 0)) && (
-                        <div className="flex flex-wrap items-center gap-2 px-1 text-xs text-muted-foreground">
+                        <div className="flex flex-wrap items-center gap-2 pl-1 text-xs text-muted-foreground tabular-nums">
                           {item.durationMs !== undefined && (
                             <span>
                               {t(language, "drawer.replyMeta", {

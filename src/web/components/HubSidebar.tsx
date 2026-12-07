@@ -1,13 +1,12 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { Check, ChevronDown, ChevronRight, FolderPlus, ListFilter, MessageCirclePlus, MessageSquarePlus, MoreHorizontal, Pencil, Pin, PinOff, Search, SlidersHorizontal, Star, Trash2, X, Zap } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, FolderPlus, ListFilter, MessageCirclePlus, MessageSquarePlus, MoreHorizontal, Pencil, Pin, PinOff, Search, SlidersHorizontal, Star, Trash2, X } from "lucide-react";
 import { api, type HubProjectSummary, type HubStateResponse } from "../api.ts";
-import { t, translateRef } from "../i18n.ts";
+import { t } from "../i18n.ts";
 import { useCollapsePhase } from "../lib/utils.ts";
 import {
   openAddProjectModal,
   openEditProjectModal,
-  openRequirement,
   queryClient,
   queryKeys,
   resetActiveProjectWorkspaceState,
@@ -16,13 +15,9 @@ import {
   switchProject,
   useHubStateQuery,
   useProjectQuery,
-  useRequirementsQuery,
 } from "../queries.ts";
 import {
-  filterRequirementsByScope,
   groupHubProjects,
-  isBlockingDecisionRequirement,
-  partitionPendingDecisions,
   type ProjectGroupMode,
   type ProjectSortMode,
   type Scope,
@@ -78,7 +73,6 @@ export function HubSidebar({ layoutRef }: { layoutRef?: RefObject<HTMLDivElement
 
   const [pendingPins, setPendingPins] = useState(() => new Map<string, boolean>());
   const [deleteTarget, setDeleteTarget] = useState<HubProjectSummary | null>(null);
-  const [inboxCollapsed, setInboxCollapsed] = useState(false);
   const [scopeMenuOpen, setScopeMenuOpen] = useState(false);
   const [expandedProjectIds, setExpandedProjectIds] = useState<Set<string>>(() => new Set());
   const [localTreeExpanded, setLocalTreeExpanded] = useState(true);
@@ -209,7 +203,6 @@ export function HubSidebar({ layoutRef }: { layoutRef?: RefObject<HTMLDivElement
 
   const { data: hub } = useHubStateQuery();
   const { data: project, isLoading: projectLoading } = useProjectQuery(activeProjectId);
-  const { data: allReqList } = useRequirementsQuery(activeProjectId, "all", Boolean(project?.initialized));
 
   const isHub = Boolean(hub?.hubMode);
   const projects = hub?.projects ?? [];
@@ -293,142 +286,6 @@ export function HubSidebar({ layoutRef }: { layoutRef?: RefObject<HTMLDivElement
         : sc === "done"
           ? t(language, "home.scope.done")
           : t(language, "home.scope.all");
-
-  const inboxItems = useMemo(() => {
-    interface SidebarInboxEntry {
-      key: string;
-      title: string;
-      sub: string;
-      badgeLabel: string;
-      badgeVariant: "error" | "warning";
-      onSelect: () => Promise<void>;
-    }
-
-    const entries: SidebarInboxEntry[] = [];
-    const seenApprovalReqKeys = new Set<string>();
-    const seenProjectApprovalIds = new Set<string>();
-
-    const approvalGroups = new Map<
-      string,
-      {
-        proj: HubProjectSummary | null;
-        requirementId: string;
-        count: number;
-        hasHigh: boolean;
-      }
-    >();
-
-    for (const list of Object.values(pendingApprovalsByRun)) {
-      for (const item of list) {
-        const proj =
-          projects.find(
-            (p) => (item.projectId && p.id === item.projectId) || (item.root && p.root === item.root),
-          ) ??
-          (item.root && project?.root && item.root === project.root ? activeSummary : null) ??
-          (!item.projectId && !item.root ? activeSummary : null);
-        const projKey = proj?.id ?? item.projectId ?? item.root ?? "local";
-        const reqId = item.requirementId || "";
-        const groupKey = `${projKey}::${reqId}`;
-        const existing = approvalGroups.get(groupKey);
-        if (existing) {
-          existing.count += 1;
-          if (item.riskLevel === "high") existing.hasHigh = true;
-        } else {
-          approvalGroups.set(groupKey, {
-            proj,
-            requirementId: reqId,
-            count: 1,
-            hasHigh: item.riskLevel === "high",
-          });
-        }
-      }
-    }
-
-    for (const [groupKey, group] of approvalGroups.entries()) {
-      seenApprovalReqKeys.add(`${group.proj?.id ?? effectiveProjectId ?? ""}::${group.requirementId}`);
-      if (group.proj?.id) seenProjectApprovalIds.add(group.proj.id);
-      const isOtherProject = Boolean(group.proj && group.proj.id !== effectiveProjectId);
-      const title = group.requirementId
-        ? isOtherProject && group.proj
-          ? `${group.proj.name} · ${group.requirementId}`
-          : group.requirementId
-        : group.proj?.name ?? t(language, "sidebar.inboxTitle");
-
-      entries.push({
-        key: `apr-${groupKey}`,
-        title,
-        sub: t(language, "sidebar.inboxApprovalSub", { count: group.count }),
-        badgeLabel: t(language, "sidebar.inboxApprovalBadge"),
-        badgeVariant: group.hasHigh ? "error" : "warning",
-        onSelect: async () => {
-          if (group.proj && group.proj.id !== useUiStore.getState().activeProjectId) {
-            await switchProject(group.proj.id);
-          }
-          if (group.requirementId) {
-            await openRequirement(group.requirementId);
-          }
-        },
-      });
-    }
-
-    if (project?.initialized && allReqList?.items) {
-      const activeBase = filterRequirementsByScope(allReqList.items, "active");
-      const { humanPending } = partitionPendingDecisions(
-        activeBase,
-        Object.values(activeRuns),
-        activeProjectId,
-      );
-      for (const item of humanPending) {
-        if (seenApprovalReqKeys.has(`${effectiveProjectId ?? ""}::${item.id}`)) continue;
-        const isBlocking = isBlockingDecisionRequirement(item);
-        entries.push({
-          key: `dec-${effectiveProjectId ?? "local"}-${item.id}`,
-          title: `${item.id} · ${item.title}`,
-          sub: translateRef(
-            language,
-            item.decisionReasonKey,
-            item.decisionReason ?? t(language, "home.decisionFallback"),
-            item.decisionReasonParams,
-          ),
-          badgeLabel: t(language, "sidebar.inboxDecisionBadge"),
-          badgeVariant: isBlocking ? "error" : "warning",
-          onSelect: async () => {
-            await openRequirement(item.id);
-          },
-        });
-      }
-    }
-
-    for (const p of projects) {
-      if (p.id === activeSummary?.id || p.statsPending || p.decisionCount <= 0) continue;
-      if (seenProjectApprovalIds.has(p.id)) continue;
-      entries.push({
-        key: `proj-${p.id}`,
-        title: p.name,
-        sub: t(language, "sidebar.inboxProjectPendingSub", { count: p.decisionCount }),
-        badgeLabel: t(language, "sidebar.inboxDecisionBadge"),
-        badgeVariant: "warning",
-        onSelect: async () => {
-          await switchProject(p.id);
-          useUiStore.getState().setScope("decisions");
-        },
-      });
-    }
-
-    return entries.slice(0, 6);
-  }, [
-    activeProjectId,
-    activeRuns,
-    activeSummary,
-    allReqList?.items,
-    effectiveProjectId,
-    language,
-    pendingApprovalsByRun,
-    project?.initialized,
-    project?.root,
-    projects,
-  ]);
-
 
   const updateProjectMeta = useMutation({
     mutationFn: api.updateHubProjectMeta,
@@ -868,57 +725,6 @@ export function HubSidebar({ layoutRef }: { layoutRef?: RefObject<HTMLDivElement
                   </Button>
                 )}
               </div>
-            </div>
-          )}
-
-          {inboxItems.length > 0 && (
-            <div className="sb-section sb-inbox-section" data-testid="sidebar-inbox">
-              <div className="sb-head">
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="ghost"
-                  data-testid="sidebar-inbox-toggle"
-                  aria-expanded={!inboxCollapsed}
-                  title={inboxCollapsed ? t(language, "sidebar.inboxExpand") : t(language, "sidebar.inboxCollapse")}
-                  className="px-1 py-0.5 min-w-0"
-                  onClick={() => setInboxCollapsed(!inboxCollapsed)}
-                >
-                  <Icon icon={Zap} size={14} />
-                  <span>{t(language, "sidebar.inboxTitle")}</span>
-                  <Badge size="sm" variant="secondary" className="sb-badge">
-                    {inboxItems.length}
-                  </Badge>
-                  <Icon icon={inboxCollapsed ? ChevronRight : ChevronDown} size={14} />
-                </Button>
-              </div>
-              {!inboxCollapsed && (
-                <ScrollArea className="sb-inbox-scroll h-auto" overscrollContain scrollbarGutter>
-                  <div className="sb-inbox-list">
-                    {inboxItems.map((entry) => (
-                      <button
-                        key={entry.key}
-                        type="button"
-                        className="sb-inbox-item"
-                        data-testid={`sidebar-inbox-item-${entry.key}`}
-                        onClick={() => void entry.onSelect()}
-                      >
-                        <span
-                          className={`status-dot mt-0.5 ${entry.badgeVariant === "error" ? "error" : "warning"}`}
-                          aria-hidden="true"
-                        />
-                        <div className="sb-inbox-item-text">
-                          <div className="sb-inbox-item-title">{entry.title}</div>
-                          <div className="sb-inbox-item-sub">{entry.sub}</div>
-                        </div>
-                        <Badge size="sm" variant={entry.badgeVariant} className="sb-badge shrink-0">
-                          {entry.badgeLabel}
-                        </Badge>
-                      </button>
-                    ))}
-                  </div>
-                </ScrollArea>
-              )}
             </div>
           )}
 
