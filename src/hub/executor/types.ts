@@ -154,6 +154,8 @@ export interface StartThreadRunInput {
   threadId: string;
   message: string;
   focusedReqId?: string;
+  /** 用户在消息中通过 @REQ-xxx 显式引用的需求列表。 */
+  referencedReqIds?: string[];
   anchor?: string;
   /** 本轮待认领的暂存附件 ID；首轮发送时由 appendThreadMessage 认领落盘。 */
   attachmentIds?: string[];

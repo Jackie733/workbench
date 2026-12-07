@@ -60,13 +60,14 @@ beforeEach(() => {
     runTraces: {},
     selectedRunByReq: {},
   });
-  useUiStore.setState({
-    activeProjectId: PROJECT_KEY,
-    busy: false,
-    selectedId: null,
-    drawerOpen: false,
-    activeThreadIdByProject: {},
-  });
+    useUiStore.setState({
+      activeProjectId: PROJECT_KEY,
+      busy: false,
+      selectedId: null,
+      drawerOpen: false,
+      activeThreadIdByProject: {},
+      activeThreadIdByRequirement: {},
+    });
   setApiProjectScope(PROJECT_KEY);
 });
 
@@ -157,5 +158,62 @@ describe("新建会话发送消息不回落历史话题", () => {
     expect(calls.some((c) => c.path === "/api/project/threads" && c.method === "POST")).toBe(false);
     expect(useUiStore.getState().activeThreadIdByProject[PROJECT_KEY]).toBe("thr-history");
     expect(queryClient.getQueryData<{ thread: ProjectThread }>(["thread", PROJECT_KEY, "thr-history"])?.thread.messages).toHaveLength(3);
+  });
+
+  test("双作用域隔离：需求页提问自动创建绑定该需求的专属话题，绝不混入项目旧话题", async () => {
+    const projectOld = thread("thr-proj-old", [{ id: "M-old", at: 1, actor: "human", message: "旧项目话题" }], 2);
+    useUiStore.setState({
+      activeThreadIdByProject: { [PROJECT_KEY]: "thr-proj-old" },
+      activeThreadIdByRequirement: {},
+    });
+    queryClient.setQueryData(["threads", PROJECT_KEY], {
+      threads: [
+        {
+          id: "thr-proj-old",
+          title: "旧项目话题",
+          createdAt: 1,
+          updatedAt: 2,
+          messageCount: 1,
+          relatedReqIds: ["REQ-034"],
+          pendingActionCount: 0,
+        },
+      ],
+    });
+    queryClient.setQueryData(["thread", PROJECT_KEY, "thr-proj-old"], { thread: projectOld });
+
+    const reqCreated: ProjectThread = {
+      ...thread("thr-req-054", [], 1),
+      requirementId: "REQ-054",
+      relatedReqIds: ["REQ-054"],
+    };
+    const reqSent: ProjectThread = {
+      ...reqCreated,
+      revision: 3,
+      messages: [{ id: "M-req-1", at: 10, actor: "human", message: "这个需求的难点在哪里？", focusedReqId: "REQ-054" }],
+    };
+
+    const createBodies: Array<Record<string, unknown>> = [];
+    const sentPaths: string[] = [];
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), "http://workbench.local");
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (method === "POST" && url.pathname === "/api/project/threads") {
+        createBodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+        return response({ thread: reqCreated }, 201);
+      }
+      if (method === "POST" && url.pathname.endsWith("/messages")) {
+        sentPaths.push(url.pathname);
+        return response({ thread: reqSent, run: run("RUN-REQ-1"), target: { harness: "agy", model: "gemini-4-argon" } }, 201);
+      }
+      return response({});
+    }) as unknown as typeof fetch;
+
+    await expect(sendProjectThreadMessage({ message: "这个需求的难点在哪里？", focusedReqId: "REQ-054" })).resolves.toBe(true);
+
+    expect(createBodies).toEqual([{ requirementId: "REQ-054" }]);
+    expect(sentPaths).toEqual(["/api/project/threads/thr-req-054/messages"]);
+    expect(useUiStore.getState().activeThreadIdByRequirement[`${PROJECT_KEY}::REQ-054`]).toBe("thr-req-054");
+    // 项目全局话题选择保持原样，未被污染
+    expect(useUiStore.getState().activeThreadIdByProject[PROJECT_KEY]).toBe("thr-proj-old");
   });
 });

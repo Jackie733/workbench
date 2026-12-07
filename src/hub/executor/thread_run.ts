@@ -38,6 +38,21 @@ import { attachAndWatchRunSession, createRunLogStreams, initRunCollectorAndStart
 import { ActiveJob, ExecutorHost, globalActiveRunIds, StartThreadRunInput } from "./types.ts";
 import { finalizeThreadRun } from "./thread_finalize.ts";
 
+function extractMentionedReqIds(message: string): string[] {
+  const found: string[] = [];
+  const seen = new Set<string>();
+  const re = /(?:^|[\s([{"'`（【，。；：、])@(REQ-\d+)\b/gi;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(message)) !== null) {
+    const id = match[1]!.toUpperCase();
+    if (!seen.has(id)) {
+      seen.add(id);
+      found.push(id);
+    }
+  }
+  return found;
+}
+
 export async function executeThreadRun(
   host: ExecutorHost,
   input: StartThreadRunInput,
@@ -76,13 +91,40 @@ export async function executeThreadRun(
   const observability = prefs?.observability ?? cfg?.observability;
 
   let currentThread = getProjectThread(base, threadId);
+  const effectiveReqId = currentThread.requirementId ?? (input.focusedReqId?.trim() ? assertRequirementId(input.focusedReqId.trim()) : undefined);
   let focusedReq: RequirementDetail | null = null;
-  if (input.focusedReqId?.trim()) {
-    const reqId = assertRequirementId(input.focusedReqId.trim());
+  if (effectiveReqId) {
     try {
-      focusedReq = getRequirement(base, reqId);
+      focusedReq = getRequirement(base, effectiveReqId);
     } catch {
       focusedReq = null;
+    }
+  }
+
+  const rawReferencedIds = [
+    ...(input.referencedReqIds ?? []),
+    ...extractMentionedReqIds(message),
+  ];
+  const referencedReqIds: string[] = [];
+  const referencedReqs: RequirementDetail[] = [];
+  const seenRefIds = new Set<string>();
+  for (const rawId of rawReferencedIds) {
+    const trimmed = rawId.trim().toUpperCase();
+    if (!trimmed || seenRefIds.has(trimmed)) continue;
+    let validId: string;
+    try {
+      validId = assertRequirementId(trimmed);
+    } catch {
+      continue;
+    }
+    if (focusedReq && validId === focusedReq.state.id) continue;
+    try {
+      const detail = getRequirement(base, validId);
+      seenRefIds.add(validId);
+      referencedReqIds.push(validId);
+      if (referencedReqs.length < 6) referencedReqs.push(detail);
+    } catch {
+      // Ignore non-existent @REQ-xxx mentions rather than failing the user's message.
     }
   }
 
@@ -167,6 +209,7 @@ export async function executeThreadRun(
       actor: "human",
       message,
       focusedReqId: focusedReq?.state.id,
+      ...(referencedReqIds.length > 0 ? { referencedReqIds } : {}),
       anchor: input.anchor,
       ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
     });
@@ -240,9 +283,21 @@ export async function executeThreadRun(
       : "first_run";
   const parentRunId = canResumeSameHarness && matchedCursorRun ? matchedCursorRun.id : prevRun?.id;
 
-  const requirements = handoffMode === "native_resume"
-    ? []
-    : listRequirements(base, { scope: "all" }).filter((item) => item.archivedAt === undefined);
+  const isRequirementScoped = Boolean(currentThread.requirementId);
+  let requirements: ReturnType<typeof listRequirements> = [];
+  let relatedFamilyReqs: ReturnType<typeof listRequirements> = [];
+  if (handoffMode !== "native_resume") {
+    const allActive = listRequirements(base, { scope: "all" }).filter((item) => item.archivedAt === undefined);
+    if (isRequirementScoped && focusedReq) {
+      const parentId = focusedReq.state.parentId;
+      const selfId = focusedReq.state.id;
+      relatedFamilyReqs = allActive.filter(
+        (item) => (parentId && item.id === parentId) || item.parentId === selfId,
+      );
+    } else {
+      requirements = allActive;
+    }
+  }
 
   const prompt = buildProjectThreadPrompt({
     root: base,
@@ -252,6 +307,8 @@ export async function executeThreadRun(
     deltaMessages,
     message,
     focusedReq,
+    referencedReqs,
+    relatedFamilyReqs,
     anchor: input.anchor,
     requirements,
     handoffMode,

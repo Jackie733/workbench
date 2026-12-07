@@ -127,6 +127,10 @@ export function validateThreadMessage(raw: unknown): ThreadMessage {
     (raw.source !== undefined && raw.source !== "chat" && raw.source !== "steer") ||
     (raw.steerId !== undefined && (typeof raw.steerId !== "string" || !TOKEN_ID_RE.test(raw.steerId))) ||
     (raw.focusedReqId !== undefined && (typeof raw.focusedReqId !== "string" || !REQUIREMENT_ID_RE.test(raw.focusedReqId))) ||
+    (raw.referencedReqIds !== undefined &&
+      (!Array.isArray(raw.referencedReqIds) ||
+        raw.referencedReqIds.length > 20 ||
+        raw.referencedReqIds.some((r) => typeof r !== "string" || !REQUIREMENT_ID_RE.test(r)))) ||
     (raw.anchor !== undefined && !isSafeText(raw.anchor, 200, true)) ||
     (raw.harness !== undefined && !isSafeText(raw.harness, 64, true)) ||
     (raw.model !== undefined && !isSafeText(raw.model, 200, true)) ||
@@ -160,6 +164,7 @@ export function validateProjectThread(raw: unknown, expectedId?: string): Projec
     !isSafeInt(raw.revision, 1) ||
     !isSafeInt(raw.createdAt, 0) ||
     !isSafeInt(raw.updatedAt, 0) ||
+    (raw.requirementId !== undefined && (typeof raw.requirementId !== "string" || !REQUIREMENT_ID_RE.test(raw.requirementId))) ||
     !Array.isArray(raw.relatedReqIds) ||
     raw.relatedReqIds.some((r) => typeof r !== "string" || !REQUIREMENT_ID_RE.test(r)) ||
     (raw.archived !== undefined && typeof raw.archived !== "boolean") ||
@@ -195,6 +200,7 @@ export function validateThreadsIndex(raw: unknown): ThreadsIndex {
       !isSafeInt(entry.createdAt, 0) ||
       !isSafeInt(entry.updatedAt, 0) ||
       !isSafeInt(entry.messageCount, 0) ||
+      (entry.requirementId !== undefined && (typeof entry.requirementId !== "string" || !REQUIREMENT_ID_RE.test(entry.requirementId))) ||
       !Array.isArray(entry.relatedReqIds) ||
       entry.relatedReqIds.some((r) => typeof r !== "string" || !REQUIREMENT_ID_RE.test(r)) ||
       !isSafeInt(entry.pendingActionCount, 0) ||

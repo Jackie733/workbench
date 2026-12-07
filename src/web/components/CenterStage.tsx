@@ -37,6 +37,7 @@ import {
   sendProjectThreadMessage,
   setRequirementTierAction,
   startNewProjectThread,
+  startNewRequirementThread,
   useActiveThreadId,
   useDeliveryQuery,
   useHubStateQuery,
@@ -64,6 +65,7 @@ import { AttachmentGallery } from "./AttachmentGallery.tsx";
 import { CenterComposer } from "./center-stage/CenterComposer.tsx";
 import { CenterStageHeader, type TimelineFilterMode } from "./center-stage/CenterStageHeader.tsx";
 import { RunTrackItem } from "./center-stage/RunTrackItem.tsx";
+import { ThreadMessageSteps } from "./center-stage/ThreadMessageSteps.tsx";
 import { ChatEmptyState, ChatMessage } from "./chat/index.ts";
 import { ConsoleMarkdown } from "./ConsoleMarkdown.tsx";
 import { DiscussStreamCard } from "./DiscussStreamCard.tsx";
@@ -151,7 +153,11 @@ export function CenterStage() {
   const isDoneStage = d?.state.stage === "done";
   const { data: deliveryPreview } = useDeliveryQuery(effectiveProjectId, selectedId, Boolean(isDoneStage));
 
-  const { activeThreadId } = useActiveThreadId(effectiveProjectId, projectReady);
+  const { activeThreadId, threads: scopedThreads } = useActiveThreadId(
+    effectiveProjectId,
+    projectReady,
+    d?.state.id ?? selectedId,
+  );
   const { data: threadData } = useThreadQuery(effectiveProjectId, activeThreadId, projectReady && Boolean(activeThreadId));
   const thread = activeThreadId ? (threadData?.thread ?? null) : null;
 
@@ -248,10 +254,11 @@ export function CenterStage() {
           entry: disc,
         });
       }
-      // 严格隔离：需求视图只展示显式绑定当前需求的对话消息，避免未绑定需求的项目自由聊天串流进来。
+      // 严格隔离：需求视图仅展示绑定当前需求的专属会话消息，彻底隔绝项目自由会话与无关需求。
       const threadMsgs = thread?.messages ?? [];
+      const isBoundToCurrentReq = thread?.requirementId === d.state.id;
       for (const msg of threadMsgs) {
-        if (msg.focusedReqId !== d.state.id) continue;
+        if (!isBoundToCurrentReq && msg.focusedReqId !== d.state.id) continue;
         items.push({
           kind: "thread_msg",
           at: msg.at,
@@ -856,7 +863,10 @@ export function CenterStage() {
                     }
                   >
                     <div className="flex flex-col gap-1.5">
-                      {(item.source === "steer" || item.focusedReqId || item.anchor) && (
+                      {(item.source === "steer" ||
+                        item.focusedReqId ||
+                        (item.referencedReqIds && item.referencedReqIds.length > 0) ||
+                        item.anchor) && (
                         <div className="flex flex-wrap items-center gap-1.5">
                           {item.source === "steer" && (
                             <Badge variant="info" size="sm" data-testid="thread-message-steer-badge">
@@ -864,10 +874,29 @@ export function CenterStage() {
                             </Badge>
                           )}
                           {item.focusedReqId && !d && (
-                            <Badge variant="secondary" size="sm">
-                              {item.focusedReqId}
-                            </Badge>
+                            <button
+                              type="button"
+                              className="cursor-pointer"
+                              onClick={() => void openRequirement(item.focusedReqId!)}
+                            >
+                              <Badge variant="secondary" size="sm">
+                                {item.focusedReqId}
+                              </Badge>
+                            </button>
                           )}
+                          {(item.referencedReqIds ?? []).map((refId) => (
+                            <button
+                              key={refId}
+                              type="button"
+                              className="cursor-pointer"
+                              data-testid={`msg-req-ref-${refId}`}
+                              onClick={() => void openRequirement(refId)}
+                            >
+                              <Badge variant="outline" size="sm">
+                                @{refId}
+                              </Badge>
+                            </button>
+                          ))}
                           {item.anchor && (
                             <button
                               type="button"
@@ -1023,9 +1052,26 @@ export function CenterStage() {
                       <span>{item.anchor}</span>
                     </button>
                   )}
+                  {thread && item.runId && item.toolCallsCount !== undefined && item.toolCallsCount > 0 && (
+                    <ThreadMessageSteps
+                      threadId={thread.id}
+                      runId={item.runId}
+                      projectId={effectiveProjectId}
+                      toolCallsCount={item.toolCallsCount}
+                      durationMs={item.durationMs}
+                      language={language}
+                    />
+                  )}
                   {item.message.trim() && (
                     <div className="discuss-ai-body">
-                      <ConsoleMarkdown text={item.message} language={language} />
+                      <ConsoleMarkdown
+                        text={item.message}
+                        language={language}
+                        onOpenRequirement={(reqId) => void openRequirement(reqId)}
+                        onJumpAnchor={(anchor, targetReqId) =>
+                          void handleJumpAnchor(anchor, targetReqId ?? item.focusedReqId ?? d?.state.id)
+                        }
+                      />
                     </div>
                   )}
                   {thread && item.actions && item.actions.length > 0 && (
@@ -1143,6 +1189,14 @@ export function CenterStage() {
         deliveryPreview={deliveryPreview}
         activeProjectId={effectiveProjectId}
         activeThreadId={activeThreadId}
+        scopedThreads={scopedThreads}
+        allRequirements={allRequirements}
+        onStartNewRequirementThread={d ? () => startNewRequirementThread(d.state.id) : undefined}
+        onSelectRequirementThread={
+          d
+            ? (tid) => useUiStore.getState().setActiveThreadIdForRequirement(effectiveProjectId, d.state.id, tid)
+            : undefined
+        }
         language={language}
         activeTaskRun={activeTaskRun}
         activeAskRunId={askRunId}

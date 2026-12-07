@@ -744,7 +744,7 @@ export const api = {
     requestJson<{ threads: ThreadSummary[] }>(
       withProjectParam(`/api/project/threads${includeArchived ? "?includeArchived=1" : ""}`, projectId), { signal },
     ),
-  createThread: (input: { title?: string } = {}, projectId?: string | null) =>
+  createThread: (input: { title?: string; requirementId?: string } = {}, projectId?: string | null) =>
     postJson<{ thread: ProjectThread }>(withProjectParam("/api/project/threads", projectId), input),
   getThread: (projectId: string | null, threadId: string, signal?: AbortSignal) =>
     requestJson<{ thread: ProjectThread }>(
@@ -759,6 +759,7 @@ export const api = {
     input: {
       message: string;
       focusedReqId?: string;
+      referencedReqIds?: string[];
       anchor?: string;
       harness?: string;
       model?: string;

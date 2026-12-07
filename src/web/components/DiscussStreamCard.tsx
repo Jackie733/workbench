@@ -64,7 +64,9 @@ export function DiscussStreamCard({
     const tools: LiveToolStep[] = [];
     const toolIndexById = new Map<string, number>();
     const thinkingBlocks: string[] = [];
-    const assistantMessages: string[] = [];
+    const stepNotes: string[] = [];
+    const allAssistantMessages: string[] = [];
+    let postToolAssistantMessages: string[] = [];
     const timelineSegments: Array<
       | { kind: "assistant"; key: string; text: string }
       | { kind: "steer"; key: string; text: string; mode: string }
@@ -75,11 +77,17 @@ export function DiscussStreamCard({
         thinkingBlocks.push(ev.text.trim());
       } else if (ev.type === "assistant.message" && ev.text.trim()) {
         const clean = ev.text.trim();
-        assistantMessages.push(clean);
+        allAssistantMessages.push(clean);
+        postToolAssistantMessages.push(clean);
         timelineSegments.push({ kind: "assistant", key: `asst-${ev.seq}`, text: clean });
       } else if (ev.type === "user.steer" && ev.text.trim()) {
         timelineSegments.push({ kind: "steer", key: `steer-${ev.seq}`, text: ev.text.trim(), mode: ev.mode });
       } else if (ev.type === "tool.start") {
+        // 工具调用之前的过渡旁白归入折叠步骤区，与落盘后的正式答复保持一致。
+        if (postToolAssistantMessages.length > 0) {
+          stepNotes.push(...postToolAssistantMessages);
+          postToolAssistantMessages = [];
+        }
         const idx = tools.length;
         toolIndexById.set(ev.callId, idx);
         tools.push({
@@ -115,7 +123,11 @@ export function DiscussStreamCard({
     const allThinking = [...thinkingBlocks, ...(liveThinking ? [liveThinking] : [])];
 
     const liveText = liveDelta?.text ?? "";
-    const structuredAnswer = [...assistantMessages, ...(liveText ? [liveText] : [])].join("\n\n").trim();
+    const hasActiveTool = tools.some((item) => !item.ended);
+    const activeFinalParts = [...postToolAssistantMessages, ...(liveText ? [liveText] : [])];
+    const structuredAnswer =
+      activeFinalParts.join("\n\n").trim() ||
+      (!hasActiveTool && !liveThinking ? (allAssistantMessages[allAssistantMessages.length - 1] ?? "") : "");
     const hasSteer = timelineSegments.some((seg) => seg.kind === "steer");
 
     const hasStructuredActivity =
@@ -128,6 +140,7 @@ export function DiscussStreamCard({
     return {
       tools,
       allThinking,
+      stepNotes,
       timelineSegments,
       hasSteer,
       liveText,
@@ -137,7 +150,7 @@ export function DiscussStreamCard({
     };
   }, [traceEvents, liveDelta, rawLog]);
 
-  const hasSteps = derived.tools.length > 0 || derived.allThinking.length > 0;
+  const hasSteps = derived.tools.length > 0 || derived.allThinking.length > 0 || derived.stepNotes.length > 0;
   const isStepActive = Boolean(
     derived.runningTool ||
       derived.isStreamingThinking ||
@@ -225,6 +238,15 @@ export function DiscussStreamCard({
                       )}
                     </div>
                   ))}
+                  {derived.stepNotes.length > 0 && (
+                    <div className="mt-1 flex flex-col gap-1 border-t border-dashed border-border pt-1.5 text-xs text-muted-foreground">
+                      {derived.stepNotes.map((note, idx) => (
+                        <div key={idx} className="leading-relaxed">
+                          {note}
+                        </div>
+                      ))}
+                    </div>
+                  )}
                   {derived.allThinking.length > 0 && (
                     <div className="mt-1 border-t border-dashed border-border pt-1.5">
                       <ConsoleMarkdown

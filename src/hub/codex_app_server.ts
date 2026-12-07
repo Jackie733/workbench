@@ -334,6 +334,7 @@ export function driveCodexAppServerProcess(
   const completedAgentItems = new Set<string>();
   const completedReasoningItems = new Set<string>();
   const replySegments: string[] = [];
+  const postToolReplySegments: string[] = [];
 
   let resolveTurnCompletion: ((turn: Record<string, unknown>) => void) | null = null;
   let rejectTurnCompletion: ((err: Error) => void) | null = null;
@@ -469,10 +470,18 @@ export function driveCodexAppServerProcess(
           id,
           result: { decision: result.allowed ? "accept" : "decline" },
         });
-        if (!result.allowed && result.reason && threadId && turnId) {
+        // 仅人类在 L3 交互审批中拒绝并填写指导理由时才通过 turn/steer 回传，L2 策略自动拒绝不伪造用户引导。
+        if (
+          !result.allowed &&
+          result.tier === "L3" &&
+          result.resolution === "denied" &&
+          result.reason?.trim() &&
+          threadId &&
+          turnId
+        ) {
           void sendRequest("turn/steer", {
             threadId, expectedTurnId: turnId,
-            input: [{ type: "text", text: `审批拒绝理由：${result.reason}` }],
+            input: [{ type: "text", text: `审批拒绝理由：${result.reason.trim()}` }],
           }).catch((error) => { options.onWarning?.(`拒绝理由发送失败：${String(error)}`); });
         }
         return;
@@ -500,6 +509,7 @@ export function driveCodexAppServerProcess(
     const turn = Math.max(1, turnIndex);
 
     if (itemType === "commandExecution") {
+      postToolReplySegments.length = 0;
       startedToolItems.set(callId, Date.now());
       const command = typeof item.command === "string" ? item.command : "";
       const wbCommand = extractWbCommand("bash", { command });
@@ -519,6 +529,7 @@ export function driveCodexAppServerProcess(
     }
 
     if (itemType === "mcpToolCall" || itemType === "dynamicToolCall") {
+      postToolReplySegments.length = 0;
       startedToolItems.set(callId, Date.now());
       const toolName = typeof item.tool === "string" ? item.tool : "mcp_tool";
       const argsObj = item.arguments;
@@ -541,6 +552,7 @@ export function driveCodexAppServerProcess(
     }
 
     if (itemType === "webSearch") {
+      postToolReplySegments.length = 0;
       startedToolItems.set(callId, Date.now());
       const query = typeof item.query === "string" ? item.query : "";
       options.onTraceEvent?.({
@@ -583,6 +595,7 @@ export function driveCodexAppServerProcess(
       });
       options.onDisplayText?.(`${clean}\n`);
       replySegments.push(clean);
+      postToolReplySegments.push(clean);
       return;
     }
 
@@ -712,6 +725,7 @@ export function driveCodexAppServerProcess(
     }
 
     if (itemType === "fileChange") {
+      postToolReplySegments.length = 0;
       const changes = Array.isArray(item.changes) ? item.changes : [];
       const files = changes
         .map((c) => (c && typeof c === "object" ? String((c as Record<string, unknown>).path ?? "") : ""))
@@ -1050,6 +1064,7 @@ export function driveCodexAppServerProcess(
         });
         options.onDisplayText?.(`${clean}\n`);
         replySegments.push(clean);
+        postToolReplySegments.push(clean);
       }
       agentMessageDeltas.clear();
 
@@ -1067,7 +1082,11 @@ export function driveCodexAppServerProcess(
       }
       reasoningDeltas.clear();
 
-      const fullReply = replySegments.join("\n\n").trim();
+      const fullReply = (
+        postToolReplySegments.join("\n\n").trim() ||
+        replySegments[replySegments.length - 1]?.trim() ||
+        ""
+      ).trim();
       if (fullReply) {
         options.onReplyText?.(fullReply);
       }

@@ -59,6 +59,8 @@ export interface ThreadSummary {
   createdAt: number;
   updatedAt: number;
   messageCount: number;
+  /** 若存在，表示该会话绑定于指定需求（需求专属会话）；缺省为项目全局自由会话。 */
+  requirementId?: string;
   relatedReqIds: string[];
   pendingActionCount: number;
   archived?: boolean;
@@ -72,6 +74,8 @@ export interface ThreadMessage {
   source?: "chat" | "steer";
   steerId?: string;
   focusedReqId?: string;
+  /** 用户在消息中通过 @REQ-xxx 显式引用的需求列表。 */
+  referencedReqIds?: string[];
   anchor?: string;
   harness?: string;
   model?: string;
@@ -91,6 +95,8 @@ export interface ProjectThread {
   revision: number;
   createdAt: number;
   updatedAt: number;
+  /** 若存在，表示该会话为需求专属会话，上下文严格聚焦该需求；缺省为项目全局自由会话。 */
+  requirementId?: string;
   relatedReqIds: string[];
   archived?: boolean;
   messages: ThreadMessage[];

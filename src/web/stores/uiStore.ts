@@ -125,6 +125,7 @@ export interface UiStoreState {
   focusedRunTrack: { runId: string; nonce: number } | null;
   consoleSteerFocusNonce: number;
   activeThreadIdByProject: Record<string, string | null | undefined>;
+  activeThreadIdByRequirement: Record<string, string | null | undefined>;
   highlightedAnchor: { anchor: string; nonce: number } | null;
   moreMenuOpen: boolean;
   modal: ModalState;
@@ -171,6 +172,7 @@ export interface UiStoreState {
   focusRunTrack: (runId: string) => void;
   focusConsoleSteer: () => void;
   setActiveThreadId: (projectId: string | null, threadId: string | null) => void;
+  setActiveThreadIdForRequirement: (projectId: string | null, requirementId: string, threadId: string | null) => void;
   triggerAnchorHighlight: (anchor: string) => void;
   clearAnchorHighlight: () => void;
   setMoreMenuOpen: (open: boolean) => void;
@@ -224,6 +226,7 @@ export const useUiStore = create<UiStoreState>((set) => ({
   focusedRunTrack: null,
   consoleSteerFocusNonce: 0,
   activeThreadIdByProject: {},
+  activeThreadIdByRequirement: {},
   highlightedAnchor: null,
   moreMenuOpen: false,
   modal: null,
@@ -324,6 +327,13 @@ export const useUiStore = create<UiStoreState>((set) => ({
       activeThreadIdByProject: {
         ...s.activeThreadIdByProject,
         [projectId || "__local__"]: threadId,
+      },
+    })),
+  setActiveThreadIdForRequirement: (projectId, requirementId, threadId) =>
+    set((s) => ({
+      activeThreadIdByRequirement: {
+        ...s.activeThreadIdByRequirement,
+        [`${projectId || "__local__"}::${requirementId}`]: threadId,
       },
     })),
   triggerAnchorHighlight: (anchor) =>

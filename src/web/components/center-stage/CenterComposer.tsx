@@ -1,11 +1,14 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowUp,
+  AtSign,
   ChevronDown,
   CornerDownLeft,
   Loader2,
   Lock,
+  MessageSquare,
+  MessageSquarePlus,
   Paperclip,
   RotateCcw,
   ShieldAlert,
@@ -22,7 +25,9 @@ import {
   type BannerAction,
   type PendingApprovalItem,
   type RequirementDetail,
+  type RequirementSummary,
   type RequirementTier,
+  type ThreadSummary,
 } from "../../../core/types.ts";
 import { api } from "../../api.ts";
 import {
@@ -90,6 +95,10 @@ export function CenterComposer({
   deliveryPreview,
   activeProjectId,
   activeThreadId,
+  scopedThreads,
+  allRequirements,
+  onStartNewRequirementThread,
+  onSelectRequirementThread,
   language,
   activeTaskRun,
   activeAskRunId,
@@ -131,6 +140,10 @@ export function CenterComposer({
   deliveryPreview?: DeliveryPreviewPayload;
   activeProjectId: string | null;
   activeThreadId: string | null;
+  scopedThreads?: ThreadSummary[];
+  allRequirements?: RequirementSummary[];
+  onStartNewRequirementThread?: () => void;
+  onSelectRequirementThread?: (threadId: string) => void;
   language: UiLanguage;
   activeTaskRun: AgentRunRecord | null;
   activeAskRunId: string | null;
@@ -230,7 +243,36 @@ export function CenterComposer({
   const attachmentPreviewsRef = useRef<Record<string, string>>({});
   const attachmentInputRef = useRef<HTMLInputElement | null>(null);
   const [dragOver, setDragOver] = useState(false);
+  const [mentionQuery, setMentionQuery] = useState<string | null>(null);
+  const [mentionIndex, setMentionIndex] = useState(0);
   const dragDepthRef = useRef(0);
+
+  const activeReqsForMention = useMemo(() => {
+    const list = (allRequirements ?? []).filter((r) => r.archivedAt === undefined && r.id !== d?.state.id);
+    if (mentionQuery === null) return [];
+    const q = mentionQuery.trim().toLowerCase();
+    const filtered = q
+      ? list.filter((r) => `${r.id} ${r.title}`.toLowerCase().includes(q))
+      : list;
+    return filtered.slice(0, 8);
+  }, [allRequirements, d?.state.id, mentionQuery]);
+
+  const detectMentionQuery = (text: string): string | null => {
+    if (activeIntent || canSteer) return null;
+    const match = /(?:^|[\s([{"'`（【，。；：、])@([^\s@]{0,24})$/.exec(text);
+    return match ? match[1]! : null;
+  };
+
+  const insertRequirementMention = (targetReqId: string) => {
+    const re = /(^|[\s([{"'`（【，。；：、])@[^\s@]{0,24}$/;
+    const next = re.test(threadDraft)
+      ? threadDraft.replace(re, `$1@${targetReqId} `)
+      : `${threadDraft}${threadDraft && !/\s$/.test(threadDraft) ? " " : ""}@${targetReqId} `;
+    setThreadDraft(activeProjectId, next);
+    if (reqId) setDiscussDraft(reqId, next);
+    setMentionQuery(null);
+    setMentionIndex(0);
+  };
 
   useEffect(() => {
     if (consoleSteerFocusNonce === 0) return;
@@ -514,8 +556,18 @@ export function CenterComposer({
           onValueChange={(next) => {
             setThreadDraft(activeProjectId, next);
             if (reqId) setDiscussDraft(reqId, next);
+            const mq = detectMentionQuery(next);
+            setMentionQuery(mq);
+            setMentionIndex(0);
           }}
           onSubmit={() => {
+            if (mentionQuery !== null && activeReqsForMention.length > 0) {
+              const picked = activeReqsForMention[Math.min(mentionIndex, activeReqsForMention.length - 1)];
+              if (picked) {
+                insertRequirementMention(picked.id);
+                return;
+              }
+            }
             if (activeIntent) {
               void handleIntentSubmit();
             } else if (canSteer) {
@@ -940,12 +992,62 @@ export function CenterComposer({
             </ComposerHeader>
           )}
 
+          {mentionQuery !== null && (
+            <div
+              className="mx-3 mb-1.5 rounded-xl border border-border bg-popover p-1 shadow-md"
+              data-testid="composer-mention-menu"
+            >
+              {activeReqsForMention.length === 0 ? (
+                <div className="px-2.5 py-1.5 text-xs text-muted-foreground">
+                  {t(language, "drawer.mentionEmpty")}
+                </div>
+              ) : (
+                <div className="flex max-h-44 flex-col gap-0.5 overflow-y-auto">
+                  {activeReqsForMention.map((item, idx) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      data-testid={`composer-mention-item-${item.id}`}
+                      className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors ${
+                        idx === mentionIndex ? "bg-accent text-accent-foreground" : "hover:bg-accent/60"
+                      }`}
+                      onMouseDown={(event) => {
+                        event.preventDefault();
+                        insertRequirementMention(item.id);
+                      }}
+                    >
+                      <span className="shrink-0 font-mono font-semibold text-primary">@{item.id}</span>
+                      <span className="min-w-0 flex-1 truncate text-foreground">{item.title}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
           <ComposerInput
             id="discuss-input"
             data-testid="discuss-input"
             className="center-composer-textarea"
             rows={2}
             placeholder={intentPlaceholder}
+            onKeyDown={(event) => {
+              if (mentionQuery === null) return;
+              if (event.key === "Escape") {
+                event.preventDefault();
+                setMentionQuery(null);
+              } else if (event.key === "ArrowDown" && activeReqsForMention.length > 0) {
+                event.preventDefault();
+                setMentionIndex((prev) => (prev + 1) % activeReqsForMention.length);
+              } else if (event.key === "ArrowUp" && activeReqsForMention.length > 0) {
+                event.preventDefault();
+                setMentionIndex((prev) => (prev - 1 + activeReqsForMention.length) % activeReqsForMention.length);
+              } else if (event.key === "Tab" && activeReqsForMention.length > 0) {
+                event.preventDefault();
+                const picked = activeReqsForMention[Math.min(mentionIndex, activeReqsForMention.length - 1)];
+                if (picked) insertRequirementMention(picked.id);
+              }
+            }}
             onPaste={(event) => {
               if (activeStreamRunId || canSteer) return;
               const files = extractClipboardFiles(event.clipboardData, language);
@@ -990,6 +1092,83 @@ export function CenterComposer({
               >
                 <Icon icon={attachmentUploading ? Loader2 : Paperclip} size={14} className={attachmentUploading ? "spin" : undefined} />
               </Button>
+              {(allRequirements ?? []).some((r) => r.archivedAt === undefined && r.id !== d?.state.id) && (
+                <Button
+                  size="icon-sm"
+                  type="button"
+                  variant="ghost"
+                  data-testid="composer-mention-btn"
+                  aria-label={t(language, "drawer.mentionBtnAria")}
+                  title={t(language, "drawer.mentionBtnAria")}
+                  disabled={busy || Boolean(activeStreamRunId || canSteer || activeIntent)}
+                  onClick={() => {
+                    if (mentionQuery !== null) {
+                      setMentionQuery(null);
+                      return;
+                    }
+                    const next = `${threadDraft}${threadDraft && !/\s$/.test(threadDraft) ? " " : ""}@`;
+                    setThreadDraft(activeProjectId, next);
+                    if (reqId) setDiscussDraft(reqId, next);
+                    setMentionQuery("");
+                    setMentionIndex(0);
+                  }}
+                >
+                  <Icon icon={AtSign} size={14} />
+                </Button>
+              )}
+              {d && onStartNewRequirementThread && (scopedThreads?.length ?? 0) > 0 && (
+                <Menu>
+                  <MenuTrigger
+                    render={
+                      <Button
+                        size="xs"
+                        type="button"
+                        variant="ghost"
+                        className="h-7 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
+                        data-testid="req-thread-switcher-btn"
+                        aria-label={t(language, "drawer.reqThreadsAria")}
+                        disabled={busy || Boolean(activeStreamRunId)}
+                      >
+                        <Icon icon={MessageSquare} size={14} />
+                        <span className="max-w-[110px] truncate">
+                          {activeThreadId
+                            ? scopedThreads?.find((thr) => thr.id === activeThreadId)?.title ||
+                              t(language, "drawer.scopeReq", { id: d.state.id })
+                            : t(language, "drawer.reqNewChat")}
+                        </span>
+                        <Icon icon={ChevronDown} size={14} />
+                      </Button>
+                    }
+                  />
+                  <MenuPopup align="start" side="top" sideOffset={6} className="min-w-52 max-w-72">
+                    <MenuItem
+                      nativeButton
+                      onClick={onStartNewRequirementThread}
+                      render={<button type="button" data-testid="req-new-thread-btn" />}
+                    >
+                      <Icon icon={MessageSquarePlus} size={14} />
+                      <span>{t(language, "drawer.reqNewChat")}</span>
+                    </MenuItem>
+                    {(scopedThreads ?? []).slice(0, 8).map((thr) => (
+                      <MenuItem
+                        key={thr.id}
+                        nativeButton
+                        onClick={() => onSelectRequirementThread?.(thr.id)}
+                        render={<button type="button" data-testid={`req-thread-option-${thr.id}`} />}
+                      >
+                        <Icon icon={MessageSquare} size={14} />
+                        <span className="truncate">{thr.title || thr.id}</span>
+                      </MenuItem>
+                    ))}
+                  </MenuPopup>
+                </Menu>
+              )}
+              <span
+                className="hidden 2xl:inline-flex shrink-0 items-center whitespace-nowrap rounded-md bg-muted/60 px-1.5 py-0.5 text-xs text-muted-foreground select-none"
+                data-testid="composer-scope-indicator"
+              >
+                {d ? t(language, "drawer.scopeReq", { id: d.state.id }) : t(language, "drawer.scopeProject")}
+              </span>
             </ComposerActionGroup>
 
             <ComposerActionGroup align="end">

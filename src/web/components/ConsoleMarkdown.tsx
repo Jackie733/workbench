@@ -23,6 +23,8 @@ export interface ConsoleMarkdownProps {
   text: string;
   language: UiLanguage;
   variant?: "message" | "thinking";
+  onOpenRequirement?: (reqId: string) => void;
+  onJumpAnchor?: (anchor: string, reqId?: string) => void;
 }
 
 const REMARK_PLUGINS = [remarkGfm];
@@ -125,7 +127,17 @@ function ConsoleCodeBlock({ code, lang, language }: { code: string; lang: string
   );
 }
 
-function createConsoleComponents(language: UiLanguage): Components {
+const REQ_CODE_RE = /^REQ-\d+$/;
+const DOC_ANCHOR_CODE_RE = /^(?:spec|design)\.md(?:#[^\s]+)?$/i;
+const WORKBENCH_DOC_FILE_RE = /\.workbench\/items\/(REQ-\d+)\/(spec|design)\.md(?:#([^\s]+))?$/i;
+
+function createConsoleComponents(
+  language: UiLanguage,
+  handlers?: {
+    onOpenRequirement?: (reqId: string) => void;
+    onJumpAnchor?: (anchor: string, reqId?: string) => void;
+  },
+): Components {
   return {
     h1: makeHeading(1),
     h2: makeHeading(2),
@@ -149,9 +161,37 @@ function createConsoleComponents(language: UiLanguage): Components {
         </ScrollArea>
       </div>
     ),
-    code: ({ node: _node, className, ...props }) => (
-      <code {...props} className={cn("console-inline-code", className)} />
-    ),
+    code: ({ node: _node, className, children, ...props }) => {
+      const raw = nodeText(children).trim();
+      if (!className && handlers?.onOpenRequirement && REQ_CODE_RE.test(raw)) {
+        return (
+          <button
+            type="button"
+            className="console-inline-code cursor-pointer hover:underline text-primary"
+            data-testid={`md-req-ref-${raw}`}
+            onClick={() => handlers.onOpenRequirement!(raw)}
+          >
+            {raw}
+          </button>
+        );
+      }
+      if (!className && handlers?.onJumpAnchor && DOC_ANCHOR_CODE_RE.test(raw)) {
+        return (
+          <button
+            type="button"
+            className="console-inline-code cursor-pointer hover:underline text-primary"
+            onClick={() => handlers.onJumpAnchor!(raw)}
+          >
+            {raw}
+          </button>
+        );
+      }
+      return (
+        <code {...props} className={cn("console-inline-code", className)}>
+          {children}
+        </code>
+      );
+    },
     pre: ({ node: _node, children }) => {
       const { code, lang } = extractCode(children);
       return <ConsoleCodeBlock code={code} lang={lang} language={language} />;
@@ -160,10 +200,30 @@ function createConsoleComponents(language: UiLanguage): Components {
       if (!href) return <span>{children}</span>;
       if (/^file:\/\//i.test(href)) {
         const fsPath = href.replace(/^file:\/\//i, "");
+        const docMatch = WORKBENCH_DOC_FILE_RE.exec(fsPath);
+        if (docMatch && handlers?.onJumpAnchor) {
+          const [, reqId, docKind, frag] = docMatch;
+          const anchor = frag ? `${docKind}.md#${frag}` : `${docKind}.md`;
+          return (
+            <button
+              type="button"
+              className="console-file-ref"
+              title={fsPath}
+              onClick={() => handlers.onJumpAnchor!(anchor, reqId)}
+            >
+              <span>{children}</span>
+            </button>
+          );
+        }
         return (
-          <span className="console-file-ref" title={fsPath}>
+          <button
+            type="button"
+            className="console-file-ref"
+            title={fsPath}
+            onClick={() => void copyTextToClipboard(fsPath)}
+          >
             <span>{children}</span>
-          </span>
+          </button>
         );
       }
       if (!/^(?:https?:|mailto:)/i.test(href)) return <span>{children}</span>;
@@ -254,8 +314,13 @@ export const ConsoleMarkdown = memo(function ConsoleMarkdown({
   text,
   language,
   variant = "message",
+  onOpenRequirement,
+  onJumpAnchor,
 }: ConsoleMarkdownProps) {
-  const components = useMemo(() => createConsoleComponents(language), [language]);
+  const components = useMemo(
+    () => createConsoleComponents(language, { onOpenRequirement, onJumpAnchor }),
+    [language, onOpenRequirement, onJumpAnchor],
+  );
   const normalized = useMemo(() => normalizeConsoleMarkdown(text), [text]);
   const blocks = useMemo(() => splitStreamingMarkdownBlocks(normalized), [normalized]);
   if (!normalized.trim()) return null;

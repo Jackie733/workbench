@@ -232,9 +232,11 @@ export function driveAcpProcess(
   let latestContextTokens: number | undefined;
   let roundUsage: RunTokenUsage | undefined;
   let accumulatedUsage: RunTokenUsage | undefined;
-  let previousRoundReply = "";
+  let lastInterruptedReply = "";
   const policy = resolvePermissionPolicy(options);
+  const completedRoundReplies: string[] = [];
   const replySegments: string[] = [];
+  const postToolReplySegments: string[] = [];
   const pendingSteers: Array<{ steerId: string; text: string }> = [];
   const pending = new Map<number, PendingRpc>();
   const activeTools = new Map<string, ActiveToolState>();
@@ -272,6 +274,7 @@ export function driveAcpProcess(
       });
       options.onDisplayText?.(`${clean}\n`);
       replySegments.push(clean);
+      postToolReplySegments.push(clean);
     }
     textBuf = "";
   };
@@ -378,8 +381,10 @@ export function driveAcpProcess(
         return;
       }
 
-      if (result.reason) {
-        pendingSteers.push({ steerId: `approval-${String(id)}`, text: `审批拒绝理由：${result.reason}` });
+      // 仅人类在 L3 交互审批中明确拒绝并填写指导理由时，才将理由作为引导回传给模型；
+      // L2 策略自动拒绝（auto_denied）绝不注入 pendingSteers，避免在回合结束后凭空触发隐形第二轮。
+      if (result.tier === "L3" && result.resolution === "denied" && result.reason?.trim()) {
+        pendingSteers.push({ steerId: `approval-${String(id)}`, text: `审批拒绝理由：${result.reason.trim()}` });
       }
       const rejectOpt = opts.find((o) => o?.kind === "reject_once" && typeof o.optionId === "string");
       if (!cancelled && rejectOpt && typeof rejectOpt.optionId === "string") {
@@ -442,6 +447,8 @@ export function driveAcpProcess(
 
     if (kind === "tool_call") {
       flushBuffers();
+      // 工具调用之前的过渡旁白保留在 trace 中供折叠步骤查看，不混入最终正式答复正文。
+      postToolReplySegments.length = 0;
       ensureTurnStarted();
       const callId =
         typeof update.toolCallId === "string" && update.toolCallId
@@ -495,6 +502,8 @@ export function driveAcpProcess(
       const isTerminal = status === "completed" || status === "failed" || status === "cancelled";
 
       if (!existing && callId) {
+        flushBuffers();
+        postToolReplySegments.length = 0;
         const rawTitle = typeof update.title === "string" && update.title.trim() ? update.title.trim() : "";
         const toolKind = typeof update.kind === "string" ? update.kind : "";
         const toolName = rawTitle || toolKind || "tool";
@@ -905,21 +914,32 @@ export function driveAcpProcess(
           turnOpen = false;
         }
 
+        const wasCancelledForSteer = steerCancelInFlight;
         const canContinueForSteer =
           pendingSteers.length > 0 &&
           !cancelled &&
           !closed &&
-          (!promptErr || (steerCancelInFlight && isSteerCancelError(promptErr)));
+          (!promptErr || (wasCancelledForSteer && isSteerCancelError(promptErr)));
+
+        const currentRoundReply = (
+          postToolReplySegments.join("\n\n").trim() ||
+          replySegments[replySegments.length - 1]?.trim() ||
+          ""
+        ).trim();
 
         if (canContinueForSteer) {
           const batch = pendingSteers.splice(0);
           steerCancelInFlight = false;
           activeTools.clear();
-          const roundReply = replySegments.join("\n\n").trim();
-          if (roundReply) {
-            previousRoundReply = roundReply;
+          if (currentRoundReply) {
+            if (wasCancelledForSteer) {
+              lastInterruptedReply = currentRoundReply;
+            } else {
+              completedRoundReplies.push(currentRoundReply);
+            }
           }
           replySegments.length = 0;
+          postToolReplySegments.length = 0;
           currentPromptText = batch.length === 1 ? batch[0]!.text : batch.map((item) => item.text).join("\n\n");
           continue;
         }
@@ -928,11 +948,14 @@ export function driveAcpProcess(
         if (promptErr) {
           throw promptErr;
         }
+        if (currentRoundReply) {
+          completedRoundReplies.push(currentRoundReply);
+        }
         runFinished = true;
         break;
       }
 
-      const finalReply = replySegments.join("\n\n").trim() || previousRoundReply;
+      const finalReply = completedRoundReplies.join("\n\n").trim() || lastInterruptedReply;
       if (finalReply) {
         options.onReplyText?.(finalReply);
       }

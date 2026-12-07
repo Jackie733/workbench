@@ -265,13 +265,38 @@ describe("hub/approval_broker", () => {
     });
     expect(roWrite).toMatchObject({ allowed: false, tier: "L2", resolution: "auto_denied", ruleKey: "deny:read_only" });
 
-    const roCmd = await broker.evaluate("RUN-RO", {
+    // 只读模式放行仓库内安全的只读 Shell 命令，但硬拒绝写入、非只读命令与越界读取
+    const roSafeCmd = await broker.evaluate("RUN-RO", {
       protocol: "acp",
       kind: "command",
       toolName: "bash",
-      command: "ls -la",
+      command: "ls -la && git log -n 5 && wc -l README.md",
     });
-    expect(roCmd).toMatchObject({ allowed: false, tier: "L2", resolution: "auto_denied", ruleKey: "deny:read_only" });
+    expect(roSafeCmd).toMatchObject({ allowed: true, tier: "L1", resolution: "auto_allowed" });
+
+    const roMutatingCmd = await broker.evaluate("RUN-RO", {
+      protocol: "acp",
+      kind: "command",
+      toolName: "bash",
+      command: "touch new.ts",
+    });
+    expect(roMutatingCmd).toMatchObject({ allowed: false, tier: "L2", resolution: "auto_denied", ruleKey: "deny:read_only" });
+
+    const roRedirectCmd = await broker.evaluate("RUN-RO", {
+      protocol: "acp",
+      kind: "command",
+      toolName: "bash",
+      command: "echo hi > out.txt",
+    });
+    expect(roRedirectCmd).toMatchObject({ allowed: false, tier: "L2", resolution: "auto_denied", ruleKey: "deny:read_only" });
+
+    const roOutsideCmd = await broker.evaluate("RUN-RO", {
+      protocol: "acp",
+      kind: "command",
+      toolName: "bash",
+      command: "cat /etc/hosts",
+    });
+    expect(roOutsideCmd).toMatchObject({ allowed: false, tier: "L2", resolution: "auto_denied", ruleKey: "deny:read_only" });
 
     const roRead = await broker.evaluate("RUN-RO", {
       protocol: "acp",

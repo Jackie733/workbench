@@ -151,6 +151,7 @@ export function computeThreadSummary(thread: ProjectThread): ThreadSummary {
     createdAt: thread.createdAt,
     updatedAt: thread.updatedAt,
     messageCount: thread.messages.length,
+    ...(thread.requirementId ? { requirementId: thread.requirementId } : {}),
     relatedReqIds: [...thread.relatedReqIds],
     pendingActionCount,
     ...(thread.archived ? { archived: true } : {}),
@@ -349,24 +350,35 @@ function cleanupEmptyThreadAttachmentsRoot(base: string, threadId: string): void
 
 export function listProjectThreads(
   root: string,
-  opts: { includeArchived?: boolean } = {},
+  opts: { includeArchived?: boolean; requirementId?: string | null } = {},
 ): ThreadSummary[] {
   const base = canonicalRoot(root);
   assertInitialized(base);
   const index = readThreadsIndexSafe(base);
-  const items = opts.includeArchived ? index.threads : index.threads.filter((t) => !t.archived);
+  let items = opts.includeArchived ? index.threads : index.threads.filter((t) => !t.archived);
+  if (opts.requirementId === null) {
+    items = items.filter((t) => !t.requirementId);
+  } else if (typeof opts.requirementId === "string" && opts.requirementId.trim()) {
+    const reqId = assertRequirementId(opts.requirementId.trim());
+    items = items.filter((t) => t.requirementId === reqId);
+  }
   return sortThreadSummaries(items);
 }
 
 export async function createProjectThread(
   root: string,
-  opts: { title?: string } = {},
+  opts: { title?: string; requirementId?: string } = {},
 ): Promise<ProjectThread> {
   const base = canonicalRoot(root);
   assertInitialized(base);
   const cleanTitle = opts.title?.trim() ? opts.title.replace(/\s+/g, " ").trim() : "";
   if (cleanTitle && !isSafeText(cleanTitle, 200)) {
     throw new WorkbenchError("invalid_input", "话题标题无效或过长");
+  }
+  const boundReqId = opts.requirementId?.trim() ? assertRequirementId(opts.requirementId.trim()) : undefined;
+  if (boundReqId) {
+    // 校验目标需求存在，防止绑定到无效需求 ID
+    getRequirement(base, boundReqId);
   }
 
   return withProjectWriteLock(base, () => {
@@ -382,7 +394,8 @@ export async function createProjectThread(
       revision: 1,
       createdAt: now,
       updatedAt: now,
-      relatedReqIds: [],
+      ...(boundReqId ? { requirementId: boundReqId } : {}),
+      relatedReqIds: boundReqId ? [boundReqId] : [],
       messages: [],
       agentRuns: [],
     };
@@ -505,6 +518,10 @@ export async function appendThreadMessage(
   assertThreadId(threadId);
 
   const focusedReqId = entry.focusedReqId?.trim() ? assertRequirementId(entry.focusedReqId.trim()) : undefined;
+  const referencedReqIds =
+    Array.isArray(entry.referencedReqIds) && entry.referencedReqIds.length > 0
+      ? Array.from(new Set(entry.referencedReqIds.map((id) => assertRequirementId(id.trim())))).slice(0, 20)
+      : undefined;
   const anchor = entry.anchor?.trim() ? entry.anchor.trim().slice(0, 200) : undefined;
   const rawMessage = entry.message ?? "";
   const trimmedMsg = rawMessage.trim();
@@ -558,6 +575,7 @@ export async function appendThreadMessage(
       }
     }
 
+    const effectiveFocusedReqId = current.requirementId ?? focusedReqId;
     const message: ThreadMessage = {
       id: messageId,
       at: now,
@@ -565,7 +583,8 @@ export async function appendThreadMessage(
       message: safeMessage,
       ...(entry.source ? { source: entry.source } : {}),
       ...(steerId ? { steerId } : {}),
-      ...(focusedReqId ? { focusedReqId } : {}),
+      ...(effectiveFocusedReqId ? { focusedReqId: effectiveFocusedReqId } : {}),
+      ...(referencedReqIds && referencedReqIds.length > 0 ? { referencedReqIds } : {}),
       ...(anchor ? { anchor } : {}),
       ...(entry.harness?.trim() ? { harness: entry.harness.trim().slice(0, 64) } : {}),
       ...(entry.model?.trim() ? { model: entry.model.trim().slice(0, 200) } : {}),
@@ -589,7 +608,9 @@ export async function appendThreadMessage(
         : current.title;
 
     const nextRelated = mergeReqIds(current.relatedReqIds, [
-      focusedReqId,
+      current.requirementId,
+      effectiveFocusedReqId,
+      ...(referencedReqIds ?? []),
       ...collectActionReqIds(validatedActions),
     ]);
 

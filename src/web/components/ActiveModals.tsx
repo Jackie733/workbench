@@ -63,7 +63,11 @@ export function ActiveModal({ m }: { m: NonNullable<ModalState> }) {
   const modalRequirementId = m.kind === "link_issue" ? m.requirementId : selectedId;
   const runLock = useRequirementRunLock(modalRequirementId);
   const askLock = useRequirementAskRun(modalRequirementId);
-  const { activeThreadId } = useActiveThreadId(effectiveProjectId, Boolean(!noHubProject && project?.initialized));
+  const { activeThreadId } = useActiveThreadId(
+    effectiveProjectId,
+    Boolean(!noHubProject && project?.initialized),
+    selectedId,
+  );
   const threadRunLock = useThreadRun(activeThreadId);
   const { data: deliveryPreview } = useDeliveryQuery(
     activeProjectId,

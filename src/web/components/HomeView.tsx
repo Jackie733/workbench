@@ -305,7 +305,8 @@ export function HomeView(props: HomeViewProps = {}) {
 
   const visible = useMemo(() => filteredItems(listSource, query, language), [listSource, query, language]);
   const visibleThreads = useMemo(() => {
-    const rawThreads = threadsData?.threads ?? [];
+    // 左侧项目话题列表仅展示项目全局自由会话，需求专属会话归属各自需求详情页。
+    const rawThreads = (threadsData?.threads ?? []).filter((thr) => !thr.requirementId);
     if (scope === "decisions" || scope === "done") return [];
     const q = query.trim().toLowerCase();
     if (!q) return rawThreads;

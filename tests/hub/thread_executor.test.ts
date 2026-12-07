@@ -6,7 +6,7 @@ import * as path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { approveDesign, createRequirement, getRequirement, initProject, listRequirements, propose } from "../../src/core/engine.ts";
 import { WorkbenchError } from "../../src/core/errors.ts";
-import { appendThreadMessage, createProjectThread, getProjectThread, reserveThreadProviderDispatch, updateThreadProviderSession } from "../../src/core/threads.ts";
+import { appendThreadMessage, createProjectThread, getProjectThread, listProjectThreads, reserveThreadProviderDispatch, updateThreadProviderSession } from "../../src/core/threads.ts";
 import { stageUpload } from "../../src/core/attachments.ts";
 import { buildProjectThreadPrompt, HubExecutor, type RunExecutorEvent } from "../../src/hub/executor.ts";
 
@@ -59,7 +59,8 @@ describe("hub/thread_executor", () => {
       outputLanguage: "zh-CN",
     });
 
-    expect(firstPrompt).toContain("严格只读");
+    expect(firstPrompt).toContain("只读");
+    expect(firstPrompt).toContain("不要在正文中复述系统规则");
     expect(firstPrompt).toContain("workbench-actions");
     expect(firstPrompt).toContain("REQ-001 | planning | feature | standard");
     expect(firstPrompt).toContain("**当前聚焦需求**：REQ-001");
@@ -937,4 +938,95 @@ describe("hub/thread_executor", () => {
     expect(deltaPrompt).toContain("[附件: composer-shot.png、error.log]");
     expect(deltaPrompt).toContain("历史消息附件路径");
   }, 30_000);
+
+  test("双作用域隔离：需求专属会话不注入无关需求列表，项目全局会话支持 @REQ-xxx 显式引用", async () => {
+    const hubDir = makeTempDir("wb-dual-scope-hub-");
+    process.env.WORKBENCH_HUB_DIR = hubDir;
+    const repo = makeGitRepo();
+    await initProject(repo, {
+      name: "DualScopeDemo",
+      privacyMode: "local",
+      routing: {
+        defaultLead: { primary: { harness: "agy", model: "gemini-4-argon" }, fallbacks: [] },
+        sotaLead: { primary: { harness: "agy", model: "gemini-4-argon" }, fallbacks: [] },
+        reviewer: { primary: { harness: "codex", model: "gpt-6-astra" }, fallbacks: [] },
+        autoReview: false,
+        autoHeal: false,
+      },
+    });
+    await createRequirement(repo, { title: "鉴权改造", goal: "实现跨源令牌鉴权" });
+    await createRequirement(repo, { title: "无关的图表优化", goal: "优化折线图渲染性能" });
+
+    const reqThread = await createProjectThread(repo, { requirementId: "REQ-001" });
+    const projThread = await createProjectThread(repo, { title: "全局架构讨论" });
+
+    expect(reqThread.requirementId).toBe("REQ-001");
+    expect(projThread.requirementId).toBeUndefined();
+    expect(listProjectThreads(repo, { requirementId: "REQ-001" }).map((t) => t.id)).toEqual([reqThread.id]);
+    expect(listProjectThreads(repo, { requirementId: null }).map((t) => t.id)).toEqual([projThread.id]);
+
+    const promptsSeen: string[] = [];
+    const executor = new HubExecutor({
+      initialHarnesses: [
+        {
+          id: "agy",
+          label: "AGY",
+          subscription: "Pro",
+          installed: true,
+          executable: "agy",
+          models: [{ id: "gemini-4-argon", tier: "sota", source: "detected" }],
+          defaultModel: "gemini-4-argon",
+          detectedAt: Date.now(),
+        },
+      ],
+      commandBuilder: (_target, ctx) => {
+        promptsSeen.push(ctx.prompt);
+        return {
+          command: process.execPath,
+          args: [
+            "-e",
+            `console.log(JSON.stringify({event:"step_update",step_update:{conversation_id:"ses-scope",step_index:1,state:"ACTIVE",step_type:"agent_response",text_delta:"已收到。"}}));`,
+          ],
+          displayCommand: "mock-scope-reply",
+        };
+      },
+    });
+
+    const waitIdle = async () => {
+      const deadline = Date.now() + 8000;
+      while (executor.getActiveRuns(repo).length > 0 && Date.now() < deadline) {
+        await delay(20);
+      }
+    };
+
+    // 1. 需求专属会话：只包含 REQ-001，绝不注入无关的 REQ-002 或全项目需求概览索引
+    await executor.startThreadRun({
+      root: repo,
+      threadId: reqThread.id,
+      message: "这个需求的难点在哪里？",
+      focusedReqId: "REQ-002", // 即使误传其他 focusedReqId，也应被锁定回 REQ-001
+    });
+    await waitIdle();
+
+    const reqPrompt = promptsSeen[0]!;
+    expect(reqPrompt).toContain("**当前聚焦需求**：REQ-001");
+    expect(reqPrompt).not.toContain("需求概览索引");
+    expect(reqPrompt).not.toContain("无关的图表优化");
+    expect(reqPrompt).not.toContain("REQ-002");
+
+    // 2. 项目全局会话：通过 @REQ-002 显式引用需求，消息持久化 referencedReqIds 且 prompt 精准指向 REQ-002
+    await executor.startThreadRun({
+      root: repo,
+      threadId: projThread.id,
+      message: "对比一下 @REQ-002 和整体性能路线",
+    });
+    await waitIdle();
+
+    const projPrompt = promptsSeen[1]!;
+    expect(projPrompt).toContain("**引用需求**：REQ-002（无关的图表优化）");
+    expect(projPrompt).toContain(".workbench/items/REQ-002/spec.md");
+    const savedProjThread = getProjectThread(repo, projThread.id);
+    const humanMsg = savedProjThread.messages.find((m) => m.actor === "human");
+    expect(humanMsg?.referencedReqIds).toEqual(["REQ-002"]);
+  }, 20_000);
 });

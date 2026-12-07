@@ -65,6 +65,7 @@ describe("Ask prompt hygiene & OpenCode ACP streaming", () => {
       mockScript,
       `
 import readline from "node:readline";
+import { createHash } from "node:crypto";
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
 const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
 const permOutcomes = {};
@@ -310,6 +311,7 @@ rl.on("line", (line) => {
       mockScript,
       `
 import readline from "node:readline";
+import { createHash } from "node:crypto";
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
 const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
 let approvalDecision = null;
@@ -488,5 +490,195 @@ echo '{"type":"turn.completed"}'
     expect(detail.state.discussions?.some((d) => d.actor === "agent" && d.message.includes("EXEC_FALLBACK_OK"))).toBe(
       true,
     );
+  });
+
+  test("ACP L2 auto_denied does not spawn phantom turn 2 and strips pre-tool commentary from final reply while preserving trace", async () => {
+    const scriptDir = fs.mkdtempSync(path.join(os.tmpdir(), "wb-acp-l2-"));
+    tempDirs.push(scriptDir);
+    const mockScript = path.join(scriptDir, "mock-acp-l2.mjs");
+    fs.writeFileSync(
+      mockScript,
+      `
+import readline from "node:readline";
+import { createHash } from "node:crypto";
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+let promptCount = 0;
+
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.id !== undefined && !msg.method) {
+    // Permission response received; now emit clean final answer after tool completes
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: { sessionId: "ses_l2", update: { sessionUpdate: "tool_call_update", toolCallId: "tc-bad", status: "failed", rawOutput: "Permission denied" } },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: { sessionId: "ses_l2", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "## 结论\\n这是最终正式回答。" } } },
+    });
+    send({ jsonrpc: "2.0", id: globalThis.__promptId, result: { stopReason: "end_turn" } });
+    return;
+  }
+  if (msg.method === "initialize") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } });
+  } else if (msg.method === "session/new") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "ses_l2", configOptions: [] } });
+  } else if (msg.method === "session/prompt") {
+    promptCount += 1;
+    globalThis.__promptId = msg.id;
+    if (promptCount === 1) {
+      send({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: { sessionId: "ses_l2", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "我先核对文档和代码。" } } },
+      });
+      send({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: { sessionId: "ses_l2", update: { sessionUpdate: "tool_call", toolCallId: "tc-bad", title: "bash", kind: "execute", rawInput: { command: "touch bad.ts" } } },
+      });
+      send({
+        jsonrpc: "2.0",
+        id: 501,
+        method: "session/request_permission",
+        params: {
+          sessionId: "ses_l2",
+          toolCall: { toolCallId: "tc-bad", title: "bash", kind: "execute", rawInput: { command: "touch bad.ts" } },
+          options: [{ optionId: "reject-once", kind: "reject_once" }],
+        },
+      });
+    } else {
+      // Should NEVER happen for L2 auto_denied!
+      send({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: { sessionId: "ses_l2", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "收到，后续保持只读。" } } },
+      });
+      send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+    }
+  }
+});
+`,
+      "utf8",
+    );
+
+    const child = spawn(process.execPath, [mockScript], { stdio: ["pipe", "pipe", "pipe"] });
+    const traceEvents: Array<{ type: string; text?: string }> = [];
+    let finalReply = "";
+
+    const handle = driveAcpProcess(
+      child,
+      {
+        cwd: scriptDir,
+        prompt: "这个需求的难点在哪里？",
+        permissionPolicy: "read_only",
+        onApprovalRequest: async () => ({
+          allowed: false,
+          tier: "L2",
+          resolution: "auto_denied",
+          ruleKey: "deny:read_only",
+          reason: "只读模式禁止修改文件或执行非只读命令",
+        }),
+        onTraceEvent: (ev) => {
+          traceEvents.push({ type: ev.type, ...(ev.type === "assistant.message" ? { text: ev.text } : {}) });
+        },
+        onReplyText: (text) => {
+          finalReply = text;
+        },
+      },
+      OPENCODE_ACP_PROFILE,
+    );
+
+    const res = await handle.done;
+    expect(res.exitCode).toBe(0);
+    // 绝不触发幽灵 Turn 2，且只保留工具之后的正式答复
+    expect(finalReply).toBe("## 结论\n这是最终正式回答。");
+    expect(finalReply).not.toContain("我先核对文档和代码");
+    expect(finalReply).not.toContain("收到，后续保持只读");
+    // 中间旁白仍完整保存在 trace 中供折叠步骤查看
+    const assistantTraceTexts = traceEvents.filter((e) => e.type === "assistant.message").map((e) => e.text);
+    expect(assistantTraceTexts).toEqual(["我先核对文档和代码。", "## 结论\n这是最终正式回答。"]);
+    expect(traceEvents.filter((e) => e.type === "turn.start")).toHaveLength(1);
+  });
+
+  test("Codex strips pre-tool commentary from final reply while preserving all messages in trace, and ignores L2 auto_denied steer", async () => {
+    const scriptDir = fs.mkdtempSync(path.join(os.tmpdir(), "wb-codex-clean-"));
+    tempDirs.push(scriptDir);
+    const mockScript = path.join(scriptDir, "mock-codex-clean.mjs");
+    fs.writeFileSync(
+      mockScript,
+      `
+import readline from "node:readline";
+import { createHash } from "node:crypto";
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+let steerReceived = false;
+
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.id !== undefined && !msg.method) {
+    // approval declined; continue turn
+    send({ jsonrpc: "2.0", method: "item/completed", params: { threadId: "thr_c", turnId: "t1", item: { id: "cmd_1", type: "commandExecution", command: "touch bad.ts", exitCode: 1 } } });
+    send({ jsonrpc: "2.0", method: "item/completed", params: { threadId: "thr_c", turnId: "t1", item: { id: "msg_final", type: "agentMessage", text: "正式结论：steer=" + steerReceived } } });
+    send({ jsonrpc: "2.0", method: "turn/completed", params: { threadId: "thr_c", turn: { id: "t1", status: "completed" } } });
+    return;
+  }
+  if (msg.method === "initialize") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { userAgent: "codex/test" } });
+  } else if (msg.method === "thread/start") {
+    globalThis.__approvalHooks = msg.params?.config?.hooks;
+    send({ jsonrpc: "2.0", id: msg.id, result: { thread: { id: "thr_c" } } });
+  } else if (msg.method === "hooks/list") {
+    const h = globalThis.__approvalHooks;
+    const state = Object.values(h?.state || {})[0];
+    send({ jsonrpc: "2.0", id: msg.id, result: { data: [{ hooks: [{ command: h?.PreToolUse?.[0]?.hooks?.[0]?.command, enabled: true, trustStatus: "trusted", currentHash: state?.trusted_hash }] }] } });
+  } else if (msg.method === "turn/steer") {
+    steerReceived = true;
+    send({ jsonrpc: "2.0", id: msg.id, result: {} });
+  } else if (msg.method === "turn/start") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { turn: { id: "t1", status: "inProgress" } } });
+    send({ jsonrpc: "2.0", method: "turn/started", params: { threadId: "thr_c", turn: { id: "t1" } } });
+    send({ jsonrpc: "2.0", method: "item/completed", params: { threadId: "thr_c", turnId: "t1", item: { id: "msg_pre", type: "agentMessage", text: "我先只读核对源码。" } } });
+    send({ jsonrpc: "2.0", method: "item/started", params: { threadId: "thr_c", turnId: "t1", item: { id: "cmd_1", type: "commandExecution", command: "touch bad.ts" } } });
+    send({ jsonrpc: "2.0", id: 701, method: "item/commandExecution/requestApproval", params: { threadId: "thr_c", turnId: "t1", itemId: "cmd_1", command: "touch bad.ts" } });
+  }
+});
+`,
+      "utf8",
+    );
+
+    const child = spawn(process.execPath, [mockScript], { stdio: ["pipe", "pipe", "pipe"] });
+    const traceTexts: string[] = [];
+    let finalReply = "";
+
+    const handle = driveCodexAppServerProcess(child, {
+      cwd: scriptDir,
+      prompt: "分析延迟原因",
+      permissionPolicy: "read_only",
+      onApprovalRequest: async () => ({
+        allowed: false,
+        tier: "L2",
+        resolution: "auto_denied",
+        ruleKey: "deny:read_only",
+        reason: "只读模式禁止修改文件或执行非只读命令",
+      }),
+      onTraceEvent: (ev) => {
+        if (ev.type === "assistant.message") traceTexts.push(ev.text);
+      },
+      onReplyText: (text) => {
+        finalReply = text;
+      },
+    });
+
+    const res = await handle.done;
+    expect(res.exitCode).toBe(0);
+    expect(finalReply).toBe("正式结论：steer=false");
+    expect(finalReply).not.toContain("我先只读核对源码");
+    expect(traceTexts).toEqual(["我先只读核对源码。", "正式结论：steer=false"]);
   });
 });

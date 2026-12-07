@@ -94,6 +94,7 @@ export {
   useThreadQuery,
   useActiveThreadId,
   startNewProjectThread,
+  startNewRequirementThread,
   cancelThreadRunAction,
   steerThreadRunAction,
   renameProjectThread,

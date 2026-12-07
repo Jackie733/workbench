@@ -35,15 +35,29 @@ export function useThreadQuery(activeProjectId: string | null, threadId: string 
   });
 }
 
-export function useActiveThreadId(activeProjectId: string | null, enabled: boolean): {
+export function useActiveThreadId(
+  activeProjectId: string | null,
+  enabled: boolean,
+  requirementId?: string | null,
+): {
   activeThreadId: string | null;
   threads: ThreadSummary[];
   isLoading: boolean;
 } {
   const projectKey = activeProjectId || "__local__";
-  const selected = useUiStore((s) => s.activeThreadIdByProject[projectKey]);
+  const reqScopeKey = requirementId ? `${projectKey}::${requirementId}` : null;
+  const selectedProjectThread = useUiStore((s) => s.activeThreadIdByProject[projectKey]);
+  const selectedReqThread = useUiStore((s) => (reqScopeKey ? s.activeThreadIdByRequirement[reqScopeKey] : undefined));
+  const selected = requirementId ? selectedReqThread : selectedProjectThread;
   const { data, isLoading } = useThreadsQuery(activeProjectId, enabled);
-  const threads = data?.threads ?? [];
+  const allThreads = data?.threads ?? [];
+  const threads = useMemo(
+    () =>
+      requirementId
+        ? allThreads.filter((t) => t.requirementId === requirementId)
+        : allThreads.filter((t) => !t.requirementId),
+    [allThreads, requirementId],
+  );
 
   const activeThreadId = useMemo(() => {
     if (selected === null) return null;
@@ -53,10 +67,17 @@ export function useActiveThreadId(activeProjectId: string | null, enabled: boole
       const cachedThread = queryClient.getQueryData<{ thread: ProjectThread }>(
         queryKeys.thread(activeProjectId, selected),
       );
-      if (cachedThread?.thread) return selected;
+      if (
+        cachedThread?.thread &&
+        (requirementId
+          ? cachedThread.thread.requirementId === requirementId
+          : !cachedThread.thread.requirementId)
+      ) {
+        return selected;
+      }
     }
     return threads[0]?.id ?? null;
-  }, [selected, data, threads, activeProjectId]);
+  }, [selected, data, threads, activeProjectId, requirementId]);
 
   return { activeThreadId, threads, isLoading };
 }
@@ -66,9 +87,29 @@ function resolveCurrentThreadIdForProject(projectId: string | null): string | nu
   const projectKey = projectId || "__local__";
   const explicit = ui.activeThreadIdByProject[projectKey];
   if (explicit === null) return null;
-  if (typeof explicit === "string") return explicit;
   const cached = queryClient.getQueryData<{ threads: ThreadSummary[] }>(queryKeys.threads(projectId));
-  return cached?.threads?.[0]?.id ?? null;
+  const projectThreads = (cached?.threads ?? []).filter((t) => !t.requirementId);
+  if (typeof explicit === "string") {
+    if (!cached || projectThreads.some((t) => t.id === explicit)) return explicit;
+    const cachedThread = queryClient.getQueryData<{ thread: ProjectThread }>(queryKeys.thread(projectId, explicit));
+    if (cachedThread?.thread && !cachedThread.thread.requirementId) return explicit;
+  }
+  return projectThreads[0]?.id ?? null;
+}
+
+function resolveCurrentThreadIdForRequirement(projectId: string | null, requirementId: string): string | null {
+  const ui = useUiStore.getState();
+  const projectKey = projectId || "__local__";
+  const explicit = ui.activeThreadIdByRequirement[`${projectKey}::${requirementId}`];
+  if (explicit === null) return null;
+  const cached = queryClient.getQueryData<{ threads: ThreadSummary[] }>(queryKeys.threads(projectId));
+  const reqThreads = (cached?.threads ?? []).filter((t) => t.requirementId === requirementId);
+  if (typeof explicit === "string") {
+    if (!cached || reqThreads.some((t) => t.id === explicit)) return explicit;
+    const cachedThread = queryClient.getQueryData<{ thread: ProjectThread }>(queryKeys.thread(projectId, explicit));
+    if (cachedThread?.thread && cachedThread.thread.requirementId === requirementId) return explicit;
+  }
+  return reqThreads[0]?.id ?? null;
 }
 
 export function startNewProjectThread(): void {
@@ -79,6 +120,12 @@ export function startNewProjectThread(): void {
   ui.setSuppressDefaultSelection(true);
   ui.setThreadFocusMode(true);
   ui.setActiveThreadId(scope.projectId, null);
+}
+
+export function startNewRequirementThread(requirementId: string): void {
+  const ui = useUiStore.getState();
+  const scope = resolveRunScope();
+  ui.setActiveThreadIdForRequirement(scope.projectId, requirementId, null);
 }
 
 export async function cancelThreadRunAction(threadId: string, runId: string): Promise<void> {
@@ -134,8 +181,17 @@ export async function deleteProjectThreadAction(threadId: string): Promise<boole
   const res = await runBusy(() => api.deleteThread(threadId, requestProjectId));
   if (!res) return false;
   const cached = queryClient.getQueryData<{ threads: ThreadSummary[] }>(queryKeys.threads(scope.projectId));
-  const nextId = cached?.threads.find((t) => t.id !== threadId)?.id ?? null;
-  ui.setActiveThreadId(scope.projectId, nextId);
+  const deletedMeta = cached?.threads.find((t) => t.id === threadId);
+  const cachedThread = queryClient.getQueryData<{ thread: ProjectThread }>(queryKeys.thread(scope.projectId, threadId));
+  const boundReqId = deletedMeta?.requirementId ?? cachedThread?.thread?.requirementId;
+  if (boundReqId) {
+    const nextId =
+      cached?.threads.find((t) => t.id !== threadId && t.requirementId === boundReqId)?.id ?? null;
+    ui.setActiveThreadIdForRequirement(scope.projectId, boundReqId, nextId);
+  } else {
+    const nextId = cached?.threads.find((t) => t.id !== threadId && !t.requirementId)?.id ?? null;
+    ui.setActiveThreadId(scope.projectId, nextId);
+  }
   queryClient.removeQueries({ queryKey: queryKeys.thread(scope.projectId, threadId) });
 
   ui.showToastKey("drawer.threadDeleted");
@@ -145,6 +201,7 @@ export async function deleteProjectThreadAction(threadId: string): Promise<boole
 export async function sendProjectThreadMessage(opts?: {
   message?: string;
   focusedReqId?: string | null;
+  referencedReqIds?: string[];
   anchor?: string;
   forceFreshSession?: boolean;
   threadId?: string | null;
@@ -175,17 +232,25 @@ export async function sendProjectThreadMessage(opts?: {
   }
 
   let targetThreadId =
-    opts?.threadId !== undefined ? opts.threadId : resolveCurrentThreadIdForProject(scope.projectId);
+    opts?.threadId !== undefined
+      ? opts.threadId
+      : focusedReqId
+        ? resolveCurrentThreadIdForRequirement(scope.projectId, focusedReqId)
+        : resolveCurrentThreadIdForProject(scope.projectId);
 
   if (targetThreadId && findActiveProjectThreadRun(targetThreadId, scope.projectId)) {
     ui.showToastKey("toast.askRunning", undefined, true);
     return false;
   }
 
-  // 即将新建话题时先把当前项目固定为“新对话”草稿，避免线程列表稍后返回时
+  // 即将新建话题时先把当前作用域固定为“新对话”草稿，避免线程列表稍后返回时
   // useActiveThreadId 回落到最近话题，短暂闪现旧会话历史再被新话题替换。
   if (!targetThreadId) {
-    ui.setActiveThreadId(scope.projectId, null);
+    if (focusedReqId) {
+      ui.setActiveThreadIdForRequirement(scope.projectId, focusedReqId, null);
+    } else {
+      ui.setActiveThreadId(scope.projectId, null);
+    }
   }
 
   const hub = queryClient.getQueryData<HubStateResponse>(queryKeys.hubState);
@@ -221,9 +286,16 @@ export async function sendProjectThreadMessage(opts?: {
   let requestStartedAt = 0;
   const res = await runBusy(async () => {
     if (!targetThreadId) {
-      const created = await api.createThread({}, scope.projectId);
+      const created = await api.createThread(
+        focusedReqId ? { requirementId: focusedReqId } : {},
+        scope.projectId,
+      );
       targetThreadId = created.thread.id;
-      ui.setActiveThreadId(scope.projectId, targetThreadId);
+      if (focusedReqId) {
+        ui.setActiveThreadIdForRequirement(scope.projectId, focusedReqId, targetThreadId);
+      } else {
+        ui.setActiveThreadId(scope.projectId, targetThreadId);
+      }
     }
     if (findActiveProjectThreadRun(targetThreadId, scope.projectId)) {
       ui.showToastKey("toast.askRunning", undefined, true);
@@ -233,6 +305,9 @@ export async function sendProjectThreadMessage(opts?: {
     return api.sendThreadMessage(targetThreadId, {
       message: msg,
       focusedReqId,
+      ...(opts?.referencedReqIds && opts.referencedReqIds.length > 0
+        ? { referencedReqIds: opts.referencedReqIds }
+        : {}),
       anchor,
       ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
       harness: selectedRunnerKey ? choice.harness : undefined,

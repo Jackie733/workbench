@@ -2196,6 +2196,44 @@ function matchesAllowedVerificationCommand(
   return false;
 }
 
+function isStrictReadOnlyCommandSegment(
+  tokens: string[],
+  flags: { hasUnsafeOption?: boolean; hasUncertainWrite?: boolean; hasMutatingFlag?: boolean },
+  writeTargets: string[],
+): boolean {
+  if (tokens.length === 0) return true;
+  if (flags.hasUnsafeOption || flags.hasUncertainWrite || flags.hasMutatingFlag || writeTargets.length > 0) {
+    return false;
+  }
+  if (isCommandLookupTokens(tokens)) {
+    return true;
+  }
+  const bin = baseCommandName(tokens[0]!);
+  if (SAFE_READONLY_BINS.has(bin) || bin === "cd") {
+    return true;
+  }
+  if (
+    bin === "sed" &&
+    !tokens.slice(1).some((a) => a === "-i" || a.startsWith("-i") || a === "--in-place" || a.startsWith("--in-place="))
+  ) {
+    return true;
+  }
+  const git = parseGitSubcommand(tokens);
+  if (git) {
+    if (SAFE_GIT_READ_SUBCOMMANDS.has(git.subcommand)) return true;
+    if (
+      git.subcommand === "branch" &&
+      !git.args.some((a) => /^-[dDmMf]$/.test(a) || a === "--delete" || a === "--move" || a === "--force")
+    ) {
+      return true;
+    }
+    if (git.subcommand === "tag" && !git.args.some((a) => a === "-d" || a === "--delete")) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function isSafeCommandSegment(
   segment: string,
   tokens: string[],
@@ -2885,8 +2923,26 @@ export class ApprovalBroker {
     }
 
     if (ctx.permissionPolicy === "read_only") {
-      if (req.kind === "file_write" || req.kind === "command" || !isReadOnlyOtherTool(req)) {
-        return denyL2("deny:read_only", "只读模式禁止修改文件或执行命令");
+      if (req.kind === "file_write") {
+        return denyL2("deny:read_only", "只读模式禁止修改文件");
+      }
+      if (req.kind === "command") {
+        const allStrictReadOnly =
+          Boolean(command) &&
+          parsedSegments.length > 0 &&
+          !hasDownloadPipeExec(command) &&
+          commandWritePaths.size === 0 &&
+          !uncertainReadTargets &&
+          parsedSegments.every((seg) => isStrictReadOnlyCommandSegment(seg.tokens, seg, seg.writeTargets));
+        if (!allStrictReadOnly) {
+          return denyL2("deny:read_only", "只读模式禁止修改文件或执行非只读命令");
+        }
+        const outsidePath = paths.find((canon) => !allowedReadRoots.some((root) => isCanonPathWithin(canon, root)));
+        if (outsidePath) {
+          return denyL2("deny:read_only", `只读模式禁止访问允许范围之外的路径：${outsidePath}`);
+        }
+      } else if (!isReadOnlyOtherTool(req)) {
+        return denyL2("deny:read_only", "只读模式禁止修改文件或执行非只读操作");
       }
     }
 

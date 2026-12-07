@@ -39,14 +39,34 @@ export async function handleThreadRoutes(req: Request, url: URL, method: string,
       return jsonResponse({ threads: [] });
     }
     const includeArchived = url.searchParams.get("includeArchived") === "1";
-    return jsonResponse({ threads: listProjectThreads(base, { includeArchived }) });
+    const scopeParam = url.searchParams.get("scope")?.trim();
+    const reqParam = url.searchParams.get("requirementId")?.trim();
+    const requirementIdFilter =
+      reqParam ? reqParam : scopeParam === "project" ? null : undefined;
+    return jsonResponse({
+      threads: listProjectThreads(base, {
+        includeArchived,
+        ...(requirementIdFilter !== undefined ? { requirementId: requirementIdFilter } : {}),
+      }),
+    });
   }
 
   if (method === "POST" && pathname === "/api/project/threads") {
     const body = await readBody(req);
     const title = typeof body.title === "string" ? body.title : undefined;
-    const thread = await createProjectThread(base, { title });
-    deps.broadcastUi({ type: "workbench.updated", reason: "thread.created", root: base, threadId: thread.id, at: Date.now() });
+    const requirementId =
+      typeof body.requirementId === "string" && body.requirementId.trim()
+        ? body.requirementId.trim()
+        : undefined;
+    const thread = await createProjectThread(base, { title, ...(requirementId ? { requirementId } : {}) });
+    deps.broadcastUi({
+      type: "workbench.updated",
+      reason: "thread.created",
+      root: base,
+      threadId: thread.id,
+      ...(thread.requirementId ? { requirementId: thread.requirementId } : {}),
+      at: Date.now(),
+    });
     return jsonResponse({ thread }, 201);
   }
 
@@ -149,11 +169,22 @@ export async function handleThreadRoutes(req: Request, url: URL, method: string,
         }
         attachmentIds = body.attachmentIds.map((id) => id.trim());
       }
+      let referencedReqIds: string[] | undefined;
+      if (body.referencedReqIds !== undefined) {
+        if (
+          !Array.isArray(body.referencedReqIds) ||
+          body.referencedReqIds.some((id) => typeof id !== "string" || !id.trim())
+        ) {
+          throw new WorkbenchError("invalid_input", "referencedReqIds 必须是字符串数组");
+        }
+        referencedReqIds = body.referencedReqIds.map((id) => id.trim());
+      }
       const result = await deps.executor.startThreadRun({
         root: base,
         threadId,
         message,
         focusedReqId,
+        ...(referencedReqIds !== undefined ? { referencedReqIds } : {}),
         anchor,
         harness,
         model,

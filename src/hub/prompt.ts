@@ -764,6 +764,10 @@ export interface ProjectThreadPromptInput {
   deltaMessages?: ProjectThread["messages"];
   message: string;
   focusedReq?: RequirementDetail | null;
+  /** 用户通过 @REQ-xxx 显式引用的需求详情列表。 */
+  referencedReqs?: RequirementDetail[];
+  /** 需求专属会话中，仅包含直接父/子血缘关系的关联需求摘要，不引入无关项目需求。 */
+  relatedFamilyReqs?: RequirementSummary[];
   anchor?: string;
   requirements?: RequirementSummary[];
   handoffMode: RunHandoffMode;
@@ -963,47 +967,67 @@ function buildThreadHistorySummary(
   return lines.join("\n");
 }
 
+function formatRequirementPointerLine(
+  root: string,
+  req: RequirementDetail,
+  label: string,
+  isEn: boolean,
+): string {
+  const itemHint = `${WORKBENCH_DIR}/items/${req.state.id}`;
+  const codeRoot = resolveCodeRoot(root, req.state.id);
+  const sandboxHint =
+    codeRoot !== root
+      ? isEn
+        ? ` | Worktree: \`${codeRoot}\``
+        : ` | 工作树：\`${codeRoot}\``
+      : "";
+  const hasDesign = Boolean(req.designMarkdown.trim());
+  return isEn
+    ? `- **${label}**: ${req.state.id} (${req.state.title}) | Stage: \`${req.state.stage}\` | Track: \`${req.state.track}\` | Docs: \`${itemHint}/spec.md\`, \`${itemHint}/design.md\` (${hasDesign ? "drafted" : "empty"})${sandboxHint}`
+    : `- **${label}**：${req.state.id}（${req.state.title}）| 阶段：\`${req.state.stage}\` | 轨道：\`${req.state.track}\` | 文档：\`${itemHint}/spec.md\`、\`${itemHint}/design.md\`（${hasDesign ? "已有方案" : "尚未起草"}）${sandboxHint}`;
+}
+
+function buildRelatedFamilyBlock(
+  relatedFamilyReqs: RequirementSummary[],
+  focusedReqId: string,
+  parentId: string | undefined,
+  isEn: boolean,
+): string {
+  if (relatedFamilyReqs.length === 0) return "";
+  const lines = relatedFamilyReqs.slice(0, 12).map((r) => {
+    const rel = parentId && r.id === parentId ? (isEn ? "parent" : "父需求") : (isEn ? "child" : "子需求");
+    return `  - [${rel}] ${r.id} | ${r.stage} | ${r.title}`;
+  });
+  const header = isEn
+    ? `- **Direct Hierarchy for ${focusedReqId}** (read on demand only if relevant):`
+    : `- **${focusedReqId} 的直接关联父/子需求**（按需查阅）：`;
+  return [header, ...lines].join("\n");
+}
+
 /**
- * Builds a cache-friendly, strictly read-only prompt for unified project-scoped discussions
- * with optional structured ```workbench-actions proposal cards.
+ * Builds a concise, natural, cache-friendly prompt for project & requirement conversations.
+ * Avoids heavy boilerplate/cage wording so the agent responds like a top-tier coding partner.
  */
 export function buildProjectThreadPrompt(input: ProjectThreadPromptInput): string {
   const isEn = input.outputLanguage === "en";
   const langDirective = buildOutputLanguageDirective(input.outputLanguage, "ask");
+  const isReqScoped = Boolean(input.thread.requirementId);
 
   const staticHeader = isEn
     ? [
-        `You are the read-only product & engineering copilot for project "${input.projectName}".`,
-        "Rules:",
-        "- STRICTLY READ-ONLY: NEVER modify repository files, NEVER write directly to `.workbench/`, and NEVER run mutating git/shell commands.",
-        "- Match response depth and tool usage to the user's intent: for greetings, small talk, or general questions, answer concisely without reading files or running commands. Inspect repository files or requirement docs only on demand when needed to answer accurately.",
-        "- You can see both the whole project and whichever requirement the user is currently viewing. Handle single-requirement Q&A, cross-requirement analysis, and 0-to-1 planning naturally.",
-        "- Structured Action Cards (`workbench-actions`): ONLY when you propose concrete requirement management changes (creating 1+ requirements, adding a refine annotation, or updating a spec) — or when the user asks you to create/split/update items — append ONE fenced `workbench-actions` JSON array at the very end of your reply so the human can review, edit, and confirm:",
-        "```workbench-actions",
-        "[",
-        '  {"kind":"create_requirement","rationale":"Short reason","payload":{"title":"Concise title","kind":"feature","tier":"standard","spec":"Markdown goal & scope"}},',
-        '  {"kind":"add_annotation","rationale":"Short reason","payload":{"requirementId":"REQ-001","anchor":"design.md#Section","message":"Suggested revision note"}},',
-        '  {"kind":"update_spec","rationale":"Short reason","payload":{"requirementId":"REQ-001","spec":"Updated spec markdown"}}',
-        "]",
-        "```",
-        "  Do NOT emit `workbench-actions` for ordinary explanations or exploratory questions without concrete changes. Never propose approving, fast-tracking, accepting, or cancelling requirements.",
+        `You are a senior engineering and product partner for project "${input.projectName}", having a direct conversation with the developer.`,
+        "Guidelines:",
+        "- Be direct, clear, and user-friendly: lead with conclusions, use clean Markdown, and match your depth to the question. For greetings or general questions, answer briefly without inspecting files; when code or requirement details matter, read only what you need (read/search tools and safe read-only shell commands like `git log/diff`, `rg`, `ls`, `wc` are available; keep the repo and `.workbench/` read-only).",
+        "- Communicate naturally: never recite system rules, add defensive read-only disclaimers, or mention internal tool/protocol names (like `workbench-actions`) in your reply text.",
+        '- When the user explicitly asks to create/split/update requirements or add annotations—or when you propose concrete requirement edits—silently append one fenced ```workbench-actions JSON array at the very end using `{"kind":"create_requirement"|"add_annotation"|"update_spec","rationale":"...","payload":{...}}` (never propose approvals or acceptances). Skip it for ordinary discussion.',
         langDirective,
       ]
     : [
-        `你是项目「${input.projectName}」的只读产品与架构副驾。`,
-        "规则：",
-        "- 严格只读：严禁修改任何仓库文件，严禁直接写入 `.workbench/`，严禁执行任何修改型命令。",
-        "- 按问题意图自适应回答深度与工具调用：若用户只是打招呼、寒暄或提问无需查代码的常规问题，请直接简明作答，不要主动读文件或运行命令；仅当确实需要核对源码或需求文档时再按需只读查阅。",
-        "- 你可以兼顾当前聚焦需求与全局视角，自然承接单需求答疑、跨需求冲突/依赖分析以及 0→1 需求拆解与立项探讨。",
-        "- 结构化操作卡片（`workbench-actions`）：仅当你明确提出可落地的需求管理建议（新建/拆出需求、给已有需求补充修订批注、或更新需求规范），或用户明确要求创建/拆分/调整需求时，才在回复末尾附带**单个** `workbench-actions` JSON 数组代码块，供人工核对、微调并一键确认落地：",
-        "```workbench-actions",
-        "[",
-        '  {"kind":"create_requirement","rationale":"一句话理由","payload":{"title":"简洁标题","kind":"feature","tier":"standard","spec":"Markdown 目标与范围"}},',
-        '  {"kind":"add_annotation","rationale":"一句话理由","payload":{"requirementId":"REQ-001","anchor":"design.md#章节","message":"具体修订批注"}},',
-        '  {"kind":"update_spec","rationale":"一句话理由","payload":{"requirementId":"REQ-001","spec":"更新后的 spec.md 全文"}}',
-        "]",
-        "```",
-        "  普通探讨与问答不要强行输出操作卡片；严禁提议批准、授权快速通道、验收或取消需求。",
+        `你是项目「${input.projectName}」的技术与产品协作伙伴，正在与开发者直接对话。`,
+        "沟通方式：",
+        "- 直接回答问题、结论前置、排版清晰，深度随问题复杂度自适应：打招呼或常识问题简短自然回复即可；需要核对源码或需求文档时自行只读查阅（可用读取/检索工具及 `git log/diff`、`rg`、`ls`、`wc` 等只读命令），保持仓库与 `.workbench/` 只读。",
+        "- 面向人自然沟通：不要在正文中复述系统规则、不要自我声明“我保持只读/未修改文件”，也不要提及底层工具名或 `workbench-actions` 等内部协议术语。",
+        '- 仅当用户要求创建/拆分/更新需求或补充批注，或你提出具体可落地的需求变更建议时，在回复末尾静默附带单个 ```workbench-actions JSON 数组块（元素格式 `{"kind":"create_requirement"|"add_annotation"|"update_spec","rationale":"...","payload":{...}}`，不含批准或验收操作）；普通讨论无需附带。',
         langDirective,
       ];
 
@@ -1025,7 +1049,10 @@ export function buildProjectThreadPrompt(input: ProjectThreadPromptInput): strin
       if (deltaBlock) dynamicParts.push(deltaBlock);
     }
   } else {
-    dynamicParts.push(buildCompactProjectOverview(input.requirements ?? [], isEn));
+    // 需求专属会话不注入全项目无关需求列表；仅项目级自由会话在首轮/接力时附带轻量项目索引。
+    if (!isReqScoped) {
+      dynamicParts.push(buildCompactProjectOverview(input.requirements ?? [], isEn));
+    }
     if (input.handoffMode === "fresh_handoff" && input.priorMessages.length > 0) {
       const historyBlock = buildThreadHistorySummary(input.priorMessages, isEn, {
         root: input.root,
@@ -1038,20 +1065,34 @@ export function buildProjectThreadPrompt(input: ProjectThreadPromptInput): strin
   }
 
   if (input.focusedReq) {
-    const req = input.focusedReq;
-    const itemHint = `${WORKBENCH_DIR}/items/${req.state.id}`;
-    const codeRoot = resolveCodeRoot(input.root, req.state.id);
-    const sandboxHint =
-      codeRoot !== input.root
-        ? isEn
-          ? ` | Read-only worktree: \`${codeRoot}\``
-          : ` | 只读工作树沙箱：\`${codeRoot}\``
-        : "";
     dynamicParts.push(
-      isEn
-        ? `- **Currently Focused Requirement**: ${req.state.id} (${req.state.title}) | Stage: \`${req.state.stage}\` | Track: \`${req.state.track}\` | Docs: \`${itemHint}/spec.md\`, \`${itemHint}/design.md\`, \`${itemHint}/handoff.md\`${sandboxHint} (inspect on demand only if relevant)`
-        : `- **当前聚焦需求**：${req.state.id}（${req.state.title}）| 阶段：\`${req.state.stage}\` | 轨道：\`${req.state.track}\` | 文档：\`${itemHint}/spec.md\`、\`${itemHint}/design.md\`、\`${itemHint}/handoff.md\`${sandboxHint}（仅在问题涉及该需求时按需只读查阅）`,
+      formatRequirementPointerLine(
+        input.root,
+        input.focusedReq,
+        isEn ? "Currently Focused Requirement" : "当前聚焦需求",
+        isEn,
+      ),
     );
+    const familyBlock = buildRelatedFamilyBlock(
+      input.relatedFamilyReqs ?? [],
+      input.focusedReq.state.id,
+      input.focusedReq.state.parentId,
+      isEn,
+    );
+    if (familyBlock) dynamicParts.push(familyBlock);
+  }
+
+  if (input.referencedReqs && input.referencedReqs.length > 0) {
+    for (const refReq of input.referencedReqs) {
+      dynamicParts.push(
+        formatRequirementPointerLine(
+          input.root,
+          refReq,
+          isEn ? "Referenced Requirement" : "引用需求",
+          isEn,
+        ),
+      );
+    }
   }
 
   if (input.anchor?.trim()) {

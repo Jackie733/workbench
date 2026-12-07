@@ -489,7 +489,9 @@ export function useWorkbenchWsSync(enabled = true): void {
             }
           }
           const projKey = ui.activeProjectId || "__local__";
-          const thrId = ui.activeThreadIdByProject[projKey];
+          const thrId = reqId
+            ? ui.activeThreadIdByRequirement[`${projKey}::${reqId}`]
+            : ui.activeThreadIdByProject[projKey];
           if (thrId) {
             const thrRun = Object.values(stream.activeRuns).find((r) => r.threadId === thrId);
             if (thrRun) {
