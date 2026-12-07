@@ -3838,8 +3838,6 @@
 .center-composer-header {
   display: flex;
   flex-direction: column;
-  padding: 0;
-  gap: 0;
   background: color-mix(in srgb, var(--surface-subtle) 88%, var(--surface-elevated));
   border-bottom: 1px solid var(--border);
 }
@@ -4245,19 +4243,19 @@
 }
 
 .center-composer-textarea {
-  padding: 10px 14px 4px !important;
+  padding: 10px 12px 4px !important;
   font-size: 13.5px;
   line-height: 1.55;
 }
 
 .center-composer-textarea.is-subdued {
   min-height: 36px !important;
-  padding: 8px 14px 2px !important;
+  padding: 8px 12px 2px !important;
 }
 
 .center-composer-actions {
   border-top: 0 !important;
-  padding: 4px 10px 8px !important;
+  padding: 4px 12px 8px !important;
 }
 
 /* Right Inspector (Borderless Document Flow, Aligned Panel Header) */

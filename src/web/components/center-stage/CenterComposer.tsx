@@ -584,7 +584,7 @@ export function CenterComposer({
         >
           {(showDockedTray || hasAttachmentsOrAnchor) && (
             <ComposerHeader
-              className={`center-composer-header ${hasPendingApprovals ? "is-approval" : ""}`}
+              className={`center-composer-header p-0 gap-0 ${hasPendingApprovals ? "is-approval" : ""}`}
               data-testid="composer-docked-tray"
             >
               {showDockedTray && (
