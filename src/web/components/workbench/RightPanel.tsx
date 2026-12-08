@@ -2,7 +2,6 @@ import { useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode
 import {
   Activity,
   AlertTriangle,
-  AtSign,
   CheckCircle2,
   ChevronDown,
   ExternalLink,
@@ -12,7 +11,6 @@ import {
   GitMerge,
   GitPullRequest,
   History,
-  MoreHorizontal,
   Play,
   RefreshCw,
   RotateCcw,
@@ -39,44 +37,16 @@ import { Badge } from "../ui/badge.tsx";
 import { Button } from "../ui/button.tsx";
 import { Card, CardPanel } from "../ui/card.tsx";
 import { Checkbox } from "../ui/checkbox.tsx";
-import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible.tsx";
+import { Dialog, DialogDescription, DialogFooter, DialogHeader, DialogPanel, DialogPopup, DialogPrimitive, DialogTitle } from "../ui/dialog.tsx";
 import { Input } from "../ui/input.tsx";
 import { Label } from "../ui/label.tsx";
-import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu.tsx";
+import { Menu, MenuGroup, MenuGroupLabel, MenuItem, MenuPopup, MenuSeparator, MenuSub, MenuSubPopup, MenuSubTrigger, MenuTrigger } from "../ui/menu.tsx";
 import { ScrollArea } from "../ui/scroll-area.tsx";
-import { Spinner } from "../ui/spinner.tsx";
 import { Tabs, TabsList, TabsTab } from "../ui/tabs.tsx";
 import { Textarea } from "../ui/textarea.tsx";
 import { MarkdownContent } from "./MarkdownContent.tsx";
+import { TaskDiffView } from "./TaskDiffView.tsx";
 import { WorkbenchPanel } from "./WorkbenchPanel.tsx";
-
-function renderDiffLines(diffText: string) {
-  if (!diffText.trim()) {
-    return <div className="py-8 text-center text-xs text-muted-foreground">当前 Worktree 相对基线无代码改动</div>;
-  }
-  const lines = diffText.split("\n");
-  return (
-    <ScrollArea className="h-auto rounded-xl border border-border/80 bg-muted/25" overscrollContain>
-      <pre className="p-3 font-mono text-[11.5px] leading-5">
-        {lines.map((line, i) => {
-          let cls = "text-foreground/85";
-          if (line.startsWith("+") && !line.startsWith("+++")) {
-            cls = "bg-emerald-500/12 text-emerald-700 dark:text-emerald-300";
-          } else if (line.startsWith("-") && !line.startsWith("---")) {
-            cls = "bg-red-500/12 text-red-700 dark:text-red-300";
-          } else if (line.startsWith("@@") || line.startsWith("diff --git")) {
-            cls = "font-semibold text-blue-600 dark:text-blue-400";
-          }
-          return (
-            <div key={i} className={`px-1 ${cls}`}>
-              {line || " "}
-            </div>
-          );
-        })}
-      </pre>
-    </ScrollArea>
-  );
-}
 
 function resizeBounds(handle: HTMLDivElement) {
   const panel = handle.parentElement!;
@@ -167,11 +137,8 @@ export function RightPanel() {
   const enabled = rightPanelOpen && Boolean(selectedTaskId);
   const { data: projectData } = useProjectQuery(activeProjectId, enabled);
   const { data: taskData } = useTaskDetailQuery(activeProjectId, selectedTaskId, enabled);
-  const { data: diffData, isLoading: diffLoading, refetch: refetchDiff } = useTaskDiffQuery(
-    activeProjectId,
-    selectedTaskId,
-    enabled,
-  );
+  const { data: diffData, isLoading: diffLoading, isFetching: diffFetching, isError: diffFailed, refetch: refetchDiff } =
+    useTaskDiffQuery(activeProjectId, selectedTaskId, enabled);
 
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [commitMsg, setCommitMsg] = useState("");
@@ -185,6 +152,7 @@ export function RightPanel() {
   const [runLogs, setRunLogs] = useState<Record<string, string>>({});
   const [rollbackTarget, setRollbackTarget] = useState<{ hash: string; shortHash: string } | null>(null);
   const [forceCleanupConfirm, setForceCleanupConfirm] = useState(false);
+  const deliveryTrigger = useRef<HTMLButtonElement>(null);
 
   if (!selectedTaskId || !taskData) return <RightPanelFrame open={false} />;
 
@@ -194,6 +162,12 @@ export function RightPanel() {
   const effectiveTab: RightPanelTab = rightTab === "plan" && !hasPlan && !editingPlan ? "diff" : rightTab;
   const hasChanges = (diffData?.diffStats.filesChanged ?? detail.diffStats.filesChanged) > 0;
   const isClosed = state.status === "closed";
+  const canDeliver = !isClosed && Boolean(state.worktree.path);
+  const pr = state.delivery?.pr;
+  const checkpoints = !isClosed ? diffData?.wipCheckpoints : undefined;
+  const branchLabel = `${state.worktree.branch || "主工作区"}${diffData?.baseBranch ? ` → ${diffData.baseBranch}` : ""}`;
+  const failedChecks = state.latestChecks && !state.latestChecks.allPassed;
+  const reviewWarning = state.latestReview?.verdict === "block" && !detail.reviewStale;
 
   const runAction = async (key: string, fn: () => Promise<void>) => {
     setBusyAction(key);
@@ -204,6 +178,11 @@ export function RightPanel() {
     } finally {
       setBusyAction(null);
     }
+  };
+
+  const openDeliveryForm = (mode: "merge" | "pr") => {
+    setCommitMsg(diffData?.suggestedCommitMessage || state.title);
+    setShowMergeForm(mode);
   };
 
   const handleMerge = () =>
@@ -327,290 +306,123 @@ export function RightPanel() {
         </Button>
       </div>
 
-      {/* Tab Body inside coss ScrollArea */}
-      <ScrollArea className="min-h-0 flex-1" scrollFade>
-        <div className="p-4">
-          {effectiveTab === "diff" && (
-            <div className="flex flex-col gap-4">
-              {/* Delivery Header Card */}
-              <Card className="rounded-xl">
-                <CardPanel className="space-y-3 p-3.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 text-xs">
-                      <GitBranch className="size-3.5 text-muted-foreground" />
-                      <span className="font-mono font-medium text-foreground">
-                        {state.worktree.branch || "主工作区"}
-                      </span>
-                      {diffData?.baseBranch && (
-                        <span className="text-muted-foreground">→ {diffData.baseBranch}</span>
-                      )}
-                    </div>
-
-                    {!isClosed && state.worktree.path && (
-                      <div className="flex items-center gap-1.5">
-                        <Button
-                          size="xs"
-                          disabled={!hasChanges || busyAction !== null}
-                          data-testid="deliver-merge-open-btn"
-                          onClick={() => {
-                            setCommitMsg(diffData?.suggestedCommitMessage || state.title);
-                            setShowMergeForm(showMergeForm === "merge" ? null : "merge");
-                          }}
-                        >
-                          <GitMerge className="size-3.5" />
-                          <span>合入主干</span>
-                        </Button>
-
-                        {diffData?.remoteProvider && (
-                          <Button
-                            size="xs"
-                            variant="outline"
-                            disabled={!hasChanges || busyAction !== null}
-                            data-testid="deliver-pr-open-btn"
-                            onClick={() => {
-                              setCommitMsg(diffData?.suggestedCommitMessage || state.title);
-                              setShowMergeForm(showMergeForm === "pr" ? null : "pr");
-                            }}
-                          >
-                            <GitPullRequest className="size-3.5" />
-                            <span>{state.delivery?.pr ? "更新 PR" : "创建 PR"}</span>
-                          </Button>
-                        )}
-
-                        <Menu>
-                          <MenuTrigger
-                            render={
-                              <Button size="icon-xs" variant="ghost" title="更多沙箱操作">
-                                <MoreHorizontal className="size-3.5" />
-                              </Button>
-                            }
-                          />
-                          <MenuPopup align="end" sideOffset={4} className="min-w-44">
-                            <MenuItem
-                              nativeButton
-                              onClick={() =>
-                                void runAction("sync-main", async () => {
-                                  const res = await api.syncWorktree(selectedTaskId, activeProjectId);
-                                  invalidateProjectTasks(activeProjectId, selectedTaskId);
-                                  showToast(res.message, res.conflict ? "error" : "success");
-                                })
-                              }
-                              render={<button type="button" />}
-                            >
-                              <RefreshCw className="size-3.5" />
-                              <span>同步最新主干</span>
-                            </MenuItem>
-                            {!hasPlan && (
-                              <MenuItem
-                                nativeButton
-                                onClick={() => {
-                                  setPlanDraft(`# ${state.title}\n\n`);
-                                  setEditingPlan(true);
-                                  setRightTab("plan");
-                                }}
-                                render={<button type="button" />}
-                              >
-                                <FileText className="size-3.5" />
-                                <span>新建 plan.md</span>
-                              </MenuItem>
-                            )}
-                            <MenuSeparator />
-                            <MenuItem
-                              nativeButton
-                              variant="destructive"
-                              onClick={() =>
-                                void runAction("cleanup-wt", async () => {
-                                  const res = await api.cleanupWorktree(selectedTaskId, false, activeProjectId);
-                                  if (!res.cleaned && res.hadUnsavedWork) {
-                                    setForceCleanupConfirm(true);
-                                    return;
-                                  }
-                                  invalidateProjectTasks(activeProjectId, selectedTaskId);
-                                  showToast("已清理 Worktree", "success");
-                                })
-                              }
-                              render={<button type="button" />}
-                            >
-                              <Trash2 className="size-3.5" />
-                              <span>清理 Worktree</span>
-                            </MenuItem>
-                          </MenuPopup>
-                        </Menu>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Transparent Non-Blocking Signal Banner */}
-                  {(state.latestChecks && !state.latestChecks.allPassed) ||
-                  detail.checksStale ||
-                  state.latestReview?.verdict === "block" ? (
-                    <div className="flex flex-wrap gap-1.5 text-[11px]">
-                      {state.latestChecks && !state.latestChecks.allPassed && (
-                        <Badge size="sm" variant="error">
-                          Checks 有失败项（不阻断合并，请核对 Diff）
-                        </Badge>
-                      )}
-                      {detail.checksStale && (
-                        <Badge size="sm" variant="warning">
-                          代码有新改动，Checks 已过期
-                        </Badge>
-                      )}
-                      {state.latestReview?.verdict === "block" && !detail.reviewStale && (
-                        <Badge size="sm" variant="warning">
-                          异构审查标记了阻塞建议
-                        </Badge>
-                      )}
-                    </div>
-                  ) : null}
-
-                  {/* Existing PR Link */}
-                  {state.delivery?.pr && (
-                    <div className="flex items-center justify-between gap-2 rounded-lg border border-border/70 bg-muted/35 px-2.5 py-1.5 text-xs">
-                      <a
-                        href={state.delivery.pr.url}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex items-center gap-1.5 font-medium text-info-foreground hover:underline"
-                      >
-                        <GitPullRequest className="size-3.5" />
-                        <span>
-                          PR #{state.delivery.pr.number} · {state.delivery.pr.state}
-                        </span>
-                        <ExternalLink className="size-3" />
-                      </a>
-                      <Button size="xs" variant="ghost" disabled={busyAction !== null} onClick={() => void handleSyncPr()}>
-                        同步状态
-                      </Button>
-                    </div>
-                  )}
-
-                  {/* Delivery Commit Form */}
-                  {showMergeForm && (
-                    <div className="space-y-2.5 border-t border-border/60 pt-3">
-                      <Label className="text-xs text-muted-foreground">
-                        {showMergeForm === "merge"
-                          ? "Squash 提交信息（合入后自动清理 Worktree）"
-                          : "PR 标题与提交信息"}
-                      </Label>
-                      <Input
-                        size="sm"
-                        value={commitMsg}
-                        onChange={(e) => setCommitMsg(e.target.value)}
-                      />
-                      {showMergeForm === "pr" && (
-                        <label className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
-                          <Checkbox checked={releaseAfterPr} onCheckedChange={(v) => setReleaseAfterPr(Boolean(v))} />
-                          <span>推送创建 PR 后立即释放本地 Worktree 磁盘空间</span>
-                        </label>
-                      )}
-                      <div className="flex gap-1.5">
-                        <Button
-                          size="xs"
-                          disabled={busyAction !== null}
-                          loading={busyAction === "merge" || busyAction === "pr"}
-                          data-testid="deliver-confirm-btn"
-                          onClick={() => void (showMergeForm === "merge" ? handleMerge() : handleCreatePr())}
-                        >
-                          {showMergeForm === "merge" ? "确认合入主干" : "确认推送并创建 PR"}
-                        </Button>
-                        <Button size="xs" variant="ghost" onClick={() => setShowMergeForm(null)}>
-                          取消
-                        </Button>
-                      </div>
-                    </div>
-                  )}
-                </CardPanel>
-              </Card>
-
-              {/* Changed Files List */}
-              {diffData && diffData.observation.files.length > 0 && (
-                <div className="flex flex-col gap-1.5">
-                  <div className="flex items-center justify-between text-xs font-medium text-muted-foreground">
-                    <span>变更文件 ({diffData.observation.files.length})</span>
-                    <Button size="icon-xs" variant="ghost" title="刷新 Diff" onClick={() => void refetchDiff()}>
-                      <RefreshCw className="size-3" />
-                    </Button>
-                  </div>
-                  <div className="flex flex-col gap-0.5 rounded-xl border border-border/70 bg-muted/20 p-1.5">
-                    {diffData.observation.files.map((f) => (
-                      <div
-                        key={f.path}
-                        className="group flex items-center justify-between gap-2 rounded-md px-2 py-1 text-xs hover:bg-accent/60"
-                      >
-                        <div className="flex min-w-0 items-center gap-2 font-mono">
-                          <Badge size="sm" variant="secondary" className="w-5 justify-center px-0 font-mono">
-                            {f.status}
-                          </Badge>
-                          <span className="truncate">{f.path}</span>
-                        </div>
-                        <Button
-                          type="button"
-                          size="xs"
-                          variant="ghost"
-                          title="引用该文件到输入框"
-                          onClick={() => {
-                            addMention(selectedTaskId, { path: f.path });
-                            document.getElementById("wb-composer-input")?.focus();
-                          }}
-                          className="h-6 opacity-0 transition-opacity group-hover:opacity-100"
-                        >
-                          <AtSign className="size-3" />
-                          <span>引用</span>
-                        </Button>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {/* WIP Checkpoints Rollback Strip (coss Collapsible) */}
-              {diffData && diffData.wipCheckpoints.length > 0 && !isClosed && (
-                <Collapsible className="rounded-xl border border-border/70 bg-muted/15 px-3 py-2 text-xs">
-                  <CollapsibleTrigger className="flex w-full items-center justify-between gap-2 font-medium text-muted-foreground hover:text-foreground">
-                    <span className="flex items-center gap-1.5">
-                      <History className="size-3.5" />
-                      <span>WIP 检查点 ({diffData.wipCheckpoints.length}) · 可一键回滚</span>
-                    </span>
-                    <ChevronDown className="size-3.5" />
-                  </CollapsibleTrigger>
-                  <CollapsiblePanel>
-                    <div className="mt-2 flex flex-col gap-1.5">
-                      {diffData.wipCheckpoints.map((cp) => (
-                        <div
-                          key={cp.hash}
-                          className="flex items-center justify-between gap-2 rounded-lg border border-border/50 bg-background px-2 py-1"
-                        >
-                          <div className="min-w-0 flex-1 truncate font-mono text-[11px]">
-                            <span className="text-muted-foreground">{cp.shortHash}</span> {cp.subject}
-                          </div>
-                          <Button
-                            size="xs"
-                            variant="ghost"
-                            disabled={busyAction !== null}
-                            onClick={() => setRollbackTarget({ hash: cp.hash, shortHash: cp.shortHash })}
-                          >
-                            <RotateCcw className="size-3" />
-                            <span>回滚</span>
-                          </Button>
-                        </div>
-                      ))}
-                    </div>
-                  </CollapsiblePanel>
-                </Collapsible>
-              )}
-
-              {/* Diff Patch Viewer */}
-              {diffLoading ? (
-                <div className="flex items-center justify-center gap-2 py-8 text-xs text-muted-foreground">
-                  <Spinner className="size-4" />
-                  <span>加载 Diff...</span>
-                </div>
-              ) : (
-                renderDiffLines(diffData?.observation.diff ?? "")
-              )}
-            </div>
+      {effectiveTab === "diff" && (
+        <TaskDiffView
+          key={`${activeProjectId}/${selectedTaskId}`}
+          observation={diffData?.observation}
+          stats={diffData?.diffStats ?? detail.diffStats}
+          request={{ loading: diffLoading, fetching: diffFetching, failed: diffFailed, refresh: () => void refetchDiff() }}
+          panelOpen={rightPanelOpen}
+          onMention={(path) => {
+            addMention(selectedTaskId, { path });
+            document.getElementById("wb-composer-input")?.focus();
+          }}
+          signals={(failedChecks || detail.checksStale || reviewWarning) && (
+            <>
+              {failedChecks && <Badge size="sm" variant="error">Checks 有失败项（不阻断合并）</Badge>}
+              {detail.checksStale && <Badge size="sm" variant="warning">代码有新改动，Checks 已过期</Badge>}
+              {reviewWarning && <Badge size="sm" variant="warning">异构审查标记了阻塞建议</Badge>}
+            </>
           )}
+          delivery={(canDeliver || pr || state.worktree.branch || Boolean(checkpoints?.length)) && (
+            <Menu>
+              <MenuTrigger render={<Button ref={deliveryTrigger} size="xs" variant="ghost" data-testid="task-diff-delivery" />}>
+                交付 <ChevronDown className="size-3" />
+              </MenuTrigger>
+              <MenuPopup align="end" className="min-w-48 max-w-72">
+                <MenuGroup>
+                  <MenuGroupLabel className="flex items-center gap-1.5 font-mono">
+                    <GitBranch className="size-3.5 shrink-0" /><span className="truncate" title={branchLabel}>{branchLabel}</span>
+                  </MenuGroupLabel>
+                  {canDeliver && (
+                    <>
+                      <MenuItem data-testid="deliver-merge-open-btn" disabled={!hasChanges || busyAction !== null}
+                        onClick={() => openDeliveryForm("merge")}>
+                        <GitMerge className="size-3.5" /> 合入主干
+                      </MenuItem>
+                      {diffData?.remoteProvider && (
+                        <MenuItem data-testid="deliver-pr-open-btn" disabled={!hasChanges || busyAction !== null}
+                          onClick={() => openDeliveryForm("pr")}>
+                          <GitPullRequest className="size-3.5" /> {pr ? "更新 PR" : "创建 PR"}
+                        </MenuItem>
+                      )}
+                    </>
+                  )}
+                  {pr && (
+                    <>
+                      <MenuItem render={<a href={pr.url} target="_blank" rel="noreferrer" />}>
+                        <ExternalLink className="size-3.5" /> PR #{pr.number} · {pr.state}
+                      </MenuItem>
+                      <MenuItem disabled={busyAction !== null} onClick={() => void handleSyncPr()}>
+                        <RefreshCw className="size-3.5" /> 同步 PR 状态
+                      </MenuItem>
+                    </>
+                  )}
+                </MenuGroup>
+                {canDeliver && (
+                  <>
+                    <MenuSeparator />
+                    <MenuItem disabled={busyAction !== null} onClick={() =>
+                      void runAction("sync-main", async () => {
+                        const res = await api.syncWorktree(selectedTaskId, activeProjectId);
+                        invalidateProjectTasks(activeProjectId, selectedTaskId);
+                        showToast(res.message, res.conflict ? "error" : "success");
+                      })
+                    }>
+                      <RefreshCw className="size-3.5" /> 同步最新主干
+                    </MenuItem>
+                    {!hasPlan && (
+                      <MenuItem onClick={() => {
+                        setPlanDraft(`# ${state.title}\n\n`);
+                        setEditingPlan(true);
+                        setRightTab("plan");
+                      }}>
+                        <FileText className="size-3.5" /> 新建 plan.md
+                      </MenuItem>
+                    )}
+                  </>
+                )}
+                {checkpoints && checkpoints.length > 0 && (
+                  <MenuSub>
+                    <MenuSubTrigger><History className="size-3.5" /> WIP 检查点 ({checkpoints.length})</MenuSubTrigger>
+                    <MenuSubPopup className="min-w-52 max-w-72">
+                      {checkpoints.map((cp) => (
+                        <MenuItem key={cp.hash} disabled={busyAction !== null} title={cp.subject}
+                          onClick={() => setRollbackTarget({ hash: cp.hash, shortHash: cp.shortHash })}>
+                          <RotateCcw className="size-3.5 shrink-0" />
+                          <span className="shrink-0 font-mono text-xs text-muted-foreground">{cp.shortHash}</span>
+                          <span className="truncate">{cp.subject}</span>
+                        </MenuItem>
+                      ))}
+                    </MenuSubPopup>
+                  </MenuSub>
+                )}
+                {canDeliver && (
+                  <>
+                    <MenuSeparator />
+                    <MenuItem variant="destructive" disabled={busyAction !== null} onClick={() =>
+                      void runAction("cleanup-wt", async () => {
+                        const res = await api.cleanupWorktree(selectedTaskId, false, activeProjectId);
+                        if (!res.cleaned && res.hadUnsavedWork) {
+                          setForceCleanupConfirm(true);
+                          return;
+                        }
+                        invalidateProjectTasks(activeProjectId, selectedTaskId);
+                        showToast("已清理 Worktree", "success");
+                      })
+                    }>
+                      <Trash2 className="size-3.5" /> 清理 Worktree
+                    </MenuItem>
+                  </>
+                )}
+              </MenuPopup>
+            </Menu>
+          )}
+        />
+      )}
 
+      {effectiveTab !== "diff" && (
+        <ScrollArea className="min-h-0 flex-1" contentProps={{ className: "p-4" }} scrollFade>
           {effectiveTab === "checks" && (
             <div className="flex flex-col gap-4">
               <div className="flex items-center justify-between">
@@ -818,8 +630,41 @@ export function RightPanel() {
               )}
             </div>
           )}
-        </div>
-      </ScrollArea>
+        </ScrollArea>
+      )}
+
+      <Dialog open={showMergeForm !== null} onOpenChange={(open) => { if (!open) setShowMergeForm(null); }}>
+        <DialogPopup finalFocus={deliveryTrigger}>
+          <DialogHeader>
+            <DialogTitle>{showMergeForm === "merge" ? "合入主干" : pr ? "更新 PR" : "创建 PR"}</DialogTitle>
+            <DialogDescription>
+              {showMergeForm === "merge" ? "Squash 合入后将自动清理 Worktree。" : "使用同一标题作为提交信息与 PR 标题。"}
+            </DialogDescription>
+          </DialogHeader>
+          <form className="contents" onSubmit={(event) => {
+            event.preventDefault();
+            if (busyAction === null) void (showMergeForm === "merge" ? handleMerge() : handleCreatePr());
+          }}>
+            <DialogPanel className="space-y-2.5">
+              <Label htmlFor="wb-delivery-message">{showMergeForm === "merge" ? "Squash 提交信息" : "PR 标题与提交信息"}</Label>
+              <Input id="wb-delivery-message" value={commitMsg} onChange={(event) => setCommitMsg(event.target.value)} />
+              {showMergeForm === "pr" && (
+                <label className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
+                  <Checkbox checked={releaseAfterPr} onCheckedChange={(value) => setReleaseAfterPr(Boolean(value))} />
+                  <span>推送创建 PR 后立即释放本地 Worktree 磁盘空间</span>
+                </label>
+              )}
+            </DialogPanel>
+            <DialogFooter>
+              <DialogPrimitive.Close render={<Button variant="ghost" />}>取消</DialogPrimitive.Close>
+              <Button type="submit" disabled={busyAction !== null} loading={busyAction === "merge" || busyAction === "pr"}
+                data-testid="deliver-confirm-btn">
+                {showMergeForm === "merge" ? "确认合入主干" : "确认推送并创建 PR"}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogPopup>
+      </Dialog>
 
       {/* coss AlertDialog: WIP Checkpoint Rollback */}
       <AlertDialog open={Boolean(rollbackTarget)} onOpenChange={(next) => !next && setRollbackTarget(null)}>

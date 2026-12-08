@@ -1,0 +1,200 @@
+import { AtSign, ChevronDown, ChevronLeft, ChevronRight, RefreshCw, WrapText } from "lucide-react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import type { ChangedFile, GitObservation, TaskDiffStats } from "../../../core/types.ts";
+import { indexFilePatches, readPatchRows } from "../../lib/taskDiff.ts";
+import { Button } from "../ui/button.tsx";
+import { Input } from "../ui/input.tsx";
+import { Popover, PopoverPopup, PopoverTitle, PopoverTrigger } from "../ui/popover.tsx";
+import { Spinner } from "../ui/spinner.tsx";
+
+const emptyFiles: ChangedFile[] = [];
+
+function FileName({ path }: { path: string }) {
+  const slash = path.lastIndexOf("/");
+  return (
+    <span className="task-diff-file-name" title={path}>
+      <span>{path.slice(slash + 1)}</span>
+      {slash >= 0 && <small>{path.slice(0, slash)}</small>}
+    </span>
+  );
+}
+
+function FileList({ files, selected, onSelect, searchRef }: {
+  files: ChangedFile[];
+  selected: string | undefined;
+  onSelect: (path: string) => void;
+  searchRef?: React.RefObject<HTMLInputElement | null>;
+}) {
+  const [search, setSearch] = useState("");
+  const query = search.trim().toLowerCase();
+  const shown = query ? files.filter((file) => file.path.toLowerCase().includes(query)) : files;
+  return (
+    <>
+      <div className="px-2 pt-1.5 pb-2">
+        <Input ref={searchRef} type="search" size="sm" aria-label="搜索变更文件" placeholder="搜索文件…" value={search}
+          onChange={(event) => setSearch(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" && shown.length === 1) onSelect(shown[0]!.path);
+          }}
+        />
+      </div>
+      <ul className="task-diff-file-list">
+        {shown.map((file) => (
+          <li key={file.path}>
+            <button type="button" aria-current={file.path === selected ? "true" : undefined}
+              aria-label={file.path} className="task-diff-file" onClick={() => onSelect(file.path)}
+            >
+              <span className="task-diff-file-status" aria-hidden="true" data-status={file.status}>{file.status}</span>
+              <FileName path={file.path} />
+            </button>
+          </li>
+        ))}
+        {shown.length === 0 && <li className="px-2 py-2 text-xs text-muted-foreground">无匹配文件</li>}
+      </ul>
+    </>
+  );
+}
+
+function PatchLines({ body }: { body: string }) {
+  const rows = useMemo(() => readPatchRows(body), [body]);
+  return (
+    <div className="task-diff-lines">
+      {rows.map(({ kind, text, old, next }, index) => kind === "hunk" || kind === "note" ? (
+        <div key={index} className="task-diff-marker" data-kind={kind}>{text}</div>
+      ) : (
+        <div key={index} className="task-diff-line" data-kind={kind}>
+          <span className="task-diff-gutter" title="旧行号">{old}</span>
+          <span className="task-diff-gutter" title="新行号">{next}</span>
+          <span className="task-diff-sign">{kind === "add" ? "+" : kind === "delete" ? "−" : ""}</span>
+          <code>{text}</code>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+export function TaskDiffView({ observation, stats, request, panelOpen, onMention, delivery, signals }: {
+  observation: GitObservation | undefined;
+  stats: TaskDiffStats;
+  request: { loading: boolean; fetching: boolean; failed: boolean; refresh: () => void };
+  panelOpen: boolean;
+  onMention: (path: string) => void;
+  delivery?: ReactNode;
+  signals?: ReactNode;
+}) {
+  const files = observation?.files ?? emptyFiles;
+  const [selected, setSelected] = useState<string | null>(null);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [wrap, setWrap] = useState(false);
+  const layoutRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const patches = useMemo(() => indexFilePatches(observation), [observation]);
+  let selectedIndex = files.findIndex((file) => file.path === selected);
+  if (selectedIndex < 0 && files.length) {
+    selectedIndex = Math.max(0, files.findIndex((file) => patches.get(file.path)?.kind === "text"));
+  }
+  const file = files[selectedIndex];
+  if (observation && selected !== (file?.path ?? null)) setSelected(file?.path ?? null);
+  if (!panelOpen && pickerOpen) setPickerOpen(false);
+  const patch = file ? patches.get(file.path) : undefined;
+
+  useEffect(() => {
+    if (!pickerOpen || !layoutRef.current) return;
+    const resize = new ResizeObserver(() => {
+      if (!triggerRef.current?.getClientRects().length) setPickerOpen(false);
+    });
+    resize.observe(layoutRef.current);
+    return () => resize.disconnect();
+  }, [pickerOpen]);
+
+  let content: ReactNode;
+  if (request.loading) {
+    content = <><Spinner className="size-4" /> 加载 Diff…</>;
+  } else if (request.failed && !observation) {
+    content = "无法加载 Diff，请刷新重试";
+  } else if (observation?.diffStatus === "unavailable") {
+    content = observation.diffReason ?? "当前无法生成 Diff";
+  } else if (patch?.kind === "binary") {
+    content = "二进制文件，无法预览文本差异";
+  } else if (patch?.kind === "omitted") {
+    content = "文件内容已省略，无法预览文本差异";
+  } else if (patch?.kind === "text") {
+    content = <PatchLines body={patch.body} />;
+  } else if (patch?.kind === "metadata") {
+    content = <pre className="task-diff-metadata">{patch.metadata.trimEnd()}</pre>;
+  } else if (file || (observation && observation.diffStatus !== "empty")) {
+    content = observation?.diffTruncated ? "Diff 已截断，此文件的补丁未包含在预览中" : "没有可预览的文本补丁";
+  } else if (observation) {
+    content = "当前 Worktree 相对基线无代码改动";
+  }
+
+  return (
+    <div ref={layoutRef} className="task-diff" data-testid="task-diff">
+      <div className="task-diff-toolbar">
+        <span className="task-diff-wide-count">变更文件 {files.length}</span>
+        <div className="task-diff-picker">
+          <Popover open={pickerOpen} onOpenChange={setPickerOpen}>
+            <PopoverTrigger render={<Button ref={triggerRef} variant="ghost" size="xs" disabled={!files.length} data-testid="task-diff-picker" />}>
+              变更文件 {files.length} <ChevronDown className="size-3" />
+            </PopoverTrigger>
+            <PopoverPopup align="start" initialFocus={searchRef} className="w-72" viewportClassName="p-0!">
+              <PopoverTitle className="sr-only">变更文件</PopoverTitle>
+              <FileList files={files} selected={file?.path} searchRef={searchRef} onSelect={(path) => {
+                setSelected(path);
+                setPickerOpen(false);
+              }} />
+            </PopoverPopup>
+          </Popover>
+        </div>
+        {stats.filesChanged > 0 && (
+          <span className="task-diff-stats" aria-label={`新增 ${stats.additions} 行，删除 ${stats.deletions} 行`}>
+            <span>+{stats.additions}</span> <span>−{stats.deletions}</span>
+          </span>
+        )}
+        <div className="ml-auto flex shrink-0 items-center gap-1">
+          <Button size="icon-xs" variant="ghost" aria-label="刷新 Diff" title="刷新 Diff" disabled={request.fetching}
+            onClick={request.refresh}>
+            {request.fetching ? <Spinner className="size-3.5" /> : <RefreshCw className="size-3.5" />}
+          </Button>
+          {delivery}
+        </div>
+      </div>
+      {(signals || observation?.diffTruncated || (request.failed && observation)) && (
+        <div className="task-diff-signals">
+          {signals}
+          {observation?.diffTruncated && <span>Diff 已截断，预览不完整</span>}
+          {request.failed && observation && <span>刷新失败，正在显示上次结果</span>}
+        </div>
+      )}
+      <div className="task-diff-workspace" data-has-files={files.length > 0}>
+        {files.length > 0 && (
+          <nav className="task-diff-nav" aria-label="变更文件" data-testid="task-diff-nav">
+            <FileList files={files} selected={file?.path} onSelect={setSelected} />
+          </nav>
+        )}
+        <section className="task-diff-detail" aria-label="文件差异">
+          {file && (
+            <div className="task-diff-file-head">
+              <div className="min-w-0 flex-1" data-testid="task-diff-selected"><FileName path={file.path} /></div>
+              <div className="flex shrink-0 items-center gap-0.5">
+                <Button size="icon-xs" variant="ghost" aria-label="上一个文件" title="上一个文件" disabled={selectedIndex === 0}
+                  onClick={() => setSelected(files[selectedIndex - 1]!.path)}><ChevronLeft className="size-3.5" /></Button>
+                <span className="px-0.5 text-[11px] text-muted-foreground tabular-nums">{selectedIndex + 1}/{files.length}</span>
+                <Button size="icon-xs" variant="ghost" aria-label="下一个文件" title="下一个文件" disabled={selectedIndex === files.length - 1}
+                  onClick={() => setSelected(files[selectedIndex + 1]!.path)}><ChevronRight className="size-3.5" /></Button>
+                <Button size="icon-xs" variant="ghost" aria-label="自动换行" title="自动换行" aria-pressed={wrap} disabled={patch?.kind !== "text"}
+                  onClick={() => setWrap(!wrap)}><WrapText className="size-3.5" /></Button>
+                <Button size="icon-xs" variant="ghost" aria-label="引用该文件到输入框" title="引用该文件到输入框"
+                  onClick={() => onMention(file.path)}><AtSign className="size-3.5" /></Button>
+              </div>
+            </div>
+          )}
+          <div key={file?.path} className="task-diff-patch" tabIndex={0} data-testid="task-diff-patch" data-wrap={wrap}>
+            {typeof content === "string" || request.loading ? <div className="task-diff-message" role="status">{content}</div> : content}
+          </div>
+        </section>
+      </div>
+    </div>
+  );
+}
