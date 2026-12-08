@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import {
   Activity,
   AlertTriangle,
@@ -24,7 +24,7 @@ import {
 import { api } from "../../api.ts";
 import { invalidateProjectTasks, useProjectQuery, useTaskDetailQuery, useTaskDiffQuery } from "../../queries.ts";
 import { useDraftStore } from "../../stores/draftStore.ts";
-import { useUiStore, type RightPanelTab } from "../../stores/uiStore.ts";
+import { RIGHT_PANEL_MAX_WIDTH, RIGHT_PANEL_MIN_WIDTH, useUiStore, type RightPanelTab } from "../../stores/uiStore.ts";
 import { Alert, AlertDescription } from "../ui/alert.tsx";
 import {
   AlertDialog,
@@ -48,6 +48,7 @@ import { Spinner } from "../ui/spinner.tsx";
 import { Tabs, TabsList, TabsTab } from "../ui/tabs.tsx";
 import { Textarea } from "../ui/textarea.tsx";
 import { MarkdownContent } from "./MarkdownContent.tsx";
+import { WorkbenchPanel } from "./WorkbenchPanel.tsx";
 
 function renderDiffLines(diffText: string) {
   if (!diffText.trim()) {
@@ -77,9 +78,83 @@ function renderDiffLines(diffText: string) {
   );
 }
 
+function resizeBounds(handle: HTMLDivElement) {
+  const panel = handle.parentElement!;
+  return {
+    width: panel.getBoundingClientRect().width,
+    max: Math.floor(Number.parseFloat(getComputedStyle(panel).maxWidth)),
+  };
+}
+
+function RightPanelFrame({ open, children }: { open: boolean; children?: ReactNode }) {
+  const width = useUiStore((s) => s.rightPanelWidth);
+  const setWidth = useUiStore((s) => s.setRightPanelWidth);
+  const drag = useRef<{ id: number; x: number; width: number; max: number } | null>(null);
+
+  function startResize(event: PointerEvent<HTMLDivElement>) {
+    if (event.button !== 0 || drag.current) return;
+    const handle = event.currentTarget;
+    drag.current = { id: event.pointerId, x: event.clientX, ...resizeBounds(handle) };
+    handle.setPointerCapture(event.pointerId);
+    handle.dataset.dragging = "true";
+    handle.focus({ preventScroll: true });
+    event.preventDefault();
+  }
+
+  function resize(event: PointerEvent<HTMLDivElement>) {
+    const start = drag.current;
+    if (start?.id !== event.pointerId) return;
+    setWidth(Math.min(start.max, Math.round(start.width + start.x - event.clientX)));
+  }
+
+  function stopResize(event: PointerEvent<HTMLDivElement>) {
+    if (drag.current?.id !== event.pointerId) return;
+    drag.current = null;
+    delete event.currentTarget.dataset.dragging;
+  }
+
+  function resizeWithKeyboard(event: KeyboardEvent<HTMLDivElement>) {
+    const { width, max } = resizeBounds(event.currentTarget);
+    switch (event.key) {
+      case "ArrowLeft": setWidth(Math.min(max, Math.round(width) + 16)); break;
+      case "ArrowRight": setWidth(Math.round(width) - 16); break;
+      case "Home": setWidth(RIGHT_PANEL_MIN_WIDTH); break;
+      case "End": setWidth(max); break;
+      default: return;
+    }
+    event.preventDefault();
+  }
+
+  return (
+    <WorkbenchPanel side="right" open={open} width={width}>
+      <div
+        className="right-panel-resizer"
+        role="separator"
+        tabIndex={0}
+        title="拖动调整右侧工程面板宽度"
+        aria-label="调整右侧工程面板宽度"
+        aria-controls="wb-right-panel"
+        aria-orientation="vertical"
+        aria-valuemin={RIGHT_PANEL_MIN_WIDTH}
+        aria-valuemax={RIGHT_PANEL_MAX_WIDTH}
+        aria-valuenow={width}
+        onPointerDown={startResize}
+        onPointerMove={resize}
+        onPointerUp={(event) => {
+          resize(event);
+          stopResize(event);
+        }}
+        onPointerCancel={stopResize}
+        onLostPointerCapture={stopResize}
+        onKeyDown={resizeWithKeyboard}
+      />
+      {children}
+    </WorkbenchPanel>
+  );
+}
+
 export function RightPanel() {
   const rightPanelOpen = useUiStore((s) => s.rightPanelOpen);
-  const rightPanelWidth = useUiStore((s) => s.rightPanelWidth);
   const rightTab = useUiStore((s) => s.rightTab);
   const activeProjectId = useUiStore((s) => s.activeProjectId);
   const selectedTaskId = useUiStore((s) => s.selectedTaskId);
@@ -111,7 +186,7 @@ export function RightPanel() {
   const [rollbackTarget, setRollbackTarget] = useState<{ hash: string; shortHash: string } | null>(null);
   const [forceCleanupConfirm, setForceCleanupConfirm] = useState(false);
 
-  if (!rightPanelOpen || !selectedTaskId || !taskData) return null;
+  if (!selectedTaskId || !taskData) return <RightPanelFrame open={false} />;
 
   const { detail, preview } = taskData;
   const state = detail.state;
@@ -213,11 +288,7 @@ export function RightPanel() {
   };
 
   return (
-    <aside
-      data-testid="wb-right-panel"
-      style={{ width: rightPanelWidth }}
-      className="flex h-full shrink-0 flex-col border-l border-border bg-background"
-    >
+    <RightPanelFrame open={rightPanelOpen}>
       {/* coss Tabs Header */}
       <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border/70 px-3">
         <Tabs value={effectiveTab} onValueChange={(v) => setRightTab(v as RightPanelTab)}>
@@ -243,7 +314,15 @@ export function RightPanel() {
           </TabsList>
         </Tabs>
 
-        <Button size="icon-xs" variant="ghost" title="收起面板" onClick={() => setRightPanelOpen(false)}>
+        <Button
+          size="icon-xs"
+          variant="ghost"
+          title="收起面板"
+          onClick={() => {
+            setRightPanelOpen(false);
+            document.getElementById("wb-right-panel-toggle")?.focus();
+          }}
+        >
           <X className="size-4" />
         </Button>
       </div>
@@ -799,6 +878,6 @@ export function RightPanel() {
           </AlertDialogFooter>
         </AlertDialogPopup>
       </AlertDialog>
-    </aside>
+    </RightPanelFrame>
   );
 }

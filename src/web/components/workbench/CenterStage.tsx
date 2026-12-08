@@ -99,6 +99,8 @@ export function CenterStage() {
               variant="ghost"
               title="展开侧边栏"
               aria-label="展开侧边栏"
+              aria-controls="wb-sidebar"
+              aria-expanded={sidebarOpen}
               data-testid="sidebar-expand-btn"
               onClick={() => setSidebarOpen(true)}
             >
@@ -203,8 +205,11 @@ export function CenterStage() {
               <Button
                 size="icon-xs"
                 variant={rightPanelOpen ? "secondary" : "ghost"}
+                id="wb-right-panel-toggle"
                 data-testid="toggle-right-panel-btn"
                 title={rightPanelOpen ? "收起右侧工程面板" : "展开右侧工程面板"}
+                aria-controls="wb-right-panel"
+                aria-expanded={rightPanelOpen}
                 onClick={() => setRightPanelOpen(!rightPanelOpen)}
               >
                 <PanelRight className="size-4" />

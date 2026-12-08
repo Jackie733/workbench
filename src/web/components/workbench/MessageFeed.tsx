@@ -2,192 +2,40 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
-  ChevronDown,
-  ChevronRight,
   FileCode2,
   Paperclip,
   ShieldAlert,
   Sparkles,
-  Terminal,
   Wrench,
   XCircle,
 } from "lucide-react";
 import type {
   ReviewFinding,
-  RunTraceEvent,
   TaskMessage,
-  TaskMessageStepSummary,
 } from "../../../core/types.ts";
-import { api, taskAttachmentUrl, type LiveRunInfo } from "../../api.ts";
+import { taskAttachmentUrl, type LiveRunInfo } from "../../api.ts";
 import { useStreamStore } from "../../stores/streamStore.ts";
 import { Alert, AlertDescription, AlertTitle } from "../ui/alert.tsx";
 import { Badge } from "../ui/badge.tsx";
 import { Button } from "../ui/button.tsx";
 import { Card, CardHeader, CardPanel } from "../ui/card.tsx";
-import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible.tsx";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/empty.tsx";
 import { ScrollArea } from "../ui/scroll-area.tsx";
 import { Spinner } from "../ui/spinner.tsx";
+import { ExecutionSteps } from "./ExecutionSteps.tsx";
 import { MarkdownContent } from "./MarkdownContent.tsx";
 
-function buildStepSummaryLine(summary: TaskMessageStepSummary): string {
-  const parts: string[] = [];
-  if (summary.thinkingMs && summary.thinkingMs > 0) {
-    parts.push(`思考 ${Math.max(1, Math.round(summary.thinkingMs / 1000))}s`);
-  }
-  if (summary.readFiles > 0) {
-    parts.push(`读取 ${summary.readFiles} 个文件`);
-  }
-  if (summary.editedFiles.length > 0) {
-    parts.push(
-      summary.editedFiles.length <= 2
-        ? `编辑 ${summary.editedFiles.join("、")}`
-        : `编辑 ${summary.editedFiles.length} 个文件`,
-    );
-  }
-  if (summary.commandsRun > 0) {
-    parts.push(
-      summary.commandsFailed > 0
-        ? `运行 ${summary.commandsRun} 条命令 (${summary.commandsFailed} 失败)`
-        : `运行 ${summary.commandsRun} 条命令 ✓`,
-    );
-  }
-  if (parts.length === 0 && summary.totalTools > 0) {
-    parts.push(`执行 ${summary.totalTools} 个步骤`);
-  }
-  return parts.join(" · ");
-}
-
-function FoldedStepsTrace({
+function LiveRunStream({
   projectId,
   taskId,
-  runId,
-  summary,
+  run,
 }: {
   projectId: string | null;
   taskId: string;
-  runId?: string;
-  summary: TaskMessageStepSummary;
+  run: LiveRunInfo;
 }) {
-  const [expanded, setExpanded] = useState(false);
-  const [loading, setLoading] = useState(false);
-  const [events, setEvents] = useState<RunTraceEvent[] | null>(null);
-  const [openCallId, setOpenCallId] = useState<string | null>(null);
-
-  const label = buildStepSummaryLine(summary);
-  if (!label) return null;
-
-  const handleOpenChange = async (next: boolean) => {
-    setExpanded(next);
-    if (next && !events && runId) {
-      setLoading(true);
-      try {
-        const res = await api.getRunTrace(taskId, runId, projectId);
-        setEvents(res.events);
-      } catch {
-        setEvents([]);
-      } finally {
-        setLoading(false);
-      }
-    }
-  };
-
-  const toolSteps = useMemo(() => {
-    if (!events) return [];
-    const list: Array<{
-      id: string;
-      kind: "thinking" | "tool";
-      title: string;
-      detail?: string;
-      output?: string;
-      isError?: boolean;
-    }> = [];
-    const byCallId = new Map<string, number>();
-    for (const ev of events) {
-      if (ev.type === "thinking" && ev.text.trim()) {
-        list.push({ id: `th-${ev.seq}`, kind: "thinking", title: "思考过程", detail: ev.text.trim() });
-      } else if (ev.type === "tool.start") {
-        byCallId.set(ev.callId, list.length);
-        list.push({
-          id: ev.callId,
-          kind: "tool",
-          title: ev.summary || ev.toolName,
-          detail: ev.inputText,
-        });
-      } else if (ev.type === "tool.end") {
-        const idx = byCallId.get(ev.callId);
-        if (idx !== undefined && list[idx]) {
-          list[idx] = {
-            ...list[idx]!,
-            output: ev.output,
-            isError: ev.isError,
-          };
-        }
-      }
-    }
-    return list;
-  }, [events]);
-
-  return (
-    <Collapsible open={expanded} onOpenChange={(v) => void handleOpenChange(v)} className="mb-2">
-      <CollapsibleTrigger
-        render={
-          <Button size="xs" variant="ghost" className="h-6 px-1.5 text-xs text-muted-foreground">
-            {expanded ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
-            <span>{label}</span>
-          </Button>
-        }
-      />
-
-      <CollapsiblePanel>
-        <div className="mt-1.5 ml-2 border-l border-border/80 pl-3 text-xs">
-          {loading ? (
-            <div className="flex items-center gap-1.5 py-1 text-muted-foreground">
-              <Spinner className="size-3" />
-              <span>加载执行步骤...</span>
-            </div>
-          ) : toolSteps.length === 0 ? (
-            <div className="py-1 text-muted-foreground">无更多步骤明细</div>
-          ) : (
-            <div className="flex flex-col gap-1">
-              {toolSteps.map((step) => {
-                const isOpen = openCallId === step.id;
-                return (
-                  <div key={step.id}>
-                    <button
-                      type="button"
-                      onClick={() => setOpenCallId(isOpen ? null : step.id)}
-                      className="flex w-full items-center gap-1.5 py-0.5 text-left text-muted-foreground hover:text-foreground"
-                    >
-                      {step.kind === "thinking" ? (
-                        <Sparkles className="size-3 shrink-0 opacity-70" />
-                      ) : (
-                        <Terminal className="size-3 shrink-0 opacity-70" />
-                      )}
-                      <span className={`truncate ${step.isError ? "text-destructive" : ""}`}>{step.title}</span>
-                    </button>
-                    {isOpen && (step.detail || step.output) && (
-                      <pre className="mt-1 max-h-56 overflow-auto rounded-lg border border-border/60 bg-muted/50 p-2 font-mono text-[11px] text-foreground/85 whitespace-pre-wrap">
-                        {step.detail ? `${step.detail}\n` : ""}
-                        {step.output ? `--- output ---\n${step.output}` : ""}
-                      </pre>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      </CollapsiblePanel>
-    </Collapsible>
-  );
-}
-
-function LiveRunStream({ run }: { run: LiveRunInfo }) {
   const delta = useStreamStore((s) => s.deltasByRun[run.id]);
-  const trace = useStreamStore((s) => s.tracesByRun[run.id]);
   const [elapsedSec, setElapsedSec] = useState(() => Math.max(0, Math.floor((Date.now() - run.startedAt) / 1000)));
-  const [showThinking, setShowThinking] = useState(false);
 
   useEffect(() => {
     const timer = setInterval(() => {
@@ -195,26 +43,6 @@ function LiveRunStream({ run }: { run: LiveRunInfo }) {
     }, 1000);
     return () => clearInterval(timer);
   }, [run.startedAt]);
-
-  const activeTool = useMemo(() => {
-    if (!trace || trace.length === 0) return null;
-    const ended = new Set<string>();
-    for (const ev of trace) {
-      if (ev.type === "tool.end") ended.add(ev.callId);
-    }
-    for (let i = trace.length - 1; i >= 0; i--) {
-      const ev = trace[i]!;
-      if (ev.type === "tool.start" && !ended.has(ev.callId)) {
-        return ev.summary || ev.toolName;
-      }
-    }
-    return null;
-  }, [trace]);
-
-  const completedToolsCount = useMemo(
-    () => (trace ?? []).filter((e) => e.type === "tool.end").length,
-    [trace],
-  );
 
   const actionLabel =
     run.action === "review"
@@ -226,7 +54,7 @@ function LiveRunStream({ run }: { run: LiveRunInfo }) {
           : "执行中";
 
   return (
-    <div data-testid="live-run-stream" className="py-3">
+    <div data-testid="live-run-stream" className="min-w-0 py-3">
       <div className="mb-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
         <Spinner className="size-3.5 text-info" />
         <span className="font-medium text-foreground">{actionLabel}</span>
@@ -234,30 +62,16 @@ function LiveRunStream({ run }: { run: LiveRunInfo }) {
           {run.harness}/{run.effectiveModel || run.model}
         </span>
         <span className="tabular-nums">{elapsedSec}s</span>
-        {activeTool && (
-          <Badge size="sm" variant="secondary" className="max-w-xs truncate font-mono">
-            {activeTool}
-          </Badge>
-        )}
-        {!activeTool && completedToolsCount > 0 && <span>已完成 {completedToolsCount} 个步骤</span>}
-        {delta?.thinking && (
-          <Button
-            type="button"
-            size="xs"
-            variant="ghost"
-            onClick={() => setShowThinking((v) => !v)}
-            className="h-5 px-1.5 text-[11px]"
-          >
-            {showThinking ? "收起思考" : "查看思考"}
-          </Button>
-        )}
       </div>
 
-      {showThinking && delta?.thinking && (
-        <div className="mb-3 rounded-xl border border-border/70 bg-muted/40 p-3 text-xs text-muted-foreground whitespace-pre-wrap">
-          {delta.thinking}
-        </div>
-      )}
+      <ExecutionSteps
+        projectId={projectId}
+        taskId={taskId}
+        runId={run.id}
+        live
+        liveThinking={delta?.thinking}
+        defaultExpanded
+      />
 
       {delta?.text && <MarkdownContent content={delta.text} />}
     </div>
@@ -280,6 +94,16 @@ export function MessageFeed({
   onQuickPrompt?: (text: string) => void;
 }) {
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const lastStepsMsgId = useMemo(() => {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const m = messages[i]!;
+      if ((m.role === "assistant" || m.role === "reviewer") && m.stepsSummary) {
+        return m.id;
+      }
+    }
+    return null;
+  }, [messages]);
+  const isLiveRunning = Boolean(activeRun && activeRun.status === "running");
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
@@ -417,11 +241,12 @@ export function MessageFeed({
 
                 <CardPanel className="p-4 pt-1">
                   {msg.stepsSummary && (
-                    <FoldedStepsTrace
+                    <ExecutionSteps
                       projectId={projectId}
                       taskId={taskId}
                       runId={msg.runId}
                       summary={msg.stepsSummary}
+                      defaultExpanded={!isLiveRunning && msg.id === lastStepsMsgId}
                     />
                   )}
 
@@ -522,11 +347,12 @@ export function MessageFeed({
                 </div>
               )}
               {msg.stepsSummary && (
-                <FoldedStepsTrace
+                <ExecutionSteps
                   projectId={projectId}
                   taskId={taskId}
                   runId={msg.runId}
                   summary={msg.stepsSummary}
+                  defaultExpanded={!isLiveRunning && msg.id === lastStepsMsgId}
                 />
               )}
               <MarkdownContent content={msg.text} />
@@ -534,7 +360,9 @@ export function MessageFeed({
           );
         })}
 
-        {activeRun && activeRun.status === "running" && <LiveRunStream run={activeRun} />}
+        {isLiveRunning && activeRun && (
+          <LiveRunStream projectId={projectId} taskId={taskId} run={activeRun} />
+        )}
         <div ref={bottomRef} />
       </div>
     </ScrollArea>

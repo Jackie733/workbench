@@ -27,6 +27,24 @@ import { ComposerHeader } from "../ui/composer.tsx";
 import { Input } from "../ui/input.tsx";
 import { Label } from "../ui/label.tsx";
 
+function normalizeApprovalHeaderText(value: string): string {
+  return value.replace(/\s+/g, " ").trim();
+}
+
+function isRedundantToolName(toolName: string, title: string, command?: string): boolean {
+  const cleanTool = normalizeApprovalHeaderText(toolName);
+  if (!cleanTool) return true;
+  const cleanTitle = normalizeApprovalHeaderText(title);
+  const cleanCmd = command ? normalizeApprovalHeaderText(command) : "";
+  if (cleanTool === cleanTitle || cleanTitle.startsWith(cleanTool) || cleanTool.startsWith(cleanTitle)) {
+    return true;
+  }
+  if (cleanCmd && (cleanTool === cleanCmd || cleanCmd.startsWith(cleanTool) || cleanTool.startsWith(cleanCmd))) {
+    return true;
+  }
+  return false;
+}
+
 function ApprovalCard({
   item,
   projectId,
@@ -36,6 +54,23 @@ function ApprovalCard({
 }) {
   const showToast = useUiStore((s) => s.showToast);
   const [busy, setBusy] = useState(false);
+
+  const rawTitle = normalizeApprovalHeaderText(item.title || "");
+  const cleanCmd = item.command ? normalizeApprovalHeaderText(item.command) : "";
+  const titleDuplicatesCommand =
+    Boolean(cleanCmd) &&
+    Boolean(rawTitle) &&
+    (rawTitle === cleanCmd ||
+      cleanCmd.startsWith(rawTitle) ||
+      rawTitle.startsWith(cleanCmd.slice(0, Math.min(48, cleanCmd.length))));
+  const displayTitle = titleDuplicatesCommand
+    ? item.kind === "command"
+      ? "执行命令需要权限确认"
+      : item.kind === "file_write"
+        ? "文件写入需要权限确认"
+        : "需要权限确认"
+    : rawTitle || "需要权限确认";
+  const showToolName = !isRedundantToolName(item.toolName, displayTitle, item.command) && !isRedundantToolName(item.toolName, rawTitle, item.command);
 
   const decide = async (decision: ApprovalDecision) => {
     setBusy(true);
@@ -49,23 +84,44 @@ function ApprovalCard({
   };
 
   return (
-    <Alert variant="warning" data-testid={`approval-card-${item.approvalId}`} className="text-xs">
+    <Alert
+      variant="warning"
+      data-testid={`approval-card-${item.approvalId}`}
+      className="min-w-0 overflow-hidden text-xs"
+    >
       <ShieldQuestion />
-      <AlertTitle className="flex flex-wrap items-center justify-between gap-2">
-        <span className="flex items-center gap-1.5">
-          <span>{item.title || "需要权限确认"}</span>
-          <Badge size="sm" variant={item.riskLevel === "high" ? "error" : "warning"}>
+      <AlertTitle className="flex min-w-0 items-center justify-between gap-2">
+        <span className="flex min-w-0 flex-1 items-center gap-1.5">
+          <span className="min-w-0 truncate" title={rawTitle || displayTitle}>
+            {displayTitle}
+          </span>
+          <Badge size="sm" variant={item.riskLevel === "high" ? "error" : "warning"} className="shrink-0">
             {item.riskLevel === "high" ? "高风险" : "中风险"}
           </Badge>
         </span>
-        <span className="font-mono text-[11px] font-normal text-muted-foreground">{item.toolName}</span>
+        {showToolName && (
+          <span
+            className="max-w-[160px] shrink-0 truncate font-mono text-[11px] font-normal text-muted-foreground"
+            title={item.toolName}
+          >
+            {item.toolName}
+          </span>
+        )}
       </AlertTitle>
-      <AlertDescription className="gap-2 text-foreground/85">
-        <p>{item.reason}</p>
+      <AlertDescription className="min-w-0 gap-2 text-foreground/85">
+        <p className="break-words">{item.reason}</p>
         {item.command && (
-          <pre className="max-h-24 overflow-auto rounded-lg border border-border/70 bg-background/80 px-2.5 py-1.5 font-mono text-[11px]">
+          <pre
+            data-testid={`approval-command-${item.approvalId}`}
+            className="max-h-28 w-full max-w-full overflow-auto whitespace-pre-wrap break-all rounded-lg border border-border/70 bg-background/80 px-2.5 py-1.5 font-mono text-[11px] leading-relaxed"
+          >
             {item.command}
           </pre>
+        )}
+        {!item.command && item.paths && item.paths.length > 0 && (
+          <div className="max-h-24 w-full max-w-full overflow-auto break-all rounded-lg border border-border/70 bg-background/80 px-2.5 py-1.5 font-mono text-[11px] leading-relaxed">
+            {item.paths.join("\n")}
+          </div>
         )}
         <div className="flex flex-wrap gap-1.5">
           <Button size="xs" disabled={busy} onClick={() => void decide("allow_once")}>
@@ -119,13 +175,13 @@ function ElicitationCard({
   };
 
   return (
-    <Alert variant="info" data-testid={`elicitation-card-${item.elicitationId}`} className="text-xs">
+    <Alert variant="info" data-testid={`elicitation-card-${item.elicitationId}`} className="min-w-0 overflow-hidden text-xs">
       <HelpCircle />
-      <AlertTitle>{item.message || "Agent 需要你确认以下信息"}</AlertTitle>
-      <AlertDescription className="gap-2.5 text-foreground">
+      <AlertTitle className="break-words">{item.message || "Agent 需要你确认以下信息"}</AlertTitle>
+      <AlertDescription className="min-w-0 gap-2.5 text-foreground">
         {item.fields.map((field) => (
-          <div key={field.key} className="flex flex-col gap-1">
-            <Label className="text-xs text-foreground/90">{field.title}</Label>
+          <div key={field.key} className="flex min-w-0 flex-col gap-1">
+            <Label className="break-words text-xs text-foreground/90">{field.title}</Label>
             {field.options && field.options.length > 0 ? (
               <div className="flex flex-wrap gap-1.5">
                 {field.options.map((opt) => (

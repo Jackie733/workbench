@@ -7,6 +7,9 @@ export type ThemeMode = "light" | "dark";
 
 export type ToastTone = "info" | "success" | "error" | "warning";
 
+export const RIGHT_PANEL_MIN_WIDTH = 360;
+export const RIGHT_PANEL_MAX_WIDTH = 820;
+
 interface UiState {
   theme: ThemeMode;
   sidebarOpen: boolean;
@@ -67,7 +70,7 @@ export const useUiStore = create<UiState>((set, get) => ({
   sidebarWidth: 276,
   sidebarToggleFocus: null,
   rightPanelOpen: false,
-  rightPanelWidth: 520,
+  rightPanelWidth: 600,
   rightTab: "diff",
   activeProjectId: null,
   selectedTaskId: null,
@@ -91,7 +94,10 @@ export const useUiStore = create<UiState>((set, get) => ({
   consumeSidebarToggleFocus: () => set({ sidebarToggleFocus: null }),
   setSidebarWidth: (sidebarWidth) => set({ sidebarWidth: Math.min(420, Math.max(220, sidebarWidth)) }),
   setRightPanelOpen: (rightPanelOpen) => set({ rightPanelOpen }),
-  setRightPanelWidth: (rightPanelWidth) => set({ rightPanelWidth: Math.min(820, Math.max(360, rightPanelWidth)) }),
+  setRightPanelWidth: (width) => {
+    const rightPanelWidth = Math.min(RIGHT_PANEL_MAX_WIDTH, Math.max(RIGHT_PANEL_MIN_WIDTH, width));
+    if (rightPanelWidth !== get().rightPanelWidth) set({ rightPanelWidth });
+  },
   openRightPanelTab: (tab) => {
     const state = get();
     if (state.rightPanelOpen && state.rightTab === tab) {

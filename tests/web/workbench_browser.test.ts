@@ -3,7 +3,8 @@ import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { initProject } from "../../src/core/engine.ts";
+import type { Page } from "puppeteer-core";
+import { createTask, createTaskWorktree, getTaskDiff, initProject } from "../../src/core/engine.ts";
 import { HubExecutor } from "../../src/hub/executor.ts";
 import { RunDriverRegistry } from "../../src/hub/drivers/registry.ts";
 import type { HarnessRunDriver } from "../../src/hub/drivers/types.ts";
@@ -31,6 +32,47 @@ function makeTempGitRepo(): string {
   execFileSync("git", ["add", "."], { cwd: repoRoot, stdio: "ignore" });
   execFileSync("git", ["commit", "-m", "init"], { cwd: repoRoot, stdio: "ignore" });
   return repoRoot;
+}
+
+async function samplePanelMotion(page: Page, id: string, activate: () => Promise<unknown>) {
+  const pending = await page.evaluateHandle((panelId) => {
+    const panel = document.getElementById(panelId)!;
+    const center = document.querySelector('[data-testid="wb-center-stage"]')!;
+    const result: { frame?: { width: number; contentWidth: number; gap: number } } = {};
+    const onTransition = (event: TransitionEvent) => {
+      if (event.target !== panel) return;
+      panel.removeEventListener("transitionrun", onTransition);
+      // Seek the running CSS transition so the sample does not depend on Chromium's frame rate.
+      const reveal = panel.getAnimations().find((animation) => animation instanceof CSSTransition);
+      if (!reveal?.effect) return;
+      reveal.currentTime = Number(reveal.effect.getTiming().duration) / 2;
+      const bounds = panel.getBoundingClientRect();
+      const centerBounds = center.getBoundingClientRect();
+      result.frame = {
+        width: bounds.width,
+        contentWidth: panel.firstElementChild!.getBoundingClientRect().width,
+        gap: panelId === "wb-sidebar" ? centerBounds.left - bounds.right : bounds.left - centerBounds.right,
+      };
+    };
+    panel.addEventListener("transitionrun", onTransition);
+    return result;
+  }, id);
+  try {
+    await activate();
+    await page.waitForFunction((sample) => sample.frame !== undefined, { timeout: 2000 }, pending);
+    return await pending.evaluate(({ frame }) => frame!);
+  } finally {
+    await pending.dispose();
+  }
+}
+
+function waitForPanelWidth(page: Page, id: string, width: number) {
+  return page.waitForFunction(
+    (panelId, expected) => document.getElementById(panelId)?.getBoundingClientRect().width === expected,
+    { timeout: 2000 },
+    id,
+    width,
+  );
 }
 
 afterEach(() => {
@@ -117,7 +159,7 @@ describe("Workbench v7 Browser E2E", () => {
     const pageErrors: string[] = [];
     try {
       const page = await browser.newPage();
-      await page.setViewport({ width: 1400, height: 900 });
+      await page.setViewport({ width: 1440, height: 900 });
       page.on("pageerror", (err: Error) => pageErrors.push(err.message));
 
       await page.goto(server.url, { waitUntil: "networkidle0" });
@@ -126,8 +168,8 @@ describe("Workbench v7 Browser E2E", () => {
       await page.waitForSelector('[data-testid="wb-sidebar"]');
       await page.waitForSelector('[data-testid="new-task-canvas"]');
       await page.waitForSelector('[data-testid="composer-input"]');
-      const rightPanelInitially = await page.$('[data-testid="wb-right-panel"]');
-      expect(rightPanelInitially).toBeNull();
+      expect(await page.$eval("#wb-right-panel", (panel: HTMLElement) => [panel.inert, panel.getBoundingClientRect().width]))
+        .toEqual([true, 0]);
 
       // 2. Test slash command autocomplete menu
       await page.click('[data-testid="composer-input"]');
@@ -153,10 +195,57 @@ describe("Workbench v7 Browser E2E", () => {
       const feedText = await page.$eval('[data-testid="message-feed"]', (el: Element) => el.textContent ?? "");
       expect(feedText).toContain("编辑 hello.ts");
 
-      // 4. Open default-collapsed RightPanel via top Diff pill and merge to main
-      await page.waitForSelector('[data-testid="header-diff-pill"]');
-      await page.click('[data-testid="header-diff-pill"]');
-      await page.waitForSelector('[data-testid="wb-right-panel"]');
+      // Open the right panel and track its moving boundary with the conversation.
+      const rightToggle = '[data-testid="toggle-right-panel-btn"]';
+      const opening = await samplePanelMotion(page, "wb-right-panel", () => page.click('[data-testid="header-diff-pill"]'));
+      expect(opening.width).toBeGreaterThan(0);
+      expect(opening.width).toBeLessThan(600);
+      expect(opening.contentWidth).toBe(600);
+      expect(opening.gap).toBeCloseTo(0, 1);
+      await waitForPanelWidth(page, "wb-right-panel", 600);
+
+      const grip = await page.waitForSelector("#wb-right-panel [role=separator]", { visible: true });
+      const bounds = (await grip!.boundingBox())!;
+      const x = bounds.x + bounds.width / 2;
+      const y = bounds.y + bounds.height / 2;
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      // Pointer capture keeps resizing after the pointer leaves the handle and reaches either limit.
+      await page.mouse.move(x - 120, y);
+      await waitForPanelWidth(page, "wb-right-panel", 720);
+      await page.mouse.move(x - 400, y);
+      await waitForPanelWidth(page, "wb-right-panel", 820);
+      await page.mouse.move(x + 380, y);
+      await waitForPanelWidth(page, "wb-right-panel", 360);
+      await page.mouse.move(x - 120, y);
+      await page.mouse.up();
+      await waitForPanelWidth(page, "wb-right-panel", 720);
+      await page.keyboard.press("ArrowLeft");
+      await waitForPanelWidth(page, "wb-right-panel", 736);
+      await page.keyboard.press("ArrowRight");
+      await waitForPanelWidth(page, "wb-right-panel", 720);
+
+      const closing = await samplePanelMotion(page, "wb-right-panel", () =>
+        page.click('#wb-right-panel button[title="收起面板"]'),
+      );
+      expect(closing.width).toBeGreaterThan(0);
+      expect(closing.width).toBeLessThan(720);
+      expect(closing.contentWidth).toBe(720);
+      expect(closing.gap).toBeCloseTo(0, 1);
+      await waitForPanelWidth(page, "wb-right-panel", 0);
+      expect(await page.$eval(rightToggle, (button: Element) => document.activeElement === button)).toBe(true);
+      await page.keyboard.press("Enter");
+      await waitForPanelWidth(page, "wb-right-panel", 720);
+
+      // The compact layout overlays the conversation and leaves it at its available width.
+      await page.setViewport({ width: 640, height: 900 });
+      await waitForPanelWidth(page, "wb-right-panel", 592);
+      expect(await page.$eval('[data-testid="wb-center-stage"]', (center: Element) => center.getBoundingClientRect().right))
+        .toBe(640);
+      await page.setViewport({ width: 1440, height: 900 });
+      await waitForPanelWidth(page, "wb-right-panel", 720);
+
+      // Merge to main via the reopened panel.
       await page.waitForSelector('[data-testid="deliver-merge-open-btn"]');
       await page.click('[data-testid="deliver-merge-open-btn"]');
       await page.waitForSelector('[data-testid="deliver-confirm-btn"]');
@@ -304,6 +393,66 @@ describe("Workbench v7 Browser E2E", () => {
     }
   }, 30_000);
 
+  runTest("keeps sidebar task row heights stable on hover with and without diff stats", async () => {
+    const repoRoot = makeTempGitRepo();
+    await initProject(repoRoot);
+    const clean = await createTask(repoRoot, { title: "Clean task" });
+    const changed = await createTask(repoRoot, { title: "Changed task" });
+    const worktree = await createTaskWorktree(repoRoot, changed.id);
+    fs.appendFileSync(path.join(worktree.path!, "hello.ts"), "export const anotherGreeting = 'hello';\n");
+    await getTaskDiff(repoRoot, changed.id);
+
+    const server = await startWorkbenchServer({
+      root: repoRoot,
+      port: 0,
+      writeDiscovery: false,
+      hubMode: false,
+      executor: new HubExecutor({ initialHarnesses: [] }),
+    });
+    handles.push(server);
+
+    const puppeteer = (await import(browserEnv!.puppeteerPath)).default;
+    const browser = await puppeteer.launch({
+      executablePath: browserEnv!.chromePath,
+      headless: browserEnv!.headless,
+      args: [
+        "--no-sandbox",
+        "--disable-setuid-sandbox",
+        // Headless Chromium otherwise reports no hover-capable pointer.
+        "--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4",
+      ],
+    });
+    try {
+      const page = await browser.newPage();
+      await page.goto(server.url, { waitUntil: "networkidle0" });
+
+      for (const task of [clean, changed]) {
+        const selector = `[data-testid="sidebar-task-${task.id}"]`;
+        const row = (await page.waitForSelector(selector))!;
+        const readRow = () => row.evaluate((el: HTMLElement) => ({
+          height: el.getBoundingClientRect().height,
+          showsDiff: el.innerText.includes("+1"),
+        }));
+        const idle = await readRow();
+        expect(idle.showsDiff).toBe(task === changed);
+
+        await row.hover();
+        await page.waitForFunction((sel: string) => document.querySelector(sel)?.matches(":hover"), {}, selector);
+        expect(await readRow()).toEqual({ height: idle.height, showsDiff: false });
+        await page.mouse.move(0, 0);
+        await page.waitForFunction((sel: string) => !document.querySelector(sel)?.matches(":hover"), {}, selector);
+        expect(await readRow()).toEqual(idle);
+      }
+
+      const changedRow = `[data-testid="sidebar-task-${changed.id}"]`;
+      await page.hover(changedRow);
+      await page.click(`${changedRow} button[aria-label="任务操作"]`);
+      await page.waitForSelector('[role="menu"]', { visible: true });
+    } finally {
+      await browser.close();
+    }
+  }, 30_000);
+
   runTest("keeps keyboard focus on the sidebar toggle button through collapse and re-expand", async () => {
     const repoRoot = makeTempGitRepo();
     const executor = new HubExecutor({ initialHarnesses: [] });
@@ -334,20 +483,255 @@ describe("Workbench v7 Browser E2E", () => {
 
       // Collapse via keyboard: focus must move to the newly rendered expand toggle.
       await page.focus('[data-testid="sidebar-collapse-btn"]');
-      await page.keyboard.press("Enter");
-      await page.waitForFunction(() => !document.querySelector('[data-testid="wb-sidebar"]'));
+      const closing = await samplePanelMotion(page, "wb-sidebar", () => page.keyboard.press("Enter"));
+      expect(closing.width).toBeGreaterThan(0);
+      expect(closing.width).toBeLessThan(closing.contentWidth);
+      expect(closing.gap).toBeCloseTo(0, 1);
+      await waitForPanelWidth(page, "wb-sidebar", 0);
       await page.waitForFunction(
         () => document.activeElement?.getAttribute("data-testid") === "sidebar-expand-btn",
       );
 
       // Re-expand via keyboard: focus must move back to the collapse toggle inside the sidebar.
-      await page.keyboard.press("Enter");
-      await page.waitForSelector('[data-testid="wb-sidebar"]');
+      const opening = await samplePanelMotion(page, "wb-sidebar", () => page.keyboard.press("Enter"));
+      expect(opening.width).toBeGreaterThan(0);
+      expect(opening.width).toBeLessThan(opening.contentWidth);
+      expect(opening.contentWidth).toBe(closing.contentWidth);
+      expect(opening.gap).toBeCloseTo(0, 1);
+      await waitForPanelWidth(page, "wb-sidebar", opening.contentWidth);
       await page.waitForFunction(
         () =>
           document.activeElement?.getAttribute("data-testid") === "sidebar-collapse-btn" &&
           Boolean(document.activeElement?.closest('[data-testid="wb-sidebar"]')),
       );
+
+      await page.emulateMediaFeatures([{ name: "prefers-reduced-motion", value: "reduce" }]);
+      await page.keyboard.press("Enter");
+      expect(await page.$eval("#wb-sidebar", (panel: Element) => panel.getBoundingClientRect().width)).toBe(0);
+      await page.keyboard.press("Enter");
+      expect(await page.$eval("#wb-sidebar", (panel: Element) => panel.getBoundingClientRect().width)).toBe(opening.contentWidth);
+
+      expect(pageErrors).toEqual([]);
+    } finally {
+      await browser.close();
+    }
+  }, 30_000);
+
+  runTest("wraps long permission approval commands without overflow and renders expandable independent execution step rows", async () => {
+    const repoRoot = makeTempGitRepo();
+    await initProject(repoRoot, {
+      name: "StepsAndApprovalDemo",
+      automation: { autoCheck: false, autoHeal: false, autoReview: false },
+    });
+
+    const longCommand =
+      'cd /home/tsien/.workbench-hub/worktrees/7c60ef609507/task-f81383a1da && grep -rn "sidebarOpen\\|toggleSidebar\\|setSidebarOpen\\|PanelLeft\\|sidebar" src/web/app.tsx src/web/components/workbench/CenterStage.tsx src/web/stores/uiStore.ts src/web/components/workbench/Sidebar.tsx tests/web/workbench_browser.test.ts';
+
+    const mockDriver: HarnessRunDriver = {
+      id: "headless_cli",
+      canHandle: () => true,
+      resolveSpawn: () => ({ command: "true", args: [], displayCommand: "mock", stdioPipe: false }),
+      capabilities: () => ({ steerMode: "native_mid_turn", interactiveApproval: true, tokenStreaming: true, nativeResume: true }),
+      attach: (_child, options) => {
+        const done = (async () => {
+          options.onDelta("thinking", "先读取 uiStore 并检索相关组件");
+          options.onTraceEvent({
+            type: "thinking",
+            turnIndex: 1,
+            text: "先读取 uiStore 并检索相关组件",
+          });
+          options.onTraceEvent({
+            type: "tool.start",
+            turnIndex: 1,
+            callId: "step-read-1",
+            toolName: "read_file",
+            category: "read",
+            summary: "读取 src/web/stores/uiStore.ts",
+            inputText: '{"path":"src/web/stores/uiStore.ts"}',
+            filesTouched: ["src/web/stores/uiStore.ts"],
+          });
+          options.onTraceEvent({
+            type: "tool.end",
+            turnIndex: 1,
+            callId: "step-read-1",
+            toolName: "read_file",
+            category: "read",
+            summary: "读取 src/web/stores/uiStore.ts",
+            output: "export const useUiStore = create(...);",
+            durationMs: 120,
+            filesTouched: ["src/web/stores/uiStore.ts"],
+          });
+          options.onTraceEvent({
+            type: "tool.start",
+            turnIndex: 1,
+            callId: "step-cmd-2",
+            toolName: "bash",
+            category: "bash",
+            summary: longCommand,
+            inputText: longCommand,
+          });
+          options.onDelta("text", "正在检查侧边栏状态定义。");
+
+          const decision = await options.onApprovalRequest?.({
+            protocol: "acp",
+            kind: "command",
+            toolName: longCommand,
+            title: longCommand,
+            command: longCommand,
+            cwd: options.cwd,
+          });
+
+          options.onTraceEvent({
+            type: "tool.end",
+            turnIndex: 1,
+            callId: "step-cmd-2",
+            toolName: "bash",
+            category: "bash",
+            summary: longCommand,
+            output: decision?.allowed ? "matched 12 lines" : "denied",
+            isError: !decision?.allowed,
+            durationMs: 340,
+          });
+          options.onReplyText("已完成检查，所有步骤均已独立展示并支持展开查看。");
+          return { exitCode: 0 };
+        })();
+        return {
+          driverId: "headless_cli",
+          capabilities: { steerMode: "native_mid_turn", interactiveApproval: true, tokenStreaming: true, nativeResume: true },
+          done,
+          cancel: () => {},
+          steer: async () => ({ accepted: true, mode: "native_mid_turn" as const }),
+          flush: () => {},
+          readReplyTail: () => "",
+        };
+      },
+    };
+
+    const executor = new HubExecutor({ initialHarnesses: [], driverRegistry: new RunDriverRegistry([mockDriver]) });
+    const server = await startWorkbenchServer({
+      root: repoRoot,
+      port: 0,
+      writeDiscovery: false,
+      hubMode: false,
+      executor,
+    });
+    handles.push(server);
+
+    const puppeteer = (await import(browserEnv!.puppeteerPath)).default;
+    const browser = await puppeteer.launch({
+      executablePath: browserEnv!.chromePath,
+      headless: browserEnv!.headless,
+      args: ["--no-sandbox", "--disable-setuid-sandbox"],
+    });
+
+    const pageErrors: string[] = [];
+    try {
+      const page = await browser.newPage();
+      await page.setViewport({ width: 1280, height: 860 });
+      page.on("pageerror", (err: Error) => pageErrors.push(err.message));
+
+      await page.goto(server.url, { waitUntil: "networkidle0" });
+      await page.waitForSelector('[data-testid="composer-input"]');
+
+      // Switch to supervised mode so the command triggers a real interactive approval card.
+      await page.click('[data-testid="composer-perm-btn"]');
+      await page.waitForSelector('[role="menu"]');
+      await page.evaluate(() => {
+        const items = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]'));
+        const supervised = items.find((el) => el.textContent?.includes("每步确认"));
+        supervised?.click();
+      });
+
+      await page.type('[data-testid="composer-input"]', "检查侧边栏状态并执行 grep 命令");
+      await page.click('[data-testid="composer-send-btn"]');
+
+      // 1. Wait for both the approval card and live independent execution steps to render.
+      await page.waitForSelector('[data-testid^="approval-card-"]', { timeout: 10_000 });
+      await page.waitForSelector('[data-testid="live-execution-steps"]', { timeout: 10_000 });
+      await page.waitForSelector('[data-testid="execution-step-step-read-1"]', { timeout: 10_000 });
+      await page.waitForSelector('[data-testid="execution-step-step-cmd-2"]', { timeout: 10_000 });
+
+      // 2. Assert zero horizontal overflow on the approval card, its command box, and the viewport.
+      const overflowCheck = await page.evaluate(() => {
+        const composer = document.querySelector<HTMLElement>('[data-testid="wb-composer"]');
+        const card = document.querySelector<HTMLElement>('[data-testid^="approval-card-"]');
+        const title = card?.querySelector<HTMLElement>('[data-slot="alert-title"]');
+        const pre = card?.querySelector<HTMLElement>('[data-testid^="approval-command-"]');
+        if (!composer || !card || !title || !pre) return null;
+        const cRect = composer.getBoundingClientRect();
+        const cardRect = card.getBoundingClientRect();
+        const titleRect = title.getBoundingClientRect();
+        const preRect = pre.getBoundingClientRect();
+        return {
+          cardFitsComposer: cardRect.right <= cRect.right + 1 && cardRect.left >= cRect.left - 1,
+          titleFitsCard: titleRect.right <= cardRect.right + 1,
+          preFitsCard: preRect.right <= cardRect.right + 1,
+          preScrollFitsWidth: pre.scrollWidth <= pre.clientWidth + 2,
+          viewportNoOverflow: document.documentElement.scrollWidth <= window.innerWidth + 1,
+        };
+      });
+      expect(overflowCheck).toEqual({
+        cardFitsComposer: true,
+        titleFitsCard: true,
+        preFitsCard: true,
+        preScrollFitsWidth: true,
+        viewportNoOverflow: true,
+      });
+
+      // 3. Verify live execution step row expands & collapses detail, and block collapses & re-expands.
+      await page.click('[data-testid="execution-step-toggle-step-read-1"]');
+      await page.waitForSelector('[data-testid="execution-step-detail-step-read-1"]');
+      const detailText = await page.$eval(
+        '[data-testid="execution-step-detail-step-read-1"]',
+        (el: Element) => el.textContent ?? "",
+      );
+      expect(detailText).toContain("useUiStore");
+
+      await page.click('[data-testid="execution-step-toggle-step-read-1"]');
+      await page.waitForFunction(() => !document.querySelector('[data-testid="execution-step-detail-step-read-1"]'));
+
+      // Collapse entire live steps block, then expand it again.
+      await page.click('[data-testid="live-execution-steps-trigger"]');
+      await page.waitForFunction(() => {
+        const trigger = document.querySelector('[data-testid="live-execution-steps-trigger"]');
+        return trigger?.textContent?.includes("展开");
+      });
+      await page.click('[data-testid="live-execution-steps-trigger"]');
+      await page.waitForFunction(() => {
+        const trigger = document.querySelector('[data-testid="live-execution-steps-trigger"]');
+        return trigger?.textContent?.includes("收起");
+      });
+
+      // 4. Approve the command -> run completes and transitions to persisted message with independent step rows.
+      await page.evaluate(() => {
+        const card = document.querySelector<HTMLElement>('[data-testid^="approval-card-"]');
+        const allowBtn = Array.from(card?.querySelectorAll<HTMLButtonElement>("button") ?? []).find((b) =>
+          b.textContent?.includes("允许本次"),
+        );
+        allowBtn?.click();
+      });
+
+      await page.waitForFunction(
+        () => (document.querySelector('[data-testid="message-feed"]')?.textContent ?? "").includes("所有步骤均已独立展示"),
+        { timeout: 10_000 },
+      );
+
+      // Latest completed message shows independent step rows and supports expanding detail & folding block.
+      await page.waitForSelector('[data-testid="message-execution-steps"]');
+      await page.waitForSelector('[data-testid="execution-step-step-cmd-2"]');
+      await page.click('[data-testid="execution-step-toggle-step-cmd-2"]');
+      await page.waitForSelector('[data-testid="execution-step-detail-step-cmd-2"]');
+      const completedDetail = await page.$eval(
+        '[data-testid="execution-step-detail-step-cmd-2"]',
+        (el: Element) => el.textContent ?? "",
+      );
+      expect(completedDetail).toContain("matched 12 lines");
+
+      await page.click('[data-testid="message-execution-steps-trigger"]');
+      await page.waitForFunction(() => {
+        const trigger = document.querySelector('[data-testid="message-execution-steps-trigger"]');
+        return trigger?.textContent?.includes("展开");
+      });
 
       expect(pageErrors).toEqual([]);
     } finally {

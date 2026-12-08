@@ -352,59 +352,133 @@
   display: none;
 }
 
-.sidebar-resizer {
+/* Animate the reveal, not the preferred width: dragging never chases a transition. */
+@property --workbench-panel-reveal {
+  syntax: "<number>";
+  inherits: false;
+  initial-value: 0;
+}
+
+.workbench-panel {
+  --workbench-panel-duration: 220ms;
+  --workbench-panel-limit: 80dvw;
+  --workbench-panel-width: min(var(--workbench-panel-size), var(--workbench-panel-limit));
+  --workbench-panel-reveal: 0;
+  display: flex;
+  flex: none;
+  width: calc(var(--workbench-panel-width) * var(--workbench-panel-reveal));
+  overflow: clip;
+  transition: --workbench-panel-reveal var(--workbench-panel-duration) var(--ease-drawer-enter);
+}
+
+.workbench-panel[data-open="true"] {
+  --workbench-panel-reveal: 1;
+}
+
+.workbench-panel[data-side="left"] {
+  justify-content: flex-end;
+}
+
+.workbench-panel[data-side="right"] {
+  --workbench-panel-limit: calc(100dvw - 596px);
+}
+
+.workbench-panel-inner {
+  position: relative;
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  width: var(--workbench-panel-size);
+  max-width: var(--workbench-panel-limit);
+  height: 100%;
+}
+
+[data-side="left"] > .workbench-panel-inner {
+  border-right: 1px solid var(--border);
+  background: var(--surface-subtle);
+  user-select: none;
+}
+
+[data-side="right"] > .workbench-panel-inner {
+  border-left: 1px solid var(--border);
+  background: var(--background);
+}
+
+.right-panel-resizer {
   position: absolute;
-  right: 0;
-  top: 0;
-  bottom: 0;
-  width: 7px;
+  inset: 0 auto 0 0;
+  width: 8px;
   cursor: col-resize;
   z-index: 6;
   touch-action: none;
+  visibility: hidden;
 }
 
-.sidebar-resizer::before {
+.workbench-panel[data-open="true"] .right-panel-resizer {
+  visibility: visible;
+  transition: visibility 0s var(--workbench-panel-duration);
+}
+
+.right-panel-resizer::before {
   content: "";
   position: absolute;
-  right: 0;
-  top: 0;
-  bottom: 0;
+  inset: 0 auto 0 0;
   width: 2px;
-  background: var(--accent);
+  background: var(--primary);
   opacity: 0;
-  transition: opacity 150ms ease;
 }
 
-.sidebar-resizer::after {
+.right-panel-resizer::after {
   content: "";
   position: absolute;
-  right: 2px;
+  left: 2px;
   top: 50%;
   transform: translateY(-50%);
   width: 2px;
   height: 32px;
   border-radius: 999px;
-  background: var(--muted);
-  opacity: 0.35;
-  transition: opacity 150ms ease, background 150ms ease, height 150ms ease;
+  background: var(--muted-foreground);
+  opacity: 0.4;
 }
 
-.sidebar-resizer:hover::before,
-.sidebar-resizer:focus-visible::before,
-.sidebar-resizer[data-dragging="true"]::before {
+.right-panel-resizer:is(:hover, :focus-visible, [data-dragging])::before {
   opacity: 1;
 }
 
-.sidebar-resizer:hover::after,
-.sidebar-resizer:focus-visible::after,
-.sidebar-resizer[data-dragging="true"]::after {
-  background: var(--accent);
-  opacity: 0.9;
-  height: 44px;
+.right-panel-resizer:is(:hover, :focus-visible, [data-dragging])::after {
+  background: var(--primary);
+  opacity: 1;
 }
 
-.sidebar-resizer:focus-visible {
+.right-panel-resizer:focus-visible {
   outline: none;
+}
+
+body:has(.right-panel-resizer[data-dragging]) {
+  cursor: col-resize;
+  user-select: none;
+}
+
+/* Below the split-view breakpoint, slide over the conversation instead of squeezing it. */
+@media (width < 960px) {
+  .workbench-panel[data-side="right"] {
+    --workbench-panel-limit: calc(100dvw - 48px);
+    position: absolute;
+    inset: 0 0 0 auto;
+    z-index: 10;
+  }
+}
+
+@media (width <= 408px) {
+  .right-panel-resizer {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .workbench-panel {
+    --workbench-panel-duration: 0ms;
+  }
 }
 
 .sb-brand { display: flex; justify-content: space-between; align-items: center; padding: 10px 10px 6px; }

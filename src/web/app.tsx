@@ -179,7 +179,7 @@ function WorkbenchShell() {
   }
 
   return (
-    <div className="flex h-dvh w-screen overflow-hidden bg-background text-foreground">
+    <div className="relative flex h-dvh w-screen overflow-hidden bg-background text-foreground">
       <Sidebar />
       <CenterStage />
       <RightPanel />

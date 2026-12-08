@@ -41,6 +41,7 @@ import { InputGroup, InputGroupAddon, InputGroupInput } from "../ui/input-group.
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu.tsx";
 import { ScrollArea } from "../ui/scroll-area.tsx";
 import { SegmentedControl, SegmentedControlItem } from "../ui/segmented-control.tsx";
+import { WorkbenchPanel } from "./WorkbenchPanel.tsx";
 
 function statusDotClass(status: TaskDerivedStatus): string {
   switch (status) {
@@ -229,58 +230,65 @@ function ProjectTaskRows({
               title={statusTooltip(task.derivedStatus)}
             />
             <span className="min-w-0 flex-1 truncate">{task.title}</span>
-            {hasDiff && (
-              <span className="shrink-0 font-mono text-[11px] tabular-nums opacity-85 group-hover:hidden">
-                <span className="text-emerald-600 dark:text-emerald-400">+{task.diffStats.additions}</span>
-                {task.diffStats.deletions > 0 && (
-                  <span className="ml-1 text-red-500 dark:text-red-400">-{task.diffStats.deletions}</span>
-                )}
-              </span>
-            )}
-            <div className="hidden shrink-0 items-center group-hover:flex" onClick={(e) => e.stopPropagation()}>
-              <Menu>
-                <MenuTrigger
-                  render={
-                    <Button size="icon-xs" variant="ghost" aria-label="任务操作" className="size-6">
-                      <MoreHorizontal className="size-3.5" />
-                    </Button>
-                  }
-                />
-                <MenuPopup align="end" sideOffset={4} className="min-w-36">
-                  <MenuItem
-                    nativeButton
-                    onClick={() => {
-                      setRenamingId(task.id);
-                      setRenameText(task.title);
-                    }}
-                    render={<button type="button" />}
-                  >
-                    <Pencil className="size-3.5" />
-                    <span>重命名</span>
-                  </MenuItem>
-                  {task.status === "open" ? (
-                    <MenuItem nativeButton onClick={() => void handleClose(task)} render={<button type="button" />}>
-                      <Archive className="size-3.5" />
-                      <span>关闭任务</span>
-                    </MenuItem>
-                  ) : (
-                    <MenuItem nativeButton onClick={() => void handleReopen(task)} render={<button type="button" />}>
-                      <RotateCcw className="size-3.5" />
-                      <span>重新打开</span>
-                    </MenuItem>
+            <div className="grid shrink-0 items-center">
+              {hasDiff && (
+                <span className="col-start-1 row-start-1 justify-self-end font-mono text-[11px] tabular-nums opacity-85 group-hover:invisible group-focus-within:invisible group-has-[[data-popup-open]]:invisible">
+                  <span className="text-emerald-600 dark:text-emerald-400">+{task.diffStats.additions}</span>
+                  {task.diffStats.deletions > 0 && (
+                    <span className="ml-1 text-red-500 dark:text-red-400">-{task.diffStats.deletions}</span>
                   )}
-                  <MenuSeparator />
-                  <MenuItem
-                    nativeButton
-                    variant="destructive"
-                    onClick={() => void handleDelete(task)}
-                    render={<button type="button" />}
-                  >
-                    <Trash2 className="size-3.5" />
-                    <span>删除</span>
-                  </MenuItem>
-                </MenuPopup>
-              </Menu>
+                </span>
+              )}
+              <div className="pointer-events-none col-start-1 row-start-1 flex justify-self-end" onClick={(e) => e.stopPropagation()}>
+                <Menu>
+                  <MenuTrigger
+                    render={
+                      <Button
+                        size="icon-xs"
+                        variant="ghost"
+                        aria-label="任务操作"
+                        className="size-6 opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100 data-popup-open:opacity-100"
+                      >
+                        <MoreHorizontal className="size-3.5" />
+                      </Button>
+                    }
+                  />
+                  <MenuPopup align="end" sideOffset={4} className="min-w-36">
+                    <MenuItem
+                      nativeButton
+                      onClick={() => {
+                        setRenamingId(task.id);
+                        setRenameText(task.title);
+                      }}
+                      render={<button type="button" />}
+                    >
+                      <Pencil className="size-3.5" />
+                      <span>重命名</span>
+                    </MenuItem>
+                    {task.status === "open" ? (
+                      <MenuItem nativeButton onClick={() => void handleClose(task)} render={<button type="button" />}>
+                        <Archive className="size-3.5" />
+                        <span>关闭任务</span>
+                      </MenuItem>
+                    ) : (
+                      <MenuItem nativeButton onClick={() => void handleReopen(task)} render={<button type="button" />}>
+                        <RotateCcw className="size-3.5" />
+                        <span>重新打开</span>
+                      </MenuItem>
+                    )}
+                    <MenuSeparator />
+                    <MenuItem
+                      nativeButton
+                      variant="destructive"
+                      onClick={() => void handleDelete(task)}
+                      render={<button type="button" />}
+                    >
+                      <Trash2 className="size-3.5" />
+                      <span>删除</span>
+                    </MenuItem>
+                  </MenuPopup>
+                </Menu>
+              </div>
             </div>
           </div>
         );
@@ -321,8 +329,6 @@ export function Sidebar() {
     collapseButtonRef.current?.focus();
     consumeSidebarToggleFocus();
   }, [sidebarToggleFocus, consumeSidebarToggleFocus]);
-
-  if (!sidebarOpen) return null;
 
   const projects: Array<{ id: string | null; name: string; root: string; runningCount: number; initialized: boolean }> =
     hub?.hubMode
@@ -388,11 +394,7 @@ export function Sidebar() {
   };
 
   return (
-    <aside
-      data-testid="wb-sidebar"
-      style={{ width: sidebarWidth }}
-      className="flex h-full shrink-0 flex-col border-r border-border bg-[var(--surface-subtle)] select-none"
-    >
+    <WorkbenchPanel side="left" open={sidebarOpen} width={sidebarWidth}>
       {/* Top Bar */}
       <div className="flex h-12 shrink-0 items-center justify-between border-b border-border/60 px-3">
         <button
@@ -409,6 +411,8 @@ export function Sidebar() {
           variant="ghost"
           title="折叠侧边栏"
           aria-label="折叠侧边栏"
+          aria-controls="wb-sidebar"
+          aria-expanded={sidebarOpen}
           data-testid="sidebar-collapse-btn"
           onClick={() => setSidebarOpen(false)}
         >
@@ -678,6 +682,6 @@ export function Sidebar() {
           </AlertDialogFooter>
         </AlertDialogPopup>
       </AlertDialog>
-    </aside>
+    </WorkbenchPanel>
   );
 }
