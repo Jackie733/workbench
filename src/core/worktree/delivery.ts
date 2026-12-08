@@ -225,16 +225,25 @@ function treesMatchAtPaths(base: string, source: string, landed: string, paths: 
   return true;
 }
 
-/** A provider merge commit lists the PR head as a direct parent. When that parent
- * is the accepted delivery commit, the merge landed it even if conflict resolution
- * combined overlapping target edits, so per-file equality with the landed tree
- * no longer applies. */
-function isAcceptedMergeParent(base: string, mergeCommit: string, acceptedHead: string): boolean {
+/** Only a reproducible, conflict-free merge proves that overlapping target edits
+ * preserved the accepted content. Parent ancestry alone also admits `ours` merges
+ * and conflict resolutions that discard it. Never touch the worktree or index. */
+function acceptedMergeResultIsDelivered(base: string, mergeCommit: string, acceptedHead: string): boolean {
   try {
     const parents = execFileSync("git", [
       "-C", base, "rev-list", "--parents", "-n", "1", mergeCommit,
     ], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim().split(/\s+/).slice(1);
-    return parents.length > 1 && parents.includes(acceptedHead);
+    if (parents.length !== 2 || parents[1] !== acceptedHead) return false;
+    // A conflict makes merge-tree exit nonzero: manual resolutions need fresh
+    // verification/acceptance instead of an ancestry-based exception.
+    const expectedTree = execFileSync("git", [
+      "-C", base, "merge-tree", "--write-tree", parents[0]!, acceptedHead,
+    ], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).split("\n", 1)[0]!.trim();
+    execFileSync("git", [
+      "-C", base, "diff", "--quiet", expectedTree, mergeCommit, "--", ".",
+      ":(exclude).workbench", ":(exclude).omp/workbench", ":(exclude)node_modules",
+    ], { stdio: "ignore" });
+    return true;
   } catch {
     return false;
   }
@@ -765,13 +774,12 @@ export async function syncSandboxPrAndCleanup(
           current.state.baseline?.head ?? sandbox?.baseHead ?? null;
         const candidate = mergeCommit && isGitAncestor(base, mergeCommit, remoteHead) ? mergeCommit : remoteHead;
         const acceptedHead = deliveredCommit ?? sandboxHead;
-        const mergedAcceptedHead = mergeCommit !== null && candidate === mergeCommit && acceptedHead !== null &&
-          isAcceptedMergeParent(base, mergeCommit, acceptedHead);
         const proof = (
-          mergedAcceptedHead ||
           await computeSelectedFilesContentTreeFingerprint(base, [], candidate) === acceptedHash ||
           (deliveredCommit && businessDeltaIsDelivered(base, deliveredCommit, acceptedBase, candidate)) ||
-          (sandboxHead && businessDeltaIsDelivered(base, sandboxHead, sandbox?.baseHead ?? acceptedBase, candidate))
+          (sandboxHead && businessDeltaIsDelivered(base, sandboxHead, sandbox?.baseHead ?? acceptedBase, candidate)) ||
+          (mergeCommit !== null && candidate === mergeCommit && acceptedHead !== null &&
+            acceptedMergeResultIsDelivered(base, mergeCommit, acceptedHead))
         ) ? candidate : null;
         if (!settlement.landedCommit && proof) {
           settlement = { ...settlement, landedCommit: proof, landedAt: latestPr.mergedAt ?? Date.now() };

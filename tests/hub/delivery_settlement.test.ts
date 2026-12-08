@@ -31,6 +31,18 @@ import { startWorkbenchServer, type WorkbenchServerHandle } from "../../src/serv
 const dirs: string[] = [];
 const servers: WorkbenchServerHandle[] = [];
 const previousHub = process.env.WORKBENCH_HUB_DIR;
+const initialFeature = [
+  "export const feature = 0;",
+  "",
+  "export const settings = {",
+  '  label: "feature",',
+  "  retries: 3,",
+  "  timeout: 1000,",
+  "};",
+  "",
+  "export const targetTweak = false;",
+  "",
+].join("\n");
 
 function temp(prefix: string): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -49,7 +61,7 @@ async function acceptedSandbox(provider: "github" | "gitee" = "github"): Promise
   git(repo, "init", "-b", "main");
   git(repo, "config", "user.name", "Settlement Test");
   git(repo, "config", "user.email", "settlement@example.com");
-  fs.writeFileSync(path.join(repo, "feature.ts"), "export const feature = 0;\n");
+  fs.writeFileSync(path.join(repo, "feature.ts"), initialFeature);
   fs.writeFileSync(path.join(repo, "main-only.ts"), "export const mainOnly = 0;\n");
   git(repo, "add", ".");
   git(repo, "commit", "-m", "initial");
@@ -65,7 +77,7 @@ async function acceptedSandbox(provider: "github" | "gitee" = "github"): Promise
   await propose(repo, "REQ-001", { designMarkdown: "# Delivery settlement" });
   const sandbox = await createOrReuseWorktree(repo, "REQ-001");
   await approveDesign(repo, "REQ-001", { baseline: await observeGitSnapshot(sandbox.worktreePath) });
-  fs.writeFileSync(path.join(sandbox.worktreePath, "feature.ts"), "export const feature = 1;\n");
+  fs.writeFileSync(path.join(sandbox.worktreePath, "feature.ts"), initialFeature.replace("feature = 0", "feature = 1"));
   git(sandbox.worktreePath, "add", "feature.ts");
   git(sandbox.worktreePath, "commit", "-m", "accepted feature");
   await runVerification(repo, "REQ-001", { command: "echo ok", criterionIds: ["AC-1"] });
@@ -256,37 +268,70 @@ describe("durable delivery settlement", () => {
     expect(fs.readFileSync(path.join(repo, "main-only.ts"), "utf8")).toContain("123");
   });
 
-  test("overlapping target edits settle via the provider merge commit parent", async () => {
-    const { repo, sandbox } = await acceptedSandbox();
-    git(repo, "push", "origin", sandbox.branch);
-    const merger = temp("wb-settlement-overlap-");
-    git(merger, "clone", "--branch", "main", git(repo, "remote", "get-url", "origin"), ".");
-    git(merger, "config", "user.name", "Remote Merger");
-    git(merger, "config", "user.email", "merger@example.com");
-    // Target advances on the same delivered path before the PR merges.
-    fs.writeFileSync(path.join(merger, "feature.ts"), "export const feature = 0;\nexport const targetTweak = true;\n");
-    git(merger, "add", "feature.ts");
-    git(merger, "commit", "-m", "target edits delivered path");
-    let conflicted = false;
-    try {
-      git(merger, "merge", "--no-ff", "--no-edit", `origin/${sandbox.branch}`);
-    } catch {
-      conflicted = true;
-    }
-    expect(conflicted).toBe(true);
-    fs.writeFileSync(path.join(merger, "feature.ts"), "export const feature = 1;\nexport const targetTweak = true;\n");
-    git(merger, "add", "feature.ts");
-    git(merger, "commit", "--no-edit");
-    git(merger, "push", "origin", "main");
-    const candidate = git(merger, "rev-parse", "HEAD");
-    // The merge combines both sides, so its tree cannot equal the accepted tree.
-    expect(git(merger, "rev-list", "--parents", "-n", "1", "HEAD").split(" ")).toHaveLength(3);
-    const settled = await syncSandboxPrAndCleanup(repo, "REQ-001", {}, githubPr(sandbox, candidate));
-    expect(settled.detail.completion?.status).toBe("complete");
-    expect(settled.detail.state.deliverySettlement?.landedCommit).toBe(candidate);
-    expect(settled.cleanedSandbox).toBe(true);
-    expect(getSandboxForRequirement(repo, "REQ-001")).toBeNull();
-  });
+  for (const mode of ["automatic", "automatic-without-sandbox", "conflict-preserved", "conflict-overwritten", "ours", "tampered-automatic"] as const) {
+    test(`overlapping target edits require merge-result evidence: ${mode}`, async () => {
+      const { repo, sandbox } = await acceptedSandbox();
+      const acceptedCommit = git(sandbox.worktreePath, "rev-parse", "HEAD");
+      git(repo, "push", "origin", sandbox.branch);
+      const merger = temp("wb-settlement-overlap-");
+      git(merger, "clone", "--branch", "main", git(repo, "remote", "get-url", "origin"), ".");
+      git(merger, "config", "user.name", "Remote Merger");
+      git(merger, "config", "user.email", "merger@example.com");
+      const conflicting = mode === "conflict-preserved" || mode === "conflict-overwritten";
+      const targetContent = initialFeature.replace("targetTweak = false", "targetTweak = true")
+        .replace("feature = 0", conflicting ? "feature = 2" : "feature = 0");
+      fs.writeFileSync(path.join(merger, "feature.ts"), targetContent);
+      git(merger, "add", "feature.ts");
+      git(merger, "commit", "-m", "target edits delivered path");
+      if (conflicting) {
+        expect(() => git(merger, "merge", "--no-ff", "--no-edit", `origin/${sandbox.branch}`)).toThrow();
+        const resolvedValue = mode === "conflict-preserved" ? 1 : 999;
+        fs.writeFileSync(path.join(merger, "feature.ts"), targetContent.replace("feature = 2", `feature = ${resolvedValue}`));
+        git(merger, "add", "feature.ts");
+        git(merger, "commit", "--no-edit");
+      } else {
+        git(merger, "merge", "--no-ff", "--no-edit", ...(mode === "ours" ? ["-s", "ours"] : []), `origin/${sandbox.branch}`);
+        if (mode === "tampered-automatic") {
+          const featurePath = path.join(merger, "feature.ts");
+          fs.writeFileSync(featurePath, fs.readFileSync(featurePath, "utf8").replace("feature = 1", "feature = 999"));
+          git(merger, "add", "feature.ts");
+          git(merger, "commit", "--amend", "--no-edit");
+        }
+      }
+      git(merger, "push", "origin", "main");
+      const candidate = git(merger, "rev-parse", "HEAD");
+      if (mode === "automatic-without-sandbox") {
+        await recordLocalDelivery(repo, "REQ-001", {
+          delivery: {
+            deliveredAt: Date.now(), commitHash: acceptedCommit, shortHash: acceptedCommit.slice(0, 7),
+            commitMessage: "accepted PR content", files: ["feature.ts"], branch: sandbox.branch,
+            prNumber: 7, prUrl: "https://github.com/owner/repo/pull/7",
+          },
+        });
+        discardSandboxWorktree(repo, "REQ-001");
+      }
+      const before = git(repo, "rev-parse", "HEAD");
+      const settled = await syncSandboxPrAndCleanup(repo, "REQ-001", {}, githubPr(sandbox, candidate));
+      if (mode === "automatic" || mode === "automatic-without-sandbox") {
+        expect(settled.detail.completion?.status).toBe("complete");
+        expect(settled.detail.state.deliverySettlement?.landedCommit).toBe(candidate);
+        expect(settled.cleanedSandbox).toBe(mode === "automatic");
+        expect(getSandboxForRequirement(repo, "REQ-001")).toBeNull();
+        const landed = fs.readFileSync(path.join(repo, "feature.ts"), "utf8");
+        expect(landed).toContain("feature = 1;");
+        expect(landed).toContain("targetTweak = true;");
+      } else {
+        expect(settled.detail.completion?.status).toBe("pending_delivery");
+        expect(settled.detail.state.deliverySettlement?.landedCommit).toBeNull();
+        expect(settled.cleanedSandbox).toBe(false);
+        expect(settled.mainUpdated).toBe(false);
+        expect(git(repo, "rev-parse", "HEAD")).toBe(before);
+        expect(git(sandbox.worktreePath, "rev-parse", "HEAD")).toBe(acceptedCommit);
+        expect(fs.readFileSync(path.join(sandbox.worktreePath, "feature.ts"), "utf8")).toContain("feature = 1;");
+        expect(readSandboxes()[sandboxKey(repo, "REQ-001")]).toBeDefined();
+      }
+    });
+  }
 
   test("squash cleanup retains dirty files and extra commits until only delivered content remains", async () => {
     const { repo, sandbox } = await acceptedSandbox();
