@@ -1,13 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
-  Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
-  Copy,
   FileCode2,
-  Loader2,
   Paperclip,
   ShieldAlert,
   Sparkles,
@@ -15,8 +12,6 @@ import {
   Wrench,
   XCircle,
 } from "lucide-react";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
 import type {
   ReviewFinding,
   RunTraceEvent,
@@ -25,8 +20,15 @@ import type {
 } from "../../../core/types.ts";
 import { api, taskAttachmentUrl, type LiveRunInfo } from "../../api.ts";
 import { useStreamStore } from "../../stores/streamStore.ts";
+import { Alert, AlertDescription, AlertTitle } from "../ui/alert.tsx";
 import { Badge } from "../ui/badge.tsx";
 import { Button } from "../ui/button.tsx";
+import { Card, CardHeader, CardPanel } from "../ui/card.tsx";
+import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible.tsx";
+import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/empty.tsx";
+import { ScrollArea } from "../ui/scroll-area.tsx";
+import { Spinner } from "../ui/spinner.tsx";
+import { MarkdownContent } from "./MarkdownContent.tsx";
 
 function buildStepSummaryLine(summary: TaskMessageStepSummary): string {
   const parts: string[] = [];
@@ -75,8 +77,7 @@ function FoldedStepsTrace({
   const label = buildStepSummaryLine(summary);
   if (!label) return null;
 
-  const toggle = async () => {
-    const next = !expanded;
+  const handleOpenChange = async (next: boolean) => {
     setExpanded(next);
     if (next && !events && runId) {
       setLoading(true);
@@ -128,21 +129,21 @@ function FoldedStepsTrace({
   }, [events]);
 
   return (
-    <div className="mb-2">
-      <button
-        type="button"
-        onClick={() => void toggle()}
-        className="inline-flex items-center gap-1.5 rounded-md px-1.5 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-      >
-        {expanded ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
-        <span>{label}</span>
-      </button>
+    <Collapsible open={expanded} onOpenChange={(v) => void handleOpenChange(v)} className="mb-2">
+      <CollapsibleTrigger
+        render={
+          <Button size="xs" variant="ghost" className="h-6 px-1.5 text-xs text-muted-foreground">
+            {expanded ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
+            <span>{label}</span>
+          </Button>
+        }
+      />
 
-      {expanded && (
+      <CollapsiblePanel>
         <div className="mt-1.5 ml-2 border-l border-border/80 pl-3 text-xs">
           {loading ? (
             <div className="flex items-center gap-1.5 py-1 text-muted-foreground">
-              <Loader2 className="size-3 animate-spin" />
+              <Spinner className="size-3" />
               <span>加载执行步骤...</span>
             </div>
           ) : toolSteps.length === 0 ? (
@@ -163,10 +164,10 @@ function FoldedStepsTrace({
                       ) : (
                         <Terminal className="size-3 shrink-0 opacity-70" />
                       )}
-                      <span className={`truncate ${step.isError ? "text-red-500" : ""}`}>{step.title}</span>
+                      <span className={`truncate ${step.isError ? "text-destructive" : ""}`}>{step.title}</span>
                     </button>
                     {isOpen && (step.detail || step.output) && (
-                      <pre className="mt-1 max-h-56 overflow-auto rounded-lg bg-muted/60 p-2 font-mono text-[11px] text-foreground/85 whitespace-pre-wrap">
+                      <pre className="mt-1 max-h-56 overflow-auto rounded-lg border border-border/60 bg-muted/50 p-2 font-mono text-[11px] text-foreground/85 whitespace-pre-wrap">
                         {step.detail ? `${step.detail}\n` : ""}
                         {step.output ? `--- output ---\n${step.output}` : ""}
                       </pre>
@@ -177,56 +178,8 @@ function FoldedStepsTrace({
             </div>
           )}
         </div>
-      )}
-    </div>
-  );
-}
-
-function MarkdownBody({ content }: { content: string }) {
-  const [copiedCode, setCopiedCode] = useState<string | null>(null);
-  return (
-    <div className="prose prose-sm dark:prose-invert max-w-none break-words leading-relaxed text-[14px] text-foreground [&>p]:my-2 [&>ul]:my-2 [&>ol]:my-2 [&>h1]:mt-4 [&>h2]:mt-4 [&>h3]:mt-3 [&>pre]:my-2.5 [&>pre]:rounded-xl [&>pre]:border [&>pre]:border-border/70 [&>pre]:bg-muted/50 [&>pre]:p-3">
-      <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
-        components={{
-          pre({ children }) {
-            return <pre className="relative overflow-x-auto font-mono text-[12.5px]">{children}</pre>;
-          },
-          code({ className, children, ...props }) {
-            const text = String(children ?? "").replace(/\n$/, "");
-            const isBlock = Boolean(className) || text.includes("\n");
-            if (!isBlock) {
-              return (
-                <code className="rounded bg-muted px-1 py-0.5 font-mono text-[12.5px] text-foreground" {...props}>
-                  {children}
-                </code>
-              );
-            }
-            return (
-              <div className="relative">
-                <button
-                  type="button"
-                  title="复制代码"
-                  onClick={() => {
-                    void navigator.clipboard?.writeText(text);
-                    setCopiedCode(text);
-                    setTimeout(() => setCopiedCode(null), 1500);
-                  }}
-                  className="absolute top-0 right-0 rounded-md bg-background/80 p-1 text-muted-foreground hover:text-foreground"
-                >
-                  {copiedCode === text ? <Check className="size-3.5 text-emerald-500" /> : <Copy className="size-3.5" />}
-                </button>
-                <code className={className} {...props}>
-                  {children}
-                </code>
-              </div>
-            );
-          },
-        }}
-      >
-        {content}
-      </ReactMarkdown>
-    </div>
+      </CollapsiblePanel>
+    </Collapsible>
   );
 }
 
@@ -275,36 +228,38 @@ function LiveRunStream({ run }: { run: LiveRunInfo }) {
   return (
     <div data-testid="live-run-stream" className="py-3">
       <div className="mb-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-        <Loader2 className="size-3.5 animate-spin text-blue-500" />
+        <Spinner className="size-3.5 text-info" />
         <span className="font-medium text-foreground">{actionLabel}</span>
-        <span className="font-mono text-[11px]">{run.harness}/{run.effectiveModel || run.model}</span>
+        <span className="font-mono text-[11px]">
+          {run.harness}/{run.effectiveModel || run.model}
+        </span>
         <span className="tabular-nums">{elapsedSec}s</span>
         {activeTool && (
-          <span className="max-w-xs truncate rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-foreground/80">
+          <Badge size="sm" variant="secondary" className="max-w-xs truncate font-mono">
             {activeTool}
-          </span>
+          </Badge>
         )}
-        {!activeTool && completedToolsCount > 0 && (
-          <span>已完成 {completedToolsCount} 个步骤</span>
-        )}
+        {!activeTool && completedToolsCount > 0 && <span>已完成 {completedToolsCount} 个步骤</span>}
         {delta?.thinking && (
-          <button
+          <Button
             type="button"
+            size="xs"
+            variant="ghost"
             onClick={() => setShowThinking((v) => !v)}
-            className="text-[11px] underline-offset-2 hover:underline"
+            className="h-5 px-1.5 text-[11px]"
           >
             {showThinking ? "收起思考" : "查看思考"}
-          </button>
+          </Button>
         )}
       </div>
 
       {showThinking && delta?.thinking && (
-        <div className="mb-3 rounded-lg border border-border/60 bg-muted/40 p-2.5 text-xs text-muted-foreground whitespace-pre-wrap">
+        <div className="mb-3 rounded-xl border border-border/70 bg-muted/40 p-3 text-xs text-muted-foreground whitespace-pre-wrap">
           {delta.thinking}
         </div>
       )}
 
-      {delta?.text && <MarkdownBody content={delta.text} />}
+      {delta?.text && <MarkdownContent content={delta.text} />}
     </div>
   );
 }
@@ -332,53 +287,68 @@ export function MessageFeed({
 
   if (!taskId || (messages.length === 0 && !activeRun)) {
     return (
-      <div className="flex flex-1 flex-col items-center justify-center px-6 py-12 text-center" data-testid="new-task-canvas">
-        <div className="max-w-md">
-          <h2 className="text-lg font-semibold tracking-tight text-foreground">开始一个新任务</h2>
-          <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">
-            直接输入需求、问题或排查线索。默认自动创建独立 Worktree 沙箱并行执行；想先探讨方案可切换 <code className="rounded bg-muted px-1">Plan</code> 或输入 <code className="rounded bg-muted px-1">/plan</code>。
-          </p>
+      <div className="flex flex-1 flex-col items-center justify-center" data-testid="new-task-canvas">
+        <Empty className="max-w-lg py-10">
+          <EmptyHeader>
+            <EmptyMedia variant="icon">
+              <Sparkles />
+            </EmptyMedia>
+            <EmptyTitle>开始一个新任务</EmptyTitle>
+            <EmptyDescription>
+              直接输入需求、问题或排查线索。默认自动创建独立 Worktree 沙箱并行执行；想先探讨方案可切换{" "}
+              <code className="console-file-ref">Plan</code> 或输入 <code className="console-file-ref">/plan</code>。
+            </EmptyDescription>
+          </EmptyHeader>
           {onQuickPrompt && (
-            <div className="mt-5 flex flex-wrap justify-center gap-2">
-              {[
-                "帮我梳理当前仓库架构并给出优化建议",
-                "/plan 设计一个新的并发缓存模块",
-                "排查最近一次提交引入的测试失败并修复",
-              ].map((sample) => (
-                <button
-                  key={sample}
-                  type="button"
-                  onClick={() => onQuickPrompt(sample)}
-                  className="rounded-xl border border-border/80 bg-muted/40 px-3 py-1.5 text-xs text-foreground/85 transition-colors hover:bg-accent"
-                >
-                  {sample}
-                </button>
-              ))}
-            </div>
+            <EmptyContent className="max-w-lg">
+              <div className="flex flex-wrap justify-center gap-2">
+                {[
+                  "帮我梳理当前仓库架构并给出优化建议",
+                  "/plan 设计一个新的并发缓存模块",
+                  "排查最近一次提交引入的测试失败并修复",
+                ].map((sample) => (
+                  <Button
+                    key={sample}
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    onClick={() => onQuickPrompt(sample)}
+                  >
+                    {sample}
+                  </Button>
+                ))}
+              </div>
+            </EmptyContent>
           )}
-        </div>
+        </Empty>
       </div>
     );
   }
 
   return (
-    <div className="flex-1 overflow-y-auto px-4 py-6 sm:px-8" data-testid="message-feed">
-      <div className="mx-auto flex w-full max-w-3xl flex-col gap-6">
+    <ScrollArea className="min-h-0 flex-1" data-testid="message-feed" scrollFade>
+      <div className="mx-auto flex w-full max-w-3xl flex-col gap-6 px-4 py-6 sm:px-8">
         {messages.map((msg) => {
           if (msg.role === "user") {
             return (
               <div key={msg.id} className="flex justify-end" data-testid={`msg-user-${msg.id}`}>
-                <div className="max-w-[85%] rounded-2xl bg-muted/85 px-4 py-2.5 text-[14px] leading-relaxed text-foreground">
+                <div className="max-w-[85%] rounded-2xl border border-border/60 bg-muted/75 px-4 py-2.5 text-[14px] leading-relaxed text-foreground">
                   {(msg.slashCommand || msg.skillName || msg.mode === "plan") && (
                     <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
                       {msg.slashCommand && (
-                        <Badge size="sm" variant="secondary">/{msg.slashCommand}</Badge>
+                        <Badge size="sm" variant="secondary">
+                          /{msg.slashCommand}
+                        </Badge>
                       )}
                       {msg.skillName && (
-                        <Badge size="sm" variant="info">skill:{msg.skillName}</Badge>
+                        <Badge size="sm" variant="info">
+                          skill:{msg.skillName}
+                        </Badge>
                       )}
                       {msg.mode === "plan" && !msg.slashCommand && (
-                        <Badge size="sm" variant="secondary">Plan</Badge>
+                        <Badge size="sm" variant="secondary">
+                          Plan
+                        </Badge>
                       )}
                     </div>
                   )}
@@ -386,13 +356,13 @@ export function MessageFeed({
                   {((msg.mentions && msg.mentions.length > 0) || (msg.attachments && msg.attachments.length > 0)) && (
                     <div className="mt-2 flex flex-wrap gap-1.5">
                       {msg.mentions?.map((m) => (
-                        <span
-                          key={`${m.path}:${m.startLine ?? ""}`}
-                          className="inline-flex items-center gap-1 rounded-md bg-background/80 px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground"
-                        >
+                        <Badge key={`${m.path}:${m.startLine ?? ""}`} variant="outline" size="sm" className="font-mono">
                           <FileCode2 className="size-3" />
-                          <span>{m.path}{m.startLine ? `:${m.startLine}` : ""}</span>
-                        </span>
+                          <span>
+                            {m.path}
+                            {m.startLine ? `:${m.startLine}` : ""}
+                          </span>
+                        </Badge>
                       ))}
                       {msg.attachments?.map((a) => (
                         <a
@@ -400,7 +370,7 @@ export function MessageFeed({
                           href={taskAttachmentUrl(taskId, a.id, projectId)}
                           target="_blank"
                           rel="noreferrer"
-                          className="inline-flex items-center gap-1 rounded-md bg-background/80 px-1.5 py-0.5 text-[11px] text-muted-foreground hover:text-foreground"
+                          className="inline-flex items-center gap-1 rounded-md border border-border bg-background/80 px-1.5 py-0.5 text-[11px] text-muted-foreground hover:text-foreground"
                         >
                           <Paperclip className="size-3" />
                           <span className="max-w-[160px] truncate">{a.name}</span>
@@ -415,127 +385,140 @@ export function MessageFeed({
 
           if (msg.role === "reviewer" && msg.reviewReport) {
             const rev = msg.reviewReport;
-            const tone =
+            const toneClass =
               rev.verdict === "block"
-                ? "border-red-500/35 bg-red-500/5"
+                ? "border-destructive/35 bg-destructive/4"
                 : rev.verdict === "concern"
-                  ? "border-amber-500/35 bg-amber-500/5"
-                  : "border-emerald-500/30 bg-emerald-500/5";
+                  ? "border-warning/35 bg-warning/4"
+                  : "border-success/35 bg-success/4";
             return (
-              <div
-                key={msg.id}
-                data-testid={`msg-reviewer-${msg.id}`}
-                className={`rounded-2xl border p-4 ${tone}`}
-              >
-                <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 text-xs">
-                    <ShieldAlert className="size-4 text-foreground/80" />
-                    <span className="font-semibold text-foreground">异构代码审查</span>
-                    <span className="font-mono text-[11px] text-muted-foreground">
-                      {rev.reviewerHarness}/{rev.reviewerModel}
-                    </span>
+              <Card key={msg.id} data-testid={`msg-reviewer-${msg.id}`} className={toneClass}>
+                <CardHeader className="p-4 pb-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-xs">
+                      <ShieldAlert className="size-4 text-foreground/80" />
+                      <span className="font-semibold text-foreground">异构代码审查</span>
+                      <span className="font-mono text-[11px] text-muted-foreground">
+                        {rev.reviewerHarness}/{rev.reviewerModel}
+                      </span>
+                    </div>
+                    <Badge
+                      size="sm"
+                      variant={rev.verdict === "block" ? "error" : rev.verdict === "concern" ? "warning" : "success"}
+                    >
+                      {rev.verdict === "block"
+                        ? "阻塞建议（由你决定是否修复）"
+                        : rev.verdict === "concern"
+                          ? "关注建议"
+                          : "审查通过"}
+                    </Badge>
                   </div>
-                  <Badge
-                    size="sm"
-                    variant={rev.verdict === "block" ? "error" : rev.verdict === "concern" ? "warning" : "success"}
-                  >
-                    {rev.verdict === "block" ? "阻塞建议（由你决定是否修复）" : rev.verdict === "concern" ? "关注建议" : "审查通过"}
-                  </Badge>
-                </div>
+                </CardHeader>
 
-                {msg.stepsSummary && (
-                  <FoldedStepsTrace
-                    projectId={projectId}
-                    taskId={taskId}
-                    runId={msg.runId}
-                    summary={msg.stepsSummary}
-                  />
-                )}
+                <CardPanel className="p-4 pt-1">
+                  {msg.stepsSummary && (
+                    <FoldedStepsTrace
+                      projectId={projectId}
+                      taskId={taskId}
+                      runId={msg.runId}
+                      summary={msg.stepsSummary}
+                    />
+                  )}
 
-                <MarkdownBody content={msg.text} />
+                  <MarkdownContent content={msg.text} />
 
-                {rev.findings && rev.findings.length > 0 && (
-                  <div className="mt-3 flex flex-col gap-2 border-t border-border/60 pt-3">
-                    {rev.findings.map((f) => (
-                      <div
-                        key={f.id}
-                        className="flex items-start justify-between gap-3 rounded-xl bg-background/80 px-3 py-2 text-xs"
-                      >
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-1.5 font-medium text-foreground">
-                            <Badge size="sm" variant={f.severity === "high" ? "error" : f.severity === "medium" ? "warning" : "secondary"}>
-                              {f.severity}
-                            </Badge>
-                            <span>{f.title}</span>
-                          </div>
-                          {f.detail && <p className="mt-1 text-muted-foreground">{f.detail}</p>}
-                          {f.files && f.files.length > 0 && (
-                            <div className="mt-1 font-mono text-[11px] text-muted-foreground">{f.files.join(", ")}</div>
-                          )}
-                        </div>
-                        <Button
-                          size="xs"
-                          variant="outline"
-                          onClick={() => onAskFixFinding(f)}
+                  {rev.findings && rev.findings.length > 0 && (
+                    <div className="mt-3 flex flex-col gap-2 border-t border-border/60 pt-3">
+                      {rev.findings.map((f) => (
+                        <div
+                          key={f.id}
+                          className="flex items-start justify-between gap-3 rounded-xl border border-border/60 bg-background/85 px-3 py-2 text-xs"
                         >
-                          <Wrench className="size-3" />
-                          <span>让主程修复</span>
-                        </Button>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5 font-medium text-foreground">
+                              <Badge
+                                size="sm"
+                                variant={
+                                  f.severity === "high" ? "error" : f.severity === "medium" ? "warning" : "secondary"
+                                }
+                              >
+                                {f.severity}
+                              </Badge>
+                              <span>{f.title}</span>
+                            </div>
+                            {f.detail && <p className="mt-1 text-muted-foreground">{f.detail}</p>}
+                            {f.files && f.files.length > 0 && (
+                              <div className="mt-1 font-mono text-[11px] text-muted-foreground">
+                                {f.files.join(", ")}
+                              </div>
+                            )}
+                          </div>
+                          <Button size="xs" variant="outline" onClick={() => onAskFixFinding(f)}>
+                            <Wrench className="size-3" />
+                            <span>让主程修复</span>
+                          </Button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </CardPanel>
+              </Card>
             );
           }
 
           if (msg.role === "system") {
             return (
-              <div key={msg.id} className="rounded-xl border border-border/70 bg-muted/35 px-3.5 py-2.5 text-xs">
+              <Alert
+                key={msg.id}
+                variant={
+                  msg.checksSnapshot ? (msg.checksSnapshot.allPassed ? "success" : "error") : "default"
+                }
+                className="text-xs"
+              >
                 {msg.checksSnapshot ? (
-                  <div className="flex flex-col gap-1.5">
-                    <div className="flex items-center gap-1.5 font-medium text-foreground">
-                      {msg.checksSnapshot.allPassed ? (
-                        <CheckCircle2 className="size-3.5 text-emerald-500" />
-                      ) : (
-                        <XCircle className="size-3.5 text-red-500" />
-                      )}
-                      <span>
-                        项目 Checks：{msg.checksSnapshot.allPassed ? "全部通过" : "存在失败项"}
-                      </span>
-                    </div>
-                    <div className="flex flex-wrap gap-2">
+                  msg.checksSnapshot.allPassed ? (
+                    <CheckCircle2 />
+                  ) : (
+                    <XCircle />
+                  )
+                ) : (
+                  <AlertTriangle />
+                )}
+                <AlertTitle>
+                  {msg.checksSnapshot
+                    ? `项目 Checks：${msg.checksSnapshot.allPassed ? "全部通过" : "存在失败项"}`
+                    : "系统提示"}
+                </AlertTitle>
+                <AlertDescription>
+                  {msg.checksSnapshot ? (
+                    <div className="flex flex-wrap gap-1.5 pt-0.5">
                       {msg.checksSnapshot.results.map((r) => (
-                        <span
-                          key={r.id}
-                          className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-mono text-[11px] ${
-                            r.passed
-                              ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
-                              : "bg-red-500/10 text-red-700 dark:text-red-400"
-                          }`}
-                        >
+                        <Badge key={r.id} size="sm" variant={r.passed ? "success" : "error"} className="font-mono">
                           {r.passed ? "✓" : "✗"} {r.name} ({(r.durationMs / 1000).toFixed(1)}s)
-                        </span>
+                        </Badge>
                       ))}
                     </div>
-                  </div>
-                ) : (
-                  <div className="flex items-center gap-2 text-muted-foreground">
-                    <AlertTriangle className="size-3.5 shrink-0" />
+                  ) : (
                     <span>{msg.text}</span>
-                  </div>
-                )}
-              </div>
+                  )}
+                </AlertDescription>
+              </Alert>
             );
           }
 
-          // Assistant reply: borderless document flow + compact folded steps summary line!
+          // Assistant reply: borderless document flow + compact folded steps summary line
           return (
             <div key={msg.id} className="min-w-0" data-testid={`msg-assistant-${msg.id}`}>
               {msg.harness && (
                 <div className="mb-1 flex items-center gap-2 text-[11px] text-muted-foreground">
-                  <span className="font-mono">{msg.harness}/{msg.effectiveModel || msg.model}</span>
-                  {msg.modelFallback && <Badge size="sm" variant="warning">降级</Badge>}
+                  <span className="font-mono">
+                    {msg.harness}/{msg.effectiveModel || msg.model}
+                  </span>
+                  {msg.modelFallback && (
+                    <Badge size="sm" variant="warning">
+                      降级
+                    </Badge>
+                  )}
                 </div>
               )}
               {msg.stepsSummary && (
@@ -546,7 +529,7 @@ export function MessageFeed({
                   summary={msg.stepsSummary}
                 />
               )}
-              <MarkdownBody content={msg.text} />
+              <MarkdownContent content={msg.text} />
             </div>
           );
         })}
@@ -554,6 +537,6 @@ export function MessageFeed({
         {activeRun && activeRun.status === "running" && <LiveRunStream run={activeRun} />}
         <div ref={bottomRef} />
       </div>
-    </div>
+    </ScrollArea>
   );
 }

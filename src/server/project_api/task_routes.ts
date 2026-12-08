@@ -8,7 +8,9 @@ import {
   deleteTaskAttachment,
   deleteTaskPlan,
   getTask,
+  initProject,
   inspectTaskWorktree,
+  isProjectInitialized,
   listCodeRootFiles,
   listTasks,
   readTaskPlanMarkdown,
@@ -29,6 +31,7 @@ import type {
   TaskPermissionMode,
   TaskTier,
 } from "../../core/types.ts";
+import { buildInitialProjectRouting } from "../../hub/routing.ts";
 import { jsonResponse, readBody, readStringArray, type ProjectApiContext } from "./shared.ts";
 
 export async function handleTaskRoutes(
@@ -62,6 +65,16 @@ export async function handleTaskRoutes(
       runnerOverride?: ModelTarget;
       skillName?: string;
     }>(req);
+
+    if (!isProjectInitialized(base)) {
+      const harnesses = await ctx.executor.getHarnesses(false);
+      await initProject(base, {
+        privacyMode: "local",
+        routing: buildInitialProjectRouting(harnesses),
+      });
+      ctx.ensureWatcherFor?.(base);
+      ctx.broadcastUi({ type: "project.updated", root: base });
+    }
 
     const created = await createTask(base, {
       title: body.title,

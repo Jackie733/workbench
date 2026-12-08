@@ -129,10 +129,20 @@ export interface TaskDiffResponse {
   suggestedPrTitle: string;
 }
 
-export interface BrowseDirResponse {
+export interface BrowseDirEntry {
+  name: string;
   path: string;
-  parent: string | null;
-  entries: Array<{ name: string; path: string; isGitRepo: boolean; initialized: boolean }>;
+  isDirectory: boolean;
+  isGitRepo: boolean;
+  workbenchInitialized: boolean;
+}
+
+export interface BrowseDirResponse {
+  currentPath: string;
+  parentPath: string | null;
+  isGitRepo: boolean;
+  workbenchInitialized: boolean;
+  entries: BrowseDirEntry[];
 }
 
 function projectUrl(pathname: string, projectId?: string | null): string {
@@ -189,6 +199,11 @@ export const api = {
     }),
   activateHubProject: (projectId: string) =>
     reqJson<{ activeProjectId: string }>(`/api/hub/projects/${encodeURIComponent(projectId)}/activate`, { method: "POST" }),
+  updateHubProject: (projectId: string, patch: { name?: string; root?: string; pinned?: boolean }) =>
+    reqJson<{ project: HubProjectSummary; activeProjectId: string | null; projects: HubProjectSummary[] }>(
+      `/api/hub/projects/${encodeURIComponent(projectId)}`,
+      { method: "PATCH", body: JSON.stringify(patch) },
+    ),
   removeHubProject: (projectId: string) =>
     reqJson<{ activeProjectId: string | null }>(`/api/hub/projects/${encodeURIComponent(projectId)}`, { method: "DELETE" }),
   browseFs: (dirPath?: string) =>

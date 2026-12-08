@@ -14,7 +14,9 @@ import { invalidateProjectTasks, useTaskDetailQuery } from "../../queries.ts";
 import { useDraftStore } from "../../stores/draftStore.ts";
 import { useStreamStore } from "../../stores/streamStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
+import { Badge } from "../ui/badge.tsx";
 import { Button } from "../ui/button.tsx";
+import { Input } from "../ui/input.tsx";
 import { Composer } from "./Composer.tsx";
 import { MessageFeed } from "./MessageFeed.tsx";
 
@@ -78,7 +80,7 @@ export function CenterStage() {
 
   return (
     <main data-testid="v7-center-stage" className="flex min-w-0 flex-1 flex-col bg-background">
-      {/* Ultra-minimal Top Header Bar */}
+      {/* Ultra-minimal coss Top Header Bar */}
       <header className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-border/70 px-3 sm:px-4">
         <div className="flex min-w-0 items-center gap-2">
           {!sidebarOpen && (
@@ -88,7 +90,8 @@ export function CenterStage() {
           )}
           {detail ? (
             editingTitle ? (
-              <input
+              <Input
+                size="sm"
                 autoFocus
                 value={titleDraft}
                 onChange={(e) => setTitleDraft(e.target.value)}
@@ -97,7 +100,7 @@ export function CenterStage() {
                   if (e.key === "Enter") void commitTitle();
                   if (e.key === "Escape") setEditingTitle(false);
                 }}
-                className="min-w-[200px] rounded bg-muted px-2 py-0.5 text-sm font-semibold outline-none"
+                className="w-64 text-sm font-semibold"
               />
             ) : (
               <button
@@ -106,7 +109,7 @@ export function CenterStage() {
                   setTitleDraft(detail.state.title);
                   setEditingTitle(true);
                 }}
-                className="truncate text-sm font-semibold text-foreground hover:underline"
+                className="truncate text-sm font-semibold text-foreground underline-offset-4 hover:underline"
                 title="点击重命名"
               >
                 {detail.state.title}
@@ -117,26 +120,23 @@ export function CenterStage() {
           )}
 
           {detail?.state.worktree.branch && (
-            <span className="hidden items-center gap-1 rounded-md bg-muted px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground sm:inline-flex">
+            <Badge variant="secondary" size="sm" className="hidden font-mono sm:inline-flex">
               <GitBranch className="size-3" />
               <span>{detail.state.worktree.branch}</span>
-            </span>
+            </Badge>
           )}
         </div>
 
-        {/* Right Header Pills (trigger the default-collapsed RightPanel!) */}
+        {/* Right Header Pills (trigger the default-collapsed RightPanel) */}
         <div className="flex shrink-0 items-center gap-1.5">
           {detail && (
             <>
-              <button
+              <Button
                 type="button"
+                size="xs"
+                variant={hasDiff ? "outline" : "ghost"}
                 data-testid="header-diff-pill"
                 onClick={() => openRightPanelTab("diff")}
-                className={`inline-flex h-7 items-center gap-1.5 rounded-lg border px-2.5 text-xs transition-colors ${
-                  hasDiff
-                    ? "border-border bg-muted/50 text-foreground hover:bg-accent"
-                    : "border-transparent text-muted-foreground hover:bg-accent"
-                }`}
               >
                 <FileDiff className="size-3.5" />
                 {hasDiff ? (
@@ -149,14 +149,15 @@ export function CenterStage() {
                 ) : (
                   <span>Diff</span>
                 )}
-              </button>
+              </Button>
 
               {latestChecks && (
-                <button
+                <Button
                   type="button"
+                  size="xs"
+                  variant="outline"
                   data-testid="header-checks-pill"
                   onClick={() => openRightPanelTab("checks")}
-                  className="inline-flex h-7 items-center gap-1 rounded-lg border border-border/80 bg-muted/40 px-2 text-xs hover:bg-accent"
                 >
                   {latestChecks.allPassed ? (
                     <CheckCircle2 className="size-3.5 text-emerald-500" />
@@ -166,19 +167,20 @@ export function CenterStage() {
                   <span className={detail.checksStale ? "text-amber-600 dark:text-amber-400" : ""}>
                     Checks{detail.checksStale ? " · 已过期" : ""}
                   </span>
-                </button>
+                </Button>
               )}
 
               {hasPlan && (
-                <button
+                <Button
                   type="button"
+                  size="xs"
+                  variant="outline"
                   data-testid="header-plan-pill"
                   onClick={() => openRightPanelTab("plan")}
-                  className="inline-flex h-7 items-center gap-1 rounded-lg border border-border/80 bg-muted/40 px-2 text-xs hover:bg-accent"
                 >
                   <FileText className="size-3.5" />
                   <span>Plan</span>
-                </button>
+                </Button>
               )}
 
               <Button
@@ -209,7 +211,7 @@ export function CenterStage() {
         }}
       />
 
-      {/* Unified 3-Layer Minimal Composer */}
+      {/* Unified 3-Layer Minimal coss Composer */}
       <Composer
         projectId={activeProjectId}
         taskId={selectedTaskId}

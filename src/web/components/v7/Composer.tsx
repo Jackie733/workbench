@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import {
   ArrowUp,
   AtSign,
@@ -8,7 +8,6 @@ import {
   FileCode2,
   GitBranch,
   ListPlus,
-  Loader2,
   Paperclip,
   Shield,
   Sparkles,
@@ -31,7 +30,15 @@ import { invalidateProjectTasks, useHubStateQuery, useProjectQuery, useTaskFiles
 import { EMPTY_DRAFT, useDraftStore } from "../../stores/draftStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
 import { Button } from "../ui/button.tsx";
+import {
+  Composer as UiComposer,
+  ComposerActionGroup,
+  ComposerActions,
+  ComposerInput,
+} from "../ui/composer.tsx";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu.tsx";
+import { ScrollArea } from "../ui/scroll-area.tsx";
+import { Spinner } from "../ui/spinner.tsx";
 import { ComposerDock } from "./ComposerDock.tsx";
 
 interface SlashEntry {
@@ -94,7 +101,6 @@ export function Composer({
   const { data: projectData } = useProjectQuery(projectId);
   const skills: DiscoveredSkill[] = projectData?.skills ?? [];
 
-  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [uploading, setUploading] = useState(false);
@@ -135,13 +141,9 @@ export function Composer({
     return out;
   }, [hub?.harnesses]);
 
-  // Auto-resize textarea height cleanly.
-  useEffect(() => {
-    const el = textareaRef.current;
-    if (!el) return;
-    el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, 220)}px`;
-  }, [draft.text]);
+  const focusInput = () => {
+    document.getElementById("v7-composer-input")?.focus();
+  };
 
   const handleUploadFiles = async (files: File[]) => {
     if (files.length === 0) return;
@@ -252,7 +254,6 @@ export function Composer({
 
   const onTextChange = (val: string) => {
     patchDraft(draftKey, { text: val });
-    // Detect leading /command
     const slashMatch = /^\/([^\s/]{0,32})$/.exec(val);
     if (slashMatch) {
       setSlashQuery(slashMatch[1]!);
@@ -262,7 +263,6 @@ export function Composer({
     }
     setSlashQuery(null);
 
-    // Detect @file mention
     const atMatch = /(?:^|[\s([{"'`])@([^\s@]{0,40})$/.exec(val);
     if (atMatch && taskId) {
       setMentionQuery(atMatch[1]!);
@@ -279,7 +279,7 @@ export function Composer({
     } else {
       patchDraft(draftKey, { text: entry.insertText ?? `/${entry.id} ` });
     }
-    textareaRef.current?.focus();
+    focusInput();
   };
 
   const applyFileMention = (filePath: string) => {
@@ -287,7 +287,7 @@ export function Composer({
     patchDraft(draftKey, { text: cleaned });
     addMention(draftKey, { path: filePath });
     setMentionQuery(null);
-    textareaRef.current?.focus();
+    focusInput();
   };
 
   const modelLabel = draft.runnerOverride
@@ -298,35 +298,34 @@ export function Composer({
 
   return (
     <div className="shrink-0 px-4 pb-4 pt-1 sm:px-8">
-      <div
-        data-testid="v7-composer"
-        className="relative mx-auto w-full max-w-3xl rounded-2xl border border-border bg-card shadow-xs transition-shadow focus-within:border-foreground/25 focus-within:shadow-sm"
-      >
+      <div className="relative mx-auto w-full max-w-3xl">
         {/* Slash Command / Skill Popover Menu */}
         {slashQuery !== null && slashItems.length > 0 && (
           <div
             data-testid="composer-slash-menu"
-            className="absolute right-2 bottom-full left-2 z-30 mb-1.5 max-h-60 overflow-y-auto rounded-xl border border-border bg-popover p-1 shadow-lg"
+            className="absolute right-1 bottom-full left-1 z-30 mb-1.5 overflow-hidden rounded-xl border bg-popover text-popover-foreground shadow-lg/5 before:pointer-events-none before:absolute before:inset-0 before:rounded-[calc(var(--radius-xl)-1px)] before:shadow-[0_1px_--theme(--color-black/4%)]"
           >
-            {slashItems.map((item, idx) => (
-              <button
-                key={`${item.kind}:${item.id}`}
-                type="button"
-                onMouseDown={(e) => {
-                  e.preventDefault();
-                  applySlashEntry(item);
-                }}
-                className={`flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-1.5 text-left text-xs ${
-                  idx === menuIdx ? "bg-accent text-foreground" : "hover:bg-accent/60"
-                }`}
-              >
-                <div className="flex items-center gap-2 font-mono font-medium">
-                  {item.kind === "skill" && <Sparkles className="size-3 text-blue-500" />}
-                  <span>{item.label}</span>
-                </div>
-                <span className="truncate text-muted-foreground">{item.description}</span>
-              </button>
-            ))}
+            <ScrollArea className="h-auto" viewportProps={{ className: "max-h-60 p-1" }} overscrollContain>
+              {slashItems.map((item, idx) => (
+                <button
+                  key={`${item.kind}:${item.id}`}
+                  type="button"
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    applySlashEntry(item);
+                  }}
+                  className={`flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors ${
+                    idx === menuIdx ? "bg-accent text-accent-foreground" : "hover:bg-accent/60"
+                  }`}
+                >
+                  <div className="flex items-center gap-2 font-mono font-medium">
+                    {item.kind === "skill" && <Sparkles className="size-3 text-info" />}
+                    <span>{item.label}</span>
+                  </div>
+                  <span className="truncate text-muted-foreground">{item.description}</span>
+                </button>
+              ))}
+            </ScrollArea>
           </div>
         )}
 
@@ -334,56 +333,62 @@ export function Composer({
         {mentionQuery !== null && taskId && (
           <div
             data-testid="composer-mention-menu"
-            className="absolute right-2 bottom-full left-2 z-30 mb-1.5 max-h-56 overflow-y-auto rounded-xl border border-border bg-popover p-1 shadow-lg"
+            className="absolute right-1 bottom-full left-1 z-30 mb-1.5 overflow-hidden rounded-xl border bg-popover text-popover-foreground shadow-lg/5 before:pointer-events-none before:absolute before:inset-0 before:rounded-[calc(var(--radius-xl)-1px)] before:shadow-[0_1px_--theme(--color-black/4%)]"
           >
-            {mentionFiles.length === 0 ? (
-              <div className="px-2.5 py-1.5 text-xs text-muted-foreground">未找到匹配文件</div>
-            ) : (
-              mentionFiles.map((fp, idx) => (
-                <button
-                  key={fp}
-                  type="button"
-                  onMouseDown={(e) => {
-                    e.preventDefault();
-                    applyFileMention(fp);
-                  }}
-                  className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left font-mono text-xs ${
-                    idx === menuIdx ? "bg-accent text-foreground" : "hover:bg-accent/60"
-                  }`}
-                >
-                  <FileCode2 className="size-3.5 shrink-0 text-muted-foreground" />
-                  <span className="truncate">{fp}</span>
-                </button>
-              ))
-            )}
+            <ScrollArea className="h-auto" viewportProps={{ className: "max-h-56 p-1" }} overscrollContain>
+              {mentionFiles.length === 0 ? (
+                <div className="px-2.5 py-1.5 text-xs text-muted-foreground">未找到匹配文件</div>
+              ) : (
+                mentionFiles.map((fp, idx) => (
+                  <button
+                    key={fp}
+                    type="button"
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      applyFileMention(fp);
+                    }}
+                    className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left font-mono text-xs transition-colors ${
+                      idx === menuIdx ? "bg-accent text-accent-foreground" : "hover:bg-accent/60"
+                    }`}
+                  >
+                    <FileCode2 className="size-3.5 shrink-0 text-muted-foreground" />
+                    <span className="truncate">{fp}</span>
+                  </button>
+                ))
+              )}
+            </ScrollArea>
           </div>
         )}
 
-        {/* Layer 1: Dynamic Dock (empty when idle!) */}
-        <ComposerDock
-          projectId={projectId}
-          taskId={taskId}
-          pendingApprovals={pendingApprovals}
-          pendingElicitations={pendingElicitations}
-          queuedTurns={queuedTurns}
-          attachments={draft.attachments}
-          mentions={draft.mentions}
-          skillName={draft.skillName}
-          onRemoveAttachment={(id) => removeAttachment(draftKey, id)}
-          onRemoveMention={(fp) => removeMention(draftKey, fp)}
-          onClearSkill={() => patchDraft(draftKey, { skillName: null })}
-        />
+        {/* coss UI Composer Surface */}
+        <UiComposer
+          data-testid="v7-composer"
+          value={draft.text}
+          onValueChange={onTextChange}
+          disabled={taskClosed}
+          submitOnEnter={false}
+          onSubmit={() => void submitMessage({ dispatch: isRunning ? "queue" : "send" })}
+        >
+          {/* Layer 1: Dynamic Dock (empty when idle) */}
+          <ComposerDock
+            projectId={projectId}
+            taskId={taskId}
+            pendingApprovals={pendingApprovals}
+            pendingElicitations={pendingElicitations}
+            queuedTurns={queuedTurns}
+            attachments={draft.attachments}
+            mentions={draft.mentions}
+            skillName={draft.skillName}
+            onRemoveAttachment={(id) => removeAttachment(draftKey, id)}
+            onRemoveMention={(fp) => removeMention(draftKey, fp)}
+            onClearSkill={() => patchDraft(draftKey, { skillName: null })}
+          />
 
-        {/* Layer 2: Pure Textarea Editor */}
-        <div className="px-3.5 pt-3 pb-1.5">
-          <textarea
-            ref={textareaRef}
+          {/* Layer 2: coss ScrollArea Auto-growing Textarea */}
+          <ComposerInput
             id="v7-composer-input"
             data-testid="composer-input"
             rows={2}
-            disabled={taskClosed}
-            value={draft.text}
-            onChange={(e) => onTextChange(e.target.value)}
             placeholder={
               taskClosed
                 ? "任务已关闭（如需继续请先在左栏重新打开）"
@@ -395,6 +400,7 @@ export function Composer({
                     ? "Plan 只读模式：讨论方案、梳理架构，回车继续（Shift+Tab 切回 Auto）..."
                     : "描述需求、问题，或输入 /plan /review /check、@文件..."
             }
+            className="text-[14px] leading-relaxed"
             onPaste={(e) => {
               const files = Array.from(e.clipboardData?.files ?? []);
               if (files.length > 0) {
@@ -411,13 +417,11 @@ export function Composer({
               }
             }}
             onKeyDown={(e) => {
-              // Shift+Tab toggles Auto / Plan mode
               if (e.key === "Tab" && e.shiftKey) {
                 e.preventDefault();
                 void handleModeChange(effectiveMode === "plan" ? "auto" : "plan");
                 return;
               }
-              // Slash or @file menu keyboard nav
               if (slashQuery !== null && slashItems.length > 0) {
                 if (e.key === "Escape") {
                   e.preventDefault();
@@ -475,201 +479,214 @@ export function Composer({
                 }
               }
             }}
-            className="w-full resize-none bg-transparent text-[14px] leading-relaxed text-foreground placeholder:text-muted-foreground/75 outline-none"
           />
-        </div>
 
-        {/* Layer 3: Minimal 4-Control Footer */}
-        <div className="flex items-center justify-between gap-2 px-2.5 pb-2.5 pt-1">
-          <div className="flex flex-wrap items-center gap-1">
-            {/* 1. Auto / Plan Mode Pill */}
-            <button
-              type="button"
-              data-testid="composer-mode-toggle"
-              title="切换 Auto / Plan 只读模式 (Shift+Tab)"
-              onClick={() => void handleModeChange(effectiveMode === "plan" ? "auto" : "plan")}
-              className={`inline-flex h-7 items-center gap-1 rounded-lg px-2 text-xs font-medium transition-colors ${
-                effectiveMode === "plan"
-                  ? "bg-blue-500/15 text-blue-700 dark:text-blue-300"
-                  : "text-muted-foreground hover:bg-accent hover:text-foreground"
-              }`}
-            >
-              <span>{effectiveMode === "plan" ? "Plan" : "Auto"}</span>
-            </button>
-
-            {/* 2. Model / Tier Picker Pill */}
-            <Menu>
-              <MenuTrigger
-                render={
-                  <button
-                    type="button"
-                    data-testid="composer-model-btn"
-                    className="inline-flex h-7 max-w-[190px] items-center gap-1 rounded-lg px-2 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-                  >
-                    {effectiveTier === "sota" ? (
-                      <Zap className="size-3.5 shrink-0 text-amber-500" />
-                    ) : (
-                      <Cpu className="size-3.5 shrink-0" />
-                    )}
-                    <span className="truncate">{modelLabel}</span>
-                    <ChevronDown className="size-3 shrink-0 opacity-70" />
-                  </button>
-                }
-              />
-              <MenuPopup align="start" side="top" sideOffset={6} className="max-h-72 min-w-52 overflow-y-auto">
-                <MenuItem nativeButton onClick={() => void handleTierChange("standard")} render={<button type="button" />}>
-                  <Cpu className="size-3.5" />
-                  <span>主力路由（defaultLead）</span>
-                </MenuItem>
-                <MenuItem nativeButton onClick={() => void handleTierChange("sota")} render={<button type="button" />}>
-                  <Zap className="size-3.5 text-amber-500" />
-                  <span>SOTA 旗舰（sotaLead）</span>
-                </MenuItem>
-                {modelChoices.length > 0 && <MenuSeparator />}
-                {modelChoices.map((choice) => (
-                  <MenuItem
-                    key={choice.label}
-                    nativeButton
-                    onClick={() => patchDraft(draftKey, { runnerOverride: choice.target })}
-                    render={<button type="button" />}
-                  >
-                    <span className="truncate font-mono text-xs">{choice.label}</span>
-                  </MenuItem>
-                ))}
-              </MenuPopup>
-            </Menu>
-
-            {/* 3. Permission Mode Pill */}
-            <Menu>
-              <MenuTrigger
-                render={
-                  <button
-                    type="button"
-                    data-testid="composer-perm-btn"
-                    className="inline-flex h-7 items-center gap-1 rounded-lg px-2 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-                  >
-                    <Shield className="size-3.5 shrink-0" />
-                    <span>{PERMISSION_LABELS[effectivePerm]}</span>
-                  </button>
-                }
-              />
-              <MenuPopup align="start" side="top" sideOffset={6} className="min-w-44">
-                {(["sandbox_auto", "supervised", "full_access"] as const).map((pm) => (
-                  <MenuItem
-                    key={pm}
-                    nativeButton
-                    onClick={() => void handlePermissionChange(pm)}
-                    render={<button type="button" />}
-                  >
-                    <span>{PERMISSION_LABELS[pm]}</span>
-                  </MenuItem>
-                ))}
-              </MenuPopup>
-            </Menu>
-
-            {/* New-task Worktree Toggle */}
-            {!taskId && (
-              <button
+          {/* Layer 3: Minimal coss Footer Controls */}
+          <ComposerActions>
+            <ComposerActionGroup align="start" className="flex-wrap">
+              {/* 1. Auto / Plan Mode Pill */}
+              <Button
                 type="button"
-                title="是否为新任务分配独立 Git Worktree 沙箱"
-                onClick={() => patchDraft(draftKey, { useWorktree: !draft.useWorktree })}
-                className={`inline-flex h-7 items-center gap-1 rounded-lg px-2 text-xs transition-colors ${
-                  draft.useWorktree
-                    ? "text-emerald-700 hover:bg-emerald-500/10 dark:text-emerald-400"
-                    : "text-muted-foreground hover:bg-accent"
-                }`}
+                size="xs"
+                variant={effectiveMode === "plan" ? "secondary" : "ghost"}
+                data-testid="composer-mode-toggle"
+                title="切换 Auto / Plan 只读模式 (Shift+Tab)"
+                onClick={() => void handleModeChange(effectiveMode === "plan" ? "auto" : "plan")}
+                className={effectiveMode === "plan" ? "text-info-foreground" : "text-muted-foreground"}
               >
-                <GitBranch className="size-3.5" />
-                <span>{draft.useWorktree ? "Worktree" : "主目录"}</span>
-              </button>
-            )}
+                {effectiveMode === "plan" ? "Plan" : "Auto"}
+              </Button>
 
-            {/* Utility icons: Attach & @File */}
-            <input
-              ref={fileInputRef}
-              type="file"
-              multiple
-              hidden
-              onChange={(e) => void handleUploadFiles(Array.from(e.target.files ?? []))}
-            />
-            <button
-              type="button"
-              title="添加附件"
-              disabled={uploading || taskClosed}
-              onClick={() => fileInputRef.current?.click()}
-              className="inline-flex size-7 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-40"
-            >
-              {uploading ? <Loader2 className="size-3.5 animate-spin" /> : <Paperclip className="size-3.5" />}
-            </button>
-            {taskId && (
-              <button
-                type="button"
-                title="引用 Worktree 文件 (@)"
-                disabled={taskClosed}
-                onClick={() => {
-                  const next = `${draft.text}${draft.text && !/\s$/.test(draft.text) ? " " : ""}@`;
-                  patchDraft(draftKey, { text: next });
-                  setMentionQuery("");
-                  textareaRef.current?.focus();
-                }}
-                className="inline-flex size-7 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-40"
-              >
-                <AtSign className="size-3.5" />
-              </button>
-            )}
-          </div>
+              {/* 2. Model / Tier Picker */}
+              <Menu>
+                <MenuTrigger
+                  render={
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="ghost"
+                      data-testid="composer-model-btn"
+                      className="max-w-[190px] text-muted-foreground"
+                    >
+                      {effectiveTier === "sota" ? (
+                        <Zap className="size-3.5 shrink-0 text-amber-500" />
+                      ) : (
+                        <Cpu className="size-3.5 shrink-0" />
+                      )}
+                      <span className="truncate">{modelLabel}</span>
+                      <ChevronDown className="size-3 shrink-0 opacity-70" />
+                    </Button>
+                  }
+                />
+                <MenuPopup align="start" side="top" sideOffset={6} className="max-h-72 min-w-52 overflow-y-auto">
+                  <MenuItem nativeButton onClick={() => void handleTierChange("standard")} render={<button type="button" />}>
+                    <Cpu className="size-3.5" />
+                    <span>主力路由（defaultLead）</span>
+                  </MenuItem>
+                  <MenuItem nativeButton onClick={() => void handleTierChange("sota")} render={<button type="button" />}>
+                    <Zap className="size-3.5 text-amber-500" />
+                    <span>SOTA 旗舰（sotaLead）</span>
+                  </MenuItem>
+                  {modelChoices.length > 0 && <MenuSeparator />}
+                  {modelChoices.map((choice) => (
+                    <MenuItem
+                      key={choice.label}
+                      nativeButton
+                      onClick={() => patchDraft(draftKey, { runnerOverride: choice.target })}
+                      render={<button type="button" />}
+                    >
+                      <span className="truncate font-mono text-xs">{choice.label}</span>
+                    </MenuItem>
+                  ))}
+                </MenuPopup>
+              </Menu>
 
-          {/* Single Right Action Group: Send / Stop / Steer+Queue */}
-          <div className="flex items-center gap-1.5">
-            {isRunning && draft.text.trim() ? (
-              <>
-                {canSteer && (
-                  <Button
-                    size="xs"
-                    variant="outline"
-                    disabled={submitting}
-                    data-testid="composer-steer-btn"
-                    title="立即插话引导 (Cmd/Ctrl+Enter)"
-                    onClick={() => void submitMessage({ dispatch: "steer" })}
-                  >
-                    <CornerDownRight className="size-3.5" />
-                    <span>插话</span>
-                  </Button>
-                )}
+              {/* 3. Permission Mode */}
+              <Menu>
+                <MenuTrigger
+                  render={
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="ghost"
+                      data-testid="composer-perm-btn"
+                      className="text-muted-foreground"
+                    >
+                      <Shield className="size-3.5 shrink-0" />
+                      <span>{PERMISSION_LABELS[effectivePerm]}</span>
+                    </Button>
+                  }
+                />
+                <MenuPopup align="start" side="top" sideOffset={6} className="min-w-44">
+                  {(["sandbox_auto", "supervised", "full_access"] as const).map((pm) => (
+                    <MenuItem
+                      key={pm}
+                      nativeButton
+                      onClick={() => void handlePermissionChange(pm)}
+                      render={<button type="button" />}
+                    >
+                      <span>{PERMISSION_LABELS[pm]}</span>
+                    </MenuItem>
+                  ))}
+                </MenuPopup>
+              </Menu>
+
+              {/* New-task Worktree Toggle */}
+              {!taskId && (
                 <Button
+                  type="button"
                   size="xs"
-                  disabled={submitting}
-                  data-testid="composer-queue-btn"
-                  title="加入待发队列 (Enter)"
-                  onClick={() => void submitMessage({ dispatch: "queue" })}
+                  variant="ghost"
+                  title="是否为新任务分配独立 Git Worktree 沙箱"
+                  onClick={() => patchDraft(draftKey, { useWorktree: !draft.useWorktree })}
+                  className={
+                    draft.useWorktree
+                      ? "text-emerald-700 hover:bg-emerald-500/10 dark:text-emerald-400"
+                      : "text-muted-foreground"
+                  }
                 >
-                  <ListPlus className="size-3.5" />
-                  <span>排队</span>
+                  <GitBranch className="size-3.5" />
+                  <span>{draft.useWorktree ? "Worktree" : "主目录"}</span>
                 </Button>
-              </>
-            ) : isRunning ? (
+              )}
+
+              {/* Attach & @File */}
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                hidden
+                onChange={(e) => {
+                  const files = Array.from(e.target.files ?? []);
+                  e.target.value = "";
+                  void handleUploadFiles(files);
+                }}
+              />
               <Button
-                size="icon-sm"
-                variant="destructive"
-                data-testid="composer-stop-btn"
-                title="停止运行"
-                onClick={() => void handleStop()}
+                type="button"
+                size="icon-xs"
+                variant="ghost"
+                title="添加附件"
+                disabled={uploading || taskClosed}
+                onClick={() => fileInputRef.current?.click()}
               >
-                <Square className="size-3.5" />
+                {uploading ? <Spinner className="size-3.5" /> : <Paperclip className="size-3.5" />}
               </Button>
-            ) : (
-              <Button
-                size="icon-sm"
-                disabled={submitting || !draft.text.trim() || taskClosed}
-                data-testid="composer-send-btn"
-                title="发送 (Enter)"
-                onClick={() => void submitMessage({ dispatch: "send" })}
-              >
-                {submitting ? <Loader2 className="size-3.5 animate-spin" /> : <ArrowUp className="size-4" />}
-              </Button>
-            )}
-          </div>
-        </div>
+              {taskId && (
+                <Button
+                  type="button"
+                  size="icon-xs"
+                  variant="ghost"
+                  title="引用 Worktree 文件 (@)"
+                  disabled={taskClosed}
+                  onClick={() => {
+                    const next = `${draft.text}${draft.text && !/\s$/.test(draft.text) ? " " : ""}@`;
+                    patchDraft(draftKey, { text: next });
+                    setMentionQuery("");
+                    focusInput();
+                  }}
+                >
+                  <AtSign className="size-3.5" />
+                </Button>
+              )}
+            </ComposerActionGroup>
+
+            {/* Right Action Group: Send / Stop / Steer+Queue */}
+            <ComposerActionGroup align="end" className="gap-1.5">
+              {isRunning && draft.text.trim() ? (
+                <>
+                  {canSteer && (
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      disabled={submitting}
+                      data-testid="composer-steer-btn"
+                      title="立即插话引导 (Cmd/Ctrl+Enter)"
+                      onClick={() => void submitMessage({ dispatch: "steer" })}
+                    >
+                      <CornerDownRight className="size-3.5" />
+                      <span>插话</span>
+                    </Button>
+                  )}
+                  <Button
+                    type="button"
+                    size="xs"
+                    disabled={submitting}
+                    data-testid="composer-queue-btn"
+                    title="加入待发队列 (Enter)"
+                    onClick={() => void submitMessage({ dispatch: "queue" })}
+                  >
+                    <ListPlus className="size-3.5" />
+                    <span>排队</span>
+                  </Button>
+                </>
+              ) : isRunning ? (
+                <Button
+                  type="button"
+                  size="icon-sm"
+                  variant="destructive"
+                  data-testid="composer-stop-btn"
+                  title="停止运行"
+                  onClick={() => void handleStop()}
+                >
+                  <Square className="size-3.5" />
+                </Button>
+              ) : (
+                <Button
+                  type="button"
+                  size="icon-sm"
+                  disabled={submitting || !draft.text.trim() || taskClosed}
+                  data-testid="composer-send-btn"
+                  title="发送 (Enter)"
+                  onClick={() => void submitMessage({ dispatch: "send" })}
+                >
+                  {submitting ? <Spinner className="size-3.5" /> : <ArrowUp className="size-4" />}
+                </Button>
+              )}
+            </ComposerActionGroup>
+          </ComposerActions>
+        </UiComposer>
       </div>
     </div>
   );

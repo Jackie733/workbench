@@ -100,8 +100,15 @@ export function invalidateProjectTasks(projectId: string | null, taskId?: string
   void queryClient.invalidateQueries({ queryKey: ["tasks"] });
   void queryClient.invalidateQueries({ queryKey: qk.hub });
   if (taskId) {
-    void queryClient.invalidateQueries({ queryKey: qk.task(projectId, taskId) });
-    void queryClient.invalidateQueries({ queryKey: qk.taskDiff(projectId, taskId) });
+    if (projectId) {
+      void queryClient.invalidateQueries({ queryKey: qk.task(projectId, taskId) });
+      void queryClient.invalidateQueries({ queryKey: qk.taskDiff(projectId, taskId) });
+    } else {
+      void queryClient.invalidateQueries({
+        predicate: (query) =>
+          (query.queryKey[0] === "task" || query.queryKey[0] === "taskDiff") && query.queryKey[2] === taskId,
+      });
+    }
   } else {
     void queryClient.invalidateQueries({ queryKey: ["task"] });
     void queryClient.invalidateQueries({ queryKey: ["taskDiff"] });

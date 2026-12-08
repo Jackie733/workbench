@@ -1,7 +1,16 @@
+import { Component, useEffect, useState, type ErrorInfo, type FormEvent, type ReactNode } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { AlertTriangle } from "lucide-react";
 import { createRoot } from "react-dom/client";
 import { api } from "./api.ts";
+import { BrandMark } from "./components/BrandMark.tsx";
+import { Alert, AlertDescription } from "./components/ui/alert.tsx";
+import { Button } from "./components/ui/button.tsx";
+import { Card, CardDescription, CardFooter, CardHeader, CardPanel, CardTitle } from "./components/ui/card.tsx";
+import { Input } from "./components/ui/input.tsx";
+import { Label } from "./components/ui/label.tsx";
+import { AnchoredToastProvider, ToastProvider } from "./components/ui/toast.tsx";
+import { TooltipProvider } from "./components/ui/tooltip.tsx";
 import { CenterStage } from "./components/v7/CenterStage.tsx";
 import { AddProjectModal, ProjectSettingsModal } from "./components/v7/Modals.tsx";
 import { RightPanel } from "./components/v7/RightPanel.tsx";
@@ -9,13 +18,73 @@ import { Sidebar } from "./components/v7/Sidebar.tsx";
 import { connectWorkbenchWs, queryClient, useAuthQuery, useHubStateQuery } from "./queries.ts";
 import { useUiStore } from "./stores/uiStore.ts";
 
+class RootErrorBoundary extends Component<
+  { children: ReactNode },
+  { hasError: boolean; message: string }
+> {
+  constructor(props: { children: ReactNode }) {
+    super(props);
+    this.state = { hasError: false, message: "" };
+  }
+
+  static getDerivedStateFromError(error: Error): { hasError: boolean; message: string } {
+    return { hasError: true, message: error?.message || "Unexpected UI render error" };
+  }
+
+  override componentDidCatch(error: Error, info: ErrorInfo): void {
+    console.error("[workbench] UI render error:", error, info.componentStack);
+  }
+
+  override render() {
+    if (!this.state.hasError) return this.props.children;
+    return (
+      <div
+        className="flex min-h-dvh w-screen items-center justify-center bg-background p-6"
+        data-testid="root-error-fallback"
+      >
+        <Card className="w-full max-w-lg">
+          <CardHeader>
+            <CardTitle>工作台界面发生渲染异常</CardTitle>
+            <CardDescription>你可以尝试重新加载页面恢复当前工作区。</CardDescription>
+          </CardHeader>
+          <CardPanel>
+            <Alert variant="error">
+              <AlertTriangle />
+              <AlertDescription className="font-mono text-xs text-foreground">
+                {this.state.message}
+              </AlertDescription>
+            </Alert>
+          </CardPanel>
+          <CardFooter className="justify-end gap-2">
+            <Button
+              variant="outline"
+              onClick={() => this.setState({ hasError: false, message: "" })}
+            >
+              尝试继续
+            </Button>
+            <Button
+              onClick={() => {
+                this.setState({ hasError: false, message: "" });
+                if (typeof window !== "undefined") window.location.reload();
+              }}
+            >
+              重新加载工作台
+            </Button>
+          </CardFooter>
+        </Card>
+      </div>
+    );
+  }
+}
+
 function LoginGate({ onLoggedIn }: { onLoggedIn: () => void }) {
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const submit = async (e: React.FormEvent) => {
+  const submit = async (e: FormEvent) => {
     e.preventDefault();
+    if (!password.trim() || busy) return;
     setBusy(true);
     setError(null);
     try {
@@ -29,25 +98,55 @@ function LoginGate({ onLoggedIn }: { onLoggedIn: () => void }) {
   };
 
   return (
-    <div className="flex h-dvh w-screen items-center justify-center bg-background p-4">
-      <form onSubmit={(e) => void submit(e)} className="flex w-full max-w-sm flex-col gap-3 rounded-2xl border border-border bg-card p-6 shadow-sm">
-        <h1 className="text-base font-semibold text-foreground">Workbench 登录</h1>
-        <input
-          type="password"
-          value={password}
-          onChange={(e) => setPassword(e.target.value)}
-          placeholder="请输入局域网访问密码"
-          className="rounded-lg border border-border bg-background px-3 py-2 text-sm outline-none focus:border-ring"
-        />
-        {error && <div className="text-xs text-red-500">{error}</div>}
-        <button
-          type="submit"
-          disabled={busy || !password}
-          className="rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground disabled:opacity-50"
-        >
-          {busy ? "验证中..." : "登录"}
-        </button>
-      </form>
+    <div className="flex min-h-dvh w-screen items-center justify-center bg-background p-5" data-testid="login-view">
+      <Card className="w-full max-w-md">
+        <form onSubmit={(e) => void submit(e)}>
+          <CardHeader className="gap-2.5">
+            <div className="flex items-center gap-2.5">
+              <BrandMark className="size-6" />
+              <CardTitle>Workbench 登录</CardTitle>
+            </div>
+            <CardDescription className="text-xs">
+              当前 Hub 已开放局域网访问，请输入访问密码继续。
+            </CardDescription>
+          </CardHeader>
+          <CardPanel className="flex flex-col gap-3">
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="login-password" className="text-xs text-muted-foreground">
+                访问密码
+              </Label>
+              <Input
+                id="login-password"
+                data-testid="login-password-input"
+                type="password"
+                name="password"
+                autoComplete="current-password"
+                autoFocus
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="请输入局域网访问密码"
+              />
+            </div>
+            {error && (
+              <Alert variant="error" className="text-xs" data-testid="login-error">
+                <AlertTriangle />
+                <AlertDescription className="text-foreground">{error}</AlertDescription>
+              </Alert>
+            )}
+          </CardPanel>
+          <CardFooter>
+            <Button
+              type="submit"
+              className="w-full"
+              data-testid="login-submit-btn"
+              disabled={busy || !password.trim()}
+              loading={busy}
+            >
+              {busy ? "验证中..." : "登录"}
+            </Button>
+          </CardFooter>
+        </form>
+      </Card>
     </div>
   );
 }
@@ -55,8 +154,6 @@ function LoginGate({ onLoggedIn }: { onLoggedIn: () => void }) {
 function WorkbenchShell() {
   const activeProjectId = useUiStore((s) => s.activeProjectId);
   const setActiveProjectId = useUiStore((s) => s.setActiveProjectId);
-  const toast = useUiStore((s) => s.toast);
-  const clearToast = useUiStore((s) => s.clearToast);
 
   const { data: auth, refetch: refetchAuth } = useAuthQuery();
   const authed = !auth || !auth.required || auth.authenticated;
@@ -68,10 +165,14 @@ function WorkbenchShell() {
   }, [authed]);
 
   useEffect(() => {
-    if (hub?.hubMode && !activeProjectId && hub.activeProjectId) {
+    if (!hub?.hubMode) return;
+    const valid = activeProjectId && hub.projects.some((p) => p.id === activeProjectId);
+    if (!valid && hub.activeProjectId) {
       setActiveProjectId(hub.activeProjectId);
+    } else if (!valid && hub.projects[0]) {
+      setActiveProjectId(hub.projects[0].id);
     }
-  }, [activeProjectId, hub?.activeProjectId, hub?.hubMode, setActiveProjectId]);
+  }, [activeProjectId, hub?.activeProjectId, hub?.hubMode, hub?.projects, setActiveProjectId]);
 
   if (auth?.required && !auth.authenticated) {
     return <LoginGate onLoggedIn={() => void refetchAuth()} />;
@@ -84,31 +185,23 @@ function WorkbenchShell() {
       <RightPanel />
       <AddProjectModal />
       <ProjectSettingsModal />
-
-      {toast && (
-        <div
-          role="status"
-          onClick={clearToast}
-          className={`fixed right-5 bottom-5 z-50 cursor-pointer rounded-xl border px-3.5 py-2 text-xs font-medium shadow-lg ${
-            toast.tone === "error"
-              ? "border-red-500/40 bg-red-600 text-white"
-              : toast.tone === "success"
-                ? "border-emerald-500/40 bg-emerald-600 text-white"
-                : "border-border bg-popover text-foreground"
-          }`}
-        >
-          {toast.text}
-        </div>
-      )}
     </div>
   );
 }
 
 function App() {
   return (
-    <QueryClientProvider client={queryClient}>
-      <WorkbenchShell />
-    </QueryClientProvider>
+    <RootErrorBoundary>
+      <QueryClientProvider client={queryClient}>
+        <TooltipProvider delay={300}>
+          <ToastProvider position="bottom-right">
+            <AnchoredToastProvider>
+              <WorkbenchShell />
+            </AnchoredToastProvider>
+          </ToastProvider>
+        </TooltipProvider>
+      </QueryClientProvider>
+    </RootErrorBoundary>
   );
 }
 

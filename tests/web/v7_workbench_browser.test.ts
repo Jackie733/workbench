@@ -173,4 +173,72 @@ describe("Workbench v7 Browser E2E", () => {
       await browser.close();
     }
   }, 30_000);
+
+  runTest("opens coss AddProject and Settings dialogs in Hub mode without crashing", async () => {
+    const repoRoot = makeTempGitRepo();
+    const executor = new HubExecutor({ initialHarnesses: [] });
+    const server = await startWorkbenchServer({
+      root: repoRoot,
+      port: 0,
+      writeDiscovery: false,
+      hubMode: true,
+      executor,
+    });
+    handles.push(server);
+
+    const puppeteer = (await import(browserEnv!.puppeteerPath)).default;
+    const browser = await puppeteer.launch({
+      executablePath: browserEnv!.chromePath,
+      headless: browserEnv!.headless,
+      args: ["--no-sandbox", "--disable-setuid-sandbox"],
+    });
+
+    const pageErrors: string[] = [];
+    try {
+      const page = await browser.newPage();
+      await page.setViewport({ width: 1400, height: 900 });
+      page.on("pageerror", (err: Error) => pageErrors.push(err.message));
+
+      await page.goto(server.url, { waitUntil: "networkidle0" });
+      await page.waitForSelector('[data-testid="v7-sidebar"]');
+      // Verify coss primitives mounted (SegmentedControl + Composer)
+      expect(await page.$('[data-slot="segmented-control"]')).not.toBeNull();
+      expect(await page.$('[data-slot="composer"]')).not.toBeNull();
+
+      // 1. Click Add Local Project button -> opens coss Dialog & loads /api/fs/browse cleanly
+      await page.click('[data-testid="sidebar-add-project-btn"]');
+      await page.waitForSelector('[data-testid="add-project-modal"]');
+      await page.waitForSelector('[data-testid="fs-browse-list"]');
+      await page.waitForFunction(
+        () => {
+          const input = document.querySelector<HTMLInputElement>('[data-testid="add-project-path"]');
+          return Boolean(input && input.value.trim().length > 0);
+        },
+        { timeout: 10_000 },
+      );
+
+      // Navigate to temp repoRoot and add it
+      await page.click('[data-testid="add-project-path"]');
+      await page.keyboard.down("Control");
+      await page.keyboard.press("KeyA");
+      await page.keyboard.up("Control");
+      await page.keyboard.press("Backspace");
+      await page.type('[data-testid="add-project-path"]', repoRoot);
+      await page.click('[data-testid="add-project-submit-btn"]');
+      await page.waitForFunction(
+        () => !document.querySelector('[data-testid="add-project-modal"]'),
+        { timeout: 10_000 },
+      );
+
+      // 2. Open Project Settings coss Dialog -> renders Tabs without error
+      await page.click('[data-testid="sidebar-settings-btn"]');
+      await page.waitForSelector('[data-testid="project-settings-modal"]');
+      expect(await page.$('[data-testid="project-settings-modal"] [data-slot="tabs-list"]')).not.toBeNull();
+      await page.keyboard.press("Escape");
+
+      expect(pageErrors).toEqual([]);
+    } finally {
+      await browser.close();
+    }
+  }, 30_000);
 });

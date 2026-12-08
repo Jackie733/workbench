@@ -1,14 +1,11 @@
 import { create } from "zustand";
+import { toastManager } from "../components/ui/toast.tsx";
 
 export type RightPanelTab = "diff" | "checks" | "plan" | "runs";
 export type TaskListFilter = "open" | "attention" | "closed";
 export type ThemeMode = "light" | "dark";
 
-export interface ToastNotice {
-  id: number;
-  tone: "info" | "success" | "error";
-  text: string;
-}
+export type ToastTone = "info" | "success" | "error" | "warning";
 
 interface UiState {
   theme: ThemeMode;
@@ -24,8 +21,8 @@ interface UiState {
   taskFilter: TaskListFilter;
   searchQuery: string;
   settingsOpen: boolean;
+  settingsProjectId: string | null;
   addProjectOpen: boolean;
-  toast: ToastNotice | null;
 
   setTheme: (theme: ThemeMode) => void;
   toggleTheme: () => void;
@@ -39,10 +36,9 @@ interface UiState {
   selectTask: (taskId: string | null, projectId?: string | null) => void;
   setTaskFilter: (filter: TaskListFilter) => void;
   setSearchQuery: (q: string) => void;
-  setSettingsOpen: (open: boolean) => void;
+  setSettingsOpen: (open: boolean, projectId?: string | null) => void;
   setAddProjectOpen: (open: boolean) => void;
-  showToast: (text: string, tone?: ToastNotice["tone"]) => void;
-  clearToast: () => void;
+  showToast: (text: string, tone?: ToastTone) => void;
 }
 
 function readStoredTheme(): ThemeMode {
@@ -59,14 +55,13 @@ function applyThemeToDom(theme: ThemeMode): void {
   }
 }
 
-let toastTimer: ReturnType<typeof setTimeout> | null = null;
 const initialTheme = readStoredTheme();
 applyThemeToDom(initialTheme);
 
 export const useUiStore = create<UiState>((set, get) => ({
   theme: initialTheme,
   sidebarOpen: true,
-  sidebarWidth: 268,
+  sidebarWidth: 276,
   rightPanelOpen: false,
   rightPanelWidth: 520,
   rightTab: "diff",
@@ -75,8 +70,8 @@ export const useUiStore = create<UiState>((set, get) => ({
   taskFilter: "open",
   searchQuery: "",
   settingsOpen: false,
+  settingsProjectId: null,
   addProjectOpen: false,
-  toast: null,
 
   setTheme: (theme) => {
     applyThemeToDom(theme);
@@ -88,7 +83,7 @@ export const useUiStore = create<UiState>((set, get) => ({
     set({ theme: next });
   },
   setSidebarOpen: (sidebarOpen) => set({ sidebarOpen }),
-  setSidebarWidth: (sidebarWidth) => set({ sidebarWidth: Math.min(400, Math.max(220, sidebarWidth)) }),
+  setSidebarWidth: (sidebarWidth) => set({ sidebarWidth: Math.min(420, Math.max(220, sidebarWidth)) }),
   setRightPanelOpen: (rightPanelOpen) => set({ rightPanelOpen }),
   setRightPanelWidth: (rightPanelWidth) => set({ rightPanelWidth: Math.min(820, Math.max(360, rightPanelWidth)) }),
   openRightPanelTab: (tab) => {
@@ -110,15 +105,21 @@ export const useUiStore = create<UiState>((set, get) => ({
     })),
   setTaskFilter: (taskFilter) => set({ taskFilter }),
   setSearchQuery: (searchQuery) => set({ searchQuery }),
-  setSettingsOpen: (settingsOpen) => set({ settingsOpen }),
+  setSettingsOpen: (settingsOpen, projectId) =>
+    set((prev) => ({
+      settingsOpen,
+      settingsProjectId: settingsOpen
+        ? projectId !== undefined
+          ? projectId
+          : prev.activeProjectId
+        : prev.settingsProjectId,
+    })),
   setAddProjectOpen: (addProjectOpen) => set({ addProjectOpen }),
   showToast: (text, tone = "info") => {
-    if (toastTimer) clearTimeout(toastTimer);
-    const id = Date.now();
-    set({ toast: { id, tone, text } });
-    toastTimer = setTimeout(() => {
-      if (get().toast?.id === id) set({ toast: null });
-    }, 3600);
+    toastManager.add({
+      title: text,
+      type: tone,
+      timeout: tone === "error" ? 5000 : 3400,
+    });
   },
-  clearToast: () => set({ toast: null }),
 }));
