@@ -1,7 +1,6 @@
 import { useMemo, useRef, useState } from "react";
 import {
   ArrowUp,
-  AtSign,
   Brain,
   ChevronDown,
   CornerDownRight,
@@ -340,6 +339,7 @@ export function Composer({
     : effectiveTier === "sota"
       ? "SOTA 旗舰"
       : "主力路由";
+  const fileMentionHint = taskId ? " · 输入 @ 引用文件" : "";
 
   return (
     <div className="shrink-0 px-4 pb-4 pt-1 sm:px-8">
@@ -439,11 +439,11 @@ export function Composer({
                 ? "任务已关闭（如需继续请先在左栏重新打开）"
                 : isRunning
                   ? canSteer
-                    ? "输入下一条指令（Enter 排队 · Cmd/Ctrl+Enter 立即插话）..."
-                    : "输入下一条指令（Enter 加入待发队列）..."
+                    ? `输入下一条指令（Enter 排队 · Cmd/Ctrl+Enter 立即插话）${fileMentionHint}...`
+                    : `输入下一条指令（Enter 加入待发队列）${fileMentionHint}...`
                   : effectiveMode === "plan"
-                    ? "Plan 只读模式：讨论方案、梳理架构，回车继续（Shift+Tab 切回 Auto）..."
-                    : "描述需求、问题，或输入 /plan /review /check、@文件..."
+                    ? `Plan 只读模式：讨论方案、梳理架构，回车继续（Shift+Tab 切回 Auto）${fileMentionHint}...`
+                    : `描述需求、问题，或输入 /plan /review /check${fileMentionHint}...`
             }
             className="text-[14px] leading-relaxed"
             onPaste={(e) => {
@@ -529,6 +529,29 @@ export function Composer({
           {/* Layer 3: Minimal coss Footer Controls */}
           <ComposerActions>
             <ComposerActionGroup align="start" className="flex-wrap">
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                hidden
+                onChange={(e) => {
+                  const files = Array.from(e.target.files ?? []);
+                  e.target.value = "";
+                  void handleUploadFiles(files);
+                }}
+              />
+              <Button
+                type="button"
+                size="icon-xs"
+                variant="ghost"
+                aria-label="添加附件"
+                title="添加附件"
+                disabled={uploading || taskClosed}
+                onClick={() => fileInputRef.current?.click()}
+              >
+                {uploading ? <Spinner className="size-3.5" /> : <Paperclip className="size-3.5" />}
+              </Button>
+
               {/* 1. Auto / Plan Mode Pill */}
               <Button
                 type="button"
@@ -699,46 +722,6 @@ export function Composer({
                 >
                   <GitBranch className="size-3.5" />
                   <span>{draft.useWorktree ? "Worktree" : "主目录"}</span>
-                </Button>
-              )}
-
-              {/* Attach & @File */}
-              <input
-                ref={fileInputRef}
-                type="file"
-                multiple
-                hidden
-                onChange={(e) => {
-                  const files = Array.from(e.target.files ?? []);
-                  e.target.value = "";
-                  void handleUploadFiles(files);
-                }}
-              />
-              <Button
-                type="button"
-                size="icon-xs"
-                variant="ghost"
-                title="添加附件"
-                disabled={uploading || taskClosed}
-                onClick={() => fileInputRef.current?.click()}
-              >
-                {uploading ? <Spinner className="size-3.5" /> : <Paperclip className="size-3.5" />}
-              </Button>
-              {taskId && (
-                <Button
-                  type="button"
-                  size="icon-xs"
-                  variant="ghost"
-                  title="引用 Worktree 文件 (@)"
-                  disabled={taskClosed}
-                  onClick={() => {
-                    const next = `${draft.text}${draft.text && !/\s$/.test(draft.text) ? " " : ""}@`;
-                    patchDraft(draftKey, { text: next });
-                    setMentionQuery("");
-                    focusInput();
-                  }}
-                >
-                  <AtSign className="size-3.5" />
                 </Button>
               )}
             </ComposerActionGroup>

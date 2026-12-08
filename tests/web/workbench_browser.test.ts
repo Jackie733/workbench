@@ -195,6 +195,23 @@ describe("Workbench v7 Browser E2E", () => {
       const feedText = await page.$eval('[data-testid="message-feed"]', (el: Element) => el.textContent ?? "");
       expect(feedText).toContain("编辑 hello.ts");
 
+      // Existing tasks can still reference Worktree files from the keyboard, without a toolbar button.
+      expect(await page.$('[data-testid="wb-composer"] button[title="引用 Worktree 文件 (@)"]')).toBeNull();
+      await page.type('[data-testid="composer-input"]', "@hello");
+      await page.waitForFunction(
+        () => document.querySelector('[data-testid="composer-mention-menu"] button')?.textContent === "hello.ts",
+      );
+      await page.keyboard.press("Enter");
+      await page.waitForFunction(() => document.querySelector('[data-testid="composer-dock"]')?.textContent?.includes("hello.ts"));
+
+      // The first toolbar button still opens the local file chooser and uploads the selected file.
+      const uploadButton = '[data-slot="composer-action-group"][data-align="start"] > button:first-of-type[aria-label="添加附件"]';
+      const localFile = path.join(path.dirname(repoRoot), "attachment.txt");
+      fs.writeFileSync(localFile, "Local attachment\n");
+      const [chooser] = await Promise.all([page.waitForFileChooser(), page.click(uploadButton)]);
+      await chooser.accept([localFile]);
+      await page.waitForFunction(() => document.querySelector('[data-testid="composer-dock"]')?.textContent?.includes("attachment.txt"));
+
       // Open the right panel and track its moving boundary with the conversation.
       const rightToggle = '[data-testid="toggle-right-panel-btn"]';
       const opening = await samplePanelMotion(page, "wb-right-panel", () => page.click('[data-testid="header-diff-pill"]'));
