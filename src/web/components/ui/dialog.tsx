@@ -200,6 +200,12 @@ export function DialogPanel({
   );
 }
 
+export function DialogClose(
+  props: DialogPrimitive.Close.Props,
+): React.ReactElement {
+  return <DialogPrimitive.Close data-slot="dialog-close" {...props} />;
+}
+
 export {
   DialogPrimitive,
   DialogBackdrop as DialogOverlay,

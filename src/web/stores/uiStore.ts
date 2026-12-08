@@ -8,7 +8,6 @@ export type ThemeMode = "light" | "dark";
 export type ToastTone = "info" | "success" | "error" | "warning";
 
 export const RIGHT_PANEL_MIN_WIDTH = 360;
-export const RIGHT_PANEL_MAX_WIDTH = 820;
 
 interface UiState {
   theme: ThemeMode;
@@ -18,7 +17,7 @@ interface UiState {
   sidebarToggleFocus: "collapse" | "expand" | null;
   /** Right engineering/delivery drawer is CLOSED by default for immersive centered chat. */
   rightPanelOpen: boolean;
-  rightPanelWidth: number;
+  rightPanelWidth: number | null;
   rightTab: RightPanelTab;
   activeProjectId: string | null;
   /** null means composing a brand new task on the blank canvas. */
@@ -35,7 +34,7 @@ interface UiState {
   consumeSidebarToggleFocus: () => void;
   setSidebarWidth: (width: number) => void;
   setRightPanelOpen: (open: boolean) => void;
-  setRightPanelWidth: (width: number) => void;
+  setRightPanelWidth: (width: number | null) => void;
   openRightPanelTab: (tab: RightPanelTab) => void;
   setRightTab: (tab: RightPanelTab) => void;
   setActiveProjectId: (projectId: string | null) => void;
@@ -70,7 +69,7 @@ export const useUiStore = create<UiState>((set, get) => ({
   sidebarWidth: 276,
   sidebarToggleFocus: null,
   rightPanelOpen: false,
-  rightPanelWidth: 600,
+  rightPanelWidth: null,
   rightTab: "diff",
   activeProjectId: null,
   selectedTaskId: null,
@@ -95,7 +94,7 @@ export const useUiStore = create<UiState>((set, get) => ({
   setSidebarWidth: (sidebarWidth) => set({ sidebarWidth: Math.min(420, Math.max(220, sidebarWidth)) }),
   setRightPanelOpen: (rightPanelOpen) => set({ rightPanelOpen }),
   setRightPanelWidth: (width) => {
-    const rightPanelWidth = Math.min(RIGHT_PANEL_MAX_WIDTH, Math.max(RIGHT_PANEL_MIN_WIDTH, width));
+    const rightPanelWidth = width === null ? null : Math.max(RIGHT_PANEL_MIN_WIDTH, width);
     if (rightPanelWidth !== get().rightPanelWidth) set({ rightPanelWidth });
   },
   openRightPanelTab: (tab) => {

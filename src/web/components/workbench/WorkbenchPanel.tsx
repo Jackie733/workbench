@@ -8,7 +8,7 @@ export function WorkbenchPanel({
 }: {
   side: "left" | "right";
   open: boolean;
-  width: number;
+  width: number | null;
   children?: ReactNode;
 }) {
   const id = side === "left" ? "wb-sidebar" : "wb-right-panel";
@@ -20,7 +20,7 @@ export function WorkbenchPanel({
       data-open={open}
       inert={!open}
       className="workbench-panel"
-      style={{ "--workbench-panel-size": `${width}px` } as CSSProperties}
+      style={width === null ? undefined : { "--workbench-panel-size": `${width}px` } as CSSProperties}
     >
       <aside className="workbench-panel-inner">{children}</aside>
     </div>

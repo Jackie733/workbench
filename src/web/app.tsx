@@ -181,8 +181,10 @@ function WorkbenchShell() {
   return (
     <div className="relative flex h-dvh w-screen overflow-hidden bg-background text-foreground">
       <Sidebar />
-      <CenterStage />
-      <RightPanel />
+      <div className="workbench-workspace flex min-w-0 flex-1">
+        <CenterStage />
+        <RightPanel />
+      </div>
       <AddProjectModal />
       <ProjectSettingsModal />
     </div>

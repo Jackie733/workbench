@@ -352,6 +352,10 @@
   display: none;
 }
 
+.workbench-workspace {
+  container-type: inline-size;
+}
+
 /* Animate the reveal, not the preferred width: dragging never chases a transition. */
 @property --workbench-panel-reveal {
   syntax: "<number>";
@@ -362,6 +366,7 @@
 .workbench-panel {
   --workbench-panel-duration: 220ms;
   --workbench-panel-limit: 80dvw;
+  --workbench-panel-size: var(--workbench-panel-limit);
   --workbench-panel-width: min(var(--workbench-panel-size), var(--workbench-panel-limit));
   --workbench-panel-reveal: 0;
   display: flex;
@@ -380,7 +385,7 @@
 }
 
 .workbench-panel[data-side="right"] {
-  --workbench-panel-limit: calc(100dvw - 596px);
+  --workbench-panel-limit: 50cqw;
 }
 
 .workbench-panel-inner {

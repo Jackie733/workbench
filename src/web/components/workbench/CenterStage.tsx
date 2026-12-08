@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import type { ReviewFinding } from "../../../core/types.ts";
 import { api } from "../../api.ts";
+import { formatReviewFixPrompt } from "../../lib/reviewFixPrompt.ts";
 import { invalidateProjectTasks, useTaskDetailQuery } from "../../queries.ts";
 import { useDraftStore } from "../../stores/draftStore.ts";
 import { useStreamStore } from "../../stores/streamStore.ts";
@@ -70,13 +71,20 @@ export function CenterStage() {
     }
   };
 
-  const handleAskFixFinding = async (finding: ReviewFinding) => {
-    if (!selectedTaskId) return;
-    const filesHint = finding.files?.length ? `（涉及文件：${finding.files.join(", ")}）` : "";
-    const text = `请修复审查中指出的问题 [${finding.id}] ${finding.title}${filesHint}：${finding.suggestion || finding.detail || ""}`;
+  const handleAskFixFindings = async (findings: ReviewFinding[]) => {
+    if (!selectedTaskId || findings.length === 0) return;
+    const text = formatReviewFixPrompt(findings);
+    if (!text) return;
     try {
-      await api.dispatchTurn(selectedTaskId, { text, dispatch: "send" }, activeProjectId);
+      const res = await api.dispatchTurn(
+        selectedTaskId,
+        { text, mode: "auto", dispatch: "send" },
+        activeProjectId,
+      );
       invalidateProjectTasks(activeProjectId, selectedTaskId);
+      if (res.result.kind === "queued") {
+        showToast("修复指令已加入待发队列，本轮结束后自动执行", "info");
+      }
     } catch (err) {
       showToast(err instanceof Error ? err.message : "发送修复指令失败", "error");
     }
@@ -225,7 +233,8 @@ export function CenterStage() {
         taskId={selectedTaskId}
         messages={detail?.state.messages ?? []}
         activeRun={liveRun}
-        onAskFixFinding={(f) => void handleAskFixFinding(f)}
+        taskClosed={detail?.state.status === "closed"}
+        onAskFixFindings={handleAskFixFindings}
         onQuickPrompt={(sample) => {
           const draftKey = selectedTaskId ?? `__new__:${activeProjectId ?? "__local__"}`;
           patchDraft(draftKey, { text: sample });

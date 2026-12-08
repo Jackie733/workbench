@@ -6,7 +6,6 @@ import {
   Paperclip,
   ShieldAlert,
   Sparkles,
-  Wrench,
   XCircle,
 } from "lucide-react";
 import type {
@@ -24,6 +23,7 @@ import { ScrollArea } from "../ui/scroll-area.tsx";
 import { Spinner } from "../ui/spinner.tsx";
 import { ExecutionSteps } from "./ExecutionSteps.tsx";
 import { MarkdownContent } from "./MarkdownContent.tsx";
+import { ReviewFindingsList } from "./ReviewFindingsList.tsx";
 
 function LiveRunStream({
   projectId,
@@ -83,14 +83,16 @@ export function MessageFeed({
   taskId,
   messages,
   activeRun,
-  onAskFixFinding,
+  taskClosed = false,
+  onAskFixFindings,
   onQuickPrompt,
 }: {
   projectId: string | null;
   taskId: string | null;
   messages: TaskMessage[];
   activeRun: LiveRunInfo | null;
-  onAskFixFinding: (finding: ReviewFinding) => void;
+  taskClosed?: boolean;
+  onAskFixFindings: (findings: ReviewFinding[]) => Promise<void> | void;
   onQuickPrompt?: (text: string) => void;
 }) {
   const bottomRef = useRef<HTMLDivElement | null>(null);
@@ -253,38 +255,12 @@ export function MessageFeed({
                   <MarkdownContent content={msg.text} />
 
                   {rev.findings && rev.findings.length > 0 && (
-                    <div className="mt-3 flex flex-col gap-2 border-t border-border/60 pt-3">
-                      {rev.findings.map((f) => (
-                        <div
-                          key={f.id}
-                          className="flex items-start justify-between gap-3 rounded-xl border border-border/60 bg-background/85 px-3 py-2 text-xs"
-                        >
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-1.5 font-medium text-foreground">
-                              <Badge
-                                size="sm"
-                                variant={
-                                  f.severity === "high" ? "error" : f.severity === "medium" ? "warning" : "secondary"
-                                }
-                              >
-                                {f.severity}
-                              </Badge>
-                              <span>{f.title}</span>
-                            </div>
-                            {f.detail && <p className="mt-1 text-muted-foreground">{f.detail}</p>}
-                            {f.files && f.files.length > 0 && (
-                              <div className="mt-1 font-mono text-[11px] text-muted-foreground">
-                                {f.files.join(", ")}
-                              </div>
-                            )}
-                          </div>
-                          <Button size="xs" variant="outline" onClick={() => onAskFixFinding(f)}>
-                            <Wrench className="size-3" />
-                            <span>让主程修复</span>
-                          </Button>
-                        </div>
-                      ))}
-                    </div>
+                    <ReviewFindingsList
+                      messageId={msg.id}
+                      findings={rev.findings}
+                      disabled={taskClosed}
+                      onAskFixFindings={onAskFixFindings}
+                    />
                   )}
                 </CardPanel>
               </Card>

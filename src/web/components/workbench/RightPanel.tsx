@@ -1,4 +1,4 @@
-import { useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import {
   Activity,
   AlertTriangle,
@@ -22,7 +22,7 @@ import {
 import { api } from "../../api.ts";
 import { invalidateProjectTasks, useProjectQuery, useTaskDetailQuery, useTaskDiffQuery } from "../../queries.ts";
 import { useDraftStore } from "../../stores/draftStore.ts";
-import { RIGHT_PANEL_MAX_WIDTH, RIGHT_PANEL_MIN_WIDTH, useUiStore, type RightPanelTab } from "../../stores/uiStore.ts";
+import { RIGHT_PANEL_MIN_WIDTH, useUiStore, type RightPanelTab } from "../../stores/uiStore.ts";
 import { Alert, AlertDescription } from "../ui/alert.tsx";
 import {
   AlertDialog,
@@ -48,23 +48,44 @@ import { MarkdownContent } from "./MarkdownContent.tsx";
 import { TaskDiffView } from "./TaskDiffView.tsx";
 import { WorkbenchPanel } from "./WorkbenchPanel.tsx";
 
-function resizeBounds(handle: HTMLDivElement) {
-  const panel = handle.parentElement!;
-  return {
-    width: panel.getBoundingClientRect().width,
-    max: Math.floor(Number.parseFloat(getComputedStyle(panel).maxWidth)),
-  };
+function resizeLimit(panel: HTMLElement): number {
+  return Number.parseFloat(getComputedStyle(panel).maxWidth);
 }
 
 function RightPanelFrame({ open, children }: { open: boolean; children?: ReactNode }) {
   const width = useUiStore((s) => s.rightPanelWidth);
   const setWidth = useUiStore((s) => s.setRightPanelWidth);
+  const handleRef = useRef<HTMLDivElement>(null);
+  const [limit, setLimit] = useState<number>();
   const drag = useRef<{ id: number; x: number; width: number; max: number } | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const handle = handleRef.current!;
+    const panel = handle.parentElement!;
+    const workspace = handle.closest(".workbench-workspace")!;
+    const updateLimit = () => setLimit(resizeLimit(panel));
+    updateLimit();
+    const observer = new ResizeObserver(updateLimit);
+    observer.observe(workspace);
+    observer.observe(workspace.parentElement!);
+    return () => observer.disconnect();
+  }, [open]);
+
+  function resizeTo(nextWidth: number, max: number) {
+    setWidth(nextWidth >= max ? null : nextWidth);
+  }
 
   function startResize(event: PointerEvent<HTMLDivElement>) {
     if (event.button !== 0 || drag.current) return;
     const handle = event.currentTarget;
-    drag.current = { id: event.pointerId, x: event.clientX, ...resizeBounds(handle) };
+    const panel = handle.parentElement!;
+    drag.current = {
+      id: event.pointerId,
+      x: event.clientX,
+      width: panel.getBoundingClientRect().width,
+      max: resizeLimit(panel),
+    };
     handle.setPointerCapture(event.pointerId);
     handle.dataset.dragging = "true";
     handle.focus({ preventScroll: true });
@@ -74,7 +95,7 @@ function RightPanelFrame({ open, children }: { open: boolean; children?: ReactNo
   function resize(event: PointerEvent<HTMLDivElement>) {
     const start = drag.current;
     if (start?.id !== event.pointerId) return;
-    setWidth(Math.min(start.max, Math.round(start.width + start.x - event.clientX)));
+    resizeTo(start.width + start.x - event.clientX, limit ?? start.max);
   }
 
   function stopResize(event: PointerEvent<HTMLDivElement>) {
@@ -84,12 +105,14 @@ function RightPanelFrame({ open, children }: { open: boolean; children?: ReactNo
   }
 
   function resizeWithKeyboard(event: KeyboardEvent<HTMLDivElement>) {
-    const { width, max } = resizeBounds(event.currentTarget);
+    const panel = event.currentTarget.parentElement!;
+    const width = panel.getBoundingClientRect().width;
+    const max = resizeLimit(panel);
     switch (event.key) {
-      case "ArrowLeft": setWidth(Math.min(max, Math.round(width) + 16)); break;
-      case "ArrowRight": setWidth(Math.round(width) - 16); break;
-      case "Home": setWidth(RIGHT_PANEL_MIN_WIDTH); break;
-      case "End": setWidth(max); break;
+      case "ArrowLeft": resizeTo(width + 16, max); break;
+      case "ArrowRight": resizeTo(width - 16, max); break;
+      case "Home": resizeTo(RIGHT_PANEL_MIN_WIDTH, max); break;
+      case "End": setWidth(null); break;
       default: return;
     }
     event.preventDefault();
@@ -98,6 +121,7 @@ function RightPanelFrame({ open, children }: { open: boolean; children?: ReactNo
   return (
     <WorkbenchPanel side="right" open={open} width={width}>
       <div
+        ref={handleRef}
         className="right-panel-resizer"
         role="separator"
         tabIndex={0}
@@ -105,9 +129,9 @@ function RightPanelFrame({ open, children }: { open: boolean; children?: ReactNo
         aria-label="调整右侧工程面板宽度"
         aria-controls="wb-right-panel"
         aria-orientation="vertical"
-        aria-valuemin={RIGHT_PANEL_MIN_WIDTH}
-        aria-valuemax={RIGHT_PANEL_MAX_WIDTH}
-        aria-valuenow={width}
+        aria-valuemin={Math.min(RIGHT_PANEL_MIN_WIDTH, limit ?? RIGHT_PANEL_MIN_WIDTH)}
+        aria-valuemax={limit}
+        aria-valuenow={limit === undefined ? undefined : Math.min(width ?? limit, limit)}
         onPointerDown={startResize}
         onPointerMove={resize}
         onPointerUp={(event) => {

@@ -4,7 +4,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { Page } from "puppeteer-core";
-import { createTask, createTaskWorktree, getTaskDiff, initProject } from "../../src/core/engine.ts";
+import { appendTaskMessage, createTask, createTaskWorktree, getTaskDiff, initProject, recordTaskReview } from "../../src/core/engine.ts";
 import { HubExecutor } from "../../src/hub/executor.ts";
 import { RunDriverRegistry } from "../../src/hub/drivers/registry.ts";
 import type { HarnessRunDriver } from "../../src/hub/drivers/types.ts";
@@ -226,13 +226,17 @@ describe("Workbench v7 Browser E2E", () => {
       fs.writeFileSync(longFile, `${"long line ".repeat(100)}\n${"more lines\n".repeat(80)}`);
 
       // Open the right panel and track its moving boundary with the conversation.
+      await page.setViewport({ width: 2000, height: 900 });
+      const center = '[data-testid="wb-center-stage"]';
+      const half = (await page.$eval(center, (main) => main.getBoundingClientRect().width)) / 2;
       const rightToggle = '[data-testid="toggle-right-panel-btn"]';
       const opening = await samplePanelMotion(page, "wb-right-panel", () => page.click('[data-testid="header-diff-pill"]'));
       expect(opening.width).toBeGreaterThan(0);
-      expect(opening.width).toBeLessThan(600);
-      expect(opening.contentWidth).toBe(600);
+      expect(opening.width).toBeLessThan(half);
+      expect(opening.contentWidth).toBe(half);
       expect(opening.gap).toBeCloseTo(0, 1);
-      await waitForPanelWidth(page, "wb-right-panel", 600);
+      await waitForPanelWidth(page, "wb-right-panel", half);
+      expect(await page.$eval(center, (main) => main.getBoundingClientRect().width)).toBe(half);
       const nav = '[data-testid="task-diff-nav"]';
       const picker = '[data-testid="task-diff-picker"]';
       const patch = '[data-testid="task-diff-patch"]';
@@ -258,22 +262,25 @@ describe("Workbench v7 Browser E2E", () => {
       await patchContains("Change 6");
       expect(await page.$eval(fileListScroll, (list) => list.scrollTop)).toBe(100);
 
-      const grip = await page.waitForSelector("#wb-right-panel [role=separator]", { visible: true });
+      const separator = "#wb-right-panel [role=separator]";
+      const grip = await page.waitForSelector(separator, { visible: true });
+      const shrink = half - 720;
       const bounds = (await grip!.boundingBox())!;
       const x = bounds.x + bounds.width / 2;
       const y = bounds.y + bounds.height / 2;
       await page.mouse.move(x, y);
       await page.mouse.down();
       // Pointer capture keeps resizing after the pointer leaves the handle and reaches either limit.
-      await page.mouse.move(x - 120, y);
+      await page.mouse.move(x + shrink, y);
       await waitForPanelWidth(page, "wb-right-panel", 720);
       await page.mouse.move(x - 400, y);
-      await waitForPanelWidth(page, "wb-right-panel", 820);
-      await page.mouse.move(x + 380, y);
+      await waitForPanelWidth(page, "wb-right-panel", half);
+      expect(await page.$eval(center, (main) => main.getBoundingClientRect().width)).toBe(half);
+      await page.mouse.move(x + half - 320, y);
       await waitForPanelWidth(page, "wb-right-panel", 360);
       await page.waitForSelector(picker, { visible: true });
       await page.waitForSelector(nav, { hidden: true });
-      await page.mouse.move(x - 120, y);
+      await page.mouse.move(x + shrink, y);
       await page.mouse.up();
       await waitForPanelWidth(page, "wb-right-panel", 720);
       await page.keyboard.press("ArrowLeft");
@@ -296,7 +303,7 @@ describe("Workbench v7 Browser E2E", () => {
       // The compact layout overlays the conversation and leaves it at its available width.
       await page.setViewport({ width: 640, height: 900 });
       await waitForPanelWidth(page, "wb-right-panel", 592);
-      expect(await page.$eval('[data-testid="wb-center-stage"]', (center: Element) => center.getBoundingClientRect().right))
+      expect(await page.$eval(center, (main) => main.getBoundingClientRect().right))
         .toBe(640);
       await page.click(picker);
       const popup = '[data-slot="popover-popup"]';
@@ -338,8 +345,18 @@ describe("Workbench v7 Browser E2E", () => {
       fs.unlinkSync(path.join(editedWorktree, overLimit));
       await page.click(refresh);
       await patchContains("Change 0");
-      await page.setViewport({ width: 1440, height: 900 });
-      await waitForPanelWidth(page, "wb-right-panel", 720);
+      await page.setViewport({ width: 1441, height: 900 });
+      await waitForPanelWidth(page, "wb-right-panel", 582.5);
+      expect(await page.$eval(center, (main) => main.getBoundingClientRect().width)).toBe(582.5);
+      await page.focus(separator);
+      await page.keyboard.press("Home");
+      await waitForPanelWidth(page, "wb-right-panel", 360);
+      await page.keyboard.press("End");
+      await waitForPanelWidth(page, "wb-right-panel", 582.5);
+      expect(await page.$eval(separator, (grip) => grip.getAttribute("aria-valuenow"))).toBe("582.5");
+      await page.click('[data-testid="sidebar-collapse-btn"]');
+      await waitForPanelWidth(page, "wb-right-panel", 720.5);
+      expect(await page.$eval(center, (main) => main.getBoundingClientRect().width)).toBe(720.5);
 
       // Merge to main via the reopened panel.
       await page.click('[data-testid="task-diff-delivery"]');
@@ -839,6 +856,189 @@ describe("Workbench v7 Browser E2E", () => {
         const trigger = document.querySelector('[data-testid="message-execution-steps-trigger"]');
         return trigger?.textContent?.includes("展开");
       });
+
+      expect(pageErrors).toEqual([]);
+    } finally {
+      await browser.close();
+    }
+  }, 30_000);
+
+  runTest("supports selecting multiple heterogeneous review findings and batch sending them to the lead agent", async () => {
+    const repoRoot = makeTempGitRepo();
+    await initProject(repoRoot, {
+      name: "V7ReviewBatchDemo",
+      automation: { autoCheck: false, autoHeal: false, autoReview: false },
+    });
+
+    const created = await createTask(repoRoot, { title: "Review Batch Task" });
+    const taskId = created.id;
+    const reviewReport = {
+      id: "rev-batch-1",
+      reviewerHarness: "codex",
+      reviewerModel: "gpt-5.4",
+      verdict: "block" as const,
+      summary: "发现 3 处需要处理的问题",
+      markdown: "审查发现以下问题，请按优先级修复。",
+      findings: [
+        {
+          id: "F-1",
+          severity: "high" as const,
+          title: "边界条件未校验",
+          detail: "空数组输入会导致越界",
+          suggestion: "在入口处提前返回空列表",
+          files: ["src/foo.ts"],
+        },
+        {
+          id: "F-2",
+          severity: "medium" as const,
+          title: "异步错误未捕获",
+          detail: "Promise rejection 未处理",
+          suggestion: "补充 try/catch 并向上透传错误",
+          files: ["src/bar.ts"],
+        },
+        {
+          id: "F-3",
+          severity: "low" as const,
+          title: "日志文案不清晰",
+          detail: "缺少任务 ID 上下文",
+          suggestion: "在日志中附带 taskId",
+        },
+      ],
+      reviewedCodeTreeHash: null,
+      reviewedAt: Date.now(),
+    };
+    await recordTaskReview(repoRoot, taskId, reviewReport);
+    const { message: reviewMsg } = await appendTaskMessage(repoRoot, taskId, {
+      role: "reviewer",
+      text: reviewReport.markdown,
+      reviewReport,
+    });
+
+    const receivedPrompts: string[] = [];
+    const mockDriver: HarnessRunDriver = {
+      id: "headless_cli",
+      canHandle: () => true,
+      resolveSpawn: () => ({ command: "true", args: [], displayCommand: "mock", stdioPipe: false }),
+      capabilities: () => ({
+        steerMode: "native_mid_turn",
+        interactiveApproval: false,
+        tokenStreaming: true,
+        nativeResume: true,
+      }),
+      attach: (_child, options) => {
+        receivedPrompts.push(options.prompt);
+        const reply = `已收到并完成修复（第 ${receivedPrompts.length} 轮）。`;
+        const done = (async () => {
+          options.onReplyText(reply);
+          return { exitCode: 0 };
+        })();
+        return {
+          driverId: "headless_cli",
+          capabilities: {
+            steerMode: "native_mid_turn",
+            interactiveApproval: false,
+            tokenStreaming: true,
+            nativeResume: true,
+          },
+          done,
+          cancel: () => {},
+          steer: async () => ({ accepted: true, mode: "native_mid_turn" as const }),
+          flush: () => {},
+          readReplyTail: () => reply,
+        };
+      },
+    };
+
+    const executor = new HubExecutor({
+      initialHarnesses: [],
+      driverRegistry: new RunDriverRegistry([mockDriver]),
+    });
+    const server = await startWorkbenchServer({
+      root: repoRoot,
+      hubMode: false,
+      writeDiscovery: false,
+      port: 0,
+      executor,
+    });
+    handles.push(server);
+
+    const puppeteer = (await import(browserEnv!.puppeteerPath)).default;
+    const browser = await puppeteer.launch({
+      executablePath: browserEnv!.chromePath,
+      headless: browserEnv!.headless,
+      args: ["--no-sandbox", "--disable-setuid-sandbox"],
+    });
+    try {
+      const page = await browser.newPage();
+      const pageErrors: string[] = [];
+      page.on("pageerror", (err: unknown) => pageErrors.push(err instanceof Error ? err.message : String(err)));
+      await page.setViewport({ width: 1360, height: 860 });
+      await page.goto(server.url, { waitUntil: "networkidle0" });
+
+      await page.waitForSelector(`[data-testid="sidebar-task-${taskId}"]`);
+      await page.click(`[data-testid="sidebar-task-${taskId}"]`);
+
+      const batchBtnSel = `[data-testid="review-fix-selected-${reviewMsg.id}"]`;
+      const selectAllSel = `[data-testid="review-select-all-${reviewMsg.id}"]`;
+      const item1CheckboxSel = `[data-testid="review-finding-checkbox-${reviewMsg.id}-1"]`;
+
+      await page.waitForSelector(batchBtnSel);
+
+      // Default: all 3 findings selected -> button offers batch fixing all 3.
+      const initialBtnText = await page.$eval(batchBtnSel, (el: Element) => el.textContent?.trim() ?? "");
+      expect(initialBtnText).toContain("全部让主程修复 (3)");
+
+      // Uncheck the second finding (F-2) -> indeterminate select-all, button updates to 2 selected.
+      await page.click(item1CheckboxSel);
+      await page.waitForFunction(
+        (sel: string) => (document.querySelector(sel)?.textContent ?? "").includes("让主程修复所选 (2)"),
+        {},
+        batchBtnSel,
+      );
+      const isIndeterminate = await page.$eval(selectAllSel, (el: Element) => el.hasAttribute("data-indeterminate"));
+      expect(isIndeterminate).toBe(true);
+
+      // Click batch fix -> dispatches a single combined prompt with F-1 and F-3 (without F-2).
+      await page.click(batchBtnSel);
+      await page.waitForFunction(
+        () => (document.querySelector('[data-testid="message-feed"]')?.textContent ?? "").includes("已收到并完成修复（第 1 轮）"),
+        { timeout: 10_000 },
+      );
+
+      expect(receivedPrompts.length).toBe(1);
+      expect(receivedPrompts[0]).toContain("请一并修复异构审查中指出的以下 2 个问题");
+      expect(receivedPrompts[0]).toContain("[F-1] 边界条件未校验");
+      expect(receivedPrompts[0]).toContain("[F-3] 日志文案不清晰");
+      expect(receivedPrompts[0]).not.toContain("[F-2] 异步错误未捕获");
+
+      // Clicking select-all from indeterminate restores all 3 selected, then unchecking all disables batch button.
+      await page.$eval(selectAllSel, (el: Element) => el.scrollIntoView({ block: "center", behavior: "instant" }));
+      await page.click(selectAllSel);
+      await page.waitForFunction(
+        (sel: string) => (document.querySelector(sel)?.textContent ?? "").includes("全部让主程修复 (3)"),
+        {},
+        batchBtnSel,
+      );
+      await page.click(selectAllSel);
+      await page.waitForFunction(
+        (sel: string) => {
+          const btn = document.querySelector<HTMLButtonElement>(sel);
+          return Boolean(btn?.disabled && btn.textContent?.includes("让主程修复所选 (0)"));
+        },
+        {},
+        batchBtnSel,
+      );
+
+      // Single-item fix button still works independently even when 0 checkboxes are selected.
+      const item1FixSel = `[data-testid="review-fix-item-${reviewMsg.id}-1"]`;
+      await page.$eval(item1FixSel, (el: Element) => el.scrollIntoView({ block: "center", behavior: "instant" }));
+      await page.click(item1FixSel);
+      await page.waitForFunction(
+        () => (document.querySelector('[data-testid="message-feed"]')?.textContent ?? "").includes("已收到并完成修复（第 2 轮）"),
+        { timeout: 10_000 },
+      );
+      expect(receivedPrompts.length).toBe(2);
+      expect(receivedPrompts[1]).toContain("请修复审查中指出的问题 [F-2] 异步错误未捕获");
 
       expect(pageErrors).toEqual([]);
     } finally {
