@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Archive,
   Check,
@@ -8,6 +8,7 @@ import {
   FolderPlus,
   Moon,
   MoreHorizontal,
+  PanelLeftClose,
   Pencil,
   Plus,
   RotateCcw,
@@ -293,6 +294,9 @@ export function Sidebar() {
   const toggleTheme = useUiStore((s) => s.toggleTheme);
   const sidebarOpen = useUiStore((s) => s.sidebarOpen);
   const sidebarWidth = useUiStore((s) => s.sidebarWidth);
+  const setSidebarOpen = useUiStore((s) => s.setSidebarOpen);
+  const sidebarToggleFocus = useUiStore((s) => s.sidebarToggleFocus);
+  const consumeSidebarToggleFocus = useUiStore((s) => s.consumeSidebarToggleFocus);
   const activeProjectId = useUiStore((s) => s.activeProjectId);
   const taskFilter = useUiStore((s) => s.taskFilter);
   const searchQuery = useUiStore((s) => s.searchQuery);
@@ -310,6 +314,13 @@ export function Sidebar() {
   const [dirtyCloseTarget, setDirtyCloseTarget] = useState<{ task: TaskSummary; projectId: string | null } | null>(null);
   const [forceDeleteTarget, setForceDeleteTarget] = useState<{ task: TaskSummary; projectId: string | null } | null>(null);
   const [removeProjectTarget, setRemoveProjectTarget] = useState<{ id: string; name: string } | null>(null);
+  const collapseButtonRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    if (sidebarToggleFocus !== "collapse") return;
+    collapseButtonRef.current?.focus();
+    consumeSidebarToggleFocus();
+  }, [sidebarToggleFocus, consumeSidebarToggleFocus]);
 
   if (!sidebarOpen) return null;
 
@@ -392,54 +403,55 @@ export function Sidebar() {
           <BrandMark className="size-5" />
           <span className="app-brand-name">Workbench</span>
         </button>
-        <div className="flex items-center gap-0.5">
+        <Button
+          ref={collapseButtonRef}
+          size="icon-xs"
+          variant="ghost"
+          title="折叠侧边栏"
+          aria-label="折叠侧边栏"
+          data-testid="sidebar-collapse-btn"
+          onClick={() => setSidebarOpen(false)}
+        >
+          <PanelLeftClose className="size-4" />
+        </Button>
+      </div>
+
+      {/* Search & Filter (coss InputGroup + SegmentedControl) */}
+      <div className="flex flex-col gap-2 px-2.5 py-2.5">
+        <div className="flex items-center gap-1.5">
+          <InputGroup className="flex-1">
+            <InputGroupAddon align="inline-start">
+              <Search className="size-3.5 text-muted-foreground" />
+            </InputGroupAddon>
+            <InputGroupInput
+              size="sm"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="搜索任务或分支..."
+              className="text-xs"
+            />
+            {searchQuery && (
+              <InputGroupAddon align="inline-end">
+                <Button size="icon-xs" variant="ghost" className="size-5" onClick={() => setSearchQuery("")}>
+                  <X className="size-3" />
+                </Button>
+              </InputGroupAddon>
+            )}
+          </InputGroup>
           {hub?.hubMode && (
             <Button
-              size="icon-xs"
+              size="icon-sm"
               variant="ghost"
               title="添加本地项目"
+              aria-label="添加本地项目"
               data-testid="sidebar-add-project-btn"
+              className="shrink-0"
               onClick={() => setAddProjectOpen(true)}
             >
               <FolderPlus className="size-4" />
             </Button>
           )}
-          <Button
-            size="icon-xs"
-            variant="ghost"
-            title="项目与路由设置"
-            data-testid="sidebar-settings-btn"
-            onClick={() => setSettingsOpen(true, activeProjectId)}
-          >
-            <Settings className="size-4" />
-          </Button>
-          <Button size="icon-xs" variant="ghost" title="切换明暗主题" onClick={toggleTheme}>
-            {theme === "dark" ? <Sun className="size-4" /> : <Moon className="size-4" />}
-          </Button>
         </div>
-      </div>
-
-      {/* Search & Filter (coss InputGroup + SegmentedControl) */}
-      <div className="flex flex-col gap-2 px-2.5 py-2.5">
-        <InputGroup>
-          <InputGroupAddon align="inline-start">
-            <Search className="size-3.5 text-muted-foreground" />
-          </InputGroupAddon>
-          <InputGroupInput
-            size="sm"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="搜索任务或分支..."
-            className="text-xs"
-          />
-          {searchQuery && (
-            <InputGroupAddon align="inline-end">
-              <Button size="icon-xs" variant="ghost" className="size-5" onClick={() => setSearchQuery("")}>
-                <X className="size-3" />
-              </Button>
-            </InputGroupAddon>
-          )}
-        </InputGroup>
 
         <SegmentedControl size="sm" className="w-full">
           {(
@@ -586,6 +598,29 @@ export function Sidebar() {
           )}
         </div>
       </ScrollArea>
+
+      {/* Bottom Bar: Settings & Theme */}
+      <div className="flex shrink-0 items-center justify-between border-t border-border/60 px-2.5 py-2">
+        <Button
+          size="icon-xs"
+          variant="ghost"
+          title="项目与路由设置"
+          aria-label="项目与路由设置"
+          data-testid="sidebar-settings-btn"
+          onClick={() => setSettingsOpen(true, activeProjectId)}
+        >
+          <Settings className="size-4" />
+        </Button>
+        <Button
+          size="icon-xs"
+          variant="ghost"
+          title="切换明暗主题"
+          aria-label="切换明暗主题"
+          onClick={toggleTheme}
+        >
+          {theme === "dark" ? <Sun className="size-4" /> : <Moon className="size-4" />}
+        </Button>
+      </div>
 
       {/* coss AlertDialog: Dirty Worktree Close Decision */}
       <AlertDialog open={Boolean(dirtyCloseTarget)} onOpenChange={(next) => !next && setDirtyCloseTarget(null)}>

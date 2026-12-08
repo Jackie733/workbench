@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   CheckCircle2,
   FileDiff,
@@ -24,6 +24,8 @@ export function CenterStage() {
   const activeProjectId = useUiStore((s) => s.activeProjectId);
   const selectedTaskId = useUiStore((s) => s.selectedTaskId);
   const sidebarOpen = useUiStore((s) => s.sidebarOpen);
+  const sidebarToggleFocus = useUiStore((s) => s.sidebarToggleFocus);
+  const consumeSidebarToggleFocus = useUiStore((s) => s.consumeSidebarToggleFocus);
   const rightPanelOpen = useUiStore((s) => s.rightPanelOpen);
   const setSidebarOpen = useUiStore((s) => s.setSidebarOpen);
   const setRightPanelOpen = useUiStore((s) => s.setRightPanelOpen);
@@ -48,6 +50,13 @@ export function CenterStage() {
 
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState("");
+  const expandButtonRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    if (sidebarToggleFocus !== "expand") return;
+    expandButtonRef.current?.focus();
+    consumeSidebarToggleFocus();
+  }, [sidebarToggleFocus, consumeSidebarToggleFocus]);
 
   const commitTitle = async () => {
     setEditingTitle(false);
@@ -84,7 +93,15 @@ export function CenterStage() {
       <header className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-border/70 px-3 sm:px-4">
         <div className="flex min-w-0 items-center gap-2">
           {!sidebarOpen && (
-            <Button size="icon-xs" variant="ghost" title="展开侧边栏" onClick={() => setSidebarOpen(true)}>
+            <Button
+              ref={expandButtonRef}
+              size="icon-xs"
+              variant="ghost"
+              title="展开侧边栏"
+              aria-label="展开侧边栏"
+              data-testid="sidebar-expand-btn"
+              onClick={() => setSidebarOpen(true)}
+            >
               <PanelLeft className="size-4" />
             </Button>
           )}

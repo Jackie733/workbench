@@ -11,6 +11,8 @@ interface UiState {
   theme: ThemeMode;
   sidebarOpen: boolean;
   sidebarWidth: number;
+  /** Sidebar toggle button that should receive focus after the current open/close transition. */
+  sidebarToggleFocus: "collapse" | "expand" | null;
   /** Right engineering/delivery drawer is CLOSED by default for immersive centered chat. */
   rightPanelOpen: boolean;
   rightPanelWidth: number;
@@ -27,6 +29,7 @@ interface UiState {
   setTheme: (theme: ThemeMode) => void;
   toggleTheme: () => void;
   setSidebarOpen: (open: boolean) => void;
+  consumeSidebarToggleFocus: () => void;
   setSidebarWidth: (width: number) => void;
   setRightPanelOpen: (open: boolean) => void;
   setRightPanelWidth: (width: number) => void;
@@ -62,6 +65,7 @@ export const useUiStore = create<UiState>((set, get) => ({
   theme: initialTheme,
   sidebarOpen: true,
   sidebarWidth: 276,
+  sidebarToggleFocus: null,
   rightPanelOpen: false,
   rightPanelWidth: 520,
   rightTab: "diff",
@@ -82,7 +86,9 @@ export const useUiStore = create<UiState>((set, get) => ({
     applyThemeToDom(next);
     set({ theme: next });
   },
-  setSidebarOpen: (sidebarOpen) => set({ sidebarOpen }),
+  setSidebarOpen: (sidebarOpen) =>
+    set({ sidebarOpen, sidebarToggleFocus: sidebarOpen ? "collapse" : "expand" }),
+  consumeSidebarToggleFocus: () => set({ sidebarToggleFocus: null }),
   setSidebarWidth: (sidebarWidth) => set({ sidebarWidth: Math.min(420, Math.max(220, sidebarWidth)) }),
   setRightPanelOpen: (rightPanelOpen) => set({ rightPanelOpen }),
   setRightPanelWidth: (rightPanelWidth) => set({ rightPanelWidth: Math.min(820, Math.max(360, rightPanelWidth)) }),

@@ -303,4 +303,55 @@ describe("Workbench v7 Browser E2E", () => {
       await browser.close();
     }
   }, 30_000);
+
+  runTest("keeps keyboard focus on the sidebar toggle button through collapse and re-expand", async () => {
+    const repoRoot = makeTempGitRepo();
+    const executor = new HubExecutor({ initialHarnesses: [] });
+    const server = await startWorkbenchServer({
+      root: repoRoot,
+      port: 0,
+      writeDiscovery: false,
+      hubMode: true,
+      executor,
+    });
+    handles.push(server);
+
+    const puppeteer = (await import(browserEnv!.puppeteerPath)).default;
+    const browser = await puppeteer.launch({
+      executablePath: browserEnv!.chromePath,
+      headless: browserEnv!.headless,
+      args: ["--no-sandbox", "--disable-setuid-sandbox"],
+    });
+
+    const pageErrors: string[] = [];
+    try {
+      const page = await browser.newPage();
+      await page.setViewport({ width: 1400, height: 900 });
+      page.on("pageerror", (err: Error) => pageErrors.push(err.message));
+
+      await page.goto(server.url, { waitUntil: "networkidle0" });
+      await page.waitForSelector('[data-testid="wb-sidebar"]');
+
+      // Collapse via keyboard: focus must move to the newly rendered expand toggle.
+      await page.focus('[data-testid="sidebar-collapse-btn"]');
+      await page.keyboard.press("Enter");
+      await page.waitForFunction(() => !document.querySelector('[data-testid="wb-sidebar"]'));
+      await page.waitForFunction(
+        () => document.activeElement?.getAttribute("data-testid") === "sidebar-expand-btn",
+      );
+
+      // Re-expand via keyboard: focus must move back to the collapse toggle inside the sidebar.
+      await page.keyboard.press("Enter");
+      await page.waitForSelector('[data-testid="wb-sidebar"]');
+      await page.waitForFunction(
+        () =>
+          document.activeElement?.getAttribute("data-testid") === "sidebar-collapse-btn" &&
+          Boolean(document.activeElement?.closest('[data-testid="wb-sidebar"]')),
+      );
+
+      expect(pageErrors).toEqual([]);
+    } finally {
+      await browser.close();
+    }
+  }, 30_000);
 });
