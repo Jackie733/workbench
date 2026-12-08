@@ -492,7 +492,13 @@ export async function appendTaskMessage(
       ...(input.reviewReport ? { reviewReport: input.reviewReport } : {}),
       ...(input.checksSnapshot ? { checksSnapshot: input.checksSnapshot } : {}),
     };
-    const nextMessages = [...current.messages, createdMessage].slice(-MAX_TASK_MESSAGES);
+    const nextMessages = [...current.messages, createdMessage];
+    if (nextMessages.length > MAX_TASK_MESSAGES) {
+      const oldest = nextMessages[0]!;
+      // Keep the original request across long review/fix loops, not just its generated title.
+      const preserve = oldest.role === "user" && (!oldest.slashCommand || oldest.slashCommand === "plan");
+      nextMessages.splice(preserve ? 1 : 0, nextMessages.length - MAX_TASK_MESSAGES);
+    }
     const shouldAutoTitle =
       input.autoTitle !== false &&
       input.role === "user" &&

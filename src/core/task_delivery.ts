@@ -89,7 +89,7 @@ export async function getTaskDiff(projectRoot: string, taskId: string): Promise<
   const state = readTaskState(base, taskId);
   const inspection = await inspectTaskWorktree(base, taskId, { syncIndex: true });
   const observation = await observeGitChanges(inspection.codeRoot, {
-    sinceHead: state.worktree.baseHead,
+    sinceHead: inspection.baseHead,
     includeDiff: true,
     includeCommits: true,
   });
@@ -103,7 +103,7 @@ export async function getTaskDiff(projectRoot: string, taskId: string): Promise<
     isWorktree: Boolean(state.worktree.enabled && state.worktree.path),
     branch: state.worktree.branch,
     baseBranch: state.worktree.baseBranch,
-    baseHead: state.worktree.baseHead,
+    baseHead: inspection.baseHead,
     observation,
     diffStats: inspection.diffStats,
     wipCheckpoints,
@@ -302,10 +302,11 @@ export async function mergeTaskToMain(
     throw new WorkbenchError("invalid_input", "当前沙箱相对主干没有代码改动可合入");
   }
 
-  // Squash all WIP commits since baseHead into a single clean commit.
-  if (state.worktree.baseHead) {
+  // Keep incorporated upstream commits out of the squashed task commit.
+  const squashBase = wtInspection.baseHead;
+  if (squashBase) {
     await withCodeRootLock(wt, "write", { kind: "delivery:squash", taskId }, async () => {
-      await squashBranchCommitsToSingleCommit(wt, state.worktree.baseHead!, commitMessage);
+      await squashBranchCommitsToSingleCommit(wt, squashBase, commitMessage);
     });
   }
 
@@ -424,9 +425,10 @@ export async function createTaskPr(
     throw new WorkbenchError("invalid_input", "当前沙箱没有可推送的代码改动");
   }
 
-  if (state.worktree.baseHead) {
+  const squashBase = inspection.baseHead;
+  if (squashBase) {
     await withCodeRootLock(wt, "write", { kind: "delivery:squash", taskId }, async () => {
-      await squashBranchCommitsToSingleCommit(wt, state.worktree.baseHead!, commitMessage);
+      await squashBranchCommitsToSingleCommit(wt, squashBase, commitMessage);
     });
   }
 

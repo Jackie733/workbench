@@ -24,13 +24,17 @@ import {
   listTaskWipCheckpoints,
   mergeTaskToMain,
   recycleIdleCleanWorktrees,
+  recordTaskReview,
   rollbackTaskToWipCheckpoint,
   runTaskChecks,
   saveTaskPlan,
+  syncTaskWorktreeWithMain,
   updateProjectConfig,
 } from "../../src/core/engine.ts";
+import { mutateTask } from "../../src/core/task_store.ts";
+import { MAX_TASK_MESSAGES, type HarnessId } from "../../src/core/types.ts";
 import { selectInstalledLegacyReviewer, validateProjectRoutingConfig } from "../../src/core/validate.ts";
-import type { HarnessId } from "../../src/core/types.ts";
+import { buildReviewPrompt, buildTurnPrompt } from "../../src/hub/prompt.ts";
 
 const tempDirs: string[] = [];
 const prevHubDir = process.env.WORKBENCH_HUB_DIR;
@@ -72,6 +76,98 @@ afterEach(() => {
 });
 
 describe("Workbench v7 Core Task Engine & Worktree Lifecycle", () => {
+  test("keeps synced and unsynced upstream changes out of the review and the squashed task commit", async () => {
+    const { repoRoot } = makeTempGitRepo();
+    await initProject(repoRoot);
+    const task = await createTask(repoRoot, { title: "Change task source" });
+    const worktree = await createTaskWorktree(repoRoot, task.id);
+    const wt = worktree.path!;
+    fs.writeFileSync(path.join(wt, "src.ts"), "export const value = 2;\n");
+    await commitTaskWipCheckpoint(repoRoot, task.id, "turn");
+
+    fs.writeFileSync(path.join(repoRoot, "upstream.ts"), "export const upstream = 1;\n");
+    execFileSync("git", ["add", "upstream.ts"], { cwd: repoRoot });
+    execFileSync("git", ["commit", "-m", "change upstream"], { cwd: repoRoot, stdio: "ignore" });
+    const beforeSync = await getTaskDiff(repoRoot, task.id);
+    expect(beforeSync.observation.files.map((file) => file.path)).toEqual(["src.ts"]);
+
+    const synced = await syncTaskWorktreeWithMain(repoRoot, task.id);
+    expect(synced.synced).toBe(true);
+    expect(fs.existsSync(path.join(wt, "upstream.ts"))).toBe(true);
+    fs.writeFileSync(path.join(wt, "uncommitted.ts"), "export const local = 1;\n");
+
+    const afterSync = await getTaskDiff(repoRoot, task.id);
+    expect(afterSync.observation.files.map((file) => file.path).sort()).toEqual(["src.ts", "uncommitted.ts"]);
+    expect(afterSync.observation.diff).not.toContain("upstream.ts");
+    expect(afterSync.diffStats.filesChanged).toBe(2);
+    expect(afterSync.wipCheckpoints.some((commit) => commit.subject === "change upstream")).toBe(false);
+
+    await mergeTaskToMain(repoRoot, task.id, { commitMessage: "change task only" });
+    const landedFiles = execFileSync("git", ["show", "--pretty=format:", "--name-only", "HEAD"], {
+      cwd: repoRoot,
+      encoding: "utf8",
+    }).trim().split("\n").sort();
+    expect(landedFiles).toEqual(["src.ts", "uncommitted.ts"]);
+    expect(fs.existsSync(path.join(repoRoot, "upstream.ts"))).toBe(true);
+  });
+
+  test("preserves the task goal and late acceptance criteria after repeated repair rounds", async () => {
+    const { repoRoot } = makeTempGitRepo();
+    await initProject(repoRoot);
+    const task = await createTask(repoRoot, { title: "Short title" });
+    const original = "Keep existing Reviewer candidates when saving unrelated settings.";
+    const lastCriterion = "Also test the legacy PATCH against refreshed CLI discovery.";
+    await appendTaskMessage(repoRoot, task.id, { role: "user", text: original });
+    await mutateTask(repoRoot, task.id, undefined, (state, now) => ({
+      state: {
+        ...state,
+        messages: [
+          ...state.messages,
+          ...Array.from({ length: MAX_TASK_MESSAGES - 1 }, (_, i) => ({
+            id: `msg-repair-${i}`,
+            at: now,
+            role: "user" as const,
+            text: `Repair request ${i}`,
+          })),
+        ],
+      },
+    }));
+    await appendTaskMessage(repoRoot, task.id, { role: "user", text: "/check", slashCommand: "check" });
+    await appendTaskMessage(repoRoot, task.id, {
+      role: "user",
+      text: `${"Details on the earlier verification. ".repeat(20)}\n${lastCriterion}`,
+    });
+    const state = await recordTaskReview(repoRoot, task.id, {
+      id: "rev-previous",
+      reviewerHarness: "codex",
+      reviewerModel: "reviewer",
+      verdict: "concern",
+      summary: "Legacy migration leaves a gap",
+      markdown: "Legacy migration leaves a gap",
+      findings: [{ id: "F-1", severity: "medium", title: "Legacy update loses the fallback" }],
+      reviewedCodeTreeHash: null,
+      reviewedAt: Date.now(),
+    });
+    const params = { projectRoot: repoRoot, codeRoot: repoRoot, task: state };
+    const review = buildReviewPrompt({
+      ...params,
+      diffText: "+change",
+      changedFiles: ["src.ts"],
+      baselineHead: null,
+      codeTreeHash: null,
+    });
+    expect(review).toContain(original);
+    expect(review).toContain(lastCriterion);
+    expect(review).toContain("Legacy update loses the fallback");
+    expect(review).not.toContain("/check");
+    expect(buildTurnPrompt({
+      ...params,
+      mode: "auto",
+      handoffMode: "fresh_handoff",
+      userText: "Fix the finding",
+    })).toContain(original);
+  });
+
   test("creates v7 project, task, conversation turns, queue, and optional plan.md", async () => {
     const { repoRoot } = makeTempGitRepo();
     const project = await initProject(repoRoot, { name: "Demo" });

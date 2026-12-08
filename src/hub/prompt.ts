@@ -72,6 +72,14 @@ function formatRecentHistory(messages: TaskMessage[], afterMessageId?: string, m
   return combined.length <= maxChars ? combined : combined.slice(combined.length - maxChars);
 }
 
+function isUserRequest(message: TaskMessage): boolean {
+  return message.role === "user" && (!message.slashCommand || message.slashCommand === "plan");
+}
+
+function formatOriginalRequest(request: TaskMessage): string {
+  return `### Original Task Request\n${clipHeadTailUtf8(request.text, 6000, 4000).text}`;
+}
+
 export function buildTurnPrompt(input: {
   projectRoot: string;
   codeRoot: string;
@@ -142,7 +150,13 @@ export function buildTurnPrompt(input: {
     if (input.task.compactedSummary) {
       sections.push(`### Compacted Prior Context\n${input.task.compactedSummary}`);
     }
-    const history = formatRecentHistory(priorMessages, undefined, 10_000);
+    const originalRequest = priorMessages.find(isUserRequest);
+    if (originalRequest) sections.push(formatOriginalRequest(originalRequest));
+    const history = formatRecentHistory(
+      originalRequest ? priorMessages.filter((message) => message !== originalRequest) : priorMessages,
+      undefined,
+      10_000,
+    );
     if (history) {
       sections.push(`### Recent Conversation History\n${history}`);
     }
@@ -202,28 +216,34 @@ export function buildReviewPrompt(input: {
   task: TaskState;
   diffText: string;
   changedFiles: string[];
+  baselineHead: string | null;
+  codeTreeHash: string | null;
   userFocus?: string;
   outputLanguage?: OutputLanguage;
 }): string {
   const planContent = readTaskPlanMarkdown(input.projectRoot, input.task.id);
   const clippedDiff = clipHeadTailUtf8(input.diffText || "(no diff)", 24_000, 12_000).text;
-  const recentUserGoals = input.task.messages
-    .filter((m) => m.role === "user")
-    .slice(-4)
-    .map((m) => `- ${m.text.slice(0, 400)}`)
-    .join("\n");
+  const userRequests = input.task.messages.filter(isUserRequest);
+  const originalRequest = userRequests[0];
+  const recentRequests = userRequests
+    .slice(Math.max(1, userRequests.length - 4))
+    .map((m) => clipHeadTailUtf8(m.text, 3000, 2000).text);
+  const checks = input.task.latestChecks;
 
   const sections: string[] = [
     [
       `You are an independent heterogeneous **Code Reviewer** inspecting Workbench task \`${input.task.id}\` ("${input.task.title}").`,
       `- Workspace: \`${input.codeRoot}\` (read-only: DO NOT modify repository files or leave background processes running).`,
       `- Focus on real bugs, regressions, security issues, missing edge cases, and test validity. Avoid nitpicks.`,
+      `- Trace confirmed issues through related callers and edge cases. A pre-existing issue that this task does not make worse must not affect the verdict.`,
+      `- Recheck previous findings against the current code. For each remaining finding, give a concrete condition and observable impact.`,
       `- ${languageDirective(input.outputLanguage)}`,
     ].join("\n"),
   ];
 
-  if (recentUserGoals) {
-    sections.push(`### Task Goals\n${recentUserGoals}`);
+  if (originalRequest) sections.push(formatOriginalRequest(originalRequest));
+  if (recentRequests.length) {
+    sections.push(`### Recent User Clarifications and Fix Requests\n${recentRequests.join("\n\n---\n\n")}`);
   }
   if (planContent?.trim()) {
     sections.push(`### Task Plan\n${clipHeadTailUtf8(planContent.trim(), 4000, 1500).text}`);
@@ -231,10 +251,20 @@ export function buildReviewPrompt(input: {
   if (input.userFocus?.trim()) {
     sections.push(`### Specific Review Request\n${input.userFocus.trim()}`);
   }
+  const previousFindings = input.task.latestReview?.findings;
+  if (previousFindings?.length) {
+    sections.push(`### Previous Findings to Recheck\n${previousFindings.map((f) => `- ${f.title}`).join("\n")}`);
+  }
+  if (input.codeTreeHash && checks?.codeTreeHash === input.codeTreeHash) {
+    sections.push(
+      `### Checks on This Code Snapshot (not proof of coverage)\n${checks.results.map((r) => `- ${r.name}: ${r.passed ? "passed" : "failed"}`).join("\n")}`,
+    );
+  }
   sections.push(
     `### Changed Files (${input.changedFiles.length})\n${input.changedFiles.slice(0, 60).map((f) => `- \`${f}\``).join("\n") || "(none)"}`,
   );
-  sections.push(`### Worktree Diff\n\`\`\`diff\n${clippedDiff}\n\`\`\``);
+  const baseline = input.baselineHead ? ` (relative to \`${input.baselineHead}\`)` : "";
+  sections.push(`### Worktree Diff${baseline}\n\`\`\`diff\n${clippedDiff}\n\`\`\``);
   sections.push(
     [
       "### Output Format",

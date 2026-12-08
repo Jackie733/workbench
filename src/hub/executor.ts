@@ -718,6 +718,8 @@ export class HubExecutor {
         task,
         diffText: diffRes.observation.diff,
         changedFiles: diffRes.observation.files.map((f) => f.path),
+        baselineHead: diffRes.observation.baselineHead,
+        codeTreeHash: codeTreeBefore,
         userFocus: opts.userText,
         outputLanguage,
       });

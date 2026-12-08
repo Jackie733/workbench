@@ -439,6 +439,22 @@ export function parseGitNumstat(codeRoot: string, baseHead: string | null): Task
   return { additions, deletions, filesChanged: touched.size };
 }
 
+/** Compare with incorporated upstream, not the task's creation commit. */
+function taskComparisonBase(codeRoot: string, worktree: TaskWorktreeState): string | null {
+  if (worktree.baseBranch) {
+    try {
+      return execFileSync("git", ["merge-base", "HEAD", `refs/heads/${worktree.baseBranch}`], {
+        cwd: codeRoot,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+      }).trim();
+    } catch {
+      // An origin-only base branch might have no corresponding local ref.
+    }
+  }
+  return worktree.baseHead;
+}
+
 export async function inspectTaskWorktree(
   projectRoot: string,
   taskId: string,
@@ -468,7 +484,7 @@ export async function inspectTaskWorktree(
 
   const snap = await observeGitSnapshot(codeRoot);
   const head = snap?.head || null;
-  const baseHead = wt.baseHead;
+  const baseHead = exists && head ? taskComparisonBase(codeRoot, wt) : wt.baseHead;
   let aheadCommits = 0;
   if (head && baseHead && head !== baseHead) {
     try {
@@ -539,17 +555,19 @@ export async function commitTaskWipCheckpoint(
 export function listTaskWipCheckpoints(projectRoot: string, taskId: string): CommitInfo[] {
   const base = canonicalRoot(projectRoot);
   const state = readTaskState(base, taskId);
-  if (!state.worktree.enabled || !state.worktree.path || !fs.existsSync(state.worktree.path) || !state.worktree.baseHead) {
+  if (!state.worktree.enabled || !state.worktree.path || !fs.existsSync(state.worktree.path)) {
     return [];
   }
   const wt = canonicalRoot(state.worktree.path);
+  const baseHead = taskComparisonBase(wt, state.worktree);
+  if (!baseHead) return [];
   try {
     const out = gitRun(wt, [
       "log",
       "--format=%H%x00%h%x00%an%x00%ct%x00%s",
       "-n",
       "30",
-      `${state.worktree.baseHead}..HEAD`,
+      `${baseHead}..HEAD`,
     ]);
     if (!out) return [];
     return out
@@ -598,7 +616,7 @@ export async function rollbackTaskToWipCheckpoint(
       throw new WorkbenchError("execution_failed", `回滚检查点失败: ${err instanceof Error ? err.message : String(err)}`);
     }
     const head = gitRun(wt, ["rev-parse", "HEAD"]);
-    const diffStats = parseGitNumstat(wt, state.worktree.baseHead);
+    const diffStats = parseGitNumstat(wt, taskComparisonBase(wt, state.worktree));
     await updateTaskIndexDiffStats(base, taskId, diffStats);
     return { head, diffStats };
   });
