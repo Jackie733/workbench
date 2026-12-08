@@ -57,7 +57,7 @@ describe("Workbench v7 Server Task API", () => {
       id: "headless_cli",
       canHandle: () => true,
       resolveSpawn: () => ({ command: "true", args: [], displayCommand: "mock", stdioPipe: false }),
-      capabilities: () => ({ steerMode: "native_mid_turn", interactiveApproval: false, tokenStreaming: true, nativeResume: true }),
+      capabilities: () => ({ steerMode: "native_mid_turn", tokenStreaming: true, nativeResume: true }),
       attach: (_child, options) => {
         const done = (async () => {
           fs.writeFileSync(path.join(options.cwd, "index.ts"), "export const v = 7;\n", "utf8");
@@ -66,7 +66,7 @@ describe("Workbench v7 Server Task API", () => {
         })();
         return {
           driverId: "headless_cli",
-          capabilities: { steerMode: "native_mid_turn", interactiveApproval: false, tokenStreaming: true, nativeResume: true },
+          capabilities: { steerMode: "native_mid_turn", tokenStreaming: true, nativeResume: true },
           done,
           cancel: () => {},
           steer: async () => ({ accepted: true, mode: "native_mid_turn" as const }),

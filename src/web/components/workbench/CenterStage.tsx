@@ -39,14 +39,12 @@ export function CenterStage() {
   const detail = taskData?.detail ?? null;
 
   const activeRuns = useStreamStore((s) => s.activeRuns);
-  const pendingApprovals = useStreamStore((s) => s.pendingApprovals);
   const pendingElicitations = useStreamStore((s) => s.pendingElicitations);
 
   const liveRun =
     Object.values(activeRuns).find((r) => r.taskId === selectedTaskId && r.status === "running") ??
     (taskData?.activeRun?.status === "running" ? taskData.activeRun : null);
 
-  const taskApprovals = selectedTaskId ? pendingApprovals.filter((a) => a.taskId === selectedTaskId) : [];
   const taskElicitations = selectedTaskId ? pendingElicitations.filter((e) => e.taskId === selectedTaskId) : [];
 
   const [editingTitle, setEditingTitle] = useState(false);
@@ -247,12 +245,10 @@ export function CenterStage() {
         projectId={activeProjectId}
         taskId={selectedTaskId}
         taskMode={detail?.state.mode ?? "auto"}
-        taskPermissionMode={detail?.state.permissionMode ?? "sandbox_auto"}
         taskRuns={detail?.state.runs ?? []}
         taskClosed={detail?.state.status === "closed"}
         activeRun={liveRun}
         queuedTurns={detail?.state.queuedTurns ?? []}
-        pendingApprovals={taskApprovals}
         pendingElicitations={taskElicitations}
       />
     </main>

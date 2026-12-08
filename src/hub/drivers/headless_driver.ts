@@ -14,7 +14,6 @@ const REPLY_TAIL_LIMIT = 64 * 1024;
 function headlessCapabilities(resumedSessionId?: string): DriverCapabilities {
   return {
     steerMode: "none",
-    interactiveApproval: false,
     tokenStreaming: false,
     nativeResume: Boolean(resumedSessionId),
     osSandbox: "none",

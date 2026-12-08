@@ -4,13 +4,11 @@ import type {
   ModelTarget,
   TaskFileMention,
   TaskInteractionMode,
-  TaskPermissionMode,
 } from "../../core/types.ts";
 
 export interface TaskComposerDraft {
   text: string;
   mode: TaskInteractionMode;
-  permissionMode: TaskPermissionMode;
   useWorktree: boolean;
   runnerOverride: ModelTarget | null;
   attachments: AttachmentMeta[];
@@ -21,7 +19,6 @@ export interface TaskComposerDraft {
 export const EMPTY_DRAFT: TaskComposerDraft = {
   text: "",
   mode: "auto",
-  permissionMode: "sandbox_auto",
   useWorktree: true,
   runnerOverride: null,
   attachments: [],

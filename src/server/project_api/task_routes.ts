@@ -28,7 +28,6 @@ import type {
   ModelTarget,
   TaskFileMention,
   TaskInteractionMode,
-  TaskPermissionMode,
   TaskTier,
 } from "../../core/types.ts";
 import { buildInitialProjectRouting } from "../../hub/routing.ts";
@@ -57,7 +56,6 @@ export async function handleTaskRoutes(
       title?: string;
       initialPrompt?: string;
       mode?: TaskInteractionMode;
-      permissionMode?: TaskPermissionMode;
       tier?: TaskTier;
       useWorktree?: boolean;
       stagedAttachmentIds?: string[];
@@ -80,7 +78,6 @@ export async function handleTaskRoutes(
       title: body.title,
       initialPrompt: body.initialPrompt,
       mode: body.mode,
-      permissionMode: body.permissionMode,
       tier: body.tier,
       worktree: { enabled: body.useWorktree !== false },
     });
@@ -135,7 +132,6 @@ export async function handleTaskRoutes(
     const body = await readBody<{
       title?: string;
       mode?: TaskInteractionMode;
-      permissionMode?: TaskPermissionMode;
       tier?: TaskTier;
       expectedRevision?: number;
     }>(req);
@@ -145,7 +141,6 @@ export async function handleTaskRoutes(
       {
         ...(body.title !== undefined ? { title: body.title } : {}),
         ...(body.mode !== undefined ? { mode: body.mode } : {}),
-        ...(body.permissionMode !== undefined ? { permissionMode: body.permissionMode } : {}),
         ...(body.tier !== undefined ? { tier: body.tier } : {}),
       },
       body.expectedRevision,

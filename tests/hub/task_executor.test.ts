@@ -112,7 +112,7 @@ function makeNoopMockDriver(): HarnessRunDriver {
     id: "headless_cli",
     canHandle: () => true,
     resolveSpawn: () => ({ command: "true", args: [], displayCommand: "mock", stdioPipe: false }),
-    capabilities: () => ({ steerMode: "native_mid_turn", interactiveApproval: false, tokenStreaming: true, nativeResume: true }),
+    capabilities: () => ({ steerMode: "native_mid_turn", tokenStreaming: true, nativeResume: true }),
     attach: (_child, options) => {
       const done = (async () => {
         options.onReplyText(options.permissionPolicy === "active_review" ? "审查完成。" : "已完成。");
@@ -120,7 +120,7 @@ function makeNoopMockDriver(): HarnessRunDriver {
       })();
       return {
         driverId: "headless_cli",
-        capabilities: { steerMode: "native_mid_turn", interactiveApproval: false, tokenStreaming: true, nativeResume: true },
+        capabilities: { steerMode: "native_mid_turn", tokenStreaming: true, nativeResume: true },
         done,
         cancel: () => {},
         steer: async () => ({ accepted: true, mode: "native_mid_turn" as const }),
@@ -140,7 +140,7 @@ function makeArgCaptureDriver(capture: { args?: string[]; action?: string }): Ha
       capture.action = ctx.action;
       return { command: "true", args: [], displayCommand: "mock", stdioPipe: false };
     },
-    capabilities: () => ({ steerMode: "native_mid_turn", interactiveApproval: false, tokenStreaming: true, nativeResume: true }),
+    capabilities: () => ({ steerMode: "native_mid_turn", tokenStreaming: true, nativeResume: true }),
     attach: (_child, options) => {
       const done = (async () => {
         options.onReplyText(options.permissionPolicy === "active_review" ? "审查完成。" : "已完成。");
@@ -148,7 +148,7 @@ function makeArgCaptureDriver(capture: { args?: string[]; action?: string }): Ha
       })();
       return {
         driverId: "headless_cli",
-        capabilities: { steerMode: "native_mid_turn", interactiveApproval: false, tokenStreaming: true, nativeResume: true },
+        capabilities: { steerMode: "native_mid_turn", tokenStreaming: true, nativeResume: true },
         done,
         cancel: () => {},
         steer: async () => ({ accepted: true, mode: "native_mid_turn" as const }),
@@ -175,7 +175,7 @@ describe("Workbench v7 L1 HubExecutor", () => {
       id: "headless_cli",
       canHandle: () => true,
       resolveSpawn: () => ({ command: "true", args: [], displayCommand: "mock", stdioPipe: false }),
-      capabilities: () => ({ steerMode: "native_mid_turn", interactiveApproval: false, tokenStreaming: true, nativeResume: true }),
+      capabilities: () => ({ steerMode: "native_mid_turn", tokenStreaming: true, nativeResume: true }),
       attach: (_child, options) => {
         const isReview = options.permissionPolicy === "active_review";
         const done = (async () => {
@@ -202,7 +202,7 @@ describe("Workbench v7 L1 HubExecutor", () => {
         })();
         return {
           driverId: "headless_cli",
-          capabilities: { steerMode: "native_mid_turn", interactiveApproval: false, tokenStreaming: true, nativeResume: true },
+          capabilities: { steerMode: "native_mid_turn", tokenStreaming: true, nativeResume: true },
           done,
           cancel: () => {},
           steer: async () => ({ accepted: true, mode: "native_mid_turn" as const }),
@@ -273,7 +273,7 @@ describe("Workbench v7 L1 HubExecutor", () => {
       id: "headless_cli",
       canHandle: () => true,
       resolveSpawn: () => ({ command: "true", args: [], displayCommand: "mock", stdioPipe: false }),
-      capabilities: () => ({ steerMode: "native_mid_turn", interactiveApproval: false, tokenStreaming: true, nativeResume: true }),
+      capabilities: () => ({ steerMode: "native_mid_turn", tokenStreaming: true, nativeResume: true }),
       attach: (_child, options) => {
         const done = (async () => {
           options.onReplyText("审查完成。");
@@ -281,7 +281,7 @@ describe("Workbench v7 L1 HubExecutor", () => {
         })();
         return {
           driverId: "headless_cli",
-          capabilities: { steerMode: "native_mid_turn", interactiveApproval: false, tokenStreaming: true, nativeResume: true },
+          capabilities: { steerMode: "native_mid_turn", tokenStreaming: true, nativeResume: true },
           done,
           cancel: () => {},
           steer: async () => ({ accepted: true, mode: "native_mid_turn" as const }),
@@ -432,7 +432,7 @@ describe("Workbench v7 L1 HubExecutor", () => {
         if (ctx.action === "review") reviewArgs = ctx.built.args;
         return { command: "true", args: [], displayCommand: "mock", stdioPipe: false };
       },
-      capabilities: () => ({ steerMode: "native_mid_turn", interactiveApproval: false, tokenStreaming: true, nativeResume: true }),
+      capabilities: () => ({ steerMode: "native_mid_turn", tokenStreaming: true, nativeResume: true }),
       attach: (_child, options) => {
         const done = (async () => {
           options.onReplyText("审查完成。");
@@ -440,7 +440,7 @@ describe("Workbench v7 L1 HubExecutor", () => {
         })();
         return {
           driverId: "headless_cli",
-          capabilities: { steerMode: "native_mid_turn", interactiveApproval: false, tokenStreaming: true, nativeResume: true },
+          capabilities: { steerMode: "native_mid_turn", tokenStreaming: true, nativeResume: true },
           done,
           cancel: () => {},
           steer: async () => ({ accepted: true, mode: "native_mid_turn" as const }),
@@ -679,7 +679,7 @@ describe("Workbench v7 L1 HubExecutor", () => {
       id: "headless_cli",
       canHandle: () => true,
       resolveSpawn: () => ({ command: "true", args: [], displayCommand: "mock", stdioPipe: false }),
-      capabilities: () => ({ steerMode: "native_mid_turn", interactiveApproval: false, tokenStreaming: true, nativeResume: true }),
+      capabilities: () => ({ steerMode: "native_mid_turn", tokenStreaming: true, nativeResume: true }),
       attach: (_child, options) => {
         runNumber += 1;
         seenPrompts.push(options.prompt);
@@ -695,7 +695,7 @@ describe("Workbench v7 L1 HubExecutor", () => {
         })();
         return {
           driverId: "headless_cli",
-          capabilities: { steerMode: "native_mid_turn", interactiveApproval: false, tokenStreaming: true, nativeResume: true },
+          capabilities: { steerMode: "native_mid_turn", tokenStreaming: true, nativeResume: true },
           done,
           cancel: () => {},
           steer: async () => ({ accepted: true, mode: "native_mid_turn" as const }),

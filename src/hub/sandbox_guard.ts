@@ -47,7 +47,7 @@ export function buildLocalNoProxyEnv(baseEnv: NodeJS.ProcessEnv): Record<string,
 /**
  * Best-effort push URL rewriting for agent subprocesses.
  * Explicit remote pushurl and command-line/environment overrides can bypass it.
- * ApprovalBroker independently rejects push requests. Repository hooks are preserved.
+ * The native approval policy independently rejects push requests. Repository hooks are preserved.
  */
 export function buildAgentGitGuardEnv(baseEnv: NodeJS.ProcessEnv): Record<string, string> {
   const existingCount = Number.parseInt(baseEnv.GIT_CONFIG_COUNT ?? "0", 10);

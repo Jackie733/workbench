@@ -93,11 +93,6 @@ export function createHubApiHandler(context: HubApiContext) {
     for (const run of activeRuns) {
       localRunCounts.set(run.root, (localRunCounts.get(run.root) ?? 0) + 1);
     }
-    const approvals = executor.listPendingApprovals();
-    const approvalCounts = new Map<string, number>();
-    for (const item of approvals) {
-      approvalCounts.set(item.root, (approvalCounts.get(item.root) ?? 0) + 1);
-    }
     return cfg.projects.map((entry) => {
       const snap = projectSnapshotCache.get(entry.root)?.snapshot ?? buildLocalProjectSnapshot(entry.root, executor);
       projectSnapshotCache.set(entry.root, { snapshot: snap, at: Date.now() });
@@ -108,7 +103,6 @@ export function createHubApiHandler(context: HubApiContext) {
         openCount: snap.openCount,
         attentionCount: snap.attentionCount,
         runningCount: localRunCounts.get(entry.root) ?? 0,
-        waitingApprovalCount: approvalCounts.get(entry.root) ?? 0,
         routing: snap.routing,
       };
     });
@@ -210,10 +204,6 @@ export function createHubApiHandler(context: HubApiContext) {
         routing: activeRouting,
         outputLanguage: cfg.outputLanguage ?? DEFAULT_OUTPUT_LANGUAGE,
         activeRuns,
-        pendingApprovals: executor.listPendingApprovals().map((item) => ({
-          ...item,
-          projectId: findProjectId(cfg, item.root),
-        })),
         pendingElicitations: executor.listPendingElicitations().map((item) => ({
           ...item,
           projectId: findProjectId(cfg, item.root),
@@ -350,15 +340,6 @@ export function createHubApiHandler(context: HubApiContext) {
     if (method === "POST" && pathname === "/api/hub/reload-web") {
       const res = await reloadWebBundle({ manual: true });
       return jsonResponse({ ok: true, ...res });
-    }
-
-    if (method === "GET" && pathname === "/api/runs/approvals") {
-      const cfg = hubMode ? readHubConfig() : null;
-      const approvals = executor.listPendingApprovals().map((item) => ({
-        ...item,
-        ...(cfg ? { projectId: findProjectId(cfg, item.root) } : {}),
-      }));
-      return jsonResponse({ approvals });
     }
 
     if (method === "GET" && pathname === "/api/runs/elicitations") {

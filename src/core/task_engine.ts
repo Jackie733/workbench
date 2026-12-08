@@ -43,7 +43,6 @@ import {
   type TaskIndexEntry,
   type TaskInteractionMode,
   type TaskMessage,
-  type TaskPermissionMode,
   type TaskState,
   type TaskStatus,
   type TaskSummary,
@@ -74,7 +73,6 @@ import {
 
 export interface RuntimeTaskSignals {
   isRunning?: boolean;
-  waitingApprovalCount?: number;
   waitingElicitationCount?: number;
 }
 
@@ -257,7 +255,6 @@ export function deriveTaskStatus(
 ): TaskDerivedStatus {
   if (input.status === "closed") return "closed";
   if (
-    (runtime.waitingApprovalCount ?? 0) > 0 ||
     (runtime.waitingElicitationCount ?? 0) > 0 ||
     Boolean(input.attentionReason)
   ) {
@@ -285,7 +282,6 @@ export function computeTaskSummary(entry: TaskIndexEntry, runtime: RuntimeTaskSi
       runtime,
     ),
     isRunning: Boolean(runtime.isRunning),
-    waitingApprovalCount: runtime.waitingApprovalCount ?? 0,
     waitingElicitationCount: runtime.waitingElicitationCount ?? 0,
   };
 }
@@ -334,7 +330,6 @@ export function computeTaskDetail(
     reviewStale,
     currentCodeTreeHash,
     isRunning: Boolean(opts.runtime?.isRunning),
-    waitingApprovalCount: opts.runtime?.waitingApprovalCount ?? 0,
     waitingElicitationCount: opts.runtime?.waitingElicitationCount ?? 0,
   };
 }
@@ -386,7 +381,6 @@ export async function createTask(
     title?: string;
     initialPrompt?: string;
     mode?: TaskInteractionMode;
-    permissionMode?: TaskPermissionMode;
     tier?: TaskTier;
     worktree?: Partial<TaskWorktreeState>;
   } = {},
@@ -410,7 +404,6 @@ export async function createTask(
     status: "open",
     revision: 1,
     mode: input.mode ?? "auto",
-    permissionMode: input.permissionMode ?? "sandbox_auto",
     tier: input.tier ?? "standard",
     worktree: {
       enabled: input.worktree?.enabled ?? true,
@@ -444,7 +437,6 @@ export async function updateTaskMeta(
   patch: {
     title?: string;
     mode?: TaskInteractionMode;
-    permissionMode?: TaskPermissionMode;
     tier?: TaskTier;
     worktree?: Partial<TaskWorktreeState>;
     attentionReason?: string | null;
@@ -457,7 +449,6 @@ export async function updateTaskMeta(
       ...current,
       ...(patch.title !== undefined ? { title: normalizeTitle(patch.title) } : {}),
       ...(patch.mode !== undefined ? { mode: patch.mode } : {}),
-      ...(patch.permissionMode !== undefined ? { permissionMode: patch.permissionMode } : {}),
       ...(patch.tier !== undefined ? { tier: patch.tier } : {}),
       ...(patch.worktree !== undefined ? { worktree: { ...current.worktree, ...patch.worktree } } : {}),
       ...(patch.attentionReason !== undefined ? { attentionReason: patch.attentionReason } : {}),

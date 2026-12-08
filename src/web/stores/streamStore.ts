@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import type { PendingApprovalItem, PendingElicitationItem, RunTraceEvent } from "../../core/types.ts";
+import type { PendingElicitationItem, RunTraceEvent } from "../../core/types.ts";
 import type { LiveRunInfo } from "../api.ts";
 
 export interface LiveDeltaState {
@@ -15,13 +15,11 @@ interface StreamStoreState {
   activeRuns: Record<string, LiveRunInfo>;
   deltasByRun: Record<string, LiveDeltaState>;
   tracesByRun: Record<string, RunTraceEvent[]>;
-  pendingApprovals: PendingApprovalItem[];
   pendingElicitations: PendingElicitationItem[];
 
   setWsConnected: (connected: boolean) => void;
   syncSnapshot: (input: {
     runs?: LiveRunInfo[];
-    approvals?: PendingApprovalItem[];
     elicitations?: PendingElicitationItem[];
     snapshotAt?: number;
   }) => void;
@@ -30,8 +28,6 @@ interface StreamStoreState {
   handleRunDelta: (runId: string, kind: "thinking" | "text", text: string, at: number) => void;
   handleRunTrace: (runId: string, event: RunTraceEvent, at: number) => void;
   mergeRunTraces: (runId: string, events: RunTraceEvent[]) => void;
-  handleApprovalPending: (item: PendingApprovalItem, at: number) => void;
-  handleApprovalResolved: (approvalId: string, resolvedIds?: string[], at?: number) => void;
   handleElicitationPending: (item: PendingElicitationItem, at: number) => void;
   handleElicitationResolved: (elicitationId: string, at?: number) => void;
 }
@@ -42,12 +38,11 @@ export const useStreamStore = create<StreamStoreState>((set) => ({
   activeRuns: {},
   deltasByRun: {},
   tracesByRun: {},
-  pendingApprovals: [],
   pendingElicitations: [],
 
   setWsConnected: (wsConnected) => set({ wsConnected }),
 
-  syncSnapshot: ({ runs, approvals, elicitations, snapshotAt = Date.now() }) =>
+  syncSnapshot: ({ runs, elicitations, snapshotAt = Date.now() }) =>
     set((state) => {
       // Timestamp guard: never let an older HTTP snapshot overwrite newer WS events.
       if (snapshotAt < state.lastEventAt) return state;
@@ -56,7 +51,6 @@ export const useStreamStore = create<StreamStoreState>((set) => ({
         : state.activeRuns;
       return {
         activeRuns: nextRuns,
-        ...(approvals ? { pendingApprovals: approvals } : {}),
         ...(elicitations ? { pendingElicitations: elicitations } : {}),
       };
     }),
@@ -79,7 +73,6 @@ export const useStreamStore = create<StreamStoreState>((set) => ({
         lastEventAt: Math.max(state.lastEventAt, at),
         activeRuns: nextRuns,
         deltasByRun: nextDeltas,
-        pendingApprovals: state.pendingApprovals.filter((a) => a.runId !== runId),
         pendingElicitations: state.pendingElicitations.filter((e) => e.runId !== runId),
       };
     }),
@@ -146,24 +139,6 @@ export const useStreamStore = create<StreamStoreState>((set) => ({
         .slice(-400);
       return {
         tracesByRun: { ...state.tracesByRun, [runId]: merged },
-      };
-    }),
-
-  handleApprovalPending: (item, at) =>
-    set((state) => ({
-      lastEventAt: Math.max(state.lastEventAt, at),
-      pendingApprovals: [
-        ...state.pendingApprovals.filter((a) => a.approvalId !== item.approvalId),
-        item,
-      ],
-    })),
-
-  handleApprovalResolved: (approvalId, resolvedIds, at = Date.now()) =>
-    set((state) => {
-      const removeSet = new Set([approvalId, ...(resolvedIds ?? [])]);
-      return {
-        lastEventAt: Math.max(state.lastEventAt, at),
-        pendingApprovals: state.pendingApprovals.filter((a) => !removeSet.has(a.approvalId)),
       };
     }),
 

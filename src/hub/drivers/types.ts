@@ -6,9 +6,8 @@ import type {
   HarnessId,
   RunTokenUsage,
   SteerMode,
-  TaskPermissionMode,
 } from "../../core/types.ts";
-import type { ApprovalEvaluationResult, ApprovalRequestInput } from "../approval_broker.ts";
+import type { RunApprovalHandler } from "../approval_policy.ts";
 import type { ElicitationRequestInput } from "../elicitation_broker.ts";
 import type { BuiltCommand } from "../harness_cmd.ts";
 import type { PartialTraceEvent } from "../stream_adapters.ts";
@@ -67,10 +66,8 @@ export interface DriverAttachOptions {
   reasoningEffort?: ModelTarget["reasoningEffort"];
   resumedSessionId?: string;
   readOnly: boolean;
-  /** 运行权限档位；缺省按 readOnly 推导为 read_only / write。 */
+  /** Operation-specific policy; only Plan and Review are restricted. */
   permissionPolicy?: RunPermissionPolicy;
-  /** 任务级用户权限模式：sandbox_auto | supervised | full_access。 */
-  permissionMode?: TaskPermissionMode;
   /** 是否已由 Hub 外层 OS 沙箱（bwrap / seatbelt）隔离当前子进程。 */
   osSandboxActive?: boolean;
   /** 原生沙箱可额外允许写入的目录（例如任务计划目录）。 */
@@ -89,7 +86,7 @@ export interface DriverAttachOptions {
   onDisplayText(text: string): void;
   onWarning(line: string): void;
   onEffectiveModel?(update: { model?: string; fallback?: boolean }): void;
-  onApprovalRequest?: (req: ApprovalRequestInput) => Promise<ApprovalEvaluationResult>;
+  onApprovalRequest?: RunApprovalHandler;
   onElicitationRequest?: (req: ElicitationRequestInput) => Promise<ElicitationResponsePayload>;
 }
 

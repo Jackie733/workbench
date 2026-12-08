@@ -32,7 +32,6 @@ export type {
   ApprovalKind,
   ApprovalRiskLevel,
   ApprovalResolutionStatus,
-  PendingApprovalItem,
   ElicitationAction,
   ElicitationFieldKind,
   ElicitationOption,
@@ -114,7 +113,6 @@ export type {
 export {
   TASK_STATUSES,
   TASK_INTERACTION_MODES,
-  TASK_PERMISSION_MODES,
   TASK_TIERS,
   TASK_DERIVED_STATUSES,
   SLASH_COMMANDS,
@@ -123,7 +121,6 @@ export {
 export type {
   TaskStatus,
   TaskInteractionMode,
-  TaskPermissionMode,
   TaskTier,
   TaskDerivedStatus,
   SlashCommandKind,

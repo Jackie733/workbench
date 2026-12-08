@@ -14,7 +14,6 @@ export type DriverOsSandboxMode = "native" | "hub_wrapped" | "none";
 
 export interface DriverCapabilities {
   steerMode: SteerMode;
-  interactiveApproval: boolean;
   tokenStreaming: boolean;
   nativeResume: boolean;
   osSandbox?: DriverOsSandboxMode;
@@ -30,27 +29,6 @@ export type ApprovalResolutionStatus =
   | "auto_allowed"
   | "auto_denied"
   | "cancelled";
-
-export interface PendingApprovalItem {
-  approvalId: string;
-  runId: string;
-  root: string;
-  projectId?: string;
-  taskId: string;
-  action: AgentAction;
-  harness: string;
-  kind: ApprovalKind;
-  riskLevel: ApprovalRiskLevel;
-  toolName: string;
-  title: string;
-  summary: string;
-  /** Rule key used for in-run memory matching (e.g. `cmd:rm_rf`, `write:outside:/tmp/x`). */
-  ruleKey: string;
-  command?: string;
-  paths?: string[];
-  reason: string;
-  requestedAt: number;
-}
 
 export type ElicitationAction = "accept" | "decline" | "cancel";
 

@@ -1,7 +1,7 @@
 import { QueryClient, useQuery } from "@tanstack/react-query";
 import { api, type LiveRunInfo } from "./api.ts";
 import { useStreamStore } from "./stores/streamStore.ts";
-import type { PendingApprovalItem, PendingElicitationItem, RunTraceEvent } from "../core/types.ts";
+import type { PendingElicitationItem, RunTraceEvent } from "../core/types.ts";
 
 export const queryClient = new QueryClient({
   defaultOptions: {
@@ -36,7 +36,6 @@ export function useHubStateQuery(enabled = true) {
       const data = await api.hubState(false);
       useStreamStore.getState().syncSnapshot({
         runs: data.activeRuns,
-        approvals: data.pendingApprovals,
         elicitations: data.pendingElicitations,
         snapshotAt: startedAt,
       });
@@ -54,7 +53,6 @@ export function useProjectQuery(projectId: string | null, enabled = true) {
       const data = await api.getProject(projectId);
       useStreamStore.getState().syncSnapshot({
         runs: data.activeRuns,
-        approvals: data.pendingApprovals,
         elicitations: data.pendingElicitations,
         snapshotAt: startedAt,
       });
@@ -160,16 +158,6 @@ export function connectWorkbenchWs(): () => void {
           if (typeof msg.runId === "string" && msg.event) {
             store.handleRunTrace(msg.runId, msg.event as RunTraceEvent, at);
           }
-          break;
-        case "approval.pending":
-          if (msg.item) store.handleApprovalPending(msg.item as PendingApprovalItem, at);
-          void queryClient.invalidateQueries({ queryKey: ["tasks"] });
-          break;
-        case "approval.resolved":
-          if (typeof msg.approvalId === "string") {
-            store.handleApprovalResolved(msg.approvalId, msg.resolvedApprovalIds as string[] | undefined, at);
-          }
-          void queryClient.invalidateQueries({ queryKey: ["tasks"] });
           break;
         case "elicitation.pending":
           if (msg.item) store.handleElicitationPending(msg.item as PendingElicitationItem, at);

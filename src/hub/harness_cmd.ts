@@ -387,6 +387,7 @@ export function buildHarnessCommand(
       const args = [
         "-p",
         ...(structuredJson ? ["--mode=json"] : []),
+        ...(isReadOnly ? [] : ["--yolo"]),
         `--cwd=${ctx.root}`,
         ...isolationFlags,
         ...(model && model !== "default" ? [`--model=${model}`] : []),

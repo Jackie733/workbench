@@ -157,7 +157,7 @@ describe("Workbench v7 Browser E2E", () => {
       id: "headless_cli",
       canHandle: () => true,
       resolveSpawn: () => ({ command: "true", args: [], displayCommand: "mock", stdioPipe: false }),
-      capabilities: () => ({ steerMode: "native_mid_turn", interactiveApproval: false, tokenStreaming: true, nativeResume: true }),
+      capabilities: () => ({ steerMode: "native_mid_turn", tokenStreaming: true, nativeResume: true }),
       attach: (_child, options) => {
         const done = (async () => {
           options.onTraceEvent({
@@ -169,6 +169,10 @@ describe("Workbench v7 Browser E2E", () => {
             summary: "编辑 hello.ts",
             filesTouched: ["hello.ts"],
           });
+          if (!options.onApprovalRequest?.({ protocol: "acp", kind: "file_write", paths: ["hello.ts"], cwd: options.cwd })) {
+            options.onReplyText("无法写入 hello.ts。");
+            return { exitCode: 1 };
+          }
           fs.writeFileSync(path.join(options.cwd, "hello.ts"), "export const greeting = 'v7';\n", "utf8");
           editedWorktree = options.cwd;
           options.onTraceEvent({
@@ -185,7 +189,7 @@ describe("Workbench v7 Browser E2E", () => {
         })();
         return {
           driverId: "headless_cli",
-          capabilities: { steerMode: "native_mid_turn", interactiveApproval: false, tokenStreaming: true, nativeResume: true },
+          capabilities: { steerMode: "native_mid_turn", tokenStreaming: true, nativeResume: true },
           done,
           cancel: () => {},
           steer: async () => ({ accepted: true, mode: "native_mid_turn" as const }),
@@ -224,6 +228,7 @@ describe("Workbench v7 Browser E2E", () => {
       await page.waitForSelector('[data-testid="wb-sidebar"]');
       await page.waitForSelector('[data-testid="new-task-canvas"]');
       await page.waitForSelector('[data-testid="composer-input"]');
+      expect(await page.$('[data-testid="composer-perm-btn"]')).toBeNull();
       expect(await page.$eval("#wb-right-panel", (panel) => [panel.hasAttribute("inert"), panel.getBoundingClientRect().width]))
         .toEqual([true, 0]);
 
@@ -612,7 +617,6 @@ describe("Workbench v7 Browser E2E", () => {
       resolveSpawn: () => ({ command: "true", args: [], displayCommand: "mock", stdioPipe: false }),
       capabilities: () => ({
         steerMode: "native_mid_turn",
-        interactiveApproval: false,
         tokenStreaming: true,
         nativeResume: true,
       }),
@@ -625,7 +629,6 @@ describe("Workbench v7 Browser E2E", () => {
           driverId: "headless_cli",
           capabilities: {
             steerMode: "native_mid_turn",
-            interactiveApproval: false,
             tokenStreaming: true,
             nativeResume: true,
           },
@@ -783,7 +786,6 @@ describe("Workbench v7 Browser E2E", () => {
       },
       capabilities: () => ({
         steerMode: "native_mid_turn",
-        interactiveApproval: false,
         tokenStreaming: true,
         nativeResume: true,
       }),
@@ -796,7 +798,6 @@ describe("Workbench v7 Browser E2E", () => {
           driverId: "headless_cli",
           capabilities: {
             steerMode: "native_mid_turn",
-            interactiveApproval: false,
             tokenStreaming: true,
             nativeResume: true,
           },
@@ -1040,21 +1041,20 @@ describe("Workbench v7 Browser E2E", () => {
     }
   }, 30_000);
 
-  runTest("wraps long permission approval commands without overflow and renders expandable independent execution step rows", async () => {
+  runTest("answers an agent question and renders expandable independent execution step rows", async () => {
     const repoRoot = makeTempGitRepo();
     await initProject(repoRoot, {
-      name: "StepsAndApprovalDemo",
+      name: "StepsAndElicitationDemo",
       automation: { autoCheck: false, autoHeal: false, autoReview: false },
     });
 
-    const longCommand =
-      'cd /home/tsien/.workbench-hub/worktrees/7c60ef609507/task-f81383a1da && grep -rn "sidebarOpen\\|toggleSidebar\\|setSidebarOpen\\|PanelLeft\\|sidebar" src/web/app.tsx src/web/components/workbench/CenterStage.tsx src/web/stores/uiStore.ts src/web/components/workbench/Sidebar.tsx tests/web/workbench_browser.test.ts';
+    const command = "grep -n sidebar src/web/stores/uiStore.ts";
 
     const mockDriver: HarnessRunDriver = {
       id: "headless_cli",
       canHandle: () => true,
       resolveSpawn: () => ({ command: "true", args: [], displayCommand: "mock", stdioPipe: false }),
-      capabilities: () => ({ steerMode: "native_mid_turn", interactiveApproval: true, tokenStreaming: true, nativeResume: true }),
+      capabilities: () => ({ steerMode: "native_mid_turn", tokenStreaming: true, nativeResume: true }),
       attach: (_child, options) => {
         const done = (async () => {
           options.onDelta("thinking", "先读取 uiStore 并检索相关组件");
@@ -1090,19 +1090,20 @@ describe("Workbench v7 Browser E2E", () => {
             callId: "step-cmd-2",
             toolName: "bash",
             category: "bash",
-            summary: longCommand,
-            inputText: longCommand,
+            summary: command,
+            inputText: command,
           });
           options.onDelta("text", "正在检查侧边栏状态定义。");
 
-          const decision = await options.onApprovalRequest?.({
-            protocol: "acp",
-            kind: "command",
-            toolName: longCommand,
-            title: longCommand,
-            command: longCommand,
-            cwd: options.cwd,
+          const response = await options.onElicitationRequest?.({
+            message: "要检查哪个侧边栏状态？",
+            requestedSchema: {
+              type: "object",
+              properties: { state: { type: "string", title: "状态", enum: ["sidebarOpen", "sidebarClosed"] } },
+              required: ["state"],
+            },
           });
+          const state = response?.action === "accept" ? response.content?.state : undefined;
 
           options.onTraceEvent({
             type: "tool.end",
@@ -1110,9 +1111,8 @@ describe("Workbench v7 Browser E2E", () => {
             callId: "step-cmd-2",
             toolName: "bash",
             category: "bash",
-            summary: longCommand,
-            output: decision?.allowed ? "matched 12 lines" : "denied",
-            isError: !decision?.allowed,
+            summary: command,
+            output: `已检查 ${state}`,
             durationMs: 340,
           });
           options.onReplyText("已完成检查，所有步骤均已独立展示并支持展开查看。");
@@ -1120,7 +1120,7 @@ describe("Workbench v7 Browser E2E", () => {
         })();
         return {
           driverId: "headless_cli",
-          capabilities: { steerMode: "native_mid_turn", interactiveApproval: true, tokenStreaming: true, nativeResume: true },
+          capabilities: { steerMode: "native_mid_turn", tokenStreaming: true, nativeResume: true },
           done,
           cancel: () => {},
           steer: async () => ({ accepted: true, mode: "native_mid_turn" as const }),
@@ -1156,52 +1156,18 @@ describe("Workbench v7 Browser E2E", () => {
       await page.goto(server.url, { waitUntil: "networkidle0" });
       await page.waitForSelector('[data-testid="composer-input"]');
 
-      // Switch to supervised mode so the command triggers a real interactive approval card.
-      await page.click('[data-testid="composer-perm-btn"]');
-      await page.waitForSelector('[role="menu"]');
-      await page.evaluate(() => {
-        const items = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]'));
-        const supervised = items.find((el) => el.textContent?.includes("逐步确认"));
-        supervised?.click();
-      });
-
       await page.type('[data-testid="composer-input"]', "检查侧边栏状态并执行 grep 命令");
       await page.click('[data-testid="composer-send-btn"]');
 
-      // 1. Wait for both the approval card and live independent execution steps to render.
-      await page.waitForSelector('[data-testid^="approval-card-"]', { timeout: 10_000 });
+      // The question and live execution steps are both visible while the run waits for an answer.
+      const questionCard = '[data-testid^="elicitation-card-"]';
+      const question = await page.waitForSelector(questionCard, { timeout: 10_000 });
+      expect(await question!.evaluate((el: Element) => el.textContent)).toContain("要检查哪个侧边栏状态？");
       await page.waitForSelector('[data-testid="live-execution-steps"]', { timeout: 10_000 });
       await page.waitForSelector('[data-testid="execution-step-step-read-1"]', { timeout: 10_000 });
       await page.waitForSelector('[data-testid="execution-step-step-cmd-2"]', { timeout: 10_000 });
 
-      // 2. Assert zero horizontal overflow on the approval card, its command box, and the viewport.
-      const overflowCheck = await page.evaluate(() => {
-        const composer = document.querySelector<HTMLElement>('[data-testid="wb-composer"]');
-        const card = document.querySelector<HTMLElement>('[data-testid^="approval-card-"]');
-        const title = card?.querySelector<HTMLElement>('[data-slot="alert-title"]');
-        const pre = card?.querySelector<HTMLElement>('[data-testid^="approval-command-"]');
-        if (!composer || !card || !title || !pre) return null;
-        const cRect = composer.getBoundingClientRect();
-        const cardRect = card.getBoundingClientRect();
-        const titleRect = title.getBoundingClientRect();
-        const preRect = pre.getBoundingClientRect();
-        return {
-          cardFitsComposer: cardRect.right <= cRect.right + 1 && cardRect.left >= cRect.left - 1,
-          titleFitsCard: titleRect.right <= cardRect.right + 1,
-          preFitsCard: preRect.right <= cardRect.right + 1,
-          preScrollFitsWidth: pre.scrollWidth <= pre.clientWidth + 2,
-          viewportNoOverflow: document.documentElement.scrollWidth <= window.innerWidth + 1,
-        };
-      });
-      expect(overflowCheck).toEqual({
-        cardFitsComposer: true,
-        titleFitsCard: true,
-        preFitsCard: true,
-        preScrollFitsWidth: true,
-        viewportNoOverflow: true,
-      });
-
-      // 3. Verify live execution step row expands & collapses detail, and block collapses & re-expands.
+      // Live rows and the block can be expanded and collapsed before answering.
       await page.click('[data-testid="execution-step-toggle-step-read-1"]');
       await page.waitForSelector('[data-testid="execution-step-detail-step-read-1"]');
       const detailText = await page.$eval(
@@ -1225,14 +1191,15 @@ describe("Workbench v7 Browser E2E", () => {
         return trigger?.textContent?.includes("收起");
       });
 
-      // 4. Approve the command -> run completes and transitions to persisted message with independent step rows.
-      await page.evaluate(() => {
-        const card = document.querySelector<HTMLElement>('[data-testid^="approval-card-"]');
-        const allowBtn = Array.from(card?.querySelectorAll<HTMLButtonElement>("button") ?? []).find((b) =>
-          b.textContent?.includes("允许本次"),
-        );
-        allowBtn?.click();
-      });
+      const choose = await page.waitForFunction((selector: string) =>
+        Array.from(document.querySelectorAll<HTMLButtonElement>(`${selector} button`))
+          .find((button) => button.textContent === "sidebarClosed"), {}, questionCard);
+      await choose.asElement()!.click();
+      const confirm = await page.waitForFunction((selector: string) =>
+        Array.from(document.querySelectorAll<HTMLButtonElement>(`${selector} button`))
+          .find((button) => button.textContent === "确认并继续"), {}, questionCard);
+      await confirm.asElement()!.click();
+      await page.waitForSelector(questionCard, { hidden: true });
 
       await page.waitForFunction(
         () => (document.querySelector('[data-testid="message-feed"]')?.textContent ?? "").includes("所有步骤均已独立展示"),
@@ -1248,7 +1215,7 @@ describe("Workbench v7 Browser E2E", () => {
         '[data-testid="execution-step-detail-step-cmd-2"]',
         (el: Element) => el.textContent ?? "",
       );
-      expect(completedDetail).toContain("matched 12 lines");
+      expect(completedDetail).toContain("已检查 sidebarClosed");
 
       await page.click('[data-testid="message-execution-steps-trigger"]');
       await page.waitForFunction(() => {
@@ -1320,7 +1287,6 @@ describe("Workbench v7 Browser E2E", () => {
       resolveSpawn: () => ({ command: "true", args: [], displayCommand: "mock", stdioPipe: false }),
       capabilities: () => ({
         steerMode: "native_mid_turn",
-        interactiveApproval: false,
         tokenStreaming: true,
         nativeResume: true,
       }),
@@ -1335,7 +1301,6 @@ describe("Workbench v7 Browser E2E", () => {
           driverId: "headless_cli",
           capabilities: {
             steerMode: "native_mid_turn",
-            interactiveApproval: false,
             tokenStreaming: true,
             nativeResume: true,
           },
@@ -1605,7 +1570,7 @@ describe("Workbench v7 Browser E2E", () => {
     const task = await seedLongConversation(repoRoot, "Streaming task", "STREAM-MARKER");
     const stream = Promise.withResolvers<(text: string) => void>();
     const finish = Promise.withResolvers<void>();
-    const capabilities = { steerMode: "native_mid_turn", interactiveApproval: false, tokenStreaming: true, nativeResume: true } as const;
+    const capabilities = { steerMode: "native_mid_turn", tokenStreaming: true, nativeResume: true } as const;
     const mockDriver: HarnessRunDriver = {
       id: "headless_cli",
       canHandle: () => true,

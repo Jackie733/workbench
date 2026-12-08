@@ -14,7 +14,7 @@ Repository: [Jackie733/workbench](https://github.com/Jackie733/workbench).
 
 1. **Resident multi-project control center (`wb start` / `wb open`)**
    - The global `wb` CLI installs onto `$PATH` via `bun link`; a user-level service is the recommended way to host the hub (default port `4318`, data in `~/.workbench-hub/`).
-   - The three-column web command center gives you **live project switching**, a **local directory browser with guided initialization**, pending-approval counters, and agent-run breathing indicators in the left rail.
+   - The three-column web command center gives you **live project switching**, a **local directory browser with guided initialization**, and agent-run breathing indicators in the left rail.
 2. **Multi-harness auto-discovery and stage-based routing**
    - Automatically discovers local `codex`, `qodercn`, `opencode`, `agy` (Antigravity / Gemini CLI), and `omp` installations plus their model catalogs, and lets you append paid models such as OpenCode Go.
    - Ships with `balanced` (recommended default), `sota_first`, and `quota_saver` presets: scarce SOTA quota goes to the low-token, high-leverage `design` and `review` stages, while high-frequency `implement` / `fix` work routes to high-throughput or free models.

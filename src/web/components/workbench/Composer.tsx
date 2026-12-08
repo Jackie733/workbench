@@ -9,7 +9,6 @@ import {
   GitBranch,
   ListPlus,
   Paperclip,
-  Shield,
   Sparkles,
   Square,
 } from "lucide-react";
@@ -17,12 +16,10 @@ import {
   LARGE_PASTE_THRESHOLD_BYTES,
   type DiscoveredSkill,
   type HarnessId,
-  type PendingApprovalItem,
   type PendingElicitationItem,
   type QueuedTurn,
   type ReasoningEffort,
   type TaskInteractionMode,
-  type TaskPermissionMode,
   type AgentRunRecord,
 } from "../../../core/types.ts";
 import { resolveConversationTarget } from "../../../hub/routing.ts";
@@ -71,39 +68,23 @@ const CORE_SLASH_COMMANDS: SlashEntry[] = [
   { kind: "command", id: "compact", label: "/compact", description: "收敛压缩上下文并在新会话继续", insertText: "/compact" },
 ];
 
-const PERMISSION_LABELS: Record<TaskPermissionMode, string> = {
-  sandbox_auto: "沙箱自动",
-  supervised: "逐步确认",
-  full_access: "完全放行",
-};
-
-const PERMISSION_HINTS: Record<TaskPermissionMode, string> = {
-  sandbox_auto: "系统沙箱锁定在 Worktree 内，沙箱内操作不打扰；仅越界时由 Agent 原生请求确认",
-  supervised: "保留系统沙箱，并按各 Agent 原生策略逐步询问",
-  full_access: "不设沙箱、不弹窗（仍禁止 git push）",
-};
-
 export function Composer({
   projectId,
   taskId,
   taskMode,
-  taskPermissionMode,
   taskRuns,
   taskClosed,
   activeRun,
   queuedTurns,
-  pendingApprovals,
   pendingElicitations,
 }: {
   projectId: string | null;
   taskId: string | null;
   taskMode: TaskInteractionMode;
-  taskPermissionMode: TaskPermissionMode;
   taskRuns: AgentRunRecord[];
   taskClosed: boolean;
   activeRun: LiveRunInfo | null;
   queuedTurns: QueuedTurn[];
-  pendingApprovals: PendingApprovalItem[];
   pendingElicitations: PendingElicitationItem[];
 }) {
   const draftKey = taskId ?? `__new__:${projectId ?? "__local__"}`;
@@ -149,7 +130,6 @@ export function Composer({
   }, [mentionQuery, menuIdx]);
 
   const effectiveMode: TaskInteractionMode = taskId ? taskMode : draft.mode;
-  const effectivePerm: TaskPermissionMode = taskId ? taskPermissionMode : draft.permissionMode;
   const isRunning = Boolean(activeRun && activeRun.status === "running");
   const canSteer = Boolean(isRunning && activeRun?.capabilities?.steerMode && activeRun.capabilities.steerMode !== "none");
 
@@ -201,14 +181,6 @@ export function Composer({
     }
   };
 
-  const handlePermissionChange = async (next: TaskPermissionMode) => {
-    patchDraft(draftKey, { permissionMode: next });
-    if (taskId) {
-      await api.updateTask(taskId, { permissionMode: next }, projectId).catch(() => {});
-      invalidateProjectTasks(projectId, taskId);
-    }
-  };
-
   const submitMessage = async (opts: { dispatch?: "send" | "steer" | "queue"; stayNewAfterCreate?: boolean } = {}) => {
     const text = draft.text.trim();
     if (!text || submitting || taskClosed) return;
@@ -220,7 +192,6 @@ export function Composer({
           {
             initialPrompt: text,
             mode: draft.mode,
-            permissionMode: draft.permissionMode,
             useWorktree: draft.useWorktree,
             stagedAttachmentIds,
             mentions: draft.mentions,
@@ -408,7 +379,6 @@ export function Composer({
           <ComposerDock
             projectId={projectId}
             taskId={taskId}
-            pendingApprovals={pendingApprovals}
             pendingElicitations={pendingElicitations}
             queuedTurns={queuedTurns}
             attachments={draft.attachments}
@@ -653,36 +623,6 @@ export function Composer({
                   </MenuPopup>
                 </Menu>
               )}
-
-              {/* 3. Permission Mode */}
-              <Menu>
-                <MenuTrigger
-                  render={
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="ghost"
-                      data-testid="composer-perm-btn"
-                      className="text-muted-foreground"
-                    >
-                      <Shield className="size-3.5 shrink-0" />
-                      <span>{PERMISSION_LABELS[effectivePerm]}</span>
-                    </Button>
-                  }
-                />
-                <MenuPopup align="start" side="top" sideOffset={6} className="min-w-44">
-                  {(["sandbox_auto", "supervised", "full_access"] as const).map((pm) => (
-                    <MenuItem
-                      key={pm}
-                      nativeButton
-                      onClick={() => void handlePermissionChange(pm)}
-                      render={<button type="button" title={PERMISSION_HINTS[pm]} />}
-                    >
-                      <span>{PERMISSION_LABELS[pm]}</span>
-                    </MenuItem>
-                  ))}
-                </MenuPopup>
-              </Menu>
 
               {/* New-task Worktree Toggle */}
               {!taskId && (

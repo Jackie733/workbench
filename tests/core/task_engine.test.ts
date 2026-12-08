@@ -30,6 +30,7 @@ import {
   saveTaskPlan,
   syncTaskWorktreeWithMain,
   updateProjectConfig,
+  updateTaskMeta,
 } from "../../src/core/engine.ts";
 import { mutateTask } from "../../src/core/task_store.ts";
 import { MAX_TASK_MESSAGES, type HarnessId } from "../../src/core/types.ts";
@@ -195,6 +196,24 @@ describe("Workbench v7 Core Task Engine & Worktree Lifecycle", () => {
     const listed = listTasks(repoRoot, { scope: "open" });
     expect(listed.length).toBe(1);
     expect(listed[0]?.hasPlan).toBe(true);
+  });
+
+  test("reads and edits v7 tasks with a legacy permission setting", async () => {
+    const { repoRoot } = makeTempGitRepo();
+    const task = await createTask(repoRoot);
+    const taskFile = path.join(repoRoot, ".workbench", "tasks", task.id, "task.json");
+    const legacy = JSON.stringify({ ...task, schemaVersion: 7, permissionMode: "sandbox_auto" });
+    fs.writeFileSync(taskFile, legacy);
+
+    const detail = getTask(repoRoot, task.id);
+    expect(detail.state.title).toBe(task.title);
+    expect(detail.state).not.toHaveProperty("permissionMode");
+    expect(fs.readFileSync(taskFile, "utf8")).toBe(legacy);
+
+    await updateTaskMeta(repoRoot, task.id, { title: "Renamed legacy task" }, detail.state.revision);
+
+    expect(getTask(repoRoot, task.id).state.title).toBe("Renamed legacy task");
+    expect(JSON.parse(fs.readFileSync(taskFile, "utf8"))).not.toHaveProperty("permissionMode");
   });
 
   test("keeps a legacy reviewer candidate list on disk when saving unrelated fields", async () => {

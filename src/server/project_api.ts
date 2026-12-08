@@ -1,5 +1,5 @@
 import { handleProjectRoutes } from "./project_api/project_routes.ts";
-import { handleRunApprovalRoutes } from "./project_api/run_approval_routes.ts";
+import { handleRunElicitationRoutes } from "./project_api/run_elicitation_routes.ts";
 import { createProjectApiContext, type ProjectApiDeps } from "./project_api/shared.ts";
 import { handleTaskDeliveryRoutes } from "./project_api/task_delivery_routes.ts";
 import { handleTaskRoutes } from "./project_api/task_routes.ts";
@@ -26,7 +26,7 @@ export function createProjectApiHandler(deps: ProjectApiDeps) {
 
     for (const handler of [
       handleProjectRoutes,
-      handleRunApprovalRoutes,
+      handleRunElicitationRoutes,
       handleTaskRoutes,
       handleTaskDeliveryRoutes,
     ]) {

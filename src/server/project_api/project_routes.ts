@@ -26,7 +26,6 @@ export async function handleProjectRoutes(
       ...status,
       skills,
       activeRuns: ctx.executor.listActiveRuns(base),
-      pendingApprovals: ctx.executor.listPendingApprovals(base),
       pendingElicitations: ctx.executor.listPendingElicitations(base),
     });
   }
@@ -112,7 +111,6 @@ export async function handleProjectRoutes(
   if (method === "GET" && pathname === "/api/runs/active") {
     return jsonResponse({
       runs: ctx.executor.listActiveRuns(base),
-      pendingApprovals: ctx.executor.listPendingApprovals(base),
       pendingElicitations: ctx.executor.listPendingElicitations(base),
     });
   }

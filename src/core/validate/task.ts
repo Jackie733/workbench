@@ -18,7 +18,6 @@ import {
 import {
   SLASH_COMMANDS,
   TASK_INTERACTION_MODES,
-  TASK_PERMISSION_MODES,
   TASK_STATUSES,
   TASK_TIERS,
   type QueuedTurn,
@@ -28,7 +27,6 @@ import {
   type TaskIndexFile,
   type TaskInteractionMode,
   type TaskMessage,
-  type TaskPermissionMode,
   type TaskState,
   type TaskStatus,
   type TaskTier,
@@ -182,7 +180,6 @@ export function validateTaskState(raw: unknown): TaskState {
     !(TASK_STATUSES as readonly string[]).includes(String(raw.status)) ||
     !isSafeInt(raw.revision, 1) ||
     !(TASK_INTERACTION_MODES as readonly string[]).includes(String(raw.mode)) ||
-    !(TASK_PERMISSION_MODES as readonly string[]).includes(String(raw.permissionMode)) ||
     !(TASK_TIERS as readonly string[]).includes(String(raw.tier)) ||
     !isRecord(raw.worktree) ||
     typeof raw.worktree.enabled !== "boolean" ||
@@ -209,11 +206,11 @@ export function validateTaskState(raw: unknown): TaskState {
   if (raw.latestReview !== null && raw.latestReview !== undefined) {
     validateReviewReport(raw.latestReview);
   }
+  const { permissionMode: _legacyPermissionMode, ...state } = raw;
   return {
-    ...(raw as unknown as TaskState),
+    ...(state as unknown as TaskState),
     status: raw.status as TaskStatus,
     mode: raw.mode as TaskInteractionMode,
-    permissionMode: raw.permissionMode as TaskPermissionMode,
     tier: raw.tier as TaskTier,
     providerSessions: (raw.providerSessions ?? {}) as TaskState["providerSessions"],
   };

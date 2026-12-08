@@ -4,15 +4,12 @@ import {
   FileCode2,
   HelpCircle,
   Paperclip,
-  ShieldQuestion,
   Sparkles,
   Trash2,
   X,
 } from "lucide-react";
 import type {
-  ApprovalDecision,
   AttachmentMeta,
-  PendingApprovalItem,
   PendingElicitationItem,
   QueuedTurn,
   TaskFileMention,
@@ -26,121 +23,6 @@ import { Button } from "../ui/button.tsx";
 import { ComposerHeader } from "../ui/composer.tsx";
 import { Input } from "../ui/input.tsx";
 import { Label } from "../ui/label.tsx";
-
-function normalizeApprovalHeaderText(value: string): string {
-  return value.replace(/\s+/g, " ").trim();
-}
-
-function isRedundantToolName(toolName: string, title: string, command?: string): boolean {
-  const cleanTool = normalizeApprovalHeaderText(toolName);
-  if (!cleanTool) return true;
-  const cleanTitle = normalizeApprovalHeaderText(title);
-  const cleanCmd = command ? normalizeApprovalHeaderText(command) : "";
-  if (cleanTool === cleanTitle || cleanTitle.startsWith(cleanTool) || cleanTool.startsWith(cleanTitle)) {
-    return true;
-  }
-  if (cleanCmd && (cleanTool === cleanCmd || cleanCmd.startsWith(cleanTool) || cleanTool.startsWith(cleanCmd))) {
-    return true;
-  }
-  return false;
-}
-
-function ApprovalCard({
-  item,
-  projectId,
-}: {
-  item: PendingApprovalItem;
-  projectId: string | null;
-}) {
-  const showToast = useUiStore((s) => s.showToast);
-  const [busy, setBusy] = useState(false);
-
-  const rawTitle = normalizeApprovalHeaderText(item.title || "");
-  const cleanCmd = item.command ? normalizeApprovalHeaderText(item.command) : "";
-  const titleDuplicatesCommand =
-    Boolean(cleanCmd) &&
-    Boolean(rawTitle) &&
-    (rawTitle === cleanCmd ||
-      cleanCmd.startsWith(rawTitle) ||
-      rawTitle.startsWith(cleanCmd.slice(0, Math.min(48, cleanCmd.length))));
-  const displayTitle = titleDuplicatesCommand
-    ? item.kind === "command"
-      ? "执行命令需要权限确认"
-      : item.kind === "file_write"
-        ? "文件写入需要权限确认"
-        : "需要权限确认"
-    : rawTitle || "需要权限确认";
-  const showToolName = !isRedundantToolName(item.toolName, displayTitle, item.command) && !isRedundantToolName(item.toolName, rawTitle, item.command);
-
-  const decide = async (decision: ApprovalDecision) => {
-    setBusy(true);
-    try {
-      await api.resolveApproval(item.runId, item.approvalId, decision, undefined, projectId);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : "提交审批失败", "error");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <Alert
-      variant="warning"
-      data-testid={`approval-card-${item.approvalId}`}
-      className="min-w-0 overflow-hidden text-xs"
-    >
-      <ShieldQuestion />
-      <AlertTitle className="flex min-w-0 items-center justify-between gap-2">
-        <span className="flex min-w-0 flex-1 items-center gap-1.5">
-          <span className="min-w-0 truncate" title={rawTitle || displayTitle}>
-            {displayTitle}
-          </span>
-          <Badge size="sm" variant={item.riskLevel === "high" ? "error" : "warning"} className="shrink-0">
-            {item.riskLevel === "high" ? "高风险" : "中风险"}
-          </Badge>
-        </span>
-        {showToolName && (
-          <span
-            className="max-w-[160px] shrink-0 truncate font-mono text-[11px] font-normal text-muted-foreground"
-            title={item.toolName}
-          >
-            {item.toolName}
-          </span>
-        )}
-      </AlertTitle>
-      <AlertDescription className="min-w-0 gap-2 text-foreground/85">
-        <p className="break-words">{item.reason}</p>
-        {item.command && (
-          <pre
-            data-testid={`approval-command-${item.approvalId}`}
-            className="max-h-28 w-full max-w-full overflow-auto whitespace-pre-wrap break-all rounded-lg border border-border/70 bg-background/80 px-2.5 py-1.5 font-mono text-[11px] leading-relaxed"
-          >
-            {item.command}
-          </pre>
-        )}
-        {!item.command && item.paths && item.paths.length > 0 && (
-          <div className="max-h-24 w-full max-w-full overflow-auto break-all rounded-lg border border-border/70 bg-background/80 px-2.5 py-1.5 font-mono text-[11px] leading-relaxed">
-            {item.paths.join("\n")}
-          </div>
-        )}
-        <div className="flex flex-wrap gap-1.5">
-          <Button size="xs" disabled={busy} onClick={() => void decide("allow_once")}>
-            允许本次
-          </Button>
-          <Button size="xs" variant="outline" disabled={busy} onClick={() => void decide("allow_for_run")}>
-            本轮同类放行
-          </Button>
-          <Button size="xs" variant="outline" disabled={busy} onClick={() => void decide("allow_all_for_run")}>
-            本轮全部放行
-          </Button>
-          <Button size="xs" variant="destructive" disabled={busy} onClick={() => void decide("deny")}>
-            拒绝
-          </Button>
-        </div>
-      </AlertDescription>
-    </Alert>
-  );
-}
 
 function ElicitationCard({
   item,
@@ -224,7 +106,6 @@ function ElicitationCard({
 export function ComposerDock({
   projectId,
   taskId,
-  pendingApprovals,
   pendingElicitations,
   queuedTurns,
   attachments,
@@ -236,7 +117,6 @@ export function ComposerDock({
 }: {
   projectId: string | null;
   taskId: string | null;
-  pendingApprovals: PendingApprovalItem[];
   pendingElicitations: PendingElicitationItem[];
   queuedTurns: QueuedTurn[];
   attachments: AttachmentMeta[];
@@ -249,7 +129,6 @@ export function ComposerDock({
   const showToast = useUiStore((s) => s.showToast);
 
   const hasContent =
-    pendingApprovals.length > 0 ||
     pendingElicitations.length > 0 ||
     queuedTurns.length > 0 ||
     attachments.length > 0 ||
@@ -281,10 +160,6 @@ export function ComposerDock({
 
   return (
     <ComposerHeader data-testid="composer-dock" className="gap-2">
-      {pendingApprovals.map((item) => (
-        <ApprovalCard key={item.approvalId} item={item} projectId={projectId} />
-      ))}
-
       {pendingElicitations.map((item) => (
         <ElicitationCard key={item.elicitationId} item={item} projectId={projectId} />
       ))}

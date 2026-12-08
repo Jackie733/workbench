@@ -1,9 +1,9 @@
 import type { ChildProcess } from "node:child_process";
 import { StringDecoder } from "node:string_decoder";
-import type { RunTokenUsage, TaskPermissionMode } from "../core/types.ts";
+import type { RunTokenUsage } from "../core/types.ts";
 import { createReplySegmentTracker } from "../core/reply_segments.ts";
 import { sanitizeOutput } from "../core/validate.ts";
-import type { ApprovalEvaluationResult, ApprovalRequestInput } from "./approval_broker.ts";
+import type { RunApprovalHandler } from "./approval_policy.ts";
 import type { RunPermissionPolicy, SteerResult } from "./drivers/types.ts";
 import {
   classifyToolName,
@@ -25,7 +25,6 @@ export interface CodexAppServerOptions {
   resumedSessionId?: string;
   readOnly?: boolean;
   permissionPolicy?: RunPermissionPolicy;
-  permissionMode?: TaskPermissionMode;
   writableRoots?: string[];
   onActivity?: () => void;
   onSessionId?: (sessionId: string) => void;
@@ -36,7 +35,7 @@ export interface CodexAppServerOptions {
   onReplyText?: (text: string) => void;
   onDisplayText?: (text: string) => void;
   onWarning?: (line: string) => void;
-  onApprovalRequest?: (req: ApprovalRequestInput) => Promise<ApprovalEvaluationResult>;
+  onApprovalRequest?: RunApprovalHandler;
 }
 
 export interface CodexAppServerHandle {
@@ -58,7 +57,6 @@ const COMMAND_APPROVAL_METHODS = new Set([
 const FILE_CHANGE_APPROVAL_METHODS = new Set(["item/fileChange/requestApproval", "applyPatchApproval"]);
 
 export type CodexNativeSandboxMode = "read-only" | "workspace-write" | "danger-full-access";
-export type CodexNativeApprovalPolicy = "untrusted" | "on-request" | "never";
 export type CodexNativeSandboxPolicy =
   | { type: "dangerFullAccess" }
   | { type: "readOnly"; networkAccess: boolean }
@@ -72,12 +70,10 @@ export type CodexNativeSandboxPolicy =
 
 export function resolveCodexNativePolicies(
   policy: RunPermissionPolicy,
-  permissionMode: TaskPermissionMode = "sandbox_auto",
-  cwd: string,
   extraWritableRoots: string[] = [],
 ): {
   sandbox: CodexNativeSandboxMode;
-  approvalPolicy: CodexNativeApprovalPolicy;
+  approvalPolicy: "never";
   sandboxPolicy: CodexNativeSandboxPolicy;
 } {
   if (policy === "active_review") {
@@ -100,30 +96,11 @@ export function resolveCodexNativePolicies(
       },
     };
   }
-  if (permissionMode === "full_access") {
-    return {
-      sandbox: "danger-full-access",
-      approvalPolicy: "never",
-      sandboxPolicy: { type: "dangerFullAccess" },
-    };
-  }
-  const writableRoots = Array.from(new Set([cwd, ...extraWritableRoots].filter(Boolean)));
   return {
-    sandbox: "workspace-write",
-    approvalPolicy: permissionMode === "supervised" ? "untrusted" : "on-request",
-    sandboxPolicy: {
-      type: "workspaceWrite",
-      writableRoots,
-      networkAccess: false,
-      excludeTmpdirEnvVar: false,
-      excludeSlashTmp: false,
-    },
+    sandbox: "danger-full-access",
+    approvalPolicy: "never",
+    sandboxPolicy: { type: "dangerFullAccess" },
   };
-}
-
-function mapApprovalToCodexDecision(result: ApprovalEvaluationResult): "accept" | "decline" {
-  if (!result.allowed) return "decline";
-  return "accept";
 }
 
 function resolvePermissionPolicy(options: CodexAppServerOptions): RunPermissionPolicy {
@@ -253,7 +230,6 @@ export function driveCodexAppServerProcess(
   let turnActive = false;
   let turnCompleted = false;
   const policy = resolvePermissionPolicy(options);
-  const permissionMode: TaskPermissionMode = options.permissionMode ?? "sandbox_auto";
   let turnIndex = 0;
   let lineBuf = "";
   let latestUsage: RunTokenUsage | undefined;
@@ -322,67 +298,15 @@ export function driveCodexAppServerProcess(
             : typeof startedItem?.cwd === "string" && startedItem.cwd.trim()
               ? startedItem.cwd.trim()
               : undefined;
-        const nativeReason =
-          typeof params.reason === "string" && params.reason.trim() ? params.reason.trim() : undefined;
-        let reqInput: ApprovalRequestInput;
-        if (isCommand) {
-          const command = extractCodexCommand(params, startedItem);
-          const extraPaths = extractCodexFilePaths(params, startedItem);
-          reqInput = {
-            protocol: "codex",
-            kind: "command",
-            toolName: "exec",
-            title: command || method,
-            ...(command ? { command } : {}),
-            ...(extraPaths.length > 0 ? { paths: extraPaths } : {}),
-            ...(nativeReason ? { reason: nativeReason } : {}),
-            ...(reqCwd ? { cwd: reqCwd } : {}),
-            rawInput: params,
-          };
-        } else {
-          const paths = extractCodexFilePaths(params, startedItem);
-          reqInput = {
-            protocol: "codex",
-            kind: "file_write",
-            toolName: "file_change",
-            title: paths[0] ? `file_change: ${paths[0]}` : method,
-            ...(paths.length > 0 ? { paths } : {}),
-            ...(nativeReason ? { reason: nativeReason } : {}),
-            ...(reqCwd ? { cwd: reqCwd } : {}),
-            rawInput: params,
-          };
-        }
-        let result: ApprovalEvaluationResult;
-        try {
-          result = await options.onApprovalRequest(reqInput);
-        } catch {
-          result = {
-            allowed: false,
-            tier: "L2",
-            resolution: "auto_denied",
-            ruleKey: "deny:broker_error",
-          };
-        }
+        const allowed = isCommand
+          ? options.onApprovalRequest({ protocol: "codex", kind: "command", command: extractCodexCommand(params, startedItem) })
+          : options.onApprovalRequest({
+              protocol: "codex",
+              kind: "file_write",
+              ...(policy === "read_only" ? { paths: extractCodexFilePaths(params, startedItem), cwd: reqCwd } : {}),
+            });
         if (closed || cancelled) return;
-        writeJsonLine({
-          jsonrpc: "2.0",
-          id,
-          result: { decision: mapApprovalToCodexDecision(result) },
-        });
-        // 仅人类在 L3 交互审批中拒绝并填写指导理由时才通过 turn/steer 回传，L2 策略自动拒绝不伪造用户引导。
-        if (
-          !result.allowed &&
-          result.tier === "L3" &&
-          result.resolution === "denied" &&
-          result.reason?.trim() &&
-          threadId &&
-          turnId
-        ) {
-          void sendRequest("turn/steer", {
-            threadId, expectedTurnId: turnId,
-            input: [{ type: "text", text: `审批拒绝理由：${result.reason.trim()}` }],
-          }).catch((error) => { options.onWarning?.(`拒绝理由发送失败：${String(error)}`); });
-        }
+        writeJsonLine({ jsonrpc: "2.0", id, result: { decision: allowed ? "accept" : "decline" } });
         return;
       }
       writeJsonLine({
@@ -867,7 +791,7 @@ export function driveCodexAppServerProcess(
         sandbox: sandboxMode,
         approvalPolicy,
         sandboxPolicy,
-      } = resolveCodexNativePolicies(policy, permissionMode, options.cwd, options.writableRoots);
+      } = resolveCodexNativePolicies(policy, options.writableRoots);
 
       let threadResult: Record<string, unknown> | null = null;
       if (options.resumedSessionId) {

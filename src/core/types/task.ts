@@ -10,9 +10,6 @@ export type TaskStatus = (typeof TASK_STATUSES)[number];
 export const TASK_INTERACTION_MODES = ["auto", "plan"] as const;
 export type TaskInteractionMode = (typeof TASK_INTERACTION_MODES)[number];
 
-export const TASK_PERMISSION_MODES = ["sandbox_auto", "supervised", "full_access"] as const;
-export type TaskPermissionMode = (typeof TASK_PERMISSION_MODES)[number];
-
 export const TASK_TIERS = ["standard", "sota"] as const;
 export type TaskTier = (typeof TASK_TIERS)[number];
 
@@ -120,7 +117,6 @@ export interface TaskState {
   status: TaskStatus;
   revision: number;
   mode: TaskInteractionMode;
-  permissionMode: TaskPermissionMode;
   tier: TaskTier;
   worktree: TaskWorktreeState;
   messages: TaskMessage[];
@@ -168,7 +164,6 @@ export interface TaskIndexFile {
 export interface TaskSummary extends TaskIndexEntry {
   derivedStatus: TaskDerivedStatus;
   isRunning: boolean;
-  waitingApprovalCount: number;
   waitingElicitationCount: number;
 }
 
@@ -181,7 +176,6 @@ export interface TaskDetail {
   reviewStale: boolean;
   currentCodeTreeHash: string | null;
   isRunning: boolean;
-  waitingApprovalCount: number;
   waitingElicitationCount: number;
 }
 

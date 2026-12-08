@@ -5,11 +5,10 @@ import type {
   ElicitationResponsePayload,
   ReasoningEffort,
   RunTokenUsage,
-  TaskPermissionMode,
 } from "../../core/types.ts";
 import { createReplySegmentTracker } from "../../core/reply_segments.ts";
 import { sanitizeOutput } from "../../core/validate.ts";
-import type { ApprovalEvaluationResult, ApprovalRequestInput } from "../approval_broker.ts";
+import type { RunApprovalHandler } from "../approval_policy.ts";
 import type { ElicitationRequestInput } from "../elicitation_broker.ts";
 import { buildHarnessIsolationArgs } from "../harness_cmd.ts";
 import {
@@ -43,7 +42,6 @@ export interface AcpSessionOptions {
   resumedSessionId?: string;
   readOnly?: boolean;
   permissionPolicy?: RunPermissionPolicy;
-  permissionMode?: TaskPermissionMode;
   osSandboxActive?: boolean;
   modelInfo?: DiscoveredModel;
   onActivity?: () => void;
@@ -55,7 +53,7 @@ export interface AcpSessionOptions {
   onReplyText?: (text: string) => void;
   onDisplayText?: (text: string) => void;
   onWarning?: (line: string) => void;
-  onApprovalRequest?: (req: ApprovalRequestInput) => Promise<ApprovalEvaluationResult>;
+  onApprovalRequest?: RunApprovalHandler;
   onElicitationRequest?: (req: ElicitationRequestInput) => Promise<ElicitationResponsePayload>;
 }
 
@@ -128,20 +126,16 @@ function toApprovalKind(permClass: ToolPermissionClass): ApprovalKind {
 }
 
 /**
- * 按任务权限模式选择 ACP 原生会话模式候选（按优先级），取 Agent 宣告中第一个可用值。
- * qodercn: default / acceptEdits / auto / dontAsk / yolo；opencode: build / plan。
+ * 从 Agent 宣告的会话模式中选择当前操作支持的第一个候选。
+ * 写入运行使用 Qoder 的 `yolo` 或 OpenCode 的 `build`。
  */
 export function resolveAcpNativeModeCandidates(
   policy: RunPermissionPolicy,
-  permissionMode: TaskPermissionMode,
   osSandboxActive: boolean,
 ): string[] {
   if (policy === "active_review") return osSandboxActive ? ["plan", "yolo", "dontAsk"] : ["plan", "dontAsk"];
   if (policy === "read_only") return ["plan", "default"];
-  if (permissionMode === "full_access") return ["yolo", "build"];
-  if (permissionMode === "supervised") return ["default", "build"];
-  // sandbox_auto：系统沙箱已锁定写边界时沙箱内全放行；否则交给原生安全分类器。
-  return osSandboxActive ? ["yolo", "build"] : ["auto", "acceptEdits", "build"];
+  return ["yolo", "build"];
 }
 
 function isDeniedByPolicy(policy: RunPermissionPolicy, kind: ToolPermissionClass): boolean {
@@ -352,42 +346,21 @@ export function driveAcpProcess(
       opts.find((o) => o?.kind === "allow_once" && typeof o.optionId === "string");
 
     if (options.onApprovalRequest) {
-      const permClass = classifyPermission(rawKind, title);
-      const approvalKind = toApprovalKind(permClass);
-      const toolName = title || rawKind || "tool";
+      const kind = toApprovalKind(classifyPermission(rawKind, title));
       const rawInput = toolCall.rawInput !== undefined ? toolCall.rawInput : cachedTool?.rawInput;
-      const command = extractCommandFromRawInput(rawInput) ?? cachedTool?.command;
-      const paths = Array.from(
-        new Set([
-          ...extractTouchedFiles(toolName, rawInput).all,
-          ...extractLocations(toolCall.locations),
-          ...(cachedTool?.files ?? []),
-        ]),
-      );
-
-      let result: ApprovalEvaluationResult;
-      try {
-        result = await options.onApprovalRequest({
-          protocol: "acp",
-          kind: approvalKind,
-          toolName,
-          title,
-          ...(command ? { command } : {}),
-          ...(paths.length > 0 ? { paths } : {}),
-          ...(rawInput !== undefined ? { rawInput } : {}),
-        });
-      } catch {
-        result = {
-          allowed: false,
-          tier: "L2",
-          resolution: "auto_denied",
-          ruleKey: "deny:broker_error",
-        };
-      }
+      const command = kind === "command" ? extractCommandFromRawInput(rawInput) ?? cachedTool?.command : undefined;
+      const paths = policy === "read_only" && kind === "file_write"
+        ? [
+            ...extractTouchedFiles(title, rawInput).all,
+            ...extractLocations(toolCall.locations),
+            ...(cachedTool?.files ?? []),
+          ]
+        : undefined;
+      const allowed = options.onApprovalRequest({ protocol: "acp", kind, command, paths });
 
       if (closed || cancelled) return;
 
-      if (result.allowed) {
+      if (allowed) {
         const allowOpt = selectAllowOption();
         if (allowOpt && typeof allowOpt.optionId === "string") {
           writeJsonLine({
@@ -401,11 +374,6 @@ export function driveAcpProcess(
         return;
       }
 
-      // 仅人类在 L3 交互审批中明确拒绝并填写指导理由时，才将理由作为引导回传给模型；
-      // L2 策略自动拒绝（auto_denied）绝不注入 pendingSteers，避免在回合结束后凭空触发隐形第二轮。
-      if (result.tier === "L3" && result.resolution === "denied" && result.reason?.trim()) {
-        pendingSteers.push({ steerId: `approval-${String(id)}`, text: `审批拒绝理由：${result.reason.trim()}` });
-      }
       const rejectOpt = opts.find((o) => o?.kind === "reject_once" && typeof o.optionId === "string");
       if (!cancelled && rejectOpt && typeof rejectOpt.optionId === "string") {
         writeJsonLine({
@@ -881,7 +849,6 @@ export function driveAcpProcess(
           : [];
         const desiredMode = resolveAcpNativeModeCandidates(
           policy,
-          options.permissionMode ?? "sandbox_auto",
           options.osSandboxActive === true,
         ).find((m) => availableModes.includes(m));
         if (desiredMode && modeConfig.currentValue !== desiredMode) {
@@ -1117,7 +1084,6 @@ export function driveAcpProcess(
 
 const ACP_CAPABILITIES: DriverCapabilities = {
   steerMode: "cancel_and_continue",
-  interactiveApproval: true,
   tokenStreaming: true,
   nativeResume: true,
   osSandbox: "none",
@@ -1187,7 +1153,6 @@ function mapAcpAttachOptions(options: DriverAttachOptions): AcpSessionOptions {
     resumedSessionId: options.resumedSessionId,
     readOnly: options.readOnly,
     ...(options.permissionPolicy ? { permissionPolicy: options.permissionPolicy } : {}),
-    ...(options.permissionMode ? { permissionMode: options.permissionMode } : {}),
     ...(options.osSandboxActive ? { osSandboxActive: true } : {}),
     ...(options.targetModelInfo ? { modelInfo: options.targetModelInfo } : {}),
     onActivity: options.onActivity,

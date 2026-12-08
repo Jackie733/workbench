@@ -1,6 +1,5 @@
 import type {
   AgentRunRecord,
-  ApprovalDecision,
   AttachmentMeta,
   CascadeSyncItemResult,
   CommitInfo,
@@ -10,7 +9,6 @@ import type {
   GitRemoteProvider,
   ModelTarget,
   OutputLanguage,
-  PendingApprovalItem,
   PendingElicitationItem,
   PrivacyMode,
   ProjectAutomationConfig,
@@ -27,7 +25,6 @@ import type {
   TaskDiffStats,
   TaskFileMention,
   TaskInteractionMode,
-  TaskPermissionMode,
   TaskPrLink,
   TaskSummary,
   TaskTier,
@@ -45,7 +42,6 @@ export interface HubProjectSummary {
   openCount: number;
   attentionCount: number;
   runningCount: number;
-  waitingApprovalCount: number;
   routing: RoutingConfig | null;
 }
 
@@ -67,11 +63,9 @@ export interface LiveRunInfo {
   durationMs: number;
   capabilities?: {
     steerMode: "native_mid_turn" | "cancel_and_continue" | "none";
-    interactiveApproval: boolean;
     tokenStreaming: boolean;
     nativeResume: boolean;
   };
-  waitingApprovalCount: number;
   waitingElicitationCount: number;
 }
 
@@ -83,7 +77,6 @@ export interface HubStateResponse {
   routing: RoutingConfig | null;
   outputLanguage: OutputLanguage;
   activeRuns: LiveRunInfo[];
-  pendingApprovals: PendingApprovalItem[];
   pendingElicitations: PendingElicitationItem[];
   cooldownCount: number;
 }
@@ -94,7 +87,6 @@ export interface ProjectStatusResponse {
   project: ProjectMetadata | null;
   skills: DiscoveredSkill[];
   activeRuns: LiveRunInfo[];
-  pendingApprovals: PendingApprovalItem[];
   pendingElicitations: PendingElicitationItem[];
 }
 
@@ -260,7 +252,6 @@ export const api = {
       title?: string;
       initialPrompt?: string;
       mode?: TaskInteractionMode;
-      permissionMode?: TaskPermissionMode;
       tier?: TaskTier;
       useWorktree?: boolean;
       stagedAttachmentIds?: string[];
@@ -278,7 +269,7 @@ export const api = {
     reqJson<TaskDetailResponse>(projectUrl(`/api/tasks/${encodeURIComponent(taskId)}`, projectId)),
   updateTask: (
     taskId: string,
-    patch: { title?: string; mode?: TaskInteractionMode; permissionMode?: TaskPermissionMode; tier?: TaskTier; expectedRevision?: number },
+    patch: { title?: string; mode?: TaskInteractionMode; tier?: TaskTier; expectedRevision?: number },
     projectId?: string | null,
   ) =>
     reqJson<{ detail: TaskDetail }>(projectUrl(`/api/tasks/${encodeURIComponent(taskId)}`, projectId), {
@@ -412,12 +403,7 @@ export const api = {
       { method: "DELETE" },
     ),
 
-  // Approvals & Elicitations
-  resolveApproval: (runId: string, approvalId: string, decision: ApprovalDecision, reason?: string, projectId?: string | null) =>
-    reqJson<Record<string, unknown>>(
-      projectUrl(`/api/runs/${encodeURIComponent(runId)}/approvals/${encodeURIComponent(approvalId)}`, projectId),
-      { method: "POST", body: JSON.stringify({ decision, reason }) },
-    ),
+  // Elicitations
   resolveElicitation: (runId: string, elicitationId: string, payload: ElicitationResponsePayload, projectId?: string | null) =>
     reqJson<Record<string, unknown>>(
       projectUrl(`/api/runs/${encodeURIComponent(runId)}/elicitations/${encodeURIComponent(elicitationId)}`, projectId),

@@ -47,7 +47,6 @@ import {
   type HarnessId,
   type ModelTarget,
   type OutputLanguage,
-  type PendingApprovalItem,
   type PendingElicitationItem,
   type RunDispatchReason,
   type RunHandoffMode,
@@ -57,11 +56,10 @@ import {
   type SteerMode,
   type TaskFileMention,
   type TaskInteractionMode,
-  type TaskPermissionMode,
   type TaskState,
 } from "../core/types.ts";
 import { clipHeadTailUtf8, sanitizeOutput } from "../core/validate.ts";
-import { ApprovalBroker, type ResolveApprovalInput } from "./approval_broker.ts";
+import { createRunApprovalPolicy } from "./approval_policy.ts";
 import { buildAgentGitGuardEnv, wrapSpawnWithOsSandbox } from "./sandbox_guard.ts";
 import { discoverHarnesses } from "./discovery.ts";
 import { shouldFallbackToHeadless } from "./drivers/headless_driver.ts";
@@ -111,7 +109,6 @@ export interface LiveRunHandle {
   rawLog: string;
   traceEvents: RunTraceEvent[];
   cancelled: boolean;
-  waitingApprovalCount: number;
   waitingElicitationCount: number;
 }
 
@@ -206,7 +203,6 @@ export class HubExecutor {
   private readonly driverRegistry: RunDriverRegistry;
   private readonly getHubPreferences: NonNullable<HubExecutorOptions["getHubPreferences"]>;
   private readonly harnessProbe: () => Promise<HarnessInfo[]>;
-  private readonly approvalBroker: ApprovalBroker;
   private readonly elicitationBroker: ElicitationBroker;
   private harnessesCache: { at: number; items: HarnessInfo[] } | null = null;
   private dispatchSeqCounter = 0;
@@ -230,19 +226,6 @@ export class HubExecutor {
     if (options.onBroadcast) {
       this.listeners.add(options.onBroadcast);
     }
-
-    this.approvalBroker = new ApprovalBroker({
-      onPendingCountChanged: (runId, nextCount) => {
-        const handle = this.runs.get(runId);
-        if (handle) handle.waitingApprovalCount = nextCount;
-      },
-      onRequested: (item, waitingCount) => {
-        this.emit({ type: "approval.pending", item, waitingApprovalCount: waitingCount });
-      },
-      onResolved: (payload) => {
-        this.emit({ type: "approval.resolved", ...payload });
-      },
-    });
 
     this.elicitationBroker = new ElicitationBroker({
       onPendingCountChanged: (runId, nextCount) => {
@@ -346,15 +329,14 @@ export class HubExecutor {
 
   getRuntimeSignalsForRoot(root: string): Map<
     string,
-    { isRunning: boolean; waitingApprovalCount: number; waitingElicitationCount: number }
+    { isRunning: boolean; waitingElicitationCount: number }
   > {
     const base = canonicalRoot(root);
-    const map = new Map<string, { isRunning: boolean; waitingApprovalCount: number; waitingElicitationCount: number }>();
+    const map = new Map<string, { isRunning: boolean; waitingElicitationCount: number }>();
     for (const handle of this.runs.values()) {
       if (handle.root !== base || handle.status !== "running") continue;
       map.set(handle.taskId, {
         isRunning: true,
-        waitingApprovalCount: handle.waitingApprovalCount,
         waitingElicitationCount: handle.waitingElicitationCount,
       });
     }
@@ -363,7 +345,7 @@ export class HubExecutor {
       if (!key.startsWith(prefix)) continue;
       const tid = key.slice(prefix.length);
       if (!map.has(tid)) {
-        map.set(tid, { isRunning: true, waitingApprovalCount: 0, waitingElicitationCount: 0 });
+        map.set(tid, { isRunning: true, waitingElicitationCount: 0 });
       }
     }
     return map;
@@ -385,7 +367,6 @@ export class HubExecutor {
     exitCode: number | null;
     durationMs: number;
     capabilities?: DriverCapabilities;
-    waitingApprovalCount: number;
     waitingElicitationCount: number;
   }> {
     const base = root ? canonicalRoot(root) : null;
@@ -409,19 +390,10 @@ export class HubExecutor {
         exitCode: h.exitCode,
         durationMs: Date.now() - h.startedAt,
         ...(h.capabilities ? { capabilities: h.capabilities } : {}),
-        waitingApprovalCount: h.waitingApprovalCount,
         waitingElicitationCount: h.waitingElicitationCount,
       });
     }
     return out;
-  }
-
-  listPendingApprovals(root?: string): PendingApprovalItem[] {
-    return this.approvalBroker.listPendingApprovals(root ? { root: canonicalRoot(root) } : undefined);
-  }
-
-  resolveApproval(input: ResolveApprovalInput) {
-    return this.approvalBroker.resolveApproval(input);
   }
 
   listPendingElicitations(root?: string): PendingElicitationItem[] {
@@ -493,7 +465,6 @@ export class HubExecutor {
     const handle = this.runs.get(activeId);
     if (!handle || handle.status !== "running") return false;
     handle.cancelled = true;
-    this.approvalBroker.clearRun(activeId);
     this.elicitationBroker.clearRun(activeId);
     try {
       handle.session?.cancel();
@@ -512,7 +483,6 @@ export class HubExecutor {
     for (const handle of this.runs.values()) {
       if (handle.status === "running") {
         handle.cancelled = true;
-        this.approvalBroker.clearRun(handle.runId);
         this.elicitationBroker.clearRun(handle.runId);
         killProcessGroup(handle.child);
       }
@@ -814,24 +784,15 @@ export class HubExecutor {
     };
     const driverPlan = this.driverRegistry.resolve(resolveCtx);
     const driver = driverPlan.driver;
-    const permissionMode: TaskPermissionMode = task.permissionMode ?? "sandbox_auto";
     const taskDir = path.join(base, ".workbench", "tasks", opts.taskId);
-    const sandboxWriteRoots = isReadOnly
-      ? [taskDir]
-      : [codeRoot, taskDir];
-    // The outer sandbox also constrains native approval escalations and shared Git metadata.
-    // Native Review is strictly read-only with approvalPolicy=never.
-    // Plan needs a writable task directory, and write runs need Git metadata protection.
+    // Only Plan and Review need containment. Codex Review has its own read-only sandbox.
     const nativeReadOnlyReview = driverPlan.capabilities.osSandbox === "native" && opts.action === "review";
-    const wantsHubSandbox = !nativeReadOnlyReview && (isReadOnly || permissionMode !== "full_access");
+    const wantsHubSandbox = isReadOnly && !nativeReadOnlyReview;
     const sandboxed = wantsHubSandbox
       ? wrapSpawnWithOsSandbox(driverPlan.spawn, {
-          readOnly: isReadOnly,
-          allowedWriteRoots: sandboxWriteRoots,
-          readOnlyRoots: [
-            ...(isReadOnly ? [codeRoot] : []),
-            ...resolveGitCommonDirs(codeRoot),
-          ],
+          readOnly: true,
+          allowedWriteRoots: [taskDir],
+          readOnlyRoots: [codeRoot, ...resolveGitCommonDirs(codeRoot)],
         })
       : { spawn: driverPlan.spawn, wrapped: false };
     if (wantsHubSandbox && !sandboxed.wrapped) {
@@ -892,7 +853,6 @@ export class HubExecutor {
       rawLog: `$ ${spawnSpec.displayCommand}\n`,
       traceEvents: [],
       cancelled: false,
-      waitingApprovalCount: 0,
       waitingElicitationCount: 0,
     };
     this.runs.set(runId, handle);
@@ -959,17 +919,6 @@ export class HubExecutor {
     let authoritativeTurnsCount: number | undefined;
     let spawnErrorMsg: string | undefined;
 
-    this.approvalBroker.registerRun({
-      runId,
-      root: base,
-      codeRoot,
-      taskId: opts.taskId,
-      action: opts.action,
-      permissionPolicy,
-      permissionMode,
-      harness: target.harness,
-      osSandboxActive,
-    });
     this.elicitationBroker.registerRun({
       runId,
       root: base,
@@ -1006,7 +955,6 @@ export class HubExecutor {
       resumedSessionId: canResume ? existingCursor?.sessionId : undefined,
       readOnly: isReadOnly,
       permissionPolicy,
-      permissionMode,
       osSandboxActive,
       writableRoots: [taskDir],
       structuredJsonEnabled: true,
@@ -1041,19 +989,17 @@ export class HubExecutor {
       onWarning: (msg) => {
         appendLog(`\n[warning] ${msg}\n`);
       },
-      onApprovalRequest: async (req) => {
-        return this.approvalBroker.evaluate(runId, req);
-      },
+      onApprovalRequest: createRunApprovalPolicy(permissionPolicy, codeRoot, taskDir, osSandboxActive),
       onElicitationRequest: async (req) => {
         return this.elicitationBroker.request(runId, req);
       },
     });
     handle.session = session;
 
-    // Idle timeout watchdog (paused while waiting for human approval/elicitation).
+    // Idle timeout watchdog (paused while waiting for a reply to an agent question).
     let timedOut = false;
     const watchdog = setInterval(() => {
-      if (handle.waitingApprovalCount > 0 || handle.waitingElicitationCount > 0) {
+      if (handle.waitingElicitationCount > 0) {
         lastActivityAt = Date.now();
         return;
       }
@@ -1070,7 +1016,6 @@ export class HubExecutor {
       .then(async (driverResult) => {
         clearInterval(watchdog);
         session.flush();
-        this.approvalBroker.clearRun(runId);
         this.elicitationBroker.clearRun(runId);
         handle.lockLease?.release();
 
@@ -1323,7 +1268,6 @@ export class HubExecutor {
       })
       .catch(async (err) => {
         clearInterval(watchdog);
-        this.approvalBroker.clearRun(runId);
         this.elicitationBroker.clearRun(runId);
         handle.lockLease?.release();
         // Reuse the already-canonical base instead of re-resolving it, so a project dir that
