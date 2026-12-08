@@ -11,10 +11,10 @@ import { Input } from "./components/ui/input.tsx";
 import { Label } from "./components/ui/label.tsx";
 import { AnchoredToastProvider, ToastProvider } from "./components/ui/toast.tsx";
 import { TooltipProvider } from "./components/ui/tooltip.tsx";
-import { CenterStage } from "./components/v7/CenterStage.tsx";
-import { AddProjectModal, ProjectSettingsModal } from "./components/v7/Modals.tsx";
-import { RightPanel } from "./components/v7/RightPanel.tsx";
-import { Sidebar } from "./components/v7/Sidebar.tsx";
+import { CenterStage } from "./components/workbench/CenterStage.tsx";
+import { AddProjectModal, ProjectSettingsModal } from "./components/workbench/Modals.tsx";
+import { RightPanel } from "./components/workbench/RightPanel.tsx";
+import { Sidebar } from "./components/workbench/Sidebar.tsx";
 import { connectWorkbenchWs, queryClient, useAuthQuery, useHubStateQuery } from "./queries.ts";
 import { useUiStore } from "./stores/uiStore.ts";
 

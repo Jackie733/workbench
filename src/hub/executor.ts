@@ -67,7 +67,7 @@ import {
   buildTurnPrompt,
   parseReviewReportFromReply,
   summarizeTraceSteps,
-} from "./prompt_v7.ts";
+} from "./prompt.ts";
 import { readHubConfig } from "./registry.ts";
 import { detectRateLimitOrQuotaError, resolveRouteCandidates } from "./routing.ts";
 import { recordModelRunOutcome } from "./telemetry.ts";

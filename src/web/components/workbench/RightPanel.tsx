@@ -214,7 +214,7 @@ export function RightPanel() {
 
   return (
     <aside
-      data-testid="v7-right-panel"
+      data-testid="wb-right-panel"
       style={{ width: rightPanelWidth }}
       className="flex h-full shrink-0 flex-col border-l border-border bg-background"
     >
@@ -471,7 +471,7 @@ export function RightPanel() {
                           title="引用该文件到输入框"
                           onClick={() => {
                             addMention(selectedTaskId, { path: f.path });
-                            document.getElementById("v7-composer-input")?.focus();
+                            document.getElementById("wb-composer-input")?.focus();
                           }}
                           className="h-6 opacity-0 transition-opacity group-hover:opacity-100"
                         >

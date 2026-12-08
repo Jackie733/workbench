@@ -33,7 +33,7 @@
 ## 3. 分层技术架构
 
 - **`src/core/`**：Schema v7 领域模型与原子存储（`task_store.ts`、`task_engine.ts`、`task_worktree.ts`、`task_delivery.ts`、`skills.ts`、`git/`、`github.ts`、`gitee.ts`、`attachments.ts`）。
-- **`src/hub/`**：统一 L1 执行器（`executor.ts`）、v7 精简 Prompt 与 Review 解析（`prompt_v7.ts`）、多 CLI 双向驱动（`drivers/`、`codex_app_server.ts`）、`ApprovalBroker` / `ElicitationBroker`、`routing.ts`、`discovery/`、`pricing.ts`、`telemetry.ts`、`preview.ts`。
+- **`src/hub/`**：统一 L1 执行器（`executor.ts`）、精简 Prompt 与 Review 解析（`prompt.ts`）、多 CLI 双向驱动（`drivers/`、`codex_app_server.ts`）、`ApprovalBroker` / `ElicitationBroker`、`routing.ts`、`discovery/`、`pricing.ts`、`telemetry.ts`、`preview.ts`。
 - **`src/server/`**：HTTP/WS Hub 服务与项目级 Task API（`project_routes.ts`、`task_routes.ts`、`task_delivery_routes.ts`、`run_approval_routes.ts`），移除旧 MCP 服务。
 - **`src/cli/`**：精简 `wb` CLI（`start/stop/restart/status/open/serve/init/tasks/service`）。
-- **`src/web/`**：React 19 + TanStack Query + Zustand + coss UI (`src/web/components/v7/`)。
+- **`src/web/`**：React 19 + TanStack Query + Zustand + coss UI (`src/web/components/workbench/`)。

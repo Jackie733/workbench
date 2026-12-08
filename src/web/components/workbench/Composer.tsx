@@ -187,7 +187,7 @@ export function Composer({
   );
 
   const focusInput = () => {
-    document.getElementById("v7-composer-input")?.focus();
+    document.getElementById("wb-composer-input")?.focus();
   };
 
   const handleUploadFiles = async (files: File[]) => {
@@ -407,7 +407,7 @@ export function Composer({
 
         {/* coss UI Composer Surface */}
         <UiComposer
-          data-testid="v7-composer"
+          data-testid="wb-composer"
           value={draft.text}
           onValueChange={onTextChange}
           disabled={taskClosed}
@@ -431,7 +431,7 @@ export function Composer({
 
           {/* Layer 2: coss ScrollArea Auto-growing Textarea */}
           <ComposerInput
-            id="v7-composer-input"
+            id="wb-composer-input"
             data-testid="composer-input"
             rows={2}
             placeholder={

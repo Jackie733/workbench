@@ -123,10 +123,10 @@ describe("Workbench v7 Browser E2E", () => {
       await page.goto(server.url, { waitUntil: "networkidle0" });
 
       // 1. Minimal v7 shell mounts cleanly, right panel is CLOSED by default!
-      await page.waitForSelector('[data-testid="v7-sidebar"]');
+      await page.waitForSelector('[data-testid="wb-sidebar"]');
       await page.waitForSelector('[data-testid="new-task-canvas"]');
       await page.waitForSelector('[data-testid="composer-input"]');
-      const rightPanelInitially = await page.$('[data-testid="v7-right-panel"]');
+      const rightPanelInitially = await page.$('[data-testid="wb-right-panel"]');
       expect(rightPanelInitially).toBeNull();
 
       // 2. Test slash command autocomplete menu
@@ -156,7 +156,7 @@ describe("Workbench v7 Browser E2E", () => {
       // 4. Open default-collapsed RightPanel via top Diff pill and merge to main
       await page.waitForSelector('[data-testid="header-diff-pill"]');
       await page.click('[data-testid="header-diff-pill"]');
-      await page.waitForSelector('[data-testid="v7-right-panel"]');
+      await page.waitForSelector('[data-testid="wb-right-panel"]');
       await page.waitForSelector('[data-testid="deliver-merge-open-btn"]');
       await page.click('[data-testid="deliver-merge-open-btn"]');
       await page.waitForSelector('[data-testid="deliver-confirm-btn"]');
@@ -248,7 +248,7 @@ describe("Workbench v7 Browser E2E", () => {
       page.on("pageerror", (err: Error) => pageErrors.push(err.message));
 
       await page.goto(server.url, { waitUntil: "networkidle0" });
-      await page.waitForSelector('[data-testid="v7-sidebar"]');
+      await page.waitForSelector('[data-testid="wb-sidebar"]');
       // Verify coss primitives mounted (SegmentedControl + Composer)
       expect(await page.$('[data-slot="segmented-control"]')).not.toBeNull();
       expect(await page.$('[data-slot="composer"]')).not.toBeNull();

@@ -378,7 +378,7 @@ export function Sidebar() {
 
   return (
     <aside
-      data-testid="v7-sidebar"
+      data-testid="wb-sidebar"
       style={{ width: sidebarWidth }}
       className="flex h-full shrink-0 flex-col border-r border-border bg-[var(--surface-subtle)] select-none"
     >

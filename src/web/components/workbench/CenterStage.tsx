@@ -79,7 +79,7 @@ export function CenterStage() {
   const hasPlan = Boolean(detail?.planMarkdown);
 
   return (
-    <main data-testid="v7-center-stage" className="flex min-w-0 flex-1 flex-col bg-background">
+    <main data-testid="wb-center-stage" className="flex min-w-0 flex-1 flex-col bg-background">
       {/* Ultra-minimal coss Top Header Bar */}
       <header className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-border/70 px-3 sm:px-4">
         <div className="flex min-w-0 items-center gap-2">
@@ -207,7 +207,7 @@ export function CenterStage() {
         onQuickPrompt={(sample) => {
           const draftKey = selectedTaskId ?? `__new__:${activeProjectId ?? "__local__"}`;
           patchDraft(draftKey, { text: sample });
-          document.getElementById("v7-composer-input")?.focus();
+          document.getElementById("wb-composer-input")?.focus();
         }}
       />
 

@@ -13,9 +13,9 @@ Workbench v7 is a single-machine, multi-project **Conversational Async Worktree 
 ## Key Directories
 
 - `src/core/`: v7 task contracts, atomic storage, Git/Worktree 4-level lifecycle, transparent checks/delivery, and portable `SKILL.md` discovery.
-- `src/hub/`: unified L1 `HubExecutor`, prompt builder (`prompt_v7.ts`), multi-CLI drivers (`drivers/`, `codex_app_server.ts`), `ApprovalBroker` / `ElicitationBroker`, routing, discovery, pricing, telemetry, and sandbox preview manager.
+- `src/hub/`: unified L1 `HubExecutor`, prompt builder (`prompt.ts`), multi-CLI drivers (`drivers/`, `codex_app_server.ts`), `ApprovalBroker` / `ElicitationBroker`, routing, discovery, pricing, telemetry, and sandbox preview manager.
 - `src/cli/`, `src/server/`: lean `wb` CLI (`start/stop/restart/status/open/serve/init/tasks/service`) and HTTP/WebSocket Hub server.
-- `src/web/`: React 19 client (`components/v7/`, `queries.ts`, `stores/`). `queries.ts` owns server state; `stores/` holds UI, per-task draft, and live stream state.
+- `src/web/`: React 19 client (`components/workbench/`, `queries.ts`, `stores/`). `queries.ts` owns server state; `stores/` holds UI, per-task draft, and live stream state.
 
 ## Development Commands
 
@@ -44,4 +44,4 @@ There is no standalone build or lint script. The server bundles the browser entr
 
 ## Testing & QA
 
-Use `bun:test`. Run `bun run typecheck` and affected `tests/<area>/*.test.ts` during iteration, and `bun run test` for full isolated regression. For UI changes, confirm `tests/web/v7_workbench_browser.test.ts` actually ran in Chromium (not skipped).
+Use `bun:test`. Run `bun run typecheck` and affected `tests/<area>/*.test.ts` during iteration, and `bun run test` for full isolated regression. For UI changes, confirm `tests/web/workbench_browser.test.ts` actually ran in Chromium (not skipped).
