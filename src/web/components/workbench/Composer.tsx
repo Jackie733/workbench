@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUp,
   Brain,
@@ -44,6 +44,17 @@ import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover.tsx";
 import { ScrollArea } from "../ui/scroll-area.tsx";
 import { Spinner } from "../ui/spinner.tsx";
 import { ComposerDock } from "./ComposerDock.tsx";
+
+function revealActiveMenuItem(viewport: HTMLElement | null, item: HTMLElement | null) {
+  if (!viewport || !item) return;
+  const viewportRect = viewport.getBoundingClientRect();
+  const itemRect = item.getBoundingClientRect();
+  if (itemRect.top < viewportRect.top) {
+    viewport.scrollTop -= viewportRect.top - itemRect.top;
+  } else if (itemRect.bottom > viewportRect.bottom) {
+    viewport.scrollTop += itemRect.bottom - viewportRect.bottom;
+  }
+}
 
 interface SlashEntry {
   kind: "command" | "skill";
@@ -118,6 +129,24 @@ export function Composer({
   const [mentionQuery, setMentionQuery] = useState<string | null>(null);
   const [menuIdx, setMenuIdx] = useState(0);
   const [modelPopoverOpen, setModelPopoverOpen] = useState(false);
+  const slashMenuViewportRef = useRef<HTMLDivElement | null>(null);
+  const mentionMenuViewportRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (slashQuery === null) return;
+    revealActiveMenuItem(
+      slashMenuViewportRef.current,
+      slashMenuViewportRef.current?.querySelector<HTMLElement>(`[data-menu-idx="${menuIdx}"]`) ?? null,
+    );
+  }, [slashQuery, menuIdx]);
+
+  useEffect(() => {
+    if (mentionQuery === null) return;
+    revealActiveMenuItem(
+      mentionMenuViewportRef.current,
+      mentionMenuViewportRef.current?.querySelector<HTMLElement>(`[data-menu-idx="${menuIdx}"]`) ?? null,
+    );
+  }, [mentionQuery, menuIdx]);
 
   const effectiveMode: TaskInteractionMode = taskId ? taskMode : draft.mode;
   const effectivePerm: TaskPermissionMode = taskId ? taskPermissionMode : draft.permissionMode;
@@ -301,11 +330,16 @@ export function Composer({
             data-testid="composer-slash-menu"
             className="absolute right-1 bottom-full left-1 z-30 mb-1.5 overflow-hidden rounded-xl border bg-popover text-popover-foreground shadow-lg/5 before:pointer-events-none before:absolute before:inset-0 before:rounded-[calc(var(--radius-xl)-1px)] before:shadow-[0_1px_--theme(--color-black/4%)]"
           >
-            <ScrollArea className="h-auto" viewportProps={{ className: "max-h-60 p-1" }} overscrollContain>
+            <ScrollArea
+              className="h-auto"
+              viewportProps={{ ref: slashMenuViewportRef, className: "max-h-60 p-1" }}
+              overscrollContain
+            >
               {slashItems.map((item, idx) => (
                 <button
                   key={`${item.kind}:${item.id}`}
                   type="button"
+                  data-menu-idx={idx}
                   onMouseDown={(e) => {
                     e.preventDefault();
                     applySlashEntry(item);
@@ -331,7 +365,11 @@ export function Composer({
             data-testid="composer-mention-menu"
             className="absolute right-1 bottom-full left-1 z-30 mb-1.5 overflow-hidden rounded-xl border bg-popover text-popover-foreground shadow-lg/5 before:pointer-events-none before:absolute before:inset-0 before:rounded-[calc(var(--radius-xl)-1px)] before:shadow-[0_1px_--theme(--color-black/4%)]"
           >
-            <ScrollArea className="h-auto" viewportProps={{ className: "max-h-56 p-1" }} overscrollContain>
+            <ScrollArea
+              className="h-auto"
+              viewportProps={{ ref: mentionMenuViewportRef, className: "max-h-56 p-1" }}
+              overscrollContain
+            >
               {mentionFiles.length === 0 ? (
                 <div className="px-2.5 py-1.5 text-xs text-muted-foreground">未找到匹配文件</div>
               ) : (
@@ -339,6 +377,7 @@ export function Composer({
                   <button
                     key={fp}
                     type="button"
+                    data-menu-idx={idx}
                     onMouseDown={(e) => {
                       e.preventDefault();
                       applyFileMention(fp);

@@ -1445,6 +1445,100 @@ describe("Workbench v7 Browser E2E", () => {
     }
   }, 30_000);
 
+  runTest("scrolls composer slash and mention menus to keep the active item visible", async () => {
+    const repoRoot = makeTempGitRepo();
+    await initProject(repoRoot, { automation: { autoCheck: false, autoHeal: false, autoReview: false } });
+    for (let i = 0; i < 14; i++) {
+      const name = `demo-skill-${String(i).padStart(2, "0")}`;
+      const dir = path.join(repoRoot, ".workbench", "skills", name);
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, "SKILL.md"), `---\nname: ${name}\ndescription: Demo skill ${i}\n---\n\nDemo body.\n`);
+    }
+    const task = await createTask(repoRoot, { title: "Scroll menu task" });
+    const worktree = await createTaskWorktree(repoRoot, task.id);
+    const manyDir = path.join(worktree.path!, "many");
+    fs.mkdirSync(manyDir, { recursive: true });
+    for (let i = 0; i < 24; i++) {
+      fs.writeFileSync(path.join(manyDir, `file-${String(i).padStart(2, "0")}.ts`), "export {};\n");
+    }
+
+    const server = await startWorkbenchServer({
+      root: repoRoot,
+      port: 0,
+      writeDiscovery: false,
+      hubMode: false,
+      executor: new HubExecutor({ initialHarnesses: [] }),
+    });
+    handles.push(server);
+
+    const puppeteer = (await import(browserEnv!.puppeteerPath)).default;
+    const browser = await puppeteer.launch({
+      executablePath: browserEnv!.chromePath,
+      headless: browserEnv!.headless,
+      args: ["--no-sandbox", "--disable-setuid-sandbox"],
+    });
+    try {
+      const page = await browser.newPage();
+      await page.setViewport({ width: 1280, height: 860 });
+      await page.goto(server.url, { waitUntil: "networkidle0" });
+      await page.waitForSelector(`[data-testid="sidebar-task-${task.id}"]`);
+      await page.click(`[data-testid="sidebar-task-${task.id}"]`);
+      await page.waitForSelector('[data-testid="composer-input"]');
+
+      const readMenu = (testId: string) =>
+        page.$eval(`[data-testid="${testId}"]`, (menu: Element) => {
+          const viewport = menu.querySelector('[data-slot="scroll-area-viewport"]') as HTMLElement;
+          const buttons = Array.from(menu.querySelectorAll("button"));
+          const activeIndex = buttons.findIndex((button) => button.classList.contains("bg-accent"));
+          const active = buttons[activeIndex];
+          if (!active) return { count: buttons.length, activeIndex, visible: false, scrollTop: viewport.scrollTop };
+          const viewportRect = viewport.getBoundingClientRect();
+          const activeRect = active.getBoundingClientRect();
+          return {
+            count: buttons.length,
+            activeIndex,
+            visible: activeRect.top >= viewportRect.top - 0.5 && activeRect.bottom <= viewportRect.bottom + 0.5,
+            scrollTop: viewport.scrollTop,
+          };
+        });
+
+      const pressArrowDown = async (times: number) => {
+        for (let i = 0; i < times; i++) await page.keyboard.press("ArrowDown");
+      };
+
+      await page.click('[data-testid="composer-input"]');
+      await page.type('[data-testid="composer-input"]', "/");
+      await page.waitForSelector('[data-testid="composer-slash-menu"]');
+      await page.waitForFunction(
+        () => document.querySelectorAll('[data-testid="composer-slash-menu"] button').length > 9,
+      );
+      await pressArrowDown(12);
+      const slash = await readMenu("composer-slash-menu");
+      expect(slash.activeIndex).toBe(12);
+      expect(slash.visible).toBe(true);
+      expect(slash.scrollTop).toBeGreaterThan(0);
+      await page.keyboard.press("Escape");
+
+      await page.click('[data-testid="composer-input"]');
+      await page.keyboard.down("Control");
+      await page.keyboard.press("KeyA");
+      await page.keyboard.up("Control");
+      await page.keyboard.press("Backspace");
+      await page.type('[data-testid="composer-input"]', "@");
+      await page.waitForSelector('[data-testid="composer-mention-menu"]');
+      await page.waitForFunction(
+        () => document.querySelectorAll('[data-testid="composer-mention-menu"] button').length > 9,
+      );
+      await pressArrowDown(12);
+      const mention = await readMenu("composer-mention-menu");
+      expect(mention.activeIndex).toBe(12);
+      expect(mention.visible).toBe(true);
+      expect(mention.scrollTop).toBeGreaterThan(0);
+    } finally {
+      await browser.close();
+    }
+  }, 30_000);
+
   runTest("snaps to the newest message when switching between cached conversations", async () => {
     const repoRoot = makeTempGitRepo();
     await initProject(repoRoot);
