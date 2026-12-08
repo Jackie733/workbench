@@ -3,7 +3,6 @@ import {
   CornerDownRight,
   FileCode2,
   HelpCircle,
-  Paperclip,
   Sparkles,
   Trash2,
   X,
@@ -14,7 +13,7 @@ import type {
   QueuedTurn,
   TaskFileMention,
 } from "../../../core/types.ts";
-import { api } from "../../api.ts";
+import { api, stagedAttachmentUrl } from "../../api.ts";
 import { invalidateProjectTasks } from "../../queries.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
 import { Alert, AlertDescription, AlertTitle } from "../ui/alert.tsx";
@@ -23,6 +22,7 @@ import { Button } from "../ui/button.tsx";
 import { ComposerHeader } from "../ui/composer.tsx";
 import { Input } from "../ui/input.tsx";
 import { Label } from "../ui/label.tsx";
+import { AttachmentPreview } from "./AttachmentPreview.tsx";
 
 function ElicitationCard({
   item,
@@ -228,19 +228,14 @@ export function ComposerDock({
               </button>
             </Badge>
           ))}
-          {attachments.map((att) => (
-            <Badge key={att.id} variant="secondary" size="sm" className="gap-1">
-              <Paperclip className="size-3" />
-              <span className="max-w-[160px] truncate">{att.name}</span>
-              <button
-                type="button"
-                onClick={() => onRemoveAttachment(att.id)}
-                className="text-muted-foreground hover:text-foreground"
-              >
-                <X className="size-3" />
-              </button>
-            </Badge>
-          ))}
+          {attachments.length > 0 && (
+            <AttachmentPreview
+              attachments={attachments}
+              urlFor={stagedAttachmentUrl}
+              onRemove={onRemoveAttachment}
+              compact
+            />
+          )}
         </div>
       )}
     </ComposerHeader>

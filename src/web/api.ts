@@ -176,6 +176,10 @@ export function taskAttachmentUrl(taskId: string, attachmentId: string, projectI
   return projectUrl(`/api/tasks/${encodeURIComponent(taskId)}/attachments/${encodeURIComponent(attachmentId)}`, projectId);
 }
 
+export function stagedAttachmentUrl(attachmentId: string): string {
+  return `/api/uploads/${encodeURIComponent(attachmentId)}`;
+}
+
 export const api = {
   // Auth
   authStatus: () => reqJson<{ required: boolean; authenticated: boolean }>("/api/auth/status"),

@@ -492,6 +492,23 @@ function contentDispositionFilename(name: string): string {
   return `filename="${asciiFallback}"; filename*=UTF-8''${encoded}`;
 }
 
+function servedAttachment(meta: AttachmentMeta, bytes: Buffer): ServedAttachment {
+  const isImage = meta.mimeType.startsWith("image/");
+  return {
+    bytes,
+    mimeType: meta.mimeType,
+    name: meta.name,
+    headers: {
+      "Content-Type": meta.mimeType,
+      "Content-Length": String(bytes.length),
+      "Content-Disposition": `${isImage ? "inline" : "attachment"}; ${contentDispositionFilename(meta.name)}`,
+      "X-Content-Type-Options": "nosniff",
+      "Content-Security-Policy": "sandbox",
+      "Cache-Control": "private, max-age=3600",
+    },
+  };
+}
+
 /** 按元数据白名单读取附件并生成安全响应头；attId 非法或不存在一律 404。 */
 export function readAttachmentForServe(
   baseDir: string,
@@ -514,21 +531,13 @@ export function readAttachmentForServe(
   if (stat.isSymbolicLink() || !stat.isFile()) {
     throw new WorkbenchError("not_found", "附件文件不存在");
   }
-  const bytes = fs.readFileSync(filePath);
-  const isImage = meta.mimeType.startsWith("image/");
-  return {
-    bytes,
-    mimeType: meta.mimeType,
-    name: meta.name,
-    headers: {
-      "Content-Type": meta.mimeType,
-      "Content-Length": String(bytes.length),
-      "Content-Disposition": `${isImage ? "inline" : "attachment"}; ${contentDispositionFilename(meta.name)}`,
-      "X-Content-Type-Options": "nosniff",
-      "Content-Security-Policy": "sandbox",
-      "Cache-Control": "private, max-age=3600",
-    },
-  };
+  return servedAttachment(meta, fs.readFileSync(filePath));
+}
+
+/** 读取尚未认领的暂存附件（Composer 发送前的缩略图预览）。 */
+export function readStagedAttachmentForServe(attId: string): ServedAttachment {
+  const { meta, filePath } = readStagedMeta(attId);
+  return servedAttachment(meta, fs.readFileSync(filePath));
 }
 
 /** 删除附件文件并返回剩余元数据。 */

@@ -140,6 +140,38 @@ describe("Workbench v7 Server Task API", () => {
     expect(fs.readFileSync(path.join(repoRoot, "index.ts"), "utf8")).toContain("v = 7");
   });
 
+  test("serves staged attachment bytes for composer previews", async () => {
+    const repoRoot = makeTempGitRepo();
+    await initProject(repoRoot, { name: "Uploads" });
+    const executor = new HubExecutor({ initialHarnesses: [], driverRegistry: new RunDriverRegistry([]) });
+    const server = await startWorkbenchServer({
+      root: repoRoot,
+      port: 0,
+      writeDiscovery: false,
+      hubMode: false,
+      executor,
+    });
+    handles.push(server);
+
+    const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const form = new FormData();
+    form.append("files", new File([pngBytes], "预览.png", { type: "image/png" }));
+    const upload = await fetch(`${server.url}/api/uploads`, { method: "POST", body: form }).then(
+      (r) => r.json() as Promise<{ attachments: Array<{ id: string }> }>,
+    );
+    const attId = upload.attachments[0]!.id;
+
+    const served = await fetch(`${server.url}/api/uploads/${attId}`);
+    expect(served.status).toBe(200);
+    expect(served.headers.get("content-type")).toBe("image/png");
+    expect(served.headers.get("content-disposition")).toContain("inline");
+    expect(served.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(Buffer.from(await served.arrayBuffer()).equals(pngBytes)).toBe(true);
+
+    const missing = await fetch(`${server.url}/api/uploads/ATT-not-exist`);
+    expect(missing.status).toBe(404);
+  });
+
   test("preserves unresolved legacy reviewer updates and chooses a fallback using fresh CLI discovery", async () => {
     const repoRoot = makeTempGitRepo();
     const project = await initProject(repoRoot, { name: "LegacyPatch" });

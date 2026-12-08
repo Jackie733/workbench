@@ -1,6 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { stageUpload } from "../core/attachments.ts";
+import { readStagedAttachmentForServe, stageUpload } from "../core/attachments.ts";
 import { getProjectStatus, initProject, isProjectInitialized, updateProjectConfig } from "../core/engine.ts";
 import { WorkbenchError } from "../core/errors.ts";
 import { canonicalRoot } from "../core/fs.ts";
@@ -174,6 +174,12 @@ export function createHubApiHandler(context: HubApiContext) {
       );
       const attachments = stageUpload(inputs);
       return jsonResponse({ attachments }, 201);
+    }
+
+    const stagedAttachmentMatch = /^\/api\/uploads\/(ATT-[A-Za-z0-9][A-Za-z0-9._-]{0,59})$/.exec(pathname);
+    if (method === "GET" && stagedAttachmentMatch) {
+      const served = readStagedAttachmentForServe(decodeURIComponent(stagedAttachmentMatch[1]!));
+      return new Response(new Uint8Array(served.bytes), { status: 200, headers: served.headers });
     }
 
     if (method === "GET" && pathname === "/api/hub/state") {

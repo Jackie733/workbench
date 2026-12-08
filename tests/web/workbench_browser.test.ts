@@ -307,7 +307,38 @@ describe("Workbench v7 Browser E2E", () => {
       const [chooser] = await Promise.all([page.waitForFileChooser(), page.click(uploadButton)]);
       await chooser.accept([localFile]);
       await page.waitForFunction(() => document.querySelector('[data-testid="composer-dock"]')?.textContent?.includes("attachment.txt"));
-      await page.waitForSelector('[data-testid="composer-send-btn"]');
+
+      // Image attachments render a real thumbnail in the dock and open an in-page lightbox.
+      const localImage = path.join(path.dirname(repoRoot), "preview.png");
+      fs.writeFileSync(
+        localImage,
+        Buffer.from(
+          "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+          "base64",
+        ),
+      );
+      const [imageChooser] = await Promise.all([page.waitForFileChooser(), page.click(uploadButton)]);
+      await imageChooser.accept([localImage]);
+      await page.waitForFunction(() => {
+        const img = document.querySelector('[data-testid="composer-dock"] [data-testid="attachment-image"] img');
+        return img instanceof HTMLImageElement && img.complete && img.naturalWidth > 0;
+      });
+      await page.click('[data-testid="composer-dock"] [data-testid="attachment-image"]');
+      await page.waitForSelector('[data-testid="attachment-lightbox"] img', { visible: true });
+      await page.waitForFunction(() => {
+        const img = document.querySelector('[data-testid="attachment-lightbox"] img');
+        return img instanceof HTMLImageElement && img.complete && img.naturalWidth > 0;
+      });
+      await page.keyboard.press("Escape");
+      await page.waitForSelector('[data-testid="attachment-lightbox"]', { hidden: true });
+
+      // Sent messages keep the image preview inside the conversation feed.
+      await page.type('[data-testid="composer-input"]', "看一下这张预览图");
+      await page.click('[data-testid="composer-send-btn"]');
+      await page.waitForFunction(() => {
+        const img = document.querySelector('[data-testid="message-feed"] [data-testid="attachment-image"] img');
+        return img instanceof HTMLImageElement && img.complete && img.naturalWidth > 0;
+      });
       const worktreePath = { cwd: editedWorktree };
       const longFile = path.join(editedWorktree, "zz docs", "中文 file.md");
       fs.writeFileSync(path.join(editedWorktree, "a-binary.dat"), Buffer.from([0, 1, 2]));

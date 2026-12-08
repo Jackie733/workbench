@@ -8,6 +8,7 @@ import {
   normalizeAttachmentName,
   normalizeAttachments,
   readAttachmentForServe,
+  readStagedAttachmentForServe,
   removeAttachment,
   stageUpload,
   sweepStagedUploads,
@@ -140,6 +141,21 @@ describe("附件核心模块", () => {
     const remaining = removeAttachment(target, claimed[0]!.id, claimed);
     expect(remaining).toHaveLength(1);
     expect(fs.existsSync(path.join(target, `${claimed[0]!.id}.png`))).toBe(false);
+  });
+
+  test("暂存附件可直接按 ID 读取用于发送前预览", () => {
+    const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const metas = stageUpload([{ name: "预览.png", bytes: pngBytes }]);
+
+    const served = readStagedAttachmentForServe(metas[0]!.id);
+    expect(served.bytes.equals(pngBytes)).toBe(true);
+    expect(served.mimeType).toBe("image/png");
+    expect(served.headers["Content-Type"]).toBe("image/png");
+    expect(served.headers["Content-Disposition"]).toContain("inline");
+    expect(served.headers["X-Content-Type-Options"]).toBe("nosniff");
+
+    expectCode(() => readStagedAttachmentForServe("../../etc/passwd"), "invalid_input");
+    expectCode(() => readStagedAttachmentForServe("ATT-not-exist"), "not_found");
   });
 
   test("路径穿越 attId 一律拒绝，未知附件返回 not_found", () => {

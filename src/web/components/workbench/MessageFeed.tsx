@@ -4,7 +4,6 @@ import {
   ArrowDown,
   CheckCircle2,
   FileCode2,
-  Paperclip,
   ShieldAlert,
   Sparkles,
   XCircle,
@@ -23,6 +22,7 @@ import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTi
 import { ScrollArea } from "../ui/scroll-area.tsx";
 import { Spinner } from "../ui/spinner.tsx";
 import { ExecutionSteps } from "./ExecutionSteps.tsx";
+import { AttachmentPreview } from "./AttachmentPreview.tsx";
 import { MarkdownContent } from "./MarkdownContent.tsx";
 import { ReviewFindingsList } from "./ReviewFindingsList.tsx";
 
@@ -295,28 +295,26 @@ export function MessageFeed({
                   )}
                   <div className="whitespace-pre-wrap break-words">{msg.text}</div>
                   {((msg.mentions && msg.mentions.length > 0) || (msg.attachments && msg.attachments.length > 0)) && (
-                    <div className="mt-2 flex flex-wrap gap-1.5">
-                      {msg.mentions?.map((m) => (
-                        <Badge key={`${m.path}:${m.startLine ?? ""}`} variant="outline" size="sm" className="font-mono">
-                          <FileCode2 className="size-3" />
-                          <span>
-                            {m.path}
-                            {m.startLine ? `:${m.startLine}` : ""}
-                          </span>
-                        </Badge>
-                      ))}
-                      {msg.attachments?.map((a) => (
-                        <a
-                          key={a.id}
-                          href={taskAttachmentUrl(taskId, a.id, projectId)}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="inline-flex items-center gap-1 rounded-md border border-border bg-background/80 px-1.5 py-0.5 text-[11px] text-muted-foreground hover:text-foreground"
-                        >
-                          <Paperclip className="size-3" />
-                          <span className="max-w-[160px] truncate">{a.name}</span>
-                        </a>
-                      ))}
+                    <div className="mt-2 flex flex-col gap-1.5">
+                      {msg.mentions && msg.mentions.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {msg.mentions.map((m) => (
+                            <Badge key={`${m.path}:${m.startLine ?? ""}`} variant="outline" size="sm" className="font-mono">
+                              <FileCode2 className="size-3" />
+                              <span>
+                                {m.path}
+                                {m.startLine ? `:${m.startLine}` : ""}
+                              </span>
+                            </Badge>
+                          ))}
+                        </div>
+                      )}
+                      {msg.attachments && msg.attachments.length > 0 && (
+                        <AttachmentPreview
+                          attachments={msg.attachments}
+                          urlFor={(id) => taskAttachmentUrl(taskId, id, projectId)}
+                        />
+                      )}
                     </div>
                   )}
                 </div>
