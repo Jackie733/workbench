@@ -176,7 +176,55 @@ describe("Workbench v7 Browser E2E", () => {
 
   runTest("opens coss AddProject and Settings dialogs in Hub mode without crashing", async () => {
     const repoRoot = makeTempGitRepo();
-    const executor = new HubExecutor({ initialHarnesses: [] });
+    const executor = new HubExecutor({
+      initialHarnesses: [
+        {
+          id: "codex",
+          label: "Codex",
+          executable: "codex",
+          defaultModel: "gpt-6.2-sol",
+          detectedAt: Date.now(),
+          installed: true,
+          subscription: "CLI",
+          models: [
+            {
+              id: "gpt-6.2-sol",
+              label: "GPT-6.2-Sol",
+              tier: "sota",
+              source: "detected",
+              supportedEfforts: ["low", "medium", "high", "xhigh"],
+              defaultEffort: "medium",
+            },
+            {
+              id: "gpt-6.1-terra",
+              label: "GPT-6.1 Terra",
+              tier: "balanced",
+              source: "detected",
+              supportedEfforts: ["low", "medium", "high"],
+            },
+          ],
+        },
+        {
+          id: "agy",
+          label: "Antigravity",
+          executable: "agy",
+          defaultModel: "gemini-4-neon",
+          detectedAt: Date.now(),
+          installed: true,
+          subscription: "CLI",
+          models: [
+            {
+              id: "gemini-4-neon",
+              label: "Gemini 4 Neon",
+              tier: "sota",
+              source: "detected",
+              supportedEfforts: ["low", "medium", "high", "xhigh"],
+              defaultEffort: "high",
+            },
+          ],
+        },
+      ],
+    });
     const server = await startWorkbenchServer({
       root: repoRoot,
       port: 0,
@@ -230,10 +278,24 @@ describe("Workbench v7 Browser E2E", () => {
         { timeout: 10_000 },
       );
 
-      // 2. Open Project Settings coss Dialog -> renders Tabs without error
+      // 2. Open Project Settings coss Dialog -> renders Tabs, searchable RoutingModelPicker, and EffortControl
       await page.click('[data-testid="sidebar-settings-btn"]');
       await page.waitForSelector('[data-testid="project-settings-modal"]');
       expect(await page.$('[data-testid="project-settings-modal"] [data-slot="tabs-list"]')).not.toBeNull();
+      await page.waitForSelector('[data-testid="route-select-defaultLead-trigger"]');
+      await page.waitForSelector('[data-testid="route-effort-defaultLead"]');
+
+      // Open searchable model picker popover and select agy::gemini-4-neon
+      await page.click('[data-testid="route-select-defaultLead-trigger"]');
+      await page.waitForSelector('[data-testid="route-select-defaultLead-search"]');
+      await page.type('[data-testid="route-select-defaultLead-search"]', "gemini-4");
+      await page.waitForSelector('[data-testid="route-select-defaultLead-option-agy::gemini-4-neon"]');
+      await page.click('[data-testid="route-select-defaultLead-option-agy::gemini-4-neon"]');
+      await page.waitForFunction(
+        () => (document.querySelector('[data-testid="route-select-defaultLead-trigger"]')?.textContent ?? "").includes("gemini-4-neon"),
+        { timeout: 5_000 },
+      );
+
       await page.keyboard.press("Escape");
 
       expect(pageErrors).toEqual([]);

@@ -2,6 +2,7 @@ import { useMemo, useRef, useState } from "react";
 import {
   ArrowUp,
   AtSign,
+  Brain,
   ChevronDown,
   CornerDownRight,
   Cpu,
@@ -17,15 +18,17 @@ import {
 import {
   LARGE_PASTE_THRESHOLD_BYTES,
   type DiscoveredSkill,
-  type ModelTarget,
+  type HarnessId,
   type PendingApprovalItem,
   type PendingElicitationItem,
   type QueuedTurn,
+  type ReasoningEffort,
   type TaskInteractionMode,
   type TaskPermissionMode,
   type TaskTier,
 } from "../../../core/types.ts";
 import { api, type LiveRunInfo } from "../../api.ts";
+import { collectModelOptions, effortLabel, getModelEffortCapability } from "../../lib/models.ts";
 import { invalidateProjectTasks, useHubStateQuery, useProjectQuery, useTaskFilesQuery } from "../../queries.ts";
 import { EMPTY_DRAFT, useDraftStore } from "../../stores/draftStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
@@ -36,7 +39,9 @@ import {
   ComposerActions,
   ComposerInput,
 } from "../ui/composer.tsx";
-import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu.tsx";
+import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu.tsx";
+import { ModelPickerMenu, type ModelPickerShortcut } from "../ui/ModelPickerMenu.tsx";
+import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover.tsx";
 import { ScrollArea } from "../ui/scroll-area.tsx";
 import { Spinner } from "../ui/spinner.tsx";
 import { ComposerDock } from "./ComposerDock.tsx";
@@ -107,6 +112,7 @@ export function Composer({
   const [slashQuery, setSlashQuery] = useState<string | null>(null);
   const [mentionQuery, setMentionQuery] = useState<string | null>(null);
   const [menuIdx, setMenuIdx] = useState(0);
+  const [modelPopoverOpen, setModelPopoverOpen] = useState(false);
 
   const effectiveMode: TaskInteractionMode = taskId ? taskMode : draft.mode;
   const effectivePerm: TaskPermissionMode = taskId ? taskPermissionMode : draft.permissionMode;
@@ -130,16 +136,55 @@ export function Composer({
     return q ? all.filter((item) => item.id.toLowerCase().includes(q) || item.description.toLowerCase().includes(q)) : all;
   }, [skills, slashQuery]);
 
-  const modelChoices = useMemo<Array<{ label: string; target: ModelTarget }>>(() => {
-    const out: Array<{ label: string; target: ModelTarget }> = [];
-    for (const h of hub?.harnesses ?? []) {
-      if (!h.installed) continue;
-      for (const m of h.models.slice(0, 8)) {
-        out.push({ label: `${h.id}/${m.id}`, target: { harness: h.id, model: m.id } });
-      }
-    }
-    return out;
-  }, [hub?.harnesses]);
+  const harnesses = hub?.harnesses ?? [];
+  const modelOptions = useMemo(() => collectModelOptions(harnesses), [harnesses]);
+
+  const routedTarget =
+    effectiveTier === "sota"
+      ? (projectData?.project?.routing?.sotaLead?.primary ?? hub?.routing?.sotaLead?.primary ?? null)
+      : (projectData?.project?.routing?.defaultLead?.primary ?? hub?.routing?.defaultLead?.primary ?? null);
+  const activeTarget = draft.runnerOverride ?? routedTarget;
+  const effortCap = useMemo(
+    () => getModelEffortCapability(harnesses, activeTarget?.harness, activeTarget?.model),
+    [harnesses, activeTarget?.harness, activeTarget?.model],
+  );
+  const currentEffort = draft.runnerOverride?.reasoningEffort ?? routedTarget?.reasoningEffort;
+
+  const modelShortcuts = useMemo<ModelPickerShortcut[]>(
+    () => [
+      {
+        key: "tier:standard",
+        value: "主力路由 defaultLead standard",
+        content: (
+          <>
+            <Cpu className="size-3.5" />
+            <span>主力路由（defaultLead）</span>
+          </>
+        ),
+        selected: !draft.runnerOverride && effectiveTier === "standard",
+        onSelect: () => {
+          void handleTierChange("standard");
+          setModelPopoverOpen(false);
+        },
+      },
+      {
+        key: "tier:sota",
+        value: "SOTA 旗舰 sotaLead",
+        content: (
+          <>
+            <Zap className="size-3.5 text-amber-500" />
+            <span>SOTA 旗舰（sotaLead）</span>
+          </>
+        ),
+        selected: !draft.runnerOverride && effectiveTier === "sota",
+        onSelect: () => {
+          void handleTierChange("sota");
+          setModelPopoverOpen(false);
+        },
+      },
+    ],
+    [draft.runnerOverride, effectiveTier],
+  );
 
   const focusInput = () => {
     document.getElementById("v7-composer-input")?.focus();
@@ -497,18 +542,18 @@ export function Composer({
                 {effectiveMode === "plan" ? "Plan" : "Auto"}
               </Button>
 
-              {/* 2. Model / Tier Picker */}
-              <Menu>
-                <MenuTrigger
+              {/* 2. Searchable Model / Tier Picker (coss Popover + ModelPickerMenu) */}
+              <Popover open={modelPopoverOpen} onOpenChange={setModelPopoverOpen}>
+                <PopoverTrigger
                   render={
                     <Button
                       type="button"
                       size="xs"
                       variant="ghost"
                       data-testid="composer-model-btn"
-                      className="max-w-[190px] text-muted-foreground"
+                      className="max-w-[200px] text-muted-foreground"
                     >
-                      {effectiveTier === "sota" ? (
+                      {effectiveTier === "sota" && !draft.runnerOverride ? (
                         <Zap className="size-3.5 shrink-0 text-amber-500" />
                       ) : (
                         <Cpu className="size-3.5 shrink-0" />
@@ -518,28 +563,95 @@ export function Composer({
                     </Button>
                   }
                 />
-                <MenuPopup align="start" side="top" sideOffset={6} className="max-h-72 min-w-52 overflow-y-auto">
-                  <MenuItem nativeButton onClick={() => void handleTierChange("standard")} render={<button type="button" />}>
-                    <Cpu className="size-3.5" />
-                    <span>主力路由（defaultLead）</span>
-                  </MenuItem>
-                  <MenuItem nativeButton onClick={() => void handleTierChange("sota")} render={<button type="button" />}>
-                    <Zap className="size-3.5 text-amber-500" />
-                    <span>SOTA 旗舰（sotaLead）</span>
-                  </MenuItem>
-                  {modelChoices.length > 0 && <MenuSeparator />}
-                  {modelChoices.map((choice) => (
+                <PopoverPopup
+                  align="start"
+                  side="top"
+                  sideOffset={6}
+                  className="w-[min(360px,calc(100vw-2rem))] overflow-hidden rounded-xl p-0"
+                  viewportClassName="p-0"
+                >
+                  <ModelPickerMenu
+                    options={modelOptions}
+                    selectedKey={
+                      draft.runnerOverride ? `${draft.runnerOverride.harness}::${draft.runnerOverride.model}` : ""
+                    }
+                    shortcuts={modelShortcuts}
+                    testIdPrefix="composer-model"
+                    onSelect={(option) => {
+                      const nextCap = getModelEffortCapability(harnesses, option.harnessId, option.modelId);
+                      const keptEffort =
+                        currentEffort && nextCap.mode === "configurable" && nextCap.efforts.includes(currentEffort)
+                          ? currentEffort
+                          : undefined;
+                      patchDraft(draftKey, {
+                        runnerOverride: {
+                          harness: option.harnessId as HarnessId,
+                          model: option.modelId,
+                          ...(keptEffort ? { reasoningEffort: keptEffort } : {}),
+                        },
+                      });
+                      setModelPopoverOpen(false);
+                    }}
+                  />
+                </PopoverPopup>
+              </Popover>
+
+              {/* Thinking Depth (Reasoning Effort) Picker when model supports it */}
+              {activeTarget && effortCap.mode === "configurable" && (
+                <Menu>
+                  <MenuTrigger
+                    render={
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="ghost"
+                        data-testid="composer-effort-btn"
+                        title="调整本次思考深度（reasoningEffort）"
+                        className="text-muted-foreground"
+                      >
+                        <Brain className="size-3.5 shrink-0" />
+                        <span>{currentEffort ? currentEffort : "默认深度"}</span>
+                      </Button>
+                    }
+                  />
+                  <MenuPopup align="start" side="top" sideOffset={6} className="min-w-40">
                     <MenuItem
-                      key={choice.label}
                       nativeButton
-                      onClick={() => patchDraft(draftKey, { runnerOverride: choice.target })}
+                      onClick={() => {
+                        if (draft.runnerOverride) {
+                          const { reasoningEffort: _drop, ...rest } = draft.runnerOverride;
+                          patchDraft(draftKey, { runnerOverride: rest });
+                        } else {
+                          patchDraft(draftKey, {
+                            runnerOverride: { harness: activeTarget.harness, model: activeTarget.model },
+                          });
+                        }
+                      }}
                       render={<button type="button" />}
                     >
-                      <span className="truncate font-mono text-xs">{choice.label}</span>
+                      <span>{effortCap.defaultEffort ? `默认 (${effortCap.defaultEffort})` : "默认"}</span>
                     </MenuItem>
-                  ))}
-                </MenuPopup>
-              </Menu>
+                    {effortCap.efforts.map((eff: ReasoningEffort) => (
+                      <MenuItem
+                        key={eff}
+                        nativeButton
+                        onClick={() =>
+                          patchDraft(draftKey, {
+                            runnerOverride: {
+                              harness: activeTarget.harness,
+                              model: activeTarget.model,
+                              reasoningEffort: eff,
+                            },
+                          })
+                        }
+                        render={<button type="button" />}
+                      >
+                        <span>{effortLabel(eff)}</span>
+                      </MenuItem>
+                    ))}
+                  </MenuPopup>
+                </Menu>
+              )}
 
               {/* 3. Permission Mode */}
               <Menu>

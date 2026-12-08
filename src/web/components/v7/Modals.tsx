@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import {
   AlertTriangle,
   ArrowUp,
@@ -12,7 +12,6 @@ import {
 import {
   DEFAULT_PROJECT_AUTOMATION,
   DEFAULT_PROJECT_ROUTING,
-  type HarnessId,
   type OutputLanguage,
   type PrivacyMode,
   type ProjectCheckCommand,
@@ -40,8 +39,7 @@ import { ScrollArea } from "../ui/scroll-area.tsx";
 import { SimpleSelect } from "../ui/select.tsx";
 import { Spinner } from "../ui/spinner.tsx";
 import { Tabs, TabsList, TabsPanel, TabsTab } from "../ui/tabs.tsx";
-
-const HARNESS_IDS: HarnessId[] = ["codex", "qodercn", "opencode", "agy", "omp"];
+import { RoutingRoleCards } from "./RoutingRoleCards.tsx";
 
 function safeRouting(input?: RoutingConfig | null): RoutingConfig {
   return {
@@ -352,17 +350,6 @@ export function ProjectSettingsModal() {
   }, [project, open]);
 
   const harnesses = hub?.harnesses ?? [];
-  const modelsByHarness = useMemo(() => {
-    const map = new Map<HarnessId, string[]>();
-    for (const h of harnesses) {
-      map.set(
-        h.id,
-        h.models.map((m) => m.id),
-      );
-    }
-    return map;
-  }, [harnesses]);
-
   const hubProjectMeta = hub?.projects.find((p) => p.id === targetProjectId);
   const displayName = project?.name ?? hubProjectMeta?.name ?? "当前项目";
 
@@ -417,7 +404,7 @@ export function ProjectSettingsModal() {
 
   return (
     <Dialog open={open} onOpenChange={(next) => setSettingsOpen(next)}>
-      <DialogPopup className="max-w-2xl" data-testid="project-settings-modal">
+      <DialogPopup className="max-w-3xl" data-testid="project-settings-modal">
         <DialogHeader>
           <DialogTitle>项目设置 · {displayName}</DialogTitle>
           <DialogDescription>
@@ -453,10 +440,18 @@ export function ProjectSettingsModal() {
                 <TabsTab value="worktree">Worktree 与通用</TabsTab>
               </TabsList>
 
-              <TabsPanel value="routing" className="space-y-5 text-xs">
-                <section className="space-y-2.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <h4 className="font-semibold text-foreground">3 角色模型路由</h4>
+              <TabsPanel value="routing" className="space-y-4 text-xs">
+                <section className="space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <h4 className="font-semibold text-foreground">3 角色模型与思考深度路由</h4>
+                      {harnesses.map((h) => (
+                        <Badge key={h.id} size="sm" variant={h.installed ? "success" : "secondary"}>
+                          {h.id}
+                          {h.installed ? ` (${h.models.length})` : " 未安装"}
+                        </Badge>
+                      ))}
+                    </div>
                     <Button
                       type="button"
                       size="xs"
@@ -480,78 +475,11 @@ export function ProjectSettingsModal() {
                     </Button>
                   </div>
 
-                  {(
-                    [
-                      ["defaultLead", "常规主力（defaultLead）"],
-                      ["sotaLead", "旗舰攻坚（sotaLead）"],
-                      ["reviewer", "独立异构审查（reviewer）"],
-                    ] as const
-                  ).map(([role, label]) => {
-                    const currentHarness = routing[role].primary.harness;
-                    const currentModel = routing[role].primary.model;
-                    const discovered = modelsByHarness.get(currentHarness) ?? [];
-                    const modelOptions = Array.from(new Set([currentModel, ...discovered].filter(Boolean))).map((m) => ({
-                      value: m,
-                      label: m,
-                    }));
-
-                    return (
-                      <div
-                        key={role}
-                        className="grid grid-cols-1 items-center gap-2 rounded-xl border border-border/80 bg-muted/20 p-3 sm:grid-cols-[170px_130px_1fr]"
-                      >
-                        <span className="font-medium text-foreground">{label}</span>
-                        <SimpleSelect
-                          size="sm"
-                          value={currentHarness}
-                          options={HARNESS_IDS.map((h) => {
-                            const info = harnesses.find((x) => x.id === h);
-                            return {
-                              value: h,
-                              label: info ? `${h}${info.installed ? "" : " (未安装)"}` : h,
-                            };
-                          })}
-                          onValueChange={(nextVal) => {
-                            const h = nextVal as HarnessId;
-                            const firstModel = modelsByHarness.get(h)?.[0] ?? routing[role].primary.model;
-                            setRouting((prev) => ({
-                              ...prev,
-                              [role]: {
-                                ...prev[role],
-                                primary: { ...prev[role].primary, harness: h, model: firstModel },
-                              },
-                            }));
-                          }}
-                        />
-                        {modelOptions.length > 1 ? (
-                          <SimpleSelect
-                            size="sm"
-                            value={currentModel}
-                            options={modelOptions}
-                            onValueChange={(m) =>
-                              setRouting((prev) => ({
-                                ...prev,
-                                [role]: { ...prev[role], primary: { ...prev[role].primary, model: m } },
-                              }))
-                            }
-                          />
-                        ) : (
-                          <Input
-                            size="sm"
-                            value={currentModel}
-                            onChange={(e) =>
-                              setRouting((prev) => ({
-                                ...prev,
-                                [role]: { ...prev[role], primary: { ...prev[role].primary, model: e.target.value } },
-                              }))
-                            }
-                            className="font-mono text-xs"
-                            placeholder="模型 ID"
-                          />
-                        )}
-                      </div>
-                    );
-                  })}
+                  <RoutingRoleCards
+                    cfg={routing}
+                    harnesses={harnesses}
+                    updateDraft={(updater) => setRouting((prev) => updater(prev))}
+                  />
                 </section>
 
                 <section className="space-y-2.5 rounded-xl border border-border/80 bg-muted/20 p-3.5">
