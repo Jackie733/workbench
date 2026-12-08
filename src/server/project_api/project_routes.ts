@@ -6,8 +6,9 @@ import {
   updateProjectConfig,
 } from "../../core/engine.ts";
 import { normalizeOutputLanguage } from "../../core/language.ts";
-import { type PrivacyMode, type ProjectAutomationConfig, type ProjectChecksConfig, type ProjectGitHubConfig, type ProjectGiteeConfig, type ProjectWorktreeConfig, type RoutingConfig } from "../../core/types.ts";
-import { buildInitialProjectRouting, normalizeRoutingConfig } from "../../hub/routing.ts";
+import { type HarnessId, type PrivacyMode, type ProjectAutomationConfig, type ProjectChecksConfig, type ProjectGitHubConfig, type ProjectGiteeConfig, type ProjectWorktreeConfig } from "../../core/types.ts";
+import { isLegacyReviewerRouting } from "../../core/validate.ts";
+import { buildInitialProjectRouting } from "../../hub/routing.ts";
 import { jsonResponse, readBody, type ProjectApiContext } from "./shared.ts";
 
 export async function handleProjectRoutes(
@@ -35,17 +36,14 @@ export async function handleProjectRoutes(
       name?: string;
       privacyMode?: PrivacyMode;
       outputLanguage?: string;
-      routing?: RoutingConfig;
+      routing?: unknown;
     }>(req);
-    const harnesses = await ctx.executor.getHarnesses();
-    const initialRouting = body.routing
-      ? normalizeRoutingConfig(body.routing)
-      : buildInitialProjectRouting(harnesses);
+    const routing = body.routing ?? buildInitialProjectRouting(await ctx.executor.getHarnesses());
     const project = await initProject(base, {
       name: body.name,
       privacyMode: body.privacyMode === "tracked" ? "tracked" : "local",
       outputLanguage: normalizeOutputLanguage(body.outputLanguage),
-      routing: initialRouting,
+      routing,
     });
     ctx.ensureWatcherFor?.(base);
     ctx.broadcastUi({ type: "project.updated", root: base });
@@ -57,28 +55,41 @@ export async function handleProjectRoutes(
       name?: string;
       privacyMode?: PrivacyMode;
       outputLanguage?: string | null;
-      routing?: RoutingConfig;
+      routing?: unknown;
       automation?: Partial<ProjectAutomationConfig>;
       checks?: ProjectChecksConfig;
       github?: ProjectGitHubConfig | null;
       gitee?: ProjectGiteeConfig | null;
       worktree?: Partial<ProjectWorktreeConfig>;
     }>(req);
-    const project = await updateProjectConfig(base, {
-      ...(body.name !== undefined ? { name: body.name } : {}),
-      ...(body.privacyMode !== undefined ? { privacyMode: body.privacyMode } : {}),
-      ...(body.outputLanguage === null
-        ? { outputLanguage: null }
-        : body.outputLanguage !== undefined
-          ? { outputLanguage: normalizeOutputLanguage(body.outputLanguage) }
-          : {}),
-      ...(body.routing !== undefined ? { routing: normalizeRoutingConfig(body.routing) } : {}),
-      ...(body.automation !== undefined ? { automation: body.automation } : {}),
-      ...(body.checks !== undefined ? { checks: body.checks } : {}),
-      ...(body.github !== undefined ? { github: body.github } : {}),
-      ...(body.gitee !== undefined ? { gitee: body.gitee } : {}),
-      ...(body.worktree !== undefined ? { worktree: body.worktree } : {}),
-    });
+    let freshInstalledHarnesses: Set<HarnessId> | undefined;
+    if (isLegacyReviewerRouting(body.routing)) {
+      // A cached result cannot authorize discarding a submitted legacy fallback list.
+      const harnesses = await ctx.executor.getHarnesses(true);
+      freshInstalledHarnesses = new Set();
+      for (const harness of harnesses) {
+        if (harness.installed) freshInstalledHarnesses.add(harness.id);
+      }
+    }
+    const project = await updateProjectConfig(
+      base,
+      {
+        ...(body.name !== undefined ? { name: body.name } : {}),
+        ...(body.privacyMode !== undefined ? { privacyMode: body.privacyMode } : {}),
+        ...(body.outputLanguage === null
+          ? { outputLanguage: null }
+          : body.outputLanguage !== undefined
+            ? { outputLanguage: normalizeOutputLanguage(body.outputLanguage) }
+            : {}),
+        ...(body.routing !== undefined ? { routing: body.routing } : {}),
+        ...(body.automation !== undefined ? { automation: body.automation } : {}),
+        ...(body.checks !== undefined ? { checks: body.checks } : {}),
+        ...(body.github !== undefined ? { github: body.github } : {}),
+        ...(body.gitee !== undefined ? { gitee: body.gitee } : {}),
+        ...(body.worktree !== undefined ? { worktree: body.worktree } : {}),
+      },
+      { freshInstalledHarnesses },
+    );
     ctx.broadcastUi({ type: "project.updated", root: base });
     return jsonResponse({ project });
   }

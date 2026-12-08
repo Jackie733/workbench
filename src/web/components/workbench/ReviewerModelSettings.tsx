@@ -1,0 +1,116 @@
+import type { HarnessId, HarnessInfo, ModelTarget, ReasoningEffort } from "../../../hub/types.ts";
+import { effortLabel, getModelEffortCapability, parseRunnerKey } from "../../lib/models.ts";
+import { RoutingModelPicker } from "../ui/RoutingModelPicker.tsx";
+import { SimpleSelect } from "../ui/select.tsx";
+
+function EffortControl({
+  harnesses,
+  harness,
+  model,
+  value,
+  onChange,
+  testId,
+  title = "思考深度（reasoningEffort）",
+}: {
+  harnesses: HarnessInfo[];
+  harness: HarnessId;
+  model: string;
+  value?: ReasoningEffort;
+  onChange: (next?: ReasoningEffort) => void;
+  testId: string;
+  title?: string;
+}) {
+  const effortCap = getModelEffortCapability(harnesses, harness, model);
+  const efforts = effortCap.efforts;
+  const lockedEffort = effortCap.defaultEffort ?? efforts[0];
+  const lockedLabel = `固定 · ${lockedEffort ? effortLabel(lockedEffort) : "内置"}`;
+
+  if (effortCap.mode === "configurable") {
+    return (
+      <SimpleSelect
+        size="sm"
+        className="w-full min-w-0 font-mono text-xs sm:w-[152px]"
+        data-testid={testId}
+        title={title}
+        value={value && efforts.includes(value) ? value : ""}
+        onValueChange={(next) => onChange((next || undefined) as ReasoningEffort | undefined)}
+        options={[
+          {
+            value: "",
+            label: effortCap.defaultEffort ? `默认 (${effortCap.defaultEffort})` : "默认思考深度",
+          },
+          ...efforts.map((eff) => ({
+            value: eff,
+            label: effortLabel(eff),
+          })),
+        ]}
+      />
+    );
+  }
+
+  if (effortCap.mode === "locked") {
+    return (
+      <span
+        className="inline-flex h-7 w-full items-center justify-center overflow-hidden rounded-lg border border-border px-2 py-0.5 font-mono text-xs text-muted-foreground sm:w-[152px]"
+        data-testid={`${testId}-locked`}
+        title={`${lockedLabel}（该模型思考深度由模型变体固定）`}
+      >
+        <span className="min-w-0 truncate">{lockedLabel}</span>
+      </span>
+    );
+  }
+
+  return (
+    <span
+      className="inline-flex h-7 w-full items-center justify-center overflow-hidden rounded-lg border border-border px-2 py-0.5 text-xs text-muted-foreground sm:w-[152px]"
+      data-testid={`${testId}-unsupported`}
+      title="当前模型不支持配置思考深度"
+    >
+      <span className="min-w-0 truncate">不支持调节</span>
+    </span>
+  );
+}
+
+export function ReviewerModelSettings({
+  reviewer,
+  harnesses,
+  onChange,
+}: {
+  reviewer: ModelTarget;
+  harnesses: HarnessInfo[];
+  onChange: (target: ModelTarget) => void;
+}) {
+  return (
+    <div className="space-y-2">
+      <p className="text-xs text-muted-foreground">用于自动审查和 /review。对话模型在输入框中选择。</p>
+      <div className="grid items-center gap-2 sm:grid-cols-[minmax(0,1fr)_152px]">
+        <RoutingModelPicker
+          testId="route-select-reviewer"
+          harnesses={harnesses}
+          value={`${reviewer.harness}::${reviewer.model}`}
+          ariaLabel="Reviewer 模型"
+          onChange={(key) => {
+            const parsed = parseRunnerKey(key);
+            if (!parsed) return;
+            const cap = getModelEffortCapability(harnesses, parsed.harness, parsed.model);
+            const effort = reviewer.reasoningEffort;
+            onChange({
+              harness: parsed.harness as HarnessId,
+              model: parsed.model,
+              ...(effort && cap.mode === "configurable" && cap.efforts.includes(effort) ? { reasoningEffort: effort } : {}),
+            });
+          }}
+        />
+        <EffortControl
+          harnesses={harnesses}
+          harness={reviewer.harness}
+          model={reviewer.model}
+          value={reviewer.reasoningEffort}
+          onChange={(reasoningEffort) => onChange({ ...reviewer, reasoningEffort })}
+          testId="route-effort-reviewer"
+          title="Reviewer 思考深度"
+        />
+      </div>
+    </div>
+  );
+}

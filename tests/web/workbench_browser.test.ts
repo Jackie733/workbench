@@ -3,8 +3,16 @@ import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { Page } from "puppeteer-core";
-import { appendTaskMessage, createTask, createTaskWorktree, getTaskDiff, initProject, recordTaskReview } from "../../src/core/engine.ts";
+import type { HTTPRequest, HTTPResponse, Page } from "puppeteer-core";
+import {
+  appendTaskMessage,
+  createTask,
+  createTaskWorktree,
+  getTask,
+  getTaskDiff,
+  initProject,
+  recordTaskReview,
+} from "../../src/core/engine.ts";
 import { HubExecutor } from "../../src/hub/executor.ts";
 import { RunDriverRegistry } from "../../src/hub/drivers/registry.ts";
 import type { HarnessRunDriver } from "../../src/hub/drivers/types.ts";
@@ -73,6 +81,16 @@ function waitForPanelWidth(page: Page, id: string, width: number) {
     id,
     width,
   );
+}
+
+async function waitForRunCount(repoRoot: string, taskId: string, count: number) {
+  const deadline = Date.now() + 8000;
+  while (Date.now() < deadline) {
+    const runs = getTask(repoRoot, taskId).state.runs;
+    if (runs.length >= count && runs.at(-1)?.status !== "running") return;
+    await new Promise((resolve) => setTimeout(resolve, 40));
+  }
+  throw new Error(`Timed out waiting for ${count} run(s)`);
 }
 
 afterEach(() => {
@@ -527,26 +545,371 @@ describe("Workbench v7 Browser E2E", () => {
         { timeout: 10_000 },
       );
 
-      // 2. Open Project Settings coss Dialog -> renders Tabs, searchable RoutingModelPicker, and EffortControl
+      // Save a single Reviewer model in project settings.
       await page.click('[data-testid="sidebar-settings-btn"]');
       await page.waitForSelector('[data-testid="project-settings-modal"]');
       expect(await page.$('[data-testid="project-settings-modal"] [data-slot="tabs-list"]')).not.toBeNull();
-      await page.waitForSelector('[data-testid="route-select-defaultLead-trigger"]');
-      await page.waitForSelector('[data-testid="route-effort-defaultLead"]');
+      await page.waitForSelector('[data-testid="route-select-reviewer-trigger"]');
+      await page.waitForSelector('[data-testid="route-effort-reviewer"]');
+      expect(await page.$$('[data-field="route-model-select"]')).toHaveLength(1);
 
-      // Open searchable model picker popover and select agy::gemini-4-neon
-      await page.click('[data-testid="route-select-defaultLead-trigger"]');
-      await page.waitForSelector('[data-testid="route-select-defaultLead-search"]');
-      await page.type('[data-testid="route-select-defaultLead-search"]', "gemini-4");
-      await page.waitForSelector('[data-testid="route-select-defaultLead-option-agy::gemini-4-neon"]');
-      await page.click('[data-testid="route-select-defaultLead-option-agy::gemini-4-neon"]');
+      await page.click('[data-testid="route-select-reviewer-trigger"]');
+      await page.waitForSelector('[data-testid="route-select-reviewer-search"]');
+      await page.type('[data-testid="route-select-reviewer-search"]', "gpt-6.1-terra");
+      await page.waitForSelector('[data-testid="route-select-reviewer-option-codex::gpt-6.1-terra"]');
+      await page.click('[data-testid="route-select-reviewer-option-codex::gpt-6.1-terra"]');
+      await page.waitForSelector('[data-testid="route-select-reviewer-search"]', { hidden: true, timeout: 5_000 });
+      const [saved] = await Promise.all([
+        page.waitForResponse(
+          (res: HTTPResponse) => res.request().method() === "PATCH" && res.url().includes("/api/project"),
+          { timeout: 5_000 },
+        ),
+        page.click('[data-testid="project-settings-save"]'),
+      ]);
+      expect(saved.status(), await saved.text()).toBe(200);
+      await page.waitForSelector('[data-testid="project-settings-modal"]', { hidden: true });
+      expect(JSON.parse(fs.readFileSync(path.join(repoRoot, ".workbench/project.json"), "utf8")).routing).toEqual({
+        reviewer: { harness: "codex", model: "gpt-6.1-terra" },
+      });
+
+      // The Composer lists concrete models independently of the Reviewer setting.
+      await page.click('[data-testid="composer-model-btn"]');
+      await page.waitForSelector('[data-testid="composer-model-search"]');
+      expect(await page.$('[data-testid="composer-model-shortcuts"]')).toBeNull();
+      await page.type('[data-testid="composer-model-search"]', "gemini-4");
+      await page.waitForSelector('[data-testid="composer-model-option-agy::gemini-4-neon"]');
+      await page.click('[data-testid="composer-model-option-agy::gemini-4-neon"]');
       await page.waitForFunction(
-        () => (document.querySelector('[data-testid="route-select-defaultLead-trigger"]')?.textContent ?? "").includes("gemini-4-neon"),
+        () => document.querySelector('[data-testid="composer-model-btn"]')?.textContent?.includes("agy/gemini-4-neon"),
         { timeout: 5_000 },
       );
 
-      await page.keyboard.press("Escape");
+      expect(pageErrors).toEqual([]);
+    } finally {
+      await browser.close();
+    }
+  }, 30_000);
 
+  runTest("keeps legacy reviewer candidates when only Checks are saved before the first run", async () => {
+    const repoRoot = makeTempGitRepo();
+    const project = await initProject(repoRoot, {
+      automation: { autoCheck: false, autoHeal: false, autoReview: false },
+      checks: { commands: [] },
+    });
+    const projectFile = path.join(repoRoot, ".workbench", "project.json");
+    const fallbackReviewer = { harness: "codex", model: "codex-auto-review" } as const;
+    const legacyRouting = {
+      reviewer: {
+        primary: { harness: "agy", model: "gemini-4-argon" },
+        fallbacks: [fallbackReviewer],
+      },
+    };
+    fs.writeFileSync(projectFile, JSON.stringify({ ...project, routing: legacyRouting }));
+
+    const mockDriver: HarnessRunDriver = {
+      id: "headless_cli",
+      canHandle: () => true,
+      resolveSpawn: () => ({ command: "true", args: [], displayCommand: "mock", stdioPipe: false }),
+      capabilities: () => ({
+        steerMode: "native_mid_turn",
+        interactiveApproval: false,
+        tokenStreaming: true,
+        nativeResume: true,
+      }),
+      attach: (_child, options) => {
+        const done = (async () => {
+          options.onReplyText("审查完成。");
+          return { exitCode: 0 };
+        })();
+        return {
+          driverId: "headless_cli",
+          capabilities: {
+            steerMode: "native_mid_turn",
+            interactiveApproval: false,
+            tokenStreaming: true,
+            nativeResume: true,
+          },
+          done,
+          cancel: () => {},
+          steer: async () => ({ accepted: true, mode: "native_mid_turn" as const }),
+          flush: () => {},
+          readReplyTail: () => "",
+        };
+      },
+    };
+    const executor = new HubExecutor({
+      initialHarnesses: [
+        {
+          id: "agy",
+          label: "AGY",
+          subscription: "none",
+          installed: false,
+          executable: null,
+          models: [],
+          defaultModel: null,
+          detectedAt: Date.now(),
+        },
+        {
+          id: "codex",
+          label: "Codex",
+          subscription: "none",
+          installed: true,
+          executable: "codex",
+          defaultModel: "gpt-6.2-sol",
+          detectedAt: Date.now(),
+          models: [{ id: "gpt-6.2-sol", label: "GPT-6.2-Sol", tier: "sota", source: "detected" }],
+        },
+      ],
+      driverRegistry: new RunDriverRegistry([mockDriver]),
+    });
+    const server = await startWorkbenchServer({
+      root: repoRoot,
+      port: 0,
+      writeDiscovery: false,
+      hubMode: true,
+      executor,
+    });
+    handles.push(server);
+
+    const puppeteer = (await import(browserEnv!.puppeteerPath)).default;
+    const browser = await puppeteer.launch({
+      executablePath: browserEnv!.chromePath,
+      headless: browserEnv!.headless,
+      args: ["--no-sandbox", "--disable-setuid-sandbox"],
+    });
+    const pageErrors: string[] = [];
+    try {
+      const page = await browser.newPage();
+      await page.setViewport({ width: 1400, height: 900 });
+      page.on("pageerror", (err: Error) => pageErrors.push(err.message));
+      await page.goto(server.url, { waitUntil: "networkidle0" });
+
+      // Register the already-initialized repo through the Add Project dialog.
+      await page.click('[data-testid="sidebar-add-project-btn"]');
+      await page.waitForSelector('[data-testid="add-project-modal"]');
+      await page.waitForSelector('[data-testid="fs-browse-list"]');
+      await page.waitForFunction(
+        () => {
+          const input = document.querySelector<HTMLInputElement>('[data-testid="add-project-path"]');
+          return Boolean(input && input.value.trim().length > 0);
+        },
+        { timeout: 10_000 },
+      );
+      await page.click('[data-testid="add-project-path"]');
+      await page.keyboard.down("Control");
+      await page.keyboard.press("KeyA");
+      await page.keyboard.up("Control");
+      await page.keyboard.press("Backspace");
+      await page.type('[data-testid="add-project-path"]', repoRoot);
+      await page.click('[data-testid="add-project-submit-btn"]');
+      await page.waitForFunction(
+        () => !document.querySelector('[data-testid="add-project-modal"]'),
+        { timeout: 10_000 },
+      );
+
+      // Open settings and change only a Checks command before saving.
+      await page.click('[data-testid="sidebar-settings-btn"]');
+      await page.waitForSelector('[data-testid="project-settings-modal"]');
+      await page.waitForSelector('[data-testid="route-select-reviewer-trigger"]');
+      await page.evaluate(() => {
+        const checksTab = [...document.querySelectorAll<HTMLElement>('[data-slot="tabs-tab"]')].find((tab) =>
+          tab.textContent?.includes("Checks"),
+        );
+        checksTab?.click();
+      });
+      await page.waitForFunction(
+        () =>
+          [...document.querySelectorAll<HTMLButtonElement>("button")].some(
+            (btn) => btn.textContent?.includes("添加命令") && btn.offsetParent !== null,
+          ),
+        { timeout: 5_000 },
+      );
+      await page.evaluate(() => {
+        const addBtn = [...document.querySelectorAll<HTMLButtonElement>("button")].find((btn) =>
+          btn.textContent?.includes("添加命令"),
+        );
+        addBtn?.click();
+      });
+      await page.waitForSelector('input[placeholder="名称（如 Typecheck）"]', { visible: true });
+      await page.type('input[placeholder="名称（如 Typecheck）"]', "Smoke");
+      await page.type('input[placeholder="命令（如 bun run typecheck）"]', "echo ok");
+
+      const [saved] = await Promise.all([
+        page.waitForResponse(
+          (res: HTTPResponse) => res.request().method() === "PATCH" && res.url().includes("/api/project"),
+          { timeout: 5_000 },
+        ),
+        page.click('[data-testid="project-settings-save"]'),
+      ]);
+      expect(saved.status(), await saved.text()).toBe(200);
+      await page.waitForSelector('[data-testid="project-settings-modal"]', { hidden: true });
+
+      const afterSave = JSON.parse(fs.readFileSync(projectFile, "utf8"));
+      expect(afterSave.checks.commands.some((c: { command: string }) => c.command === "echo ok")).toBe(true);
+      // Saving an unrelated setting must not collapse the legacy candidate list.
+      expect(afterSave.routing).toEqual(legacyRouting);
+      expect(pageErrors).toEqual([]);
+    } finally {
+      await browser.close();
+    }
+
+    // The preserved list migrates to the installed fallback on the next review run.
+    const created = await createTask(repoRoot, { title: "Legacy reviewer task" });
+    await createTaskWorktree(repoRoot, created.id);
+    await executor.dispatchTaskTurn(repoRoot, created.id, { text: "/review" });
+    await waitForRunCount(repoRoot, created.id, 1);
+    expect(getTask(repoRoot, created.id).state.runs.at(-1)).toMatchObject({ action: "review", ...fallbackReviewer });
+    expect(JSON.parse(fs.readFileSync(projectFile, "utf8")).routing).toEqual({ reviewer: fallbackReviewer });
+  }, 30_000);
+
+  runTest("dispatches to the latest run's model while task detail is still loading", async () => {
+    const repoRoot = makeTempGitRepo();
+    await initProject(repoRoot, {
+      name: "V7LazyDetail",
+      automation: { autoCheck: false, autoHeal: false, autoReview: false },
+      checks: { commands: [] },
+    });
+    const created = await createTask(repoRoot, { title: "Lazy detail task" });
+    const taskId = created.id;
+    await createTaskWorktree(repoRoot, taskId);
+
+    const spawnedTargets: Array<{ harness: string; model: string }> = [];
+    const mockDriver: HarnessRunDriver = {
+      id: "headless_cli",
+      canHandle: () => true,
+      resolveSpawn: (ctx) => {
+        spawnedTargets.push({ harness: ctx.target.harness, model: ctx.target.model });
+        return { command: "true", args: [], displayCommand: "mock", stdioPipe: false };
+      },
+      capabilities: () => ({
+        steerMode: "native_mid_turn",
+        interactiveApproval: false,
+        tokenStreaming: true,
+        nativeResume: true,
+      }),
+      attach: (_child, options) => {
+        const done = (async () => {
+          options.onReplyText("已处理。");
+          return { exitCode: 0 };
+        })();
+        return {
+          driverId: "headless_cli",
+          capabilities: {
+            steerMode: "native_mid_turn",
+            interactiveApproval: false,
+            tokenStreaming: true,
+            nativeResume: true,
+          },
+          done,
+          cancel: () => {},
+          steer: async () => ({ accepted: true, mode: "native_mid_turn" as const }),
+          flush: () => {},
+          readReplyTail: () => "",
+        };
+      },
+    };
+    const executor = new HubExecutor({
+      initialHarnesses: [
+        {
+          id: "codex",
+          label: "Codex",
+          subscription: "none",
+          installed: true,
+          executable: "codex",
+          defaultModel: "gpt-6.2-sol",
+          detectedAt: Date.now(),
+          models: [{ id: "gpt-6.2-sol", label: "GPT-6.2-Sol", tier: "sota", source: "detected" }],
+        },
+        {
+          id: "agy",
+          label: "AGY",
+          subscription: "none",
+          installed: true,
+          executable: "agy",
+          defaultModel: "gemini-4-neon",
+          detectedAt: Date.now(),
+          models: [{ id: "gemini-4-neon", label: "Gemini 4 Neon", tier: "sota", source: "detected" }],
+        },
+      ],
+      driverRegistry: new RunDriverRegistry([mockDriver]),
+    });
+
+    // Seed the latest conversation run on AGY, distinct from the CLI default (codex).
+    await executor.dispatchTaskTurn(repoRoot, taskId, {
+      text: "先跑一轮",
+      runnerOverride: { harness: "agy", model: "gemini-4-neon" },
+    });
+    await waitForRunCount(repoRoot, taskId, 1);
+    expect(getTask(repoRoot, taskId).state.runs.at(-1)).toMatchObject({
+      action: "turn",
+      harness: "agy",
+      model: "gemini-4-neon",
+    });
+    spawnedTargets.length = 0;
+
+    const server = await startWorkbenchServer({
+      root: repoRoot,
+      port: 0,
+      writeDiscovery: false,
+      hubMode: false,
+      executor,
+    });
+    handles.push(server);
+
+    const puppeteer = (await import(browserEnv!.puppeteerPath)).default;
+    const browser = await puppeteer.launch({
+      executablePath: browserEnv!.chromePath,
+      headless: browserEnv!.headless,
+      args: ["--no-sandbox", "--disable-setuid-sandbox"],
+    });
+    const pageErrors: string[] = [];
+    const dispatchBodies: Array<Record<string, unknown>> = [];
+    let releaseDispatch: (() => void) | null = null;
+    const dispatchSeen = new Promise<void>((resolve) => {
+      releaseDispatch = resolve;
+    });
+    try {
+      const page = await browser.newPage();
+      await page.setViewport({ width: 1400, height: 900 });
+      page.on("pageerror", (err: Error) => pageErrors.push(err.message));
+      await page.setRequestInterception(true);
+      let delayedDetail = false;
+      page.on("request", (request: HTTPRequest) => {
+        const url = new URL(request.url());
+        if (request.method() === "POST" && url.pathname === `/api/tasks/${taskId}/turns`) {
+          dispatchBodies.push(JSON.parse(request.postData() ?? "{}"));
+          releaseDispatch?.();
+        }
+        if (request.method() === "GET" && url.pathname === `/api/tasks/${taskId}` && !delayedDetail) {
+          // Hold the detail response so the Composer sees an empty run history.
+          delayedDetail = true;
+          setTimeout(() => void request.continue(), 1500);
+          return;
+        }
+        void request.continue();
+      });
+
+      await page.goto(server.url, { waitUntil: "networkidle0" });
+      await page.waitForSelector(`[data-testid="sidebar-task-${taskId}"]`);
+      await page.click(`[data-testid="sidebar-task-${taskId}"]`);
+      // Selection is committed while the detail request is still pending.
+      await page.waitForFunction(
+        (sel: string) => document.querySelector(sel)?.classList.contains("bg-accent") === true,
+        { timeout: 5_000 },
+        `[data-testid="sidebar-task-${taskId}"]`,
+      );
+      await page.type('[data-testid="composer-input"]', "详情加载中发送");
+      await page.click('[data-testid="composer-send-btn"]');
+      await dispatchSeen;
+      await waitForRunCount(repoRoot, taskId, 2);
+
+      expect(dispatchBodies.at(-1)?.runnerOverride).toBeUndefined();
+      expect(spawnedTargets.at(-1)).toEqual({ harness: "agy", model: "gemini-4-neon" });
+      expect(getTask(repoRoot, taskId).state.runs.at(-1)).toMatchObject({
+        action: "turn",
+        harness: "agy",
+        model: "gemini-4-neon",
+      });
       expect(pageErrors).toEqual([]);
     } finally {
       await browser.close();

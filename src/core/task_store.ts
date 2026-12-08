@@ -25,6 +25,8 @@ import {
 } from "./types.ts";
 import {
   assertTaskId,
+  isLegacyReviewerRouting,
+  isRecord,
   TASK_ID_RE,
   validateMarkdownContent,
   validateProjectMetadata,
@@ -97,10 +99,12 @@ export function isProjectInitialized(root: string): boolean {
   }
 }
 
+function readProjectMetaFile(root: string): unknown {
+  return readJsonStrict<unknown>(projectMetaPath(root), 256 * 1024);
+}
+
 export function readProjectMeta(root: string): ProjectMetadata {
-  const filePath = projectMetaPath(root);
-  const raw = readJsonStrict<unknown>(filePath, 256 * 1024);
-  return validateProjectMetadata(raw);
+  return validateProjectMetadata(readProjectMetaFile(root));
 }
 
 export function readProjectMetaOrNull(root: string): ProjectMetadata | null {
@@ -114,9 +118,25 @@ export function readProjectMetaOrNull(root: string): ProjectMetadata | null {
   }
 }
 
-export function writeProjectMeta(root: string, meta: ProjectMetadata): void {
-  const validated = validateProjectMetadata(meta);
-  atomicWriteJson(projectMetaPath(root), validated);
+export function hasLegacyProjectReviewerRouting(root: string): boolean {
+  const raw = readProjectMetaFile(root);
+  return isRecord(raw) && isLegacyReviewerRouting(raw.routing);
+}
+
+export function readProjectMetaRecord(root: string): { project: ProjectMetadata; routing: unknown } {
+  const raw = readProjectMetaFile(root);
+  const project = validateProjectMetadata(raw);
+  return { project, routing: isRecord(raw) ? raw.routing : undefined };
+}
+
+export function writeProjectMeta(
+  root: string,
+  meta: Omit<ProjectMetadata, "routing"> & { routing?: unknown },
+): ProjectMetadata {
+  const project = validateProjectMetadata(meta);
+  // Validation's single-target read view must never discard a legacy list on disk.
+  atomicWriteJson(projectMetaPath(root), isLegacyReviewerRouting(meta.routing) ? meta : project);
+  return project;
 }
 
 export function ensureGitLocalExclude(root: string): void {

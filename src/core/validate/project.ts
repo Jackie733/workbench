@@ -1,13 +1,8 @@
 import { WorkbenchError } from "../errors.ts";
 import {
-  EXECUTION_AUTONOMY_MODES,
-  EXECUTION_SPEED_PROFILES,
   HARNESS_IDS,
   OUTPUT_LANGUAGES,
   REASONING_EFFORTS,
-  ROUTING_ROLES,
-  type ExecutionAutonomyMode,
-  type ExecutionSpeedProfile,
   type HarnessId,
   type ModelTarget,
   type OutputLanguage,
@@ -19,9 +14,7 @@ import {
   type ProjectMetadata,
   type ProjectWorktreeConfig,
   type ReasoningEffort,
-  type RoleRouteRule,
   type RoutingConfig,
-  type RoutingRole,
 } from "../types/project.ts";
 import { SCHEMA_VERSION } from "../types/shared.ts";
 import { GIT_BRANCH_RE, GITEE_ENTERPRISE_RE, GITHUB_REPO_RE } from "./git.ts";
@@ -157,53 +150,51 @@ export function validateModelTarget(raw: unknown, label: string): ModelTarget {
   };
 }
 
+export function isLegacyReviewerRouting(
+  routing: unknown,
+): routing is Record<string, unknown> & { reviewer: Record<string, unknown> & { primary: unknown } } {
+  if (!isRecord(routing)) return false;
+  const reviewer = routing.reviewer;
+  return isRecord(reviewer) && !("harness" in reviewer) && "primary" in reviewer;
+}
+
+function validateLegacyReviewerFallbacks(raw: unknown): ModelTarget[] {
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw) || raw.length > 16) {
+    throw new WorkbenchError("corrupt_record", "project.routing.reviewer.fallbacks 必须是数组");
+  }
+  return raw.map((entry, idx) => validateModelTarget(entry, `project.routing.reviewer.fallbacks[${idx}]`));
+}
+
+function parseLegacyReviewer(reviewer: Record<string, unknown>) {
+  assertSafeExtensionKeys(reviewer, "project.routing.reviewer");
+  return {
+    primary: validateModelTarget(reviewer.primary, "project.routing.reviewer.primary"),
+    fallbacks: validateLegacyReviewerFallbacks(reviewer.fallbacks),
+  };
+}
+
+/** A legacy rule can only be collapsed once discovery confirms one of its own candidates. */
+export function selectInstalledLegacyReviewer(
+  routing: unknown,
+  installed: ReadonlySet<HarnessId>,
+): ModelTarget | null {
+  if (!isLegacyReviewerRouting(routing)) return null;
+  assertSafeExtensionKeys(routing, "project.routing");
+  const { primary, fallbacks } = parseLegacyReviewer(routing.reviewer);
+  if (installed.has(primary.harness)) return primary;
+  return fallbacks.find((target) => installed.has(target.harness)) ?? null;
+}
+
 export function validateProjectRoutingConfig(raw: unknown): RoutingConfig | undefined {
   if (raw === undefined) return undefined;
   if (!isRecord(raw)) throw new WorkbenchError("corrupt_record", "project.json routing 配置必须是对象");
   assertSafeExtensionKeys(raw, "project.routing");
-  const rules = {} as Record<RoutingRole, RoleRouteRule>;
-  for (const role of ROUTING_ROLES) {
-    const rule = raw[role];
-    if (!isRecord(rule)) {
-      throw new WorkbenchError("corrupt_record", `project.routing.${role} 必须是对象`);
-    }
-    assertSafeExtensionKeys(rule, `project.routing.${role}`);
-    const primary = validateModelTarget(rule.primary, `project.routing.${role}.primary`);
-    if (!Array.isArray(rule.fallbacks) || rule.fallbacks.length > 16) {
-      throw new WorkbenchError("corrupt_record", `project.routing.${role}.fallbacks 必须是数组`);
-    }
-    const fallbacks = rule.fallbacks.map((fb, idx) =>
-      validateModelTarget(fb, `project.routing.${role}.fallbacks[${idx}]`),
-    );
-    rules[role] = { primary, fallbacks };
+  if (isLegacyReviewerRouting(raw)) {
+    // The primary is the canonical read view, not a decision to drop the saved fallbacks.
+    return { reviewer: parseLegacyReviewer(raw.reviewer).primary };
   }
-  if (raw.autoReview !== undefined && typeof raw.autoReview !== "boolean") {
-    throw new WorkbenchError("corrupt_record", "project.routing.autoReview 必须是布尔值");
-  }
-  if (raw.autoHeal !== undefined && typeof raw.autoHeal !== "boolean") {
-    throw new WorkbenchError("corrupt_record", "project.routing.autoHeal 必须是布尔值");
-  }
-  if (
-    raw.speedProfile !== undefined &&
-    (typeof raw.speedProfile !== "string" || !(EXECUTION_SPEED_PROFILES as readonly string[]).includes(raw.speedProfile))
-  ) {
-    throw new WorkbenchError("corrupt_record", "project.routing.speedProfile 格式不合法");
-  }
-  if (
-    raw.autonomyMode !== undefined &&
-    (typeof raw.autonomyMode !== "string" || !(EXECUTION_AUTONOMY_MODES as readonly string[]).includes(raw.autonomyMode))
-  ) {
-    throw new WorkbenchError("corrupt_record", "project.routing.autonomyMode 格式不合法");
-  }
-  return {
-    ...rules,
-    ...(raw.autoReview !== undefined ? { autoReview: raw.autoReview } : {}),
-    ...(raw.autoHeal !== undefined ? { autoHeal: raw.autoHeal } : {}),
-    ...(raw.speedProfile !== undefined ? { speedProfile: raw.speedProfile as ExecutionSpeedProfile } : {}),
-    ...(raw.autonomyMode !== undefined ? { autonomyMode: raw.autonomyMode as ExecutionAutonomyMode } : {}),
-    ...(raw.adaptiveEffort !== undefined ? { adaptiveEffort: Boolean(raw.adaptiveEffort) } : {}),
-    ...(raw.autoCascade !== undefined ? { autoCascade: Boolean(raw.autoCascade) } : {}),
-  };
+  return { reviewer: validateModelTarget(raw.reviewer, "project.routing.reviewer") };
 }
 
 export function validateProjectMetadata(raw: unknown): ProjectMetadata {
@@ -231,7 +222,7 @@ export function validateProjectMetadata(raw: unknown): ProjectMetadata {
   ) {
     throw new WorkbenchError("corrupt_record", "project.json outputLanguage 格式不合法");
   }
-  validateProjectRoutingConfig(raw.routing);
+  const routing = validateProjectRoutingConfig(raw.routing);
   validateProjectAutomationConfig(raw.automation);
   validateProjectChecksConfig(raw.checks);
   validateProjectGitHubConfig(raw.github);
@@ -239,6 +230,7 @@ export function validateProjectMetadata(raw: unknown): ProjectMetadata {
   validateProjectWorktreeConfig(raw.worktree);
   return {
     ...(raw as unknown as ProjectMetadata),
+    ...(routing ? { routing } : {}),
     ...(raw.outputLanguage !== undefined ? { outputLanguage: raw.outputLanguage as OutputLanguage } : {}),
   };
 }

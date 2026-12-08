@@ -19,6 +19,7 @@ import {
   SCHEMA_VERSION,
   type AgentRunRecord,
   type AttachmentMeta,
+  type HarnessId,
   type ModelTarget,
   type OutputLanguage,
   type PrivacyMode,
@@ -32,7 +33,6 @@ import {
   type ProviderSessionCursor,
   type QueuedTurn,
   type ReviewReport,
-  type RoutingConfig,
   type SlashCommandKind,
   type TaskChecksSnapshot,
   type TaskDeliveryState,
@@ -57,15 +57,20 @@ import {
   generateTaskId,
   isProjectInitialized,
   mutateTask,
-  readProjectMeta,
   readProjectMetaOrNull,
+  readProjectMetaRecord,
   readTaskIndex,
   readTaskPlanMarkdown,
   readTaskState,
   rebuildTaskIndex,
   writeProjectMeta,
 } from "./task_store.ts";
-import { assertTaskId, deriveTitleFromPrompt, normalizeTitle, validateProjectRoutingConfig } from "./validate.ts";
+import {
+  assertTaskId,
+  deriveTitleFromPrompt,
+  normalizeTitle,
+  selectInstalledLegacyReviewer,
+} from "./validate.ts";
 
 export interface RuntimeTaskSignals {
   isRunning?: boolean;
@@ -118,7 +123,7 @@ export async function initProject(
     name?: string;
     privacyMode?: PrivacyMode;
     outputLanguage?: OutputLanguage;
-    routing?: RoutingConfig;
+    routing?: unknown;
     automation?: ProjectAutomationConfig;
     checks?: ProjectChecksConfig;
     worktree?: ProjectWorktreeConfig;
@@ -132,13 +137,13 @@ export async function initProject(
     const now = Date.now();
     const privacyMode: PrivacyMode = input.privacyMode ?? "local";
     const detectedChecks = input.checks?.commands ?? autoDetectProjectChecks(base);
-    const meta: ProjectMetadata = {
+    const meta = writeProjectMeta(base, {
       schemaVersion: SCHEMA_VERSION,
       projectId: `proj-${randomBytes(4).toString("hex")}`,
       name: normalizeTitle(input.name?.trim() || path.basename(base) || "project"),
       privacyMode,
       ...(input.outputLanguage ? { outputLanguage: input.outputLanguage } : {}),
-      routing: input.routing ?? DEFAULT_PROJECT_ROUTING,
+      routing: input.routing === undefined ? DEFAULT_PROJECT_ROUTING : input.routing,
       automation: input.automation ?? DEFAULT_PROJECT_AUTOMATION,
       checks: { commands: detectedChecks },
       worktree: {
@@ -148,8 +153,7 @@ export async function initProject(
       },
       createdAt: now,
       updatedAt: now,
-    };
-    writeProjectMeta(base, meta);
+    });
     if (privacyMode === "local") {
       ensureGitLocalExclude(base);
     }
@@ -164,18 +168,24 @@ export async function updateProjectConfig(
     name?: string;
     privacyMode?: PrivacyMode;
     outputLanguage?: OutputLanguage | null;
-    routing?: RoutingConfig;
+    routing?: unknown;
     automation?: Partial<ProjectAutomationConfig>;
     checks?: ProjectChecksConfig;
     github?: ProjectGitHubConfig | null;
     gitee?: ProjectGiteeConfig | null;
     worktree?: Partial<ProjectWorktreeConfig>;
   },
+  options: { freshInstalledHarnesses?: ReadonlySet<HarnessId> } = {},
 ): Promise<ProjectMetadata> {
   const base = canonicalRoot(root);
   return withProjectWriteLock(base, () => {
-    const current = readProjectMeta(base);
-    const next: ProjectMetadata = {
+    const { project: current, routing: savedRouting } = readProjectMetaRecord(base);
+    const submittedRouting = patch.routing;
+    const selected = options.freshInstalledHarnesses && submittedRouting !== undefined
+      ? selectInstalledLegacyReviewer(submittedRouting, options.freshInstalledHarnesses)
+      : null;
+    const pendingRouting = submittedRouting === undefined ? savedRouting : submittedRouting;
+    const next = writeProjectMeta(base, {
       ...current,
       ...(patch.name !== undefined ? { name: normalizeTitle(patch.name) } : {}),
       ...(patch.privacyMode !== undefined ? { privacyMode: patch.privacyMode } : {}),
@@ -184,7 +194,7 @@ export async function updateProjectConfig(
         : patch.outputLanguage !== undefined
           ? { outputLanguage: patch.outputLanguage }
           : {}),
-      ...(patch.routing !== undefined ? { routing: validateProjectRoutingConfig(patch.routing) } : {}),
+      routing: selected ? { reviewer: selected } : pendingRouting,
       ...(patch.automation !== undefined
         ? {
             automation: {
@@ -213,12 +223,25 @@ export async function updateProjectConfig(
           }
         : {}),
       updatedAt: Date.now(),
-    };
-    writeProjectMeta(base, next);
+    });
     if (next.privacyMode === "local") {
       ensureGitLocalExclude(base);
     }
     return next;
+  });
+}
+
+export async function migrateLegacyProjectReviewer(
+  root: string,
+  freshInstalledHarnesses: ReadonlySet<HarnessId>,
+): Promise<void> {
+  if (freshInstalledHarnesses.size === 0) return;
+  const base = canonicalRoot(root);
+  await withProjectWriteLock(base, () => {
+    // Re-read under the lock: a newer explicit reviewer change must not be overwritten.
+    const { project, routing } = readProjectMetaRecord(base);
+    const selected = selectInstalledLegacyReviewer(routing, freshInstalledHarnesses);
+    if (selected) writeProjectMeta(base, { ...project, routing: { reviewer: selected }, updatedAt: Date.now() });
   });
 }
 

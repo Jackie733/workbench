@@ -15,7 +15,7 @@ import {
   type OutputLanguage,
   type PrivacyMode,
   type ProjectCheckCommand,
-  type RoutingConfig,
+  type ModelTarget,
 } from "../../../core/types.ts";
 import { api, type BrowseDirResponse } from "../../api.ts";
 import { queryClient, qk, useHubStateQuery, useProjectQuery } from "../../queries.ts";
@@ -39,23 +39,7 @@ import { ScrollArea } from "../ui/scroll-area.tsx";
 import { SimpleSelect } from "../ui/select.tsx";
 import { Spinner } from "../ui/spinner.tsx";
 import { Tabs, TabsList, TabsPanel, TabsTab } from "../ui/tabs.tsx";
-import { RoutingRoleCards } from "./RoutingRoleCards.tsx";
-
-function safeRouting(input?: RoutingConfig | null): RoutingConfig {
-  return {
-    defaultLead: input?.defaultLead?.primary
-      ? input.defaultLead
-      : DEFAULT_PROJECT_ROUTING.defaultLead,
-    sotaLead: input?.sotaLead?.primary
-      ? input.sotaLead
-      : DEFAULT_PROJECT_ROUTING.sotaLead,
-    reviewer: input?.reviewer?.primary
-      ? input.reviewer
-      : DEFAULT_PROJECT_ROUTING.reviewer,
-    autoReview: input?.autoReview ?? DEFAULT_PROJECT_ROUTING.autoReview,
-    autoHeal: input?.autoHeal ?? DEFAULT_PROJECT_ROUTING.autoHeal,
-  };
-}
+import { ReviewerModelSettings } from "./ReviewerModelSettings.tsx";
 
 export function AddProjectModal() {
   const open = useUiStore((s) => s.addProjectOpen);
@@ -320,7 +304,7 @@ export function ProjectSettingsModal() {
   const { data: projectData, isLoading: projectLoading, refetch: refetchProject } = useProjectQuery(targetProjectId, open);
   const project = projectData?.project ?? null;
 
-  const [routing, setRouting] = useState<RoutingConfig>(DEFAULT_PROJECT_ROUTING);
+  const [reviewer, setReviewer] = useState<ModelTarget>(DEFAULT_PROJECT_ROUTING.reviewer);
   const [autoCheck, setAutoCheck] = useState(true);
   const [autoHeal, setAutoHeal] = useState(true);
   const [autoReview, setAutoReview] = useState(true);
@@ -336,7 +320,7 @@ export function ProjectSettingsModal() {
 
   useEffect(() => {
     if (!project) return;
-    setRouting(safeRouting(project.routing));
+    setReviewer(project.routing?.reviewer ?? DEFAULT_PROJECT_ROUTING.reviewer);
     const auto = project.automation ?? DEFAULT_PROJECT_AUTOMATION;
     setAutoCheck(auto.autoCheck);
     setAutoHeal(auto.autoHeal);
@@ -372,15 +356,18 @@ export function ProjectSettingsModal() {
     if (!project) return;
     setSaving(true);
     try {
+      // Only submit routing when the Reviewer target actually changed. Re-submitting the
+      // collapsed default would look like an explicit replacement and drop legacy candidates.
+      const initialReviewer = project.routing?.reviewer ?? DEFAULT_PROJECT_ROUTING.reviewer;
+      const reviewerChanged =
+        reviewer.harness !== initialReviewer.harness ||
+        reviewer.model !== initialReviewer.model ||
+        reviewer.reasoningEffort !== initialReviewer.reasoningEffort;
       await api.updateProject(
         {
           privacyMode,
           outputLanguage: outputLanguage === "inherit" ? null : (outputLanguage as OutputLanguage),
-          routing: {
-            ...routing,
-            autoReview,
-            autoHeal,
-          },
+          ...(reviewerChanged ? { routing: { reviewer } } : {}),
           automation: { autoCheck, autoHeal, autoReview },
           checks: { commands: checks.filter((c) => c.name.trim() && c.command.trim()) },
           worktree: {
@@ -408,7 +395,7 @@ export function ProjectSettingsModal() {
         <DialogHeader>
           <DialogTitle>项目设置 · {displayName}</DialogTitle>
           <DialogDescription>
-            配置 3 角色模型路由、L1 后台自动化闭环、透明 Checks 与 Worktree 沙箱。
+            配置 Reviewer 模型、后台自动化、Checks 与 Worktree。
           </DialogDescription>
         </DialogHeader>
 
@@ -435,7 +422,7 @@ export function ProjectSettingsModal() {
           ) : (
             <Tabs defaultValue="routing" className="gap-4">
               <TabsList size="sm">
-                <TabsTab value="routing">模型路由与自动化</TabsTab>
+                <TabsTab value="routing">模型与自动化</TabsTab>
                 <TabsTab value="checks">Checks 命令</TabsTab>
                 <TabsTab value="worktree">Worktree 与通用</TabsTab>
               </TabsList>
@@ -444,7 +431,7 @@ export function ProjectSettingsModal() {
                 <section className="space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <h4 className="font-semibold text-foreground">3 角色模型与思考深度路由</h4>
+                      <h4 className="font-semibold text-foreground">Reviewer 模型</h4>
                       {harnesses.map((h) => (
                         <Badge key={h.id} size="sm" variant={h.installed ? "success" : "secondary"}>
                           {h.id}
@@ -475,11 +462,7 @@ export function ProjectSettingsModal() {
                     </Button>
                   </div>
 
-                  <RoutingRoleCards
-                    cfg={routing}
-                    harnesses={harnesses}
-                    updateDraft={(updater) => setRouting((prev) => updater(prev))}
-                  />
+                  <ReviewerModelSettings reviewer={reviewer} harnesses={harnesses} onChange={setReviewer} />
                 </section>
 
                 <section className="space-y-2.5 rounded-xl border border-border/80 bg-muted/20 p-3.5">
@@ -495,7 +478,7 @@ export function ProjectSettingsModal() {
                   <label className="flex cursor-pointer items-center gap-2.5">
                     <Checkbox checked={autoReview} onCheckedChange={(v) => setAutoReview(Boolean(v))} />
                     <span className="text-foreground/90">
-                      Checks 通过后自动触发异构 Reviewer 盲审并回插对话（block 由人决定是否修复）
+                      Checks 通过后自动触发 Reviewer 盲审并回插对话（block 由人决定是否修复）
                     </span>
                   </label>
                 </section>
@@ -675,7 +658,13 @@ export function ProjectSettingsModal() {
             取消
           </Button>
           {project && (
-            <Button type="button" disabled={saving} loading={saving} onClick={() => void handleSave()}>
+            <Button
+              type="button"
+              data-testid="project-settings-save"
+              disabled={saving}
+              loading={saving}
+              onClick={() => void handleSave()}
+            >
               保存配置
             </Button>
           )}

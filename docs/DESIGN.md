@@ -15,7 +15,7 @@
 2. **一等实体极简统一**：每个项目下只有 `Task`（1 Task = 1 独立 Worktree + 1 条统一主对话流 + 可选 `plan.md` + 最新 Checks/Review 事实）。
 3. **透明 Checks 信号替代硬门禁**：项目 Checks 与异构 Review 只提供清晰客观的绿/红/过期事实，绝不阻断开发者自主合并代码。
 4. **指令三层解耦**：V1 统一提供 4 个跨引擎核心指令（`/plan` `/review` `/check` `/compact`）+ 仓库通用 `SKILL.md` 扫描注入；高频能力（思考强度、权限策略、Steer/Queue）由 Driver 适配层翻译，绝不硬编码各家私有指令。
-5. **项目级 3 角色路由与容灾**：保留 `defaultLead`、`sotaLead`、`reviewer` 极简路由、429 同档自动容灾与 WB-26 双层会话交接。
+5. **模型选择**：Composer 直接选择对话模型。已有任务默认沿用最近一次对话或规划的模型，新任务使用已安装 CLI 的默认模型。自动修复沿用触发它的模型。自动审查和 `/review` 使用项目配置的单个 Reviewer。限流记录为运行失败，用户可以切换模型重试。切换模型时沿用 WB-26 会话交接。
 
 ---
 
@@ -25,7 +25,7 @@
 2. **中栏（居中沉浸文档流 + 3 层极简 Composer）**：
    - 模型回复采用无框舒展 Markdown，上方紧贴默认折叠的紧凑工具/思考摘要行（点击按需加载 Trace 明细）；
    - 异构审查结果直接以结构化卡片回插对话流，每条 finding 支持一键「让主程修复」；
-   - 3 层 Composer：`ComposerDock`（空闲完全隐藏，仅浮出权限审批 / 提问卡 / 排队条 / 附件与 `@文件` 芯片）+ `ComposerEditor`（`/` 核心指令与 Skills、`@` Worktree 文件模糊搜索、>32KB 粘贴自动转附件）+ `ComposerFooter`（`Auto/Plan`、模型/档位、权限策略、单一发送/停止/Queue+Steer 按钮）。
+   - 3 层 Composer：`ComposerDock`（空闲完全隐藏，仅浮出权限审批 / 提问卡 / 排队条 / 附件与 `@文件` 芯片）+ `ComposerEditor`（`/` 核心指令与 Skills、`@` Worktree 文件模糊搜索、>32KB 粘贴自动转附件）+ `ComposerFooter`（`Auto/Plan`、模型/思考深度、权限策略、单一发送/停止/Queue+Steer 按钮）。
 3. **右栏（默认收起的工程交付抽屉）**：中栏顶栏 `Diff +X -Y` / `Checks` / `Plan` 药丸一键展开。`Diff` 默认左列选文件、右列读单文件补丁；窄栏通过顶部「变更文件」搜索切换，长行可手动换行。Checks 与审查警告留在 Diff 工具栏下方；「交付」菜单包含 Squash 合入主干、创建/同步 PR、同步主干、WIP 回滚与清理 Worktree。其他页签为 `Checks`（含一键沙箱预览）、按需出现的 `Plan` 与低频 `Runs` 审计。
    - 桌面端初次展开时，右栏与中栏等宽；拖动分隔线可缩窄右栏，最大只能拖到与中栏等宽。窄屏下右栏覆盖中栏。
 

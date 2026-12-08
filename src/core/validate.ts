@@ -35,6 +35,8 @@ export {
 } from "./validate/git.ts";
 
 export {
+  isLegacyReviewerRouting,
+  selectInstalledLegacyReviewer,
   validateModelTarget,
   validateProjectRoutingConfig,
   validateProjectMetadata,

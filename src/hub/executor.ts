@@ -10,8 +10,10 @@ import {
   enqueueTurn,
   ensureTaskWorktreeMounted,
   getTaskDiff,
+  hasLegacyProjectReviewerRouting,
   inspectTaskWorktree,
   makeRunId,
+  migrateLegacyProjectReviewer,
   readProjectMeta,
   readTaskState,
   recordTaskReview,
@@ -24,7 +26,14 @@ import {
   upsertTaskRun,
 } from "../core/engine.ts";
 import { WorkbenchError } from "../core/errors.ts";
-import { atomicWriteFile, atomicWriteJson, canonicalRoot, isProcessAlive, readBoundedText, readJsonlTraceIncremental } from "../core/fs.ts";
+import {
+  atomicWriteFile,
+  atomicWriteJson,
+  canonicalRoot,
+  isProcessAlive,
+  readBoundedText,
+  readJsonlTraceIncremental,
+} from "../core/fs.ts";
 import { resolveEffectiveOutputLanguage } from "../core/language.ts";
 import {
   DEFAULT_PROJECT_AUTOMATION,
@@ -69,7 +78,12 @@ import {
   summarizeTraceSteps,
 } from "./prompt.ts";
 import { readHubConfig } from "./registry.ts";
-import { detectRateLimitOrQuotaError, resolveRouteCandidates } from "./routing.ts";
+import {
+  detectRateLimitOrQuotaError,
+  providerSessionBucketKeys,
+  resolveConversationTarget,
+  resolveTargetVariant,
+} from "./routing.ts";
 import { recordModelRunOutcome } from "./telemetry.ts";
 import { RunTraceCollector } from "./trace_collector.ts";
 import type { HarnessInfo } from "./types.ts";
@@ -125,6 +139,8 @@ export interface HubExecutorOptions {
     observability?: unknown;
   };
   initialHarnesses?: HarnessInfo[];
+  /** Injectable CLI probe; defaults to the real discovery scan (used by tests and forced refreshes). */
+  harnessProbe?: () => Promise<HarnessInfo[]>;
   driverRegistry?: RunDriverRegistry;
   onBroadcast?: (event: Record<string, unknown>) => void;
 }
@@ -183,6 +199,7 @@ export class HubExecutor {
   private readonly listeners = new Set<(event: Record<string, unknown>) => void>();
   private readonly driverRegistry: RunDriverRegistry;
   private readonly getHubPreferences: NonNullable<HubExecutorOptions["getHubPreferences"]>;
+  private readonly harnessProbe: () => Promise<HarnessInfo[]>;
   private readonly approvalBroker: ApprovalBroker;
   private readonly elicitationBroker: ElicitationBroker;
   private harnessesCache: { at: number; items: HarnessInfo[] } | null = null;
@@ -197,6 +214,10 @@ export class HubExecutor {
         const cfg = readHubConfig();
         return { outputLanguage: cfg.outputLanguage, observability: cfg.observability };
       });
+    // Prefer an explicit probe; otherwise reuse injected fixtures (tests) before scanning the host.
+    this.harnessProbe =
+      options.harnessProbe ??
+      (options.initialHarnesses ? async () => options.initialHarnesses! : discoverHarnesses);
     if (options.initialHarnesses) {
       this.harnessesCache = { at: Date.now(), items: options.initialHarnesses };
     }
@@ -255,9 +276,32 @@ export class HubExecutor {
     if (!forceRefresh && this.harnessesCache && now - this.harnessesCache.at < 60_000) {
       return this.harnessesCache.items;
     }
-    const items = await discoverHarnesses();
+    const items = await this.harnessProbe();
     this.harnessesCache = { at: Date.now(), items };
     return items;
+  }
+
+  private async migrateLegacyReviewerRouting(base: string): Promise<HarnessInfo[]> {
+    let diskLegacy = false;
+    try {
+      diskLegacy = hasLegacyProjectReviewerRouting(base);
+    } catch {
+      // Normal project loading will report unreadable metadata.
+    }
+    // Only re-probe for legacy projects; a cached CLI might have been uninstalled.
+    const harnesses = await this.getHarnesses(diskLegacy);
+    if (!diskLegacy) return harnesses;
+
+    const installedHarnesses = new Set<HarnessId>();
+    for (const harness of harnesses) {
+      if (harness.installed) installedHarnesses.add(harness.id);
+    }
+    try {
+      await migrateLegacyProjectReviewer(base, installedHarnesses);
+    } catch {
+      // Best-effort migration: leave legacy routing in place and retry on the next run.
+    }
+    return harnesses;
   }
 
   startBackgroundSweep(getRoots: () => string[]): void {
@@ -567,7 +611,6 @@ export class HubExecutor {
         action: "review",
         dispatchReason: "slash_review",
         userText: rest,
-        runnerOverride: input.runnerOverride,
       });
       return { kind: "dispatched", runId };
     }
@@ -615,24 +658,23 @@ export class HubExecutor {
     runnerOverride?: ModelTarget;
     userMessageId?: string;
     healAttempt?: number;
-    fallbackIndex?: number;
     disableRpcStdio?: boolean;
     forceFreshHandoff?: boolean;
     parentRunId?: string;
   }): Promise<string> {
     const base = canonicalRoot(opts.root);
+    const harnesses = await this.migrateLegacyReviewerRouting(base);
     const projectMeta = readProjectMeta(base);
     const routing = projectMeta.routing ?? DEFAULT_PROJECT_ROUTING;
-    const harnesses = await this.getHarnesses();
     const { codeRoot } = await ensureTaskWorktreeMounted(base, opts.taskId);
     const task = readTaskState(base, opts.taskId);
 
-    // Resolve target harness/model (honoring override, tier, role, and 429 fallback index).
-    const candidates = opts.runnerOverride
-      ? [opts.runnerOverride]
-      : resolveRouteCandidates(routing, harnesses, opts.action, task.tier);
-    const fallbackIdx = opts.fallbackIndex ?? 0;
-    const target: ModelTarget = candidates[fallbackIdx] ?? candidates[0] ?? routing.defaultLead.primary;
+    const requestedTarget = opts.runnerOverride ?? (
+      opts.action === "review" ? routing.reviewer : resolveConversationTarget(harnesses, task.runs)
+    );
+    // Normalize AGY effort-variant ids and clamp unsupported depths for every route (reviewer,
+    // resumed conversation, or explicit override) so the recorded target matches the launched one.
+    const target = resolveTargetVariant(requestedTarget, harnesses);
 
     const targetHarnessInfo = harnesses.find((h) => h.id === target.harness);
     const runId = makeRunId();
@@ -646,7 +688,11 @@ export class HubExecutor {
     // WB-26 dual-layer session lookup (separate review sessions from lead sessions).
     const sessionScope = opts.action === "review" ? "review" : "lead";
     const bucketKey = `${sessionScope}::${target.harness}::${target.model}`;
-    const existingCursor = !opts.forceFreshHandoff ? task.providerSessions[bucketKey] : undefined;
+    const existingCursor = opts.forceFreshHandoff
+      ? undefined
+      : providerSessionBucketKeys(sessionScope, target, harnesses)
+          .map((key) => task.providerSessions[key])
+          .find((cursor) => Boolean(cursor));
     const canResume = Boolean(existingCursor?.healthy && existingCursor.sessionId && opts.action !== "review");
     const handoffMode: RunHandoffMode = canResume
       ? "native_resume"
@@ -719,7 +765,7 @@ export class HubExecutor {
       ...(canResume && existingCursor?.sessionId ? { resumedSessionId: existingCursor.sessionId } : {}),
       dispatchReason: opts.dispatchReason,
       selectedTarget: target,
-      routeCandidates: candidates,
+      routeCandidates: [target],
       codeTreeHashBefore: codeTreeBefore,
       handoffTotalBytes: Buffer.byteLength(prompt, "utf8"),
       handoffBudgetBytes: 64 * 1024,
@@ -1107,20 +1153,8 @@ export class HubExecutor {
             this.emit({ type: "run.ended", root: base, taskId: opts.taskId, run: finalRecord });
             await this.startRunInternal({
               ...opts,
+              runnerOverride: target,
               disableRpcStdio: true,
-              parentRunId: runId,
-            });
-            return;
-          }
-
-          // Same-tier 429 automatic fallback relay.
-          if (rateLimited && !opts.runnerOverride && fallbackIdx + 1 < candidates.length) {
-            this.emit({ type: "run.ended", root: base, taskId: opts.taskId, run: finalRecord });
-            await this.startRunInternal({
-              ...opts,
-              fallbackIndex: fallbackIdx + 1,
-              dispatchReason: "auto_fallback",
-              forceFreshHandoff: true,
               parentRunId: runId,
             });
             return;
@@ -1217,6 +1251,7 @@ export class HubExecutor {
                     userText: "自动修复失败的 Checks",
                     mode: "auto",
                     healAttempt: nextHealAttempt,
+                    runnerOverride: target,
                     forceFreshHandoff: nextHealAttempt >= 2,
                     parentRunId: runId,
                   });
@@ -1229,7 +1264,7 @@ export class HubExecutor {
               }
             }
 
-            // When checks pass and autoReview is enabled, run heterogeneous review ONCE and post to chat.
+            // When checks pass and autoReview is enabled, run the project reviewer ONCE and post to chat.
             // Per product decision: even on `block`, NEVER auto-fix — leave fix decision to the human!
             if (checksPassed && automation.autoReview) {
               await this.startRunInternal({
@@ -1259,8 +1294,11 @@ export class HubExecutor {
         this.approvalBroker.clearRun(runId);
         this.elicitationBroker.clearRun(runId);
         handle.lockLease?.release();
-        if (this.activeRunByTask.get(this.taskKey(base, opts.taskId)) === runId) {
-          this.activeRunByTask.delete(this.taskKey(base, opts.taskId));
+        // Reuse the already-canonical base instead of re-resolving it, so a project dir that
+        // vanished mid-run cannot turn this error path into an unhandled rejection.
+        const activeKey = `${base}::${opts.taskId}`;
+        if (this.activeRunByTask.get(activeKey) === runId) {
+          this.activeRunByTask.delete(activeKey);
         }
         handle.status = "failed";
         handle.endedAt = Date.now();

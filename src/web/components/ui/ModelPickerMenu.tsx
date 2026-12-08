@@ -1,8 +1,7 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, Star } from "lucide-react";
 import {
   filterRunnerModelOptions,
-  matchesModelQuery,
   runnerModelSearchText,
   splitFavoriteRunnerModelOptions,
   type RunnerModelOption,
@@ -18,14 +17,6 @@ import {
   CommandItem,
   CommandList,
 } from "./command.tsx";
-
-export interface ModelPickerShortcut {
-  key: string;
-  value: string;
-  content: ReactNode;
-  selected: boolean;
-  onSelect: () => void;
-}
 
 function tierTone(tier: string): string {
   if (tier === "sota") return "bg-blue-500/10 text-blue-600 dark:text-blue-400";
@@ -122,14 +113,12 @@ export function ModelPickerMenu({
   options,
   selectedKey,
   onSelect,
-  shortcuts = [],
   testIdPrefix,
   emptyText = "未找到匹配的模型",
 }: {
   options: RunnerModelOption[];
   selectedKey: string;
   onSelect: (option: RunnerModelOption) => void;
-  shortcuts?: ModelPickerShortcut[];
   testIdPrefix: string;
   emptyText?: string;
 }) {
@@ -156,17 +145,12 @@ export function ModelPickerMenu({
     setPendingFocusKey(key);
   };
 
-  const visibleShortcuts = useMemo(
-    () => shortcuts.filter((shortcut) => matchesModelQuery(shortcut.value, query)),
-    [shortcuts, query],
-  );
   const visibleOptions = useMemo(() => filterRunnerModelOptions(options, query), [options, query]);
   const favoriteSet = useMemo(() => new Set(favorites), [favorites]);
   const sections = useMemo(
     () => splitFavoriteRunnerModelOptions(visibleOptions, favoriteSet),
     [visibleOptions, favoriteSet],
   );
-  const empty = visibleShortcuts.length === 0 && visibleOptions.length === 0;
 
   return (
     <div ref={rootRef} className="flex max-h-[360px] flex-col">
@@ -185,32 +169,10 @@ export function ModelPickerMenu({
           className="text-[12.5px]"
         />
         <CommandList className="p-1.5" viewportProps={{ className: "max-h-[310px]" }}>
-          {empty && (
+          {visibleOptions.length === 0 && (
             <div data-testid={`${testIdPrefix}-empty`} className="py-6 text-center text-xs text-muted-foreground">
               {emptyText}
             </div>
-          )}
-          {visibleShortcuts.length > 0 && (
-            <CommandGroup data-testid={`${testIdPrefix}-shortcuts`}>
-              <CommandGroupLabel className="px-2 pt-1.5 pb-1 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                快捷路由
-              </CommandGroupLabel>
-              {visibleShortcuts.map((shortcut) => (
-                <CommandItem
-                  key={shortcut.key}
-                  value={shortcut.value}
-                  onClick={() => shortcut.onSelect()}
-                  data-testid={`${testIdPrefix}-shortcut-${shortcut.key}`}
-                  className={cn(
-                    "flex cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-xs data-highlighted:bg-[var(--accent-soft)] data-highlighted:text-foreground",
-                    shortcut.selected && "font-semibold text-[var(--accent)]",
-                  )}
-                >
-                  <span className="flex items-center gap-1.5">{shortcut.content}</span>
-                  {shortcut.selected && <Check className="size-3.5" />}
-                </CommandItem>
-              ))}
-            </CommandGroup>
           )}
           {sections.favorites.length > 0 && (
             <CommandGroup data-testid={`${testIdPrefix}-favorites`}>

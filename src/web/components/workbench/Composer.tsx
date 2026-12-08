@@ -12,7 +12,6 @@ import {
   Shield,
   Sparkles,
   Square,
-  Zap,
 } from "lucide-react";
 import {
   LARGE_PASTE_THRESHOLD_BYTES,
@@ -24,8 +23,9 @@ import {
   type ReasoningEffort,
   type TaskInteractionMode,
   type TaskPermissionMode,
-  type TaskTier,
+  type AgentRunRecord,
 } from "../../../core/types.ts";
+import { resolveConversationTarget } from "../../../hub/routing.ts";
 import { api, type LiveRunInfo } from "../../api.ts";
 import { collectModelOptions, effortLabel, getModelEffortCapability } from "../../lib/models.ts";
 import { invalidateProjectTasks, useHubStateQuery, useProjectQuery, useTaskFilesQuery } from "../../queries.ts";
@@ -39,7 +39,7 @@ import {
   ComposerInput,
 } from "../ui/composer.tsx";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu.tsx";
-import { ModelPickerMenu, type ModelPickerShortcut } from "../ui/ModelPickerMenu.tsx";
+import { ModelPickerMenu } from "../ui/ModelPickerMenu.tsx";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover.tsx";
 import { ScrollArea } from "../ui/scroll-area.tsx";
 import { Spinner } from "../ui/spinner.tsx";
@@ -55,7 +55,7 @@ interface SlashEntry {
 
 const CORE_SLASH_COMMANDS: SlashEntry[] = [
   { kind: "command", id: "plan", label: "/plan", description: "只读规划模式，产出或更新 plan.md", insertText: "/plan " },
-  { kind: "command", id: "review", label: "/review", description: "调度异构 Reviewer 独立审查当前 Worktree Diff", insertText: "/review" },
+  { kind: "command", id: "review", label: "/review", description: "使用项目 Reviewer 审查当前 Worktree Diff", insertText: "/review" },
   { kind: "command", id: "check", label: "/check", description: "立即运行项目 Checks（零 LLM 消耗）", insertText: "/check" },
   { kind: "command", id: "compact", label: "/compact", description: "收敛压缩上下文并在新会话继续", insertText: "/compact" },
 ];
@@ -71,7 +71,7 @@ export function Composer({
   taskId,
   taskMode,
   taskPermissionMode,
-  taskTier,
+  taskRuns,
   taskClosed,
   activeRun,
   queuedTurns,
@@ -82,7 +82,7 @@ export function Composer({
   taskId: string | null;
   taskMode: TaskInteractionMode;
   taskPermissionMode: TaskPermissionMode;
-  taskTier: TaskTier;
+  taskRuns: AgentRunRecord[];
   taskClosed: boolean;
   activeRun: LiveRunInfo | null;
   queuedTurns: QueuedTurn[];
@@ -115,7 +115,6 @@ export function Composer({
 
   const effectiveMode: TaskInteractionMode = taskId ? taskMode : draft.mode;
   const effectivePerm: TaskPermissionMode = taskId ? taskPermissionMode : draft.permissionMode;
-  const effectiveTier: TaskTier = taskId ? taskTier : draft.tier;
   const isRunning = Boolean(activeRun && activeRun.status === "running");
   const canSteer = Boolean(isRunning && activeRun?.capabilities?.steerMode && activeRun.capabilities.steerMode !== "none");
 
@@ -138,52 +137,9 @@ export function Composer({
   const harnesses = hub?.harnesses ?? [];
   const modelOptions = useMemo(() => collectModelOptions(harnesses), [harnesses]);
 
-  const routedTarget =
-    effectiveTier === "sota"
-      ? (projectData?.project?.routing?.sotaLead?.primary ?? hub?.routing?.sotaLead?.primary ?? null)
-      : (projectData?.project?.routing?.defaultLead?.primary ?? hub?.routing?.defaultLead?.primary ?? null);
-  const activeTarget = draft.runnerOverride ?? routedTarget;
-  const effortCap = useMemo(
-    () => getModelEffortCapability(harnesses, activeTarget?.harness, activeTarget?.model),
-    [harnesses, activeTarget?.harness, activeTarget?.model],
-  );
-  const currentEffort = draft.runnerOverride?.reasoningEffort ?? routedTarget?.reasoningEffort;
-
-  const modelShortcuts = useMemo<ModelPickerShortcut[]>(
-    () => [
-      {
-        key: "tier:standard",
-        value: "主力路由 defaultLead standard",
-        content: (
-          <>
-            <Cpu className="size-3.5" />
-            <span>主力路由（defaultLead）</span>
-          </>
-        ),
-        selected: !draft.runnerOverride && effectiveTier === "standard",
-        onSelect: () => {
-          void handleTierChange("standard");
-          setModelPopoverOpen(false);
-        },
-      },
-      {
-        key: "tier:sota",
-        value: "SOTA 旗舰 sotaLead",
-        content: (
-          <>
-            <Zap className="size-3.5 text-amber-500" />
-            <span>SOTA 旗舰（sotaLead）</span>
-          </>
-        ),
-        selected: !draft.runnerOverride && effectiveTier === "sota",
-        onSelect: () => {
-          void handleTierChange("sota");
-          setModelPopoverOpen(false);
-        },
-      },
-    ],
-    [draft.runnerOverride, effectiveTier],
-  );
+  const activeTarget = draft.runnerOverride ?? resolveConversationTarget(harnesses, taskRuns);
+  const effortCap = getModelEffortCapability(harnesses, activeTarget.harness, activeTarget.model);
+  const currentEffort = activeTarget.reasoningEffort;
 
   const focusInput = () => {
     document.getElementById("wb-composer-input")?.focus();
@@ -218,14 +174,6 @@ export function Composer({
     }
   };
 
-  const handleTierChange = async (next: TaskTier) => {
-    patchDraft(draftKey, { tier: next, runnerOverride: null });
-    if (taskId) {
-      await api.updateTask(taskId, { tier: next }, projectId).catch(() => {});
-      invalidateProjectTasks(projectId, taskId);
-    }
-  };
-
   const submitMessage = async (opts: { dispatch?: "send" | "steer" | "queue"; stayNewAfterCreate?: boolean } = {}) => {
     const text = draft.text.trim();
     if (!text || submitting || taskClosed) return;
@@ -238,10 +186,11 @@ export function Composer({
             initialPrompt: text,
             mode: draft.mode,
             permissionMode: draft.permissionMode,
-            tier: draft.tier,
             useWorktree: draft.useWorktree,
             stagedAttachmentIds,
             mentions: draft.mentions,
+            // Only send an override the user explicitly picked; otherwise the backend resolves
+            // the target from the latest run, so loading task details cannot change the model.
             runnerOverride: draft.runnerOverride ?? undefined,
             skillName: draft.skillName ?? undefined,
           },
@@ -334,11 +283,7 @@ export function Composer({
     focusInput();
   };
 
-  const modelLabel = draft.runnerOverride
-    ? `${draft.runnerOverride.harness}/${draft.runnerOverride.model}`
-    : effectiveTier === "sota"
-      ? "SOTA 旗舰"
-      : "主力路由";
+  const modelLabel = `${activeTarget.harness}/${activeTarget.model}`;
   const fileMentionHint = taskId ? " · 输入 @ 引用文件" : "";
 
   return (
@@ -565,7 +510,7 @@ export function Composer({
                 {effectiveMode === "plan" ? "Plan" : "Auto"}
               </Button>
 
-              {/* 2. Searchable Model / Tier Picker (coss Popover + ModelPickerMenu) */}
+              {/* 2. Searchable Model Picker (coss Popover + ModelPickerMenu) */}
               <Popover open={modelPopoverOpen} onOpenChange={setModelPopoverOpen}>
                 <PopoverTrigger
                   render={
@@ -576,11 +521,7 @@ export function Composer({
                       data-testid="composer-model-btn"
                       className="max-w-[200px] text-muted-foreground"
                     >
-                      {effectiveTier === "sota" && !draft.runnerOverride ? (
-                        <Zap className="size-3.5 shrink-0 text-amber-500" />
-                      ) : (
-                        <Cpu className="size-3.5 shrink-0" />
-                      )}
+                      <Cpu className="size-3.5 shrink-0" />
                       <span className="truncate">{modelLabel}</span>
                       <ChevronDown className="size-3 shrink-0 opacity-70" />
                     </Button>
@@ -595,10 +536,7 @@ export function Composer({
                 >
                   <ModelPickerMenu
                     options={modelOptions}
-                    selectedKey={
-                      draft.runnerOverride ? `${draft.runnerOverride.harness}::${draft.runnerOverride.model}` : ""
-                    }
-                    shortcuts={modelShortcuts}
+                    selectedKey={`${activeTarget.harness}::${activeTarget.model}`}
                     testIdPrefix="composer-model"
                     onSelect={(option) => {
                       const nextCap = getModelEffortCapability(harnesses, option.harnessId, option.modelId);
@@ -620,7 +558,7 @@ export function Composer({
               </Popover>
 
               {/* Thinking Depth (Reasoning Effort) Picker when model supports it */}
-              {activeTarget && effortCap.mode === "configurable" && (
+              {effortCap.mode === "configurable" && (
                 <Menu>
                   <MenuTrigger
                     render={
@@ -640,16 +578,11 @@ export function Composer({
                   <MenuPopup align="start" side="top" sideOffset={6} className="min-w-40">
                     <MenuItem
                       nativeButton
-                      onClick={() => {
-                        if (draft.runnerOverride) {
-                          const { reasoningEffort: _drop, ...rest } = draft.runnerOverride;
-                          patchDraft(draftKey, { runnerOverride: rest });
-                        } else {
-                          patchDraft(draftKey, {
-                            runnerOverride: { harness: activeTarget.harness, model: activeTarget.model },
-                          });
-                        }
-                      }}
+                      onClick={() =>
+                        patchDraft(draftKey, {
+                          runnerOverride: { harness: activeTarget.harness, model: activeTarget.model },
+                        })
+                      }
                       render={<button type="button" />}
                     >
                       <span>{effortCap.defaultEffort ? `默认 (${effortCap.defaultEffort})` : "默认"}</span>

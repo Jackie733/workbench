@@ -1,31 +1,21 @@
 import {
-  EXECUTION_SPEED_PROFILES,
   HARNESS_IDS,
   REASONING_EFFORTS,
-  ROUTING_ROLES,
-  type ExecutionSpeedProfile,
   type HarnessId,
   type ModelTarget,
   type OutputLanguage,
   type ReasoningEffort,
-  type RoleRouteRule,
   type RoutingConfig,
-  type RoutingRole,
   type RunBillingMode,
 } from "../core/types.ts";
 
 export {
-  EXECUTION_SPEED_PROFILES,
   HARNESS_IDS,
   REASONING_EFFORTS,
-  ROUTING_ROLES,
-  type ExecutionSpeedProfile,
   type HarnessId,
   type ModelTarget,
   type ReasoningEffort,
-  type RoleRouteRule,
   type RoutingConfig,
-  type RoutingRole,
 };
 
 export interface DiscoveredModel {

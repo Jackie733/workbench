@@ -4,6 +4,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { initProject } from "../../src/core/engine.ts";
+import type { HarnessId } from "../../src/core/types.ts";
 import { HubExecutor } from "../../src/hub/executor.ts";
 import { RunDriverRegistry } from "../../src/hub/drivers/registry.ts";
 import type { HarnessRunDriver } from "../../src/hub/drivers/types.ts";
@@ -137,5 +138,81 @@ describe("Workbench v7 Server Task API", () => {
     }).then((r) => r.json() as Promise<{ detail: { state: { status: string } } }>);
     expect(mergeRes.detail.state.status).toBe("closed");
     expect(fs.readFileSync(path.join(repoRoot, "index.ts"), "utf8")).toContain("v = 7");
+  });
+
+  test("preserves unresolved legacy reviewer updates and chooses a fallback using fresh CLI discovery", async () => {
+    const repoRoot = makeTempGitRepo();
+    const project = await initProject(repoRoot, { name: "LegacyPatch" });
+    const projectFile = path.join(repoRoot, ".workbench", "project.json");
+    const legacyRouting = {
+      reviewer: {
+        primary: { harness: "agy", model: "gemini-4-argon" },
+        fallbacks: [{ harness: "codex", model: "codex-auto-review" }],
+      },
+    };
+    fs.writeFileSync(projectFile, JSON.stringify({ ...project, routing: legacyRouting }));
+
+    let installed: HarnessId = "opencode";
+    const executor = new HubExecutor({
+      harnessProbe: async () => [{
+        id: installed,
+        label: installed,
+        subscription: "none",
+        installed: true,
+        executable: installed,
+        models: [],
+        defaultModel: null,
+        detectedAt: 0,
+      }],
+      driverRegistry: new RunDriverRegistry([]),
+    });
+    const server = await startWorkbenchServer({
+      root: repoRoot,
+      port: 0,
+      writeDiscovery: false,
+      hubMode: false,
+      executor,
+    });
+    handles.push(server);
+
+    const patchProject = (patch: object) => fetch(`${server.url}/api/project`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(patch),
+    });
+    const savedRouting = () => JSON.parse(fs.readFileSync(projectFile, "utf8")).routing;
+
+    expect((await patchProject({ name: "Renamed" })).status).toBe(200);
+    expect(savedRouting()).toEqual(legacyRouting);
+
+    // Historical clients can submit a single target wrapped in a legacy rule.
+    const primary = { harness: "agy", model: "gemini-4-argon" };
+    const single = await patchProject({ routing: { reviewer: { primary, fallbacks: [] } } });
+    expect(single.status).toBe(200);
+    expect((await single.json()).project.routing).toEqual({ reviewer: primary });
+    expect(savedRouting()).toEqual({ reviewer: { primary, fallbacks: [] } });
+
+    // No candidate is installed. Save the new rule, rather than ignoring it or dropping fallbacks.
+    const fallback = { harness: "codex", model: "codex-auto-review", reasoningEffort: "high" };
+    const submittedPrimary = { ...primary, model: "gemini-4-hydrogen-low" };
+    const routing = { reviewer: { primary: submittedPrimary, fallbacks: [fallback] } };
+    const unresolved = await patchProject({ routing });
+    expect(unresolved.status).toBe(200);
+    expect((await unresolved.json()).project.routing).toEqual({ reviewer: submittedPrimary });
+    expect(savedRouting()).toEqual(routing);
+
+    // Prewarm discovery while the primary CLI is available, then replace it with the fallback CLI.
+    installed = "agy";
+    await executor.getHarnesses(true);
+    installed = "codex";
+    const resolved = await patchProject({ routing });
+    expect(resolved.status).toBe(200);
+    expect((await resolved.json()).project.routing).toEqual({ reviewer: fallback });
+    expect(savedRouting()).toEqual({ reviewer: fallback });
+
+    const invalid = await patchProject({ routing: { reviewer: { primary: fallback, fallbacks: [{}] } } });
+    expect(invalid.status).toBe(422);
+    expect((await invalid.json()).error.message).toContain("reviewer.fallbacks[0]");
+    expect(savedRouting()).toEqual({ reviewer: fallback });
   });
 });

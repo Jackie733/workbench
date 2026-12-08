@@ -13,7 +13,7 @@ flowchart TD
   R -->|"/compact"| CP["收敛上下文并重置原生会话游标"]
   R -->|"/review"| RV["异构 Reviewer 独立审查 → 结果插入对话流"]
   R -->|"普通消息 / /plan / Skill"| WT["确保 Worktree 已挂载（已回收则无缝重建）"]
-  WT --> LEAD["主程执行（支持 Steer / Queue / 429 容灾 / WB-26 交接）"]
+  WT --> LEAD["按 Composer 选择的模型执行（支持 Steer / Queue / WB-26 交接）"]
   LEAD --> DIFF{"本轮是否修改代码？"}
   DIFF -->|"否"| Q{"队列有待发消息？"}
   DIFF -->|"是"| WIP["Worktree 自动提交 WIP 检查点"]

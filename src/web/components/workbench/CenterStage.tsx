@@ -248,7 +248,7 @@ export function CenterStage() {
         taskId={selectedTaskId}
         taskMode={detail?.state.mode ?? "auto"}
         taskPermissionMode={detail?.state.permissionMode ?? "sandbox_auto"}
-        taskTier={detail?.state.tier ?? "standard"}
+        taskRuns={detail?.state.runs ?? []}
         taskClosed={detail?.state.status === "closed"}
         activeRun={liveRun}
         queuedTurns={detail?.state.queuedTurns ?? []}

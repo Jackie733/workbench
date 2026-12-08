@@ -15,6 +15,7 @@ import {
   enqueueTurn,
   ensureTaskWorktreeMounted,
   getTask,
+  readProjectMeta,
   getTaskDiff,
   initProject,
   inspectTaskWorktree,
@@ -28,6 +29,8 @@ import {
   saveTaskPlan,
   updateProjectConfig,
 } from "../../src/core/engine.ts";
+import { selectInstalledLegacyReviewer, validateProjectRoutingConfig } from "../../src/core/validate.ts";
+import type { HarnessId } from "../../src/core/types.ts";
 
 const tempDirs: string[] = [];
 const prevHubDir = process.env.WORKBENCH_HUB_DIR;
@@ -96,6 +99,61 @@ describe("Workbench v7 Core Task Engine & Worktree Lifecycle", () => {
     const listed = listTasks(repoRoot, { scope: "open" });
     expect(listed.length).toBe(1);
     expect(listed[0]?.hasPlan).toBe(true);
+  });
+
+  test("keeps a legacy reviewer candidate list on disk when saving unrelated fields", async () => {
+    const { repoRoot } = makeTempGitRepo();
+    const projectFile = path.join(repoRoot, ".workbench", "project.json");
+    const reviewer = { harness: "agy", model: "review-model", reasoningEffort: "high" } as const;
+    const lead = { primary: { harness: "codex", model: "lead-model" }, fallbacks: [] };
+    const legacyRouting = {
+      defaultLead: lead,
+      sotaLead: lead,
+      reviewer: { primary: reviewer, fallbacks: [lead.primary] },
+      autoCascade: true,
+    };
+    await initProject(repoRoot, { routing: legacyRouting });
+
+    // In-memory reads still collapse to a single target for runtime use.
+    expect(readProjectMeta(repoRoot).routing).toEqual({ reviewer });
+
+    await updateProjectConfig(repoRoot, { name: "Updated project" });
+
+    const diskMeta = JSON.parse(fs.readFileSync(projectFile, "utf8"));
+    expect(diskMeta.name).toBe("Updated project");
+    // A rename/save must not discard the candidate list: a later run still needs to migrate it.
+    expect(diskMeta.routing).toEqual(legacyRouting);
+  });
+
+  test("writes a single reviewer target when the user explicitly changes the reviewer", async () => {
+    const { repoRoot } = makeTempGitRepo();
+    const project = await initProject(repoRoot);
+    const projectFile = path.join(repoRoot, ".workbench", "project.json");
+    const legacyReviewer = {
+      primary: { harness: "agy", model: "gemini-4-argon" },
+      fallbacks: [{ harness: "codex", model: "codex-auto-review" }],
+    };
+    fs.writeFileSync(projectFile, JSON.stringify({ ...project, routing: { reviewer: legacyReviewer } }));
+
+    const chosen = { harness: "opencode", model: "chosen-reviewer" } as const;
+    await updateProjectConfig(repoRoot, { routing: { reviewer: chosen } });
+
+    expect(JSON.parse(fs.readFileSync(projectFile, "utf8")).routing).toEqual({ reviewer: chosen });
+  });
+
+  test("selects the first installed legacy reviewer without treating the read default as a migration", () => {
+    const primary = { harness: "agy", model: "gemini-4-argon" } as const;
+    const fallbacks = [
+      { harness: "codex", model: "codex-auto-review" },
+      { harness: "qodercn", model: "Qwen4-Max" },
+    ] as const;
+    const legacy = { reviewer: { primary, fallbacks } };
+
+    expect(validateProjectRoutingConfig(legacy)).toEqual({ reviewer: primary });
+    expect(selectInstalledLegacyReviewer(legacy, new Set<HarnessId>(["codex", "qodercn"]))).toEqual(fallbacks[0]);
+    expect(selectInstalledLegacyReviewer(legacy, new Set<HarnessId>(["qodercn"]))).toEqual(fallbacks[1]);
+    expect(selectInstalledLegacyReviewer(legacy, new Set<HarnessId>(["agy", "codex"]))).toEqual(primary);
+    expect(selectInstalledLegacyReviewer(legacy, new Set<HarnessId>(["opencode"]))).toBeNull();
   });
 
   test("provisions worktree directly, recycles idle clean worktrees, and remounts seamlessly", async () => {

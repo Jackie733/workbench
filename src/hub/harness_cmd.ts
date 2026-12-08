@@ -3,6 +3,7 @@ import * as path from "node:path";
 import { atomicWriteFile } from "../core/fs.ts";
 import type { AgentAction, HarnessId } from "../core/types.ts";
 import { resolveHubDir } from "./registry.ts";
+import { resolveAgyVariant } from "./routing.ts";
 import type { DiscoveredModel, HarnessInfo, ModelTarget, ReasoningEffort } from "./types.ts";
 
 export interface BuiltCommand {
@@ -356,39 +357,10 @@ export function buildHarnessCommand(
       const modelInfo =
         info?.models.find((m) => m.id === model) ??
         info?.models.find((m) => m.effortVariants && Object.values(m.effortVariants).includes(model));
-      const agyEffortRaw =
-        effort && (effort === "low" || effort === "medium" || effort === "high" || effort === "xhigh" || effort === "max")
-          ? effort
-          : undefined;
-      let resolvedModel = model;
-      let resolvedEffort = agyEffortRaw;
-      if (modelInfo?.effortVariants) {
-        const targetEff = resolvedEffort ?? modelInfo.defaultEffort;
-        if (targetEff && modelInfo.effortVariants[targetEff]) {
-          resolvedModel = modelInfo.effortVariants[targetEff]!;
-          resolvedEffort =
-            targetEff === "low" || targetEff === "medium" || targetEff === "high" || targetEff === "xhigh" || targetEff === "max"
-              ? targetEff
-              : resolvedEffort;
-        } else if (modelInfo.defaultEffort && modelInfo.effortVariants[modelInfo.defaultEffort]) {
-          resolvedModel = modelInfo.effortVariants[modelInfo.defaultEffort]!;
-        } else {
-          const firstVariant = Object.values(modelInfo.effortVariants)[0];
-          if (firstVariant) resolvedModel = firstVariant;
-        }
-      } else if (modelInfo?.effortLocked) {
-        resolvedEffort =
-          modelInfo.defaultEffort &&
-          (modelInfo.defaultEffort === "low" ||
-            modelInfo.defaultEffort === "medium" ||
-            modelInfo.defaultEffort === "high" ||
-            modelInfo.defaultEffort === "xhigh" ||
-            modelInfo.defaultEffort === "max")
-            ? modelInfo.defaultEffort
-            : undefined;
-      } else if (modelInfo?.supportedEfforts && modelInfo.supportedEfforts.length === 0) {
-        resolvedEffort = undefined;
-      }
+      // Reuse the shared resolver so cursor lookup selects the same variant this command launches.
+      const selection = resolveAgyVariant(model, effort, modelInfo);
+      const resolvedModel = selection.model;
+      const resolvedEffort = selection.reasoningEffort;
 
       const modeFlags = usePlanMode ? ["--mode", "plan"] : [];
       const permissionFlags = usePlanMode ? [] : ["--dangerously-skip-permissions"];

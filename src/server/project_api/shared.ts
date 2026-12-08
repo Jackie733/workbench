@@ -1,7 +1,6 @@
 import {
   getProjectStatus,
   listTasks,
-  readProjectMetaOrNull,
 } from "../../core/engine.ts";
 import { WorkbenchError } from "../../core/errors.ts";
 import { canonicalRoot } from "../../core/fs.ts";
@@ -10,7 +9,6 @@ import type { GitHubCommandDeps } from "../../core/github.ts";
 import type { RoutingConfig } from "../../core/types.ts";
 import type { HubExecutor } from "../../hub/executor.ts";
 import type { PreviewManager } from "../../hub/preview.ts";
-import { normalizeRoutingConfig } from "../../hub/routing.ts";
 
 export interface ProjectApiDeps {
   executor: HubExecutor;
@@ -52,13 +50,12 @@ export function buildLocalProjectSnapshot(root: string, executor: HubExecutor): 
   const attentionCount = openTasks.filter(
     (t) => t.derivedStatus === "needs_attention" || t.derivedStatus === "checks_failed" || t.derivedStatus === "review_concern",
   ).length;
-  const meta = readProjectMetaOrNull(base);
   return {
     initialized: true,
     openCount: openTasks.length,
     attentionCount,
     runningCount: executor.getActiveTaskIdsForRoot(base).size,
-    routing: meta?.routing ? normalizeRoutingConfig(meta.routing) : null,
+    routing: status.project?.routing ?? null,
   };
 }
 

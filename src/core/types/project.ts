@@ -18,14 +18,6 @@ export const REASONING_EFFORTS = ["minimal", "low", "medium", "high", "xhigh", "
 
 export type ReasoningEffort = (typeof REASONING_EFFORTS)[number];
 
-export const ROUTING_ROLES = ["defaultLead", "sotaLead", "reviewer"] as const;
-
-export type RoutingRole = (typeof ROUTING_ROLES)[number];
-
-export const EXECUTION_SPEED_PROFILES = ["standard", "turbo"] as const;
-
-export type ExecutionSpeedProfile = (typeof EXECUTION_SPEED_PROFILES)[number];
-
 export const EXECUTION_AUTONOMY_MODES = ["sandbox_auto", "full_auto", "cautious"] as const;
 
 export type ExecutionAutonomyMode = (typeof EXECUTION_AUTONOMY_MODES)[number];
@@ -36,54 +28,13 @@ export interface ModelTarget {
   reasoningEffort?: ReasoningEffort;
 }
 
-export interface RoleRouteRule {
-  primary: ModelTarget;
-  fallbacks: ModelTarget[];
-}
-
 export interface RoutingConfig {
-  /** Standard workhorse lead running conversational turns, planning, and auto-heal. */
-  defaultLead: RoleRouteRule;
-  /** Flagship SOTA lead used when the task is switched to SOTA tier. */
-  sotaLead: RoleRouteRule;
-  /** Independent heterogeneous reviewer for blind review after checks pass or on /review. */
-  reviewer: RoleRouteRule;
-  /** Automatically dispatch cross-model blind review after code changes pass checks (defaults to true). */
-  autoReview?: boolean;
-  /** Automatically attempt up to 2 fix rounds when auto checks fail (defaults to true). */
-  autoHeal?: boolean;
-  /** Execution speed & cost profile. */
-  speedProfile?: ExecutionSpeedProfile;
-  /** Default execution autonomy level. */
-  autonomyMode?: ExecutionAutonomyMode;
-  adaptiveEffort?: boolean;
-  autoCascade?: boolean;
+  /** Independent reviewer for automatic review and /review. */
+  reviewer: ModelTarget;
 }
 
 export const DEFAULT_PROJECT_ROUTING: RoutingConfig = {
-  defaultLead: {
-    primary: { harness: "qodercn", model: "Qwen4-Max" },
-    fallbacks: [
-      { harness: "codex", model: "gpt-6.1-terra" },
-      { harness: "opencode", model: "opencode/deepseek-v4.1-flash-free" },
-    ],
-  },
-  sotaLead: {
-    primary: { harness: "codex", model: "gpt-6.2-astra", reasoningEffort: "high" },
-    fallbacks: [
-      { harness: "agy", model: "claude-opus-5-5", reasoningEffort: "high" },
-      { harness: "agy", model: "gemini-4-hydrogen", reasoningEffort: "high" },
-    ],
-  },
-  reviewer: {
-    primary: { harness: "agy", model: "gemini-4-argon" },
-    fallbacks: [
-      { harness: "codex", model: "codex-auto-review" },
-      { harness: "qodercn", model: "Qwen4-Max" },
-    ],
-  },
-  autoReview: true,
-  autoHeal: true,
+  reviewer: { harness: "agy", model: "gemini-4-argon" },
 };
 
 export interface ProjectAutomationConfig {

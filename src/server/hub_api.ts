@@ -17,7 +17,7 @@ import {
   updateHubProject,
   updateHubProjectMeta,
 } from "../hub/registry.ts";
-import { buildInitialProjectRouting, normalizeRoutingConfig } from "../hub/routing.ts";
+import { buildInitialProjectRouting } from "../hub/routing.ts";
 import { clearModelCooldown, summarizeTelemetry } from "../hub/telemetry.ts";
 import { type HubConfig, type RoutingConfig } from "../hub/types.ts";
 import { buildLocalProjectSnapshot, jsonResponse, readBody, type LocalProjectSnapshot } from "./project_api.ts";
@@ -198,7 +198,7 @@ export function createHubApiHandler(context: HubApiContext) {
       } else {
         const localStatus = getProjectStatus(defaultRoot);
         if (localStatus.initialized && localStatus.project?.routing) {
-          activeRouting = normalizeRoutingConfig(localStatus.project.routing);
+          activeRouting = localStatus.project.routing;
         }
       }
 

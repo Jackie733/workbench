@@ -12,7 +12,7 @@ Schema v7 采用干净切断策略，统一将任务持久化在 `.workbench/tas
 
 ```text
 .workbench/
-├── project.json                  # schemaVersion: 7（路由、automation、checks、worktree、github/gitee）
+├── project.json                  # schemaVersion: 7（Reviewer、automation、checks、worktree、github/gitee）
 └── tasks/
     ├── index.json                # 轻量任务索引缓存（缺失/损坏时可由各 task.json 自动重建）
     └── task-<id>/
@@ -23,6 +23,8 @@ Schema v7 采用干净切断策略，统一将任务持久化在 `.workbench/tas
         ├── checks/               # Checks 原始输出日志（check-*.log）
         └── runs/                 # Agent 运行日志与结构化 Trace（run-*.log / .events.jsonl / .context.json）
 ```
+
+项目的 `routing.reviewer` 是单个模型目标，包含 `harness`、`model` 和可选的 `reasoningEffort`。旧版 v7 项目读取时会取 `routing.reviewer.primary` 作为 Reviewer，项目再次保存时写入精简格式。历史任务的档位字段仍可读取，执行模型由用户选择或最近一次对话运行决定。
 
 ### 1.2 全局 Hub 存储（`~/.workbench-hub/`）
 
