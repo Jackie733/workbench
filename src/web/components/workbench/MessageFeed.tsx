@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
+  ArrowDown,
   CheckCircle2,
   FileCode2,
   Paperclip,
@@ -24,6 +25,13 @@ import { Spinner } from "../ui/spinner.tsx";
 import { ExecutionSteps } from "./ExecutionSteps.tsx";
 import { MarkdownContent } from "./MarkdownContent.tsx";
 import { ReviewFindingsList } from "./ReviewFindingsList.tsx";
+
+const SHOW_JUMP_DISTANCE = 80;
+const BOTTOM_TOLERANCE = 1; // scrollTop can be fractional, unlike the dimensions.
+
+function getViewportBottom(el: HTMLElement) {
+  return Math.max(0, el.scrollHeight - el.clientHeight);
+}
 
 function LiveRunStream({
   projectId,
@@ -95,7 +103,85 @@ export function MessageFeed({
   onAskFixFindings: (findings: ReviewFinding[]) => Promise<void> | void;
   onQuickPrompt?: (text: string) => void;
 }) {
-  const bottomRef = useRef<HTMLDivElement | null>(null);
+  const viewportRef = useRef<HTMLDivElement | null>(null);
+  const contentRef = useRef<HTMLDivElement | null>(null);
+  const followBottomRef = useRef(true);
+  const jumpTargetRef = useRef<number | null>(null);
+  const lastScrollTopRef = useRef(0);
+  const [showScrollToBottom, setShowScrollToBottom] = useState(false);
+
+  const pinToBottom = useCallback((el: HTMLElement, bottom: number) => {
+    const wasJumping = jumpTargetRef.current !== null;
+    jumpTargetRef.current = null;
+    if (wasJumping || el.scrollTop !== bottom) {
+      el.scrollTo({ top: bottom, behavior: "instant" });
+    }
+    // A queued scroll event might include both this jump and a subsequent manual scroll.
+    lastScrollTopRef.current = el.scrollTop;
+    setShowScrollToBottom(false);
+  }, []);
+
+  const handleViewportScroll = useCallback(() => {
+    const el = viewportRef.current;
+    if (!el) return;
+    const top = el.scrollTop;
+    const movedUp = top < lastScrollTopRef.current;
+    lastScrollTopRef.current = top;
+    const distance = getViewportBottom(el) - top;
+    if (distance <= BOTTOM_TOLERANCE) {
+      jumpTargetRef.current = null;
+      followBottomRef.current = true;
+    } else if (movedUp) {
+      jumpTargetRef.current = null;
+      followBottomRef.current = false;
+    } else if (jumpTargetRef.current !== null) {
+      return;
+    }
+    setShowScrollToBottom(distance > SHOW_JUMP_DISTANCE);
+  }, []);
+
+  const handleViewportResize = useCallback(() => {
+    const el = viewportRef.current;
+    if (!el) return;
+    const bottom = getViewportBottom(el);
+    if (followBottomRef.current) {
+      // Let an explicit jump finish unless layout invalidated its destination.
+      if (jumpTargetRef.current !== bottom) pinToBottom(el, bottom);
+    } else {
+      setShowScrollToBottom(bottom - el.scrollTop > SHOW_JUMP_DISTANCE);
+    }
+  }, [pinToBottom]);
+
+  const handleJumpEnd = useCallback(() => {
+    const el = viewportRef.current;
+    const target = jumpTargetRef.current;
+    if (!el || target === null) return;
+    const bottom = getViewportBottom(el);
+    if (el.scrollTop >= Math.min(target, bottom) - BOTTOM_TOLERANCE) {
+      pinToBottom(el, bottom);
+    } else {
+      // Native input can interrupt the smooth jump without moving upward.
+      jumpTargetRef.current = null;
+      followBottomRef.current = false;
+      setShowScrollToBottom(bottom - el.scrollTop > SHOW_JUMP_DISTANCE);
+    }
+  }, [pinToBottom]);
+
+  const handleScrollToBottomClick = useCallback(() => {
+    const el = viewportRef.current;
+    if (!el) return;
+    const bottom = getViewportBottom(el);
+    followBottomRef.current = true;
+    lastScrollTopRef.current = el.scrollTop;
+    if (bottom - el.scrollTop <= BOTTOM_TOLERANCE) {
+      pinToBottom(el, bottom);
+    } else {
+      jumpTargetRef.current = bottom;
+      setShowScrollToBottom(false);
+      el.scrollTo({ top: bottom, behavior: "smooth" });
+    }
+  }, [pinToBottom]);
+
   const lastStepsMsgId = useMemo(() => {
     for (let i = messages.length - 1; i >= 0; i--) {
       const m = messages[i]!;
@@ -106,10 +192,30 @@ export function MessageFeed({
     return null;
   }, [messages]);
   const isLiveRunning = Boolean(activeRun && activeRun.status === "running");
+  const hasFeed = Boolean(taskId) && (messages.length > 0 || Boolean(activeRun));
 
-  useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-  }, [messages.length, activeRun?.id]);
+  // Jump to the newest content when the task changes: cached conversations reuse the same
+  // viewport node, so scrollTop would otherwise carry over to the incoming task.
+  useLayoutEffect(() => {
+    followBottomRef.current = true;
+    const el = viewportRef.current;
+    if (el) pinToBottom(el, getViewportBottom(el));
+  }, [taskId, hasFeed, pinToBottom]);
+
+  useLayoutEffect(() => {
+    const el = viewportRef.current;
+    const content = contentRef.current;
+    if (!el || !content) return;
+    // Both content growth and changes to the available space can change the scroll range.
+    const observer = new ResizeObserver(handleViewportResize);
+    observer.observe(content);
+    observer.observe(el);
+    el.addEventListener("scrollend", handleJumpEnd);
+    return () => {
+      observer.disconnect();
+      el.removeEventListener("scrollend", handleJumpEnd);
+    };
+  }, [hasFeed, handleViewportResize, handleJumpEnd]);
 
   if (!taskId || (messages.length === 0 && !activeRun)) {
     return (
@@ -152,8 +258,17 @@ export function MessageFeed({
   }
 
   return (
-    <ScrollArea className="min-h-0 flex-1" data-testid="message-feed" scrollFade>
-      <div className="mx-auto flex w-full max-w-3xl flex-col gap-6 px-4 py-6 sm:px-8">
+    <div className="relative flex min-h-0 flex-1 flex-col">
+      <ScrollArea
+        className="min-h-0 flex-1"
+        data-testid="message-feed"
+        scrollFade
+        viewportProps={{ ref: viewportRef, onScroll: handleViewportScroll }}
+      >
+        <div
+          ref={contentRef}
+          className="mx-auto flex w-full max-w-3xl flex-col gap-6 px-4 py-6 sm:px-8"
+        >
         {messages.map((msg) => {
           if (msg.role === "user") {
             return (
@@ -339,8 +454,25 @@ export function MessageFeed({
         {isLiveRunning && activeRun && (
           <LiveRunStream projectId={projectId} taskId={taskId} run={activeRun} />
         )}
-        <div ref={bottomRef} />
-      </div>
-    </ScrollArea>
+        </div>
+      </ScrollArea>
+
+      {showScrollToBottom && (
+        <div className="pointer-events-none absolute inset-x-0 bottom-3 z-10 flex justify-center">
+          <Button
+            type="button"
+            size="icon"
+            variant="outline"
+            title="滚动到底部"
+            aria-label="滚动到底部"
+            data-testid="scroll-to-bottom-btn"
+            onClick={handleScrollToBottomClick}
+            className="pointer-events-auto rounded-full shadow-md backdrop-blur"
+          >
+            <ArrowDown className="size-4" />
+          </Button>
+        </div>
+      )}
+    </div>
   );
 }

@@ -88,6 +88,42 @@ afterEach(() => {
   }
 });
 
+const FEED_VIEWPORT = '[data-testid="message-feed"] [data-slot="scroll-area-viewport"]';
+
+function readFeedDistance(page: Page) {
+  return page.$eval(FEED_VIEWPORT, (el) => {
+    const viewport = el as HTMLElement;
+    return viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight;
+  });
+}
+
+function readFeedScrollTop(page: Page) {
+  return page.$eval(FEED_VIEWPORT, (el) => el.scrollTop);
+}
+
+function waitForFeedBottom(page: Page, timeout = 5000) {
+  return page.waitForFunction(
+    () => {
+      const viewport = document.querySelector<HTMLElement>(
+        '[data-testid="message-feed"] [data-slot="scroll-area-viewport"]',
+      );
+      return Boolean(viewport && viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight <= 2);
+    },
+    { timeout },
+  );
+}
+
+async function seedLongConversation(repoRoot: string, title: string, marker: string, count = 24) {
+  const task = await createTask(repoRoot, { title });
+  for (let i = 0; i < count; i++) {
+    await appendTaskMessage(repoRoot, task.id, {
+      role: "assistant",
+      text: `${marker} · 第 ${i + 1} 段\n\n${"用于撑高会话的可滚动正文。".repeat(4)}`,
+    });
+  }
+  return task;
+}
+
 describe("Workbench v7 Browser E2E", () => {
   const runTest = browserEnv ? test : test.skip;
 
@@ -1040,6 +1076,394 @@ describe("Workbench v7 Browser E2E", () => {
       expect(receivedPrompts.length).toBe(2);
       expect(receivedPrompts[1]).toContain("请修复审查中指出的问题 [F-2] 异步错误未捕获");
 
+      expect(pageErrors).toEqual([]);
+    } finally {
+      await browser.close();
+    }
+  }, 30_000);
+
+  runTest("snaps to the newest message when switching between cached conversations", async () => {
+    const repoRoot = makeTempGitRepo();
+    await initProject(repoRoot);
+    const taskA = await seedLongConversation(repoRoot, "Cached A", "SESSION-ALPHA");
+    const taskB = await seedLongConversation(repoRoot, "Cached B", "SESSION-BETA");
+
+    const server = await startWorkbenchServer({
+      root: repoRoot,
+      port: 0,
+      writeDiscovery: false,
+      hubMode: false,
+      executor: new HubExecutor({ initialHarnesses: [] }),
+    });
+    handles.push(server);
+
+    const puppeteer = (await import(browserEnv!.puppeteerPath)).default;
+    const browser = await puppeteer.launch({
+      executablePath: browserEnv!.chromePath,
+      headless: browserEnv!.headless,
+      args: ["--no-sandbox", "--disable-setuid-sandbox"],
+    });
+    try {
+      const page = await browser.newPage();
+      const pageErrors: string[] = [];
+      page.on("pageerror", (err: unknown) => pageErrors.push(err instanceof Error ? err.message : String(err)));
+      await page.setViewport({ width: 1360, height: 860 });
+      await page.goto(server.url, { waitUntil: "networkidle0" });
+
+      const openTask = async (id: string, marker: string) => {
+        await page.waitForSelector(`[data-testid="sidebar-task-${id}"]`);
+        await page.click(`[data-testid="sidebar-task-${id}"]`);
+        await page.waitForFunction(
+          (text: string) => (document.querySelector('[data-testid="message-feed"]')?.textContent ?? "").includes(text),
+          { timeout: 10_000 },
+          marker,
+        );
+      };
+
+      // Warm both detail caches so the final switch reuses identical-length cached message lists.
+      await openTask(taskA.id, "SESSION-ALPHA");
+      await openTask(taskB.id, "SESSION-BETA");
+      await openTask(taskA.id, "SESSION-ALPHA");
+
+      // Browse history far from the bottom: the jump button must appear.
+      await page.$eval(FEED_VIEWPORT, (el: Element) => {
+        (el as HTMLElement).scrollTop = 0;
+      });
+      await page.waitForSelector('[data-testid="scroll-to-bottom-btn"]', { visible: true });
+      expect(await readFeedDistance(page)).toBeGreaterThan(500);
+
+      // Switching to the cached, equally sized conversation must land on its newest content.
+      await openTask(taskB.id, "SESSION-BETA");
+      await waitForFeedBottom(page);
+      expect(await page.$('[data-testid="scroll-to-bottom-btn"]')).toBeNull();
+      expect(pageErrors).toEqual([]);
+    } finally {
+      await browser.close();
+    }
+  }, 30_000);
+
+  runTest("lets a small wheel scroll pause following while the reply grows", async () => {
+    const repoRoot = makeTempGitRepo();
+    await initProject(repoRoot, { automation: { autoCheck: false, autoHeal: false, autoReview: false } });
+    const task = await seedLongConversation(repoRoot, "Streaming task", "STREAM-MARKER");
+    const stream = Promise.withResolvers<(text: string) => void>();
+    const finish = Promise.withResolvers<void>();
+    const capabilities = { steerMode: "native_mid_turn", interactiveApproval: false, tokenStreaming: true, nativeResume: true } as const;
+    const mockDriver: HarnessRunDriver = {
+      id: "headless_cli",
+      canHandle: () => true,
+      resolveSpawn: () => ({ command: "true", args: [], displayCommand: "mock", stdioPipe: false }),
+      capabilities: () => capabilities,
+      attach: (_child, options) => {
+        stream.resolve((text) => options.onDelta("text", text));
+        return {
+          driverId: "headless_cli",
+          capabilities,
+          done: finish.promise.then(() => {
+            options.onReplyText("Streaming complete");
+            return { exitCode: 0 };
+          }),
+          cancel: finish.resolve,
+          steer: async () => ({ accepted: true, mode: "native_mid_turn" }),
+          flush: () => {},
+          readReplyTail: () => "",
+        };
+      },
+    };
+    const server = await startWorkbenchServer({
+      root: repoRoot,
+      port: 0,
+      writeDiscovery: false,
+      hubMode: false,
+      executor: new HubExecutor({ initialHarnesses: [], driverRegistry: new RunDriverRegistry([mockDriver]) }),
+    });
+    handles.push(server);
+
+    const puppeteer = (await import(browserEnv!.puppeteerPath)).default;
+    const browser = await puppeteer.launch({
+      executablePath: browserEnv!.chromePath,
+      headless: browserEnv!.headless,
+      args: ["--no-sandbox", "--disable-setuid-sandbox"],
+    });
+    try {
+      const page = await browser.newPage();
+      await page.setViewport({ width: 1360, height: 860 });
+      await page.goto(server.url, { waitUntil: "networkidle0" });
+      await page.click(`[data-testid="sidebar-task-${task.id}"]`);
+      await page.waitForSelector(FEED_VIEWPORT);
+      await page.type('[data-testid="composer-input"]', "Stream a reply");
+      await page.click('[data-testid="composer-send-btn"]');
+      await page.waitForSelector('[data-testid="live-run-stream"]');
+      const emit = await stream.promise;
+      emit("Initial streamed text");
+      await page.waitForFunction(() =>
+        document.querySelector('[data-testid="live-run-stream"]')?.textContent?.includes("Initial streamed text"));
+      await waitForFeedBottom(page);
+
+      const { x, y } = await page.$eval(FEED_VIEWPORT, (el: Element) => {
+        const rect = el.getBoundingClientRect();
+        return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+      });
+      await page.mouse.move(x, y);
+      await page.mouse.wheel({ deltaY: -40 });
+      await page.waitForFunction((selector: string) => {
+        const viewport = document.querySelector<HTMLElement>(selector)!;
+        const distance = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight;
+        return distance >= 39 && distance <= 41;
+      }, { timeout: 2000 }, FEED_VIEWPORT);
+      const readingTop = await readFeedScrollTop(page);
+      expect(await page.$('[data-testid="scroll-to-bottom-btn"]')).toBeNull();
+
+      emit("\n\n" + "More streamed text.\n\n".repeat(8) + "Streamed tail marker");
+      await page.waitForFunction(() =>
+        document.querySelector('[data-testid="live-run-stream"]')?.textContent?.includes("Streamed tail marker"));
+      await page.waitForSelector('[data-testid="scroll-to-bottom-btn"]', { visible: true });
+      expect(await readFeedDistance(page)).toBeGreaterThan(80);
+      expect(await readFeedScrollTop(page)).toBeCloseTo(readingTop, 0);
+
+      // Returning to the actual bottom re-enables following for the next streamed block.
+      await page.mouse.wheel({ deltaY: 1000 });
+      await waitForFeedBottom(page);
+      emit("\n\nAnother streamed block.");
+      await page.waitForFunction(() =>
+        document.querySelector('[data-testid="live-run-stream"]')?.textContent?.includes("Another streamed block."));
+      await waitForFeedBottom(page);
+      expect(await page.$('[data-testid="scroll-to-bottom-btn"]')).toBeNull();
+
+      finish.resolve();
+      await page.waitForSelector('[data-testid="live-run-stream"]', { hidden: true });
+    } finally {
+      finish.resolve();
+      await browser.close();
+    }
+  }, 30_000);
+
+  runTest("keeps following the bottom when content grows during the jump animation", async () => {
+    const repoRoot = makeTempGitRepo();
+    await initProject(repoRoot);
+    const task = await seedLongConversation(repoRoot, "Growing task", "GROWTH-MARKER");
+
+    const server = await startWorkbenchServer({
+      root: repoRoot,
+      port: 0,
+      writeDiscovery: false,
+      hubMode: false,
+      executor: new HubExecutor({ initialHarnesses: [] }),
+    });
+    handles.push(server);
+
+    const puppeteer = (await import(browserEnv!.puppeteerPath)).default;
+    const browser = await puppeteer.launch({
+      executablePath: browserEnv!.chromePath,
+      headless: browserEnv!.headless,
+      args: ["--no-sandbox", "--disable-setuid-sandbox"],
+    });
+    try {
+      const page = await browser.newPage();
+      const pageErrors: string[] = [];
+      page.on("pageerror", (err: unknown) => pageErrors.push(err instanceof Error ? err.message : String(err)));
+      await page.setViewport({ width: 1360, height: 860 });
+      await page.goto(server.url, { waitUntil: "networkidle0" });
+
+      await page.waitForSelector(`[data-testid="sidebar-task-${task.id}"]`);
+      // Move back to the top as soon as initial layout has pinned the new conversation,
+      // before the browser can deliver a separate scroll event for that initial position.
+      await page.evaluate((selector: string) => {
+        const attached = new MutationObserver(() => {
+          const viewport = document.querySelector<HTMLElement>(selector);
+          if (!viewport) return;
+          attached.disconnect();
+          const positioned = new ResizeObserver(() => {
+            const distance = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight;
+            if (viewport.scrollTop < 500 || distance > 2) return;
+            positioned.disconnect();
+            viewport.scrollTo({ top: 0, behavior: "instant" });
+          });
+          positioned.observe(viewport);
+          positioned.observe(viewport.firstElementChild!);
+        });
+        attached.observe(document.body, { childList: true, subtree: true });
+      }, FEED_VIEWPORT);
+      await page.click(`[data-testid="sidebar-task-${task.id}"]`);
+      await page.waitForSelector('[data-testid="scroll-to-bottom-btn"]', { visible: true });
+      expect(await readFeedScrollTop(page)).toBe(0);
+
+      // Register the growth trigger before clicking: only grow once the viewport has started
+      // moving down but is still far from the original bottom, proving the animation is live.
+      // A separate evaluate after the click could land after the smooth scroll has finished.
+      await page.evaluate(() => {
+        const viewport = document.querySelector<HTMLElement>(
+          '[data-testid="message-feed"] [data-slot="scroll-area-viewport"]',
+        );
+        const content = document.querySelector<HTMLElement>(
+          '[data-testid="message-feed"] [data-slot="scroll-area-content"] > div',
+        );
+        if (!viewport || !content) throw new Error("message feed missing");
+        const startTop = viewport.scrollTop;
+        const growth = { applied: false };
+        (window as unknown as { __feedGrowth?: typeof growth }).__feedGrowth = growth;
+        const onScroll = () => {
+          const moved = viewport.scrollTop > startTop;
+          const remaining = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight;
+          if (!moved || remaining <= 80) return;
+          viewport.removeEventListener("scroll", onScroll);
+          content.style.minHeight = `${content.getBoundingClientRect().height + 600}px`;
+          growth.applied = true;
+        };
+        viewport.addEventListener("scroll", onScroll, { passive: true });
+      });
+
+      await page.click('[data-testid="scroll-to-bottom-btn"]');
+
+      await waitForFeedBottom(page);
+      const growthApplied = await page.evaluate(
+        () => Boolean((window as unknown as { __feedGrowth?: { applied: boolean } }).__feedGrowth?.applied),
+      );
+      expect(growthApplied).toBe(true);
+      expect(await page.$('[data-testid="scroll-to-bottom-btn"]')).toBeNull();
+      expect(pageErrors).toEqual([]);
+    } finally {
+      await browser.close();
+    }
+  }, 30_000);
+
+  runTest("hides the jump button when content shrinks back inside the viewport", async () => {
+    const repoRoot = makeTempGitRepo();
+    await initProject(repoRoot);
+    const task = await seedLongConversation(repoRoot, "Shrinking task", "SHRINK-MARKER");
+
+    const server = await startWorkbenchServer({
+      root: repoRoot,
+      port: 0,
+      writeDiscovery: false,
+      hubMode: false,
+      executor: new HubExecutor({ initialHarnesses: [] }),
+    });
+    handles.push(server);
+
+    const puppeteer = (await import(browserEnv!.puppeteerPath)).default;
+    const browser = await puppeteer.launch({
+      executablePath: browserEnv!.chromePath,
+      headless: browserEnv!.headless,
+      args: ["--no-sandbox", "--disable-setuid-sandbox"],
+    });
+    try {
+      const page = await browser.newPage();
+      const pageErrors: string[] = [];
+      page.on("pageerror", (err: unknown) => pageErrors.push(err instanceof Error ? err.message : String(err)));
+      await page.setViewport({ width: 1360, height: 860 });
+      await page.goto(server.url, { waitUntil: "networkidle0" });
+
+      await page.waitForSelector(`[data-testid="sidebar-task-${task.id}"]`);
+      await page.click(`[data-testid="sidebar-task-${task.id}"]`);
+      await page.waitForSelector('[data-testid="message-feed"]');
+      await waitForFeedBottom(page);
+
+      await page.$eval(FEED_VIEWPORT, (el: Element) => {
+        (el as HTMLElement).scrollTop = 0;
+      });
+      await page.waitForSelector('[data-testid="scroll-to-bottom-btn"]', { visible: true });
+
+      // Collapse the conversation so it fits without scrolling. The distance drops to 0 without
+      // any scroll event, so the button state must sync from the content resize alone.
+      await page.evaluate(() => {
+        const content = document.querySelector<HTMLElement>(
+          '[data-testid="message-feed"] [data-slot="scroll-area-content"] > div',
+        );
+        if (!content) throw new Error("message content missing");
+        content.style.height = "240px";
+        content.style.overflow = "hidden";
+      });
+      await page.waitForFunction(
+        (selector: string) => {
+          const viewport = document.querySelector<HTMLElement>(selector);
+          return Boolean(viewport && viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight <= 2);
+        },
+        { timeout: 2000 },
+        FEED_VIEWPORT,
+      );
+      await page.waitForFunction(() => document.querySelector('[data-testid="scroll-to-bottom-btn"]') === null, {
+        timeout: 2000,
+      });
+      expect(pageErrors).toEqual([]);
+    } finally {
+      await browser.close();
+    }
+  }, 30_000);
+
+  runTest("stays pinned to the bottom and refreshes the jump button when the viewport shrinks", async () => {
+    const repoRoot = makeTempGitRepo();
+    await initProject(repoRoot);
+    const task = await seedLongConversation(repoRoot, "Resize task", "RESIZE-MARKER");
+
+    const server = await startWorkbenchServer({
+      root: repoRoot,
+      port: 0,
+      writeDiscovery: false,
+      hubMode: false,
+      executor: new HubExecutor({ initialHarnesses: [] }),
+    });
+    handles.push(server);
+
+    const puppeteer = (await import(browserEnv!.puppeteerPath)).default;
+    const browser = await puppeteer.launch({
+      executablePath: browserEnv!.chromePath,
+      headless: browserEnv!.headless,
+      args: ["--no-sandbox", "--disable-setuid-sandbox"],
+    });
+    try {
+      const page = await browser.newPage();
+      const pageErrors: string[] = [];
+      page.on("pageerror", (err: unknown) => pageErrors.push(err instanceof Error ? err.message : String(err)));
+      await page.setViewport({ width: 1360, height: 860 });
+      await page.goto(server.url, { waitUntil: "networkidle0" });
+
+      await page.waitForSelector(`[data-testid="sidebar-task-${task.id}"]`);
+      await page.click(`[data-testid="sidebar-task-${task.id}"]`);
+      await page.waitForSelector('[data-testid="message-feed"]');
+      await waitForFeedBottom(page);
+
+      const originalHeight = await page.$eval(FEED_VIEWPORT, (el: Element) => (el as HTMLElement).clientHeight);
+      await page.$eval(FEED_VIEWPORT, (el: Element) => {
+        const viewport = el as HTMLElement;
+        viewport.style.maxHeight = `${viewport.clientHeight - 150}px`;
+      });
+      await page.waitForFunction(
+        (previous: number) => {
+          const viewport = document.querySelector<HTMLElement>(
+            '[data-testid="message-feed"] [data-slot="scroll-area-viewport"]',
+          );
+          return Boolean(viewport && viewport.clientHeight <= previous - 100);
+        },
+        { timeout: 2000 },
+        originalHeight,
+      );
+
+      // Following state: shrinking the viewport keeps the newest content pinned and the button hidden.
+      await waitForFeedBottom(page);
+      expect(await page.$('[data-testid="scroll-to-bottom-btn"]')).toBeNull();
+
+      // Browsing history: shrinking the viewport keeps the jump button visible.
+      await page.$eval(FEED_VIEWPORT, (el: Element) => {
+        (el as HTMLElement).scrollTop = 0;
+      });
+      await page.waitForSelector('[data-testid="scroll-to-bottom-btn"]', { visible: true });
+      const browsingHeight = await page.$eval(FEED_VIEWPORT, (el: Element) => (el as HTMLElement).clientHeight);
+      await page.$eval(FEED_VIEWPORT, (el: Element) => {
+        const viewport = el as HTMLElement;
+        viewport.style.maxHeight = `${viewport.clientHeight - 80}px`;
+      });
+      await page.waitForFunction(
+        (previous: number) => {
+          const viewport = document.querySelector<HTMLElement>(
+            '[data-testid="message-feed"] [data-slot="scroll-area-viewport"]',
+          );
+          return Boolean(viewport && viewport.clientHeight <= previous - 60);
+        },
+        { timeout: 2000 },
+        browsingHeight,
+      );
+      expect(await page.$('[data-testid="scroll-to-bottom-btn"]')).not.toBeNull();
       expect(pageErrors).toEqual([]);
     } finally {
       await browser.close();
