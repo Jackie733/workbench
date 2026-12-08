@@ -16,6 +16,7 @@ import {
   LARGE_PASTE_THRESHOLD_BYTES,
   type DiscoveredSkill,
   type HarnessId,
+  type ModelTarget,
   type PendingElicitationItem,
   type QueuedTurn,
   type ReasoningEffort,
@@ -24,9 +25,15 @@ import {
 } from "../../../core/types.ts";
 import { resolveConversationTarget } from "../../../hub/routing.ts";
 import { api, type LiveRunInfo } from "../../api.ts";
-import { collectModelOptions, effortLabel, getModelEffortCapability } from "../../lib/models.ts";
+import {
+  collectModelOptions,
+  effortLabel,
+  getModelEffortCapability,
+  resolveRememberedModelTarget,
+} from "../../lib/models.ts";
 import { invalidateProjectTasks, useHubStateQuery, useProjectQuery, useTaskFilesQuery } from "../../queries.ts";
 import { EMPTY_DRAFT, useDraftStore } from "../../stores/draftStore.ts";
+import { useLastModelStore } from "../../stores/lastModelStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
 import { Button } from "../ui/button.tsx";
 import {
@@ -87,7 +94,8 @@ export function Composer({
   queuedTurns: QueuedTurn[];
   pendingElicitations: PendingElicitationItem[];
 }) {
-  const draftKey = taskId ?? `__new__:${projectId ?? "__local__"}`;
+  const projectKey = projectId ?? "__local__";
+  const draftKey = taskId ?? `__new__:${projectKey}`;
   const draft = useDraftStore((s) => s.draftsByKey[draftKey] ?? EMPTY_DRAFT);
   const patchDraft = useDraftStore((s) => s.patchDraft);
   const addMention = useDraftStore((s) => s.addMention);
@@ -98,6 +106,9 @@ export function Composer({
 
   const selectTask = useUiStore((s) => s.selectTask);
   const showToast = useUiStore((s) => s.showToast);
+
+  const rememberedTarget = useLastModelStore((s) => s.targetsByProject[projectKey] ?? null);
+  const rememberModel = useLastModelStore((s) => s.rememberModel);
 
   const { data: hub } = useHubStateQuery();
   const { data: projectData } = useProjectQuery(projectId);
@@ -152,7 +163,12 @@ export function Composer({
   const harnesses = hub?.harnesses ?? [];
   const modelOptions = useMemo(() => collectModelOptions(harnesses), [harnesses]);
 
-  const activeTarget = draft.runnerOverride ?? resolveConversationTarget(harnesses, taskRuns);
+  const validRemembered = taskId ? null : resolveRememberedModelTarget(harnesses, rememberedTarget);
+  const activeTarget =
+    draft.runnerOverride ??
+    (taskId
+      ? resolveConversationTarget(harnesses, taskRuns)
+      : validRemembered ?? resolveConversationTarget(harnesses, []));
   const effortCap = getModelEffortCapability(harnesses, activeTarget.harness, activeTarget.model);
   const currentEffort = activeTarget.reasoningEffort;
 
@@ -195,14 +211,17 @@ export function Composer({
             useWorktree: draft.useWorktree,
             stagedAttachmentIds,
             mentions: draft.mentions,
-            // Only send an override the user explicitly picked; otherwise the backend resolves
-            // the target from the latest run, so loading task details cannot change the model.
-            runnerOverride: draft.runnerOverride ?? undefined,
+            // Keep the dispatched target aligned with what the Composer shows: an explicit pick
+            // or the project's remembered model, otherwise the backend falls back to the CLI default.
+            runnerOverride: draft.runnerOverride ?? validRemembered ?? undefined,
             skillName: draft.skillName ?? undefined,
           },
           projectId,
         );
         clearAfterSend(draftKey);
+        // The blank-canvas draft is reused by later new tasks: drop its one-off override so
+        // they follow the project's latest remembered model instead of this task's stale pick.
+        patchDraft(draftKey, { runnerOverride: null });
         invalidateProjectTasks(projectId, res.detail.state.id);
         if (opts.stayNewAfterCreate) {
           showToast(`已在后台启动：${res.detail.state.title}`, "success");
@@ -559,13 +578,13 @@ export function Composer({
                         currentEffort && nextCap.mode === "configurable" && nextCap.efforts.includes(currentEffort)
                           ? currentEffort
                           : undefined;
-                      patchDraft(draftKey, {
-                        runnerOverride: {
-                          harness: option.harnessId as HarnessId,
-                          model: option.modelId,
-                          ...(keptEffort ? { reasoningEffort: keptEffort } : {}),
-                        },
-                      });
+                      const next: ModelTarget = {
+                        harness: option.harnessId as HarnessId,
+                        model: option.modelId,
+                        ...(keptEffort ? { reasoningEffort: keptEffort } : {}),
+                      };
+                      patchDraft(draftKey, { runnerOverride: next });
+                      rememberModel(projectKey, next);
                       setModelPopoverOpen(false);
                     }}
                   />
@@ -593,11 +612,11 @@ export function Composer({
                   <MenuPopup align="start" side="top" sideOffset={6} className="min-w-40">
                     <MenuItem
                       nativeButton
-                      onClick={() =>
-                        patchDraft(draftKey, {
-                          runnerOverride: { harness: activeTarget.harness, model: activeTarget.model },
-                        })
-                      }
+                      onClick={() => {
+                        const next: ModelTarget = { harness: activeTarget.harness, model: activeTarget.model };
+                        patchDraft(draftKey, { runnerOverride: next });
+                        rememberModel(projectKey, next);
+                      }}
                       render={<button type="button" />}
                     >
                       <span>{effortCap.defaultEffort ? `默认 (${effortCap.defaultEffort})` : "默认"}</span>
@@ -606,15 +625,15 @@ export function Composer({
                       <MenuItem
                         key={eff}
                         nativeButton
-                        onClick={() =>
-                          patchDraft(draftKey, {
-                            runnerOverride: {
-                              harness: activeTarget.harness,
-                              model: activeTarget.model,
-                              reasoningEffort: eff,
-                            },
-                          })
-                        }
+                        onClick={() => {
+                          const next: ModelTarget = {
+                            harness: activeTarget.harness,
+                            model: activeTarget.model,
+                            reasoningEffort: eff,
+                          };
+                          patchDraft(draftKey, { runnerOverride: next });
+                          rememberModel(projectKey, next);
+                        }}
                         render={<button type="button" />}
                       >
                         <span>{effortLabel(eff)}</span>

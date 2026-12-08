@@ -1,7 +1,9 @@
+import { resolveTargetVariant } from "../../hub/routing.ts";
 import {
   REASONING_EFFORTS,
   type DiscoveredModel,
   type HarnessInfo,
+  type ModelTarget,
   type ReasoningEffort,
 } from "../../hub/types.ts";
 
@@ -95,6 +97,26 @@ export function getModelEffortCapability(
     return { mode: "configurable", efforts: ["low", "medium", "high"] };
   }
   return { mode: "configurable", efforts: [...REASONING_EFFORTS] };
+}
+
+/**
+ * Validate a remembered Composer target against the currently discovered harnesses. AGY-style
+ * effort variant ids are normalized back to their family model and the depth is clamped to the
+ * model's current range. Returns null when the harness is uninstalled or the model is gone so the
+ * caller can fall back to the CLI default.
+ */
+export function resolveRememberedModelTarget(
+  harnesses: HarnessInfo[],
+  target: ModelTarget | null | undefined,
+): ModelTarget | null {
+  if (!target) return null;
+  // Harness discovery may still be loading; trust local memory until it resolves to avoid flicker.
+  if (harnesses.length === 0) return target;
+  const resolved = resolveTargetVariant(target, harnesses);
+  const harness = harnesses.find((item) => item.id === resolved.harness);
+  if (!harness?.installed) return null;
+  if (!harness.models.some((model) => model.id === resolved.model)) return null;
+  return resolved;
 }
 
 export interface RunnerModelOption {

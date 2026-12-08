@@ -24,7 +24,7 @@ Schema v7 采用干净切断策略，统一将任务持久化在 `.workbench/tas
         └── runs/                 # Agent 运行日志与结构化 Trace（run-*.log / .events.jsonl / .context.json）
 ```
 
-项目的 `routing.reviewer` 是单个模型目标，包含 `harness`、`model` 和可选的 `reasoningEffort`。旧版 v7 项目读取时会取 `routing.reviewer.primary` 作为 Reviewer，项目再次保存时写入精简格式。历史任务的档位字段仍可读取，执行模型由用户选择或最近一次对话运行决定。
+项目的 `routing.reviewer` 是单个模型目标，包含 `harness`、`model` 和可选的 `reasoningEffort`。旧版 v7 项目读取时会取 `routing.reviewer.primary` 作为 Reviewer，项目再次保存时写入精简格式。历史任务的档位字段仍可读取，执行模型由用户选择或最近一次对话运行决定；新任务默认沿用该项目 Composer 上次显式选择的模型（仅存于浏览器，不写入项目配置）。
 
 ### 1.2 全局 Hub 存储（`~/.workbench-hub/`）
 

@@ -93,6 +93,41 @@ async function waitForRunCount(repoRoot: string, taskId: string, count: number) 
   throw new Error(`Timed out waiting for ${count} run(s)`);
 }
 
+function makeSiblingGitRepo(repoRoot: string, dirName: string): string {
+  const sibling = path.join(path.dirname(repoRoot), dirName);
+  fs.mkdirSync(sibling, { recursive: true });
+  execFileSync("git", ["init", "-b", "main"], { cwd: sibling, stdio: "ignore" });
+  execFileSync("git", ["config", "user.name", "Tester"], { cwd: sibling, stdio: "ignore" });
+  execFileSync("git", ["config", "user.email", "tester@example.com"], { cwd: sibling, stdio: "ignore" });
+  fs.writeFileSync(path.join(sibling, "hello.ts"), "export const greeting = 'sibling';\n", "utf8");
+  execFileSync("git", ["add", "."], { cwd: sibling, stdio: "ignore" });
+  execFileSync("git", ["commit", "-m", "init"], { cwd: sibling, stdio: "ignore" });
+  return sibling;
+}
+
+async function waitForCompletedTaskRuns(repoRoot: string, count: number) {
+  const tasksDir = path.join(repoRoot, ".workbench", "tasks");
+  const deadline = Date.now() + 10_000;
+  while (Date.now() < deadline) {
+    const dirs = fs.existsSync(tasksDir)
+      ? fs.readdirSync(tasksDir).filter((name) => name.startsWith("task-"))
+      : [];
+    if (dirs.length >= count) {
+      const states = dirs.map(
+        (name) =>
+          JSON.parse(fs.readFileSync(path.join(tasksDir, name, "task.json"), "utf8")) as {
+            runs?: Array<Record<string, unknown>>;
+          },
+      );
+      if (states.every((state) => (state.runs?.length ?? 0) > 0 && state.runs?.at(-1)?.status !== "running")) {
+        return states.map((state) => state.runs!);
+      }
+    }
+    await new Promise((resolve) => setTimeout(resolve, 40));
+  }
+  throw new Error(`Timed out waiting for ${count} task(s) with completed runs`);
+}
+
 afterEach(() => {
   while (handles.length > 0) handles.pop()!.stop();
   if (prevHubDir === undefined) delete process.env.WORKBENCH_HUB_DIR;
@@ -1891,4 +1926,287 @@ describe("Workbench v7 Browser E2E", () => {
       await browser.close();
     }
   }, 30_000);
+
+  runTest("remembers the last explicitly chosen model per project for new tasks", async () => {
+    const repoRoot = makeTempGitRepo();
+    await initProject(repoRoot, {
+      name: "Alpha",
+      automation: { autoCheck: false, autoHeal: false, autoReview: false },
+      checks: { commands: [] },
+    });
+    const repoRootB = makeSiblingGitRepo(repoRoot, "repo-b");
+    await initProject(repoRootB, {
+      name: "Beta",
+      automation: { autoCheck: false, autoHeal: false, autoReview: false },
+      checks: { commands: [] },
+    });
+
+    const spawnedTargets: Array<{ harness: string; model: string; reasoningEffort?: string }> = [];
+    const mockDriver: HarnessRunDriver = {
+      id: "headless_cli",
+      canHandle: () => true,
+      resolveSpawn: (ctx) => {
+        spawnedTargets.push({
+          harness: ctx.target.harness,
+          model: ctx.target.model,
+          ...(ctx.target.reasoningEffort ? { reasoningEffort: ctx.target.reasoningEffort } : {}),
+        });
+        return { command: "true", args: [], displayCommand: "mock", stdioPipe: false };
+      },
+      capabilities: () => ({
+        steerMode: "native_mid_turn",
+        tokenStreaming: true,
+        nativeResume: true,
+      }),
+      attach: (_child, options) => {
+        const done = (async () => {
+          options.onReplyText("已处理。");
+          return { exitCode: 0 };
+        })();
+        return {
+          driverId: "headless_cli",
+          capabilities: {
+            steerMode: "native_mid_turn",
+            tokenStreaming: true,
+            nativeResume: true,
+          },
+          done,
+          cancel: () => {},
+          steer: async () => ({ accepted: true, mode: "native_mid_turn" as const }),
+          flush: () => {},
+          readReplyTail: () => "",
+        };
+      },
+    };
+    const executor = new HubExecutor({
+      initialHarnesses: [
+        {
+          id: "codex",
+          label: "Codex",
+          executable: "codex",
+          defaultModel: "gpt-6.2-sol",
+          detectedAt: Date.now(),
+          installed: true,
+          subscription: "CLI",
+          models: [
+            {
+              id: "gpt-6.2-sol",
+              label: "GPT-6.2-Sol",
+              tier: "sota",
+              source: "detected",
+              supportedEfforts: ["low", "medium", "high", "xhigh"],
+              defaultEffort: "medium",
+            },
+          ],
+        },
+        {
+          id: "agy",
+          label: "Antigravity",
+          executable: "agy",
+          defaultModel: "gemini-4-neon",
+          detectedAt: Date.now(),
+          installed: true,
+          subscription: "CLI",
+          models: [
+            {
+              id: "gemini-4-neon",
+              label: "Gemini 4 Neon",
+              tier: "sota",
+              source: "detected",
+              supportedEfforts: ["low", "medium", "high", "xhigh"],
+              defaultEffort: "high",
+            },
+          ],
+        },
+      ],
+      driverRegistry: new RunDriverRegistry([mockDriver]),
+    });
+    const server = await startWorkbenchServer({
+      root: repoRoot,
+      port: 0,
+      writeDiscovery: false,
+      hubMode: true,
+      executor,
+    });
+    handles.push(server);
+
+    const addProject = async (root: string, name: string) => {
+      const res = await fetch(`${server.url}/api/hub/projects`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ root, name, activate: false }),
+      });
+      const body = (await res.json()) as { project: { id: string } };
+      expect(res.status).toBe(201);
+      return body.project.id;
+    };
+    const projectAId = await addProject(repoRoot, "Alpha");
+    const projectBId = await addProject(repoRootB, "Beta");
+    await fetch(`${server.url}/api/hub/projects/${encodeURIComponent(projectAId)}/activate`, { method: "POST" });
+
+    const puppeteer = (await import(browserEnv!.puppeteerPath)).default;
+    const browser = await puppeteer.launch({
+      executablePath: browserEnv!.chromePath,
+      headless: browserEnv!.headless,
+      args: ["--no-sandbox", "--disable-setuid-sandbox"],
+    });
+
+    const pageErrors: string[] = [];
+    try {
+      const page = await browser.newPage();
+      await page.setViewport({ width: 1400, height: 900 });
+      page.on("pageerror", (err: unknown) => pageErrors.push(err instanceof Error ? err.message : String(err)));
+      await page.goto(server.url, { waitUntil: "networkidle0" });
+      await page.waitForSelector('[data-testid="new-task-canvas"]');
+
+      const modelButtonShows = (label: string) =>
+        page.waitForFunction(
+          (text: string) => document.querySelector('[data-testid="composer-model-btn"]')?.textContent?.includes(text) === true,
+          { timeout: 10_000 },
+          label,
+        );
+      const effortButtonShows = (label: string) =>
+        page.waitForFunction(
+          (text: string) => document.querySelector('[data-testid="composer-effort-btn"]')?.textContent?.includes(text) === true,
+          { timeout: 10_000 },
+          label,
+        );
+
+      // Project Alpha starts from the installed CLI default before anything was remembered.
+      await modelButtonShows("codex/gpt-6.2-sol");
+
+      // Explicitly pick AGY + neon and an xhigh thinking depth on the blank canvas.
+      await page.click('[data-testid="composer-model-btn"]');
+      await page.waitForSelector('[data-testid="composer-model-search"]');
+      await page.type('[data-testid="composer-model-search"]', "gemini-4");
+      await page.waitForSelector('[data-testid="composer-model-option-agy::gemini-4-neon"]');
+      await page.click('[data-testid="composer-model-option-agy::gemini-4-neon"]');
+      await modelButtonShows("agy/gemini-4-neon");
+
+      await page.click('[data-testid="composer-effort-btn"]');
+      await page.waitForFunction(() =>
+        [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].some((item) =>
+          item.textContent?.includes("极高"),
+        ),
+      );
+      await page.evaluate(() => {
+        [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+          .find((item) => item.textContent?.includes("极高"))
+          ?.click();
+      });
+      await effortButtonShows("xhigh");
+
+      // The first task must run the model the Composer showed.
+      await page.type('[data-testid="composer-input"]', "记住模型的第一个任务");
+      await page.click('[data-testid="composer-send-btn"]');
+      const firstRuns = await waitForCompletedTaskRuns(repoRoot, 1);
+      expect(firstRuns[0]!.at(-1)).toMatchObject({
+        action: "turn",
+        harness: "agy",
+        model: "gemini-4-neon",
+        reasoningEffort: "xhigh",
+      });
+      expect(spawnedTargets.at(-1)).toEqual({ harness: "agy", model: "gemini-4-neon", reasoningEffort: "xhigh" });
+
+      // Back on a fresh blank canvas the remembered pick is still shown.
+      await page.click(`[data-testid="new-task-btn-${projectAId}"]`);
+      await page.waitForSelector('[data-testid="new-task-canvas"]');
+      await modelButtonShows("agy/gemini-4-neon");
+      await effortButtonShows("xhigh");
+
+      // A reload drops in-memory drafts; localStorage must keep the memory alive.
+      await page.reload({ waitUntil: "networkidle0" });
+      await page.waitForSelector('[data-testid="new-task-canvas"]');
+      await modelButtonShows("agy/gemini-4-neon");
+      await effortButtonShows("xhigh");
+
+      // Without any draft override the submitted task still dispatches the displayed model.
+      await page.type('[data-testid="composer-input"]', "沿用项目记忆的模型发送");
+      await page.click('[data-testid="composer-send-btn"]');
+      const bothRuns = await waitForCompletedTaskRuns(repoRoot, 2);
+      for (const runs of bothRuns) {
+        expect(runs.at(-1)).toMatchObject({
+          action: "turn",
+          harness: "agy",
+          model: "gemini-4-neon",
+          reasoningEffort: "xhigh",
+        });
+      }
+      expect(spawnedTargets.at(-1)).toEqual({ harness: "agy", model: "gemini-4-neon", reasoningEffort: "xhigh" });
+
+      // Project Beta is not polluted by Alpha's memory and keeps the CLI default.
+      await page.click(`[data-testid="new-task-btn-${projectBId}"]`);
+      await page.waitForSelector('[data-testid="new-task-canvas"]');
+      await modelButtonShows("codex/gpt-6.2-sol");
+      await effortButtonShows("默认深度");
+
+      // Switching back to Alpha restores its own memory.
+      await page.click(`[data-testid="new-task-btn-${projectAId}"]`);
+      await page.waitForSelector('[data-testid="new-task-canvas"]');
+      await modelButtonShows("agy/gemini-4-neon");
+      await effortButtonShows("xhigh");
+
+      // Regression: a submitted blank-canvas pick must not shadow a later in-task switch.
+      // Pick model A on the blank canvas and create a task with it.
+      await page.click('[data-testid="composer-model-btn"]');
+      await page.waitForSelector('[data-testid="composer-model-search"]');
+      await page.type('[data-testid="composer-model-search"]', "gemini-4");
+      await page.waitForSelector('[data-testid="composer-model-option-agy::gemini-4-neon"]');
+      await page.click('[data-testid="composer-model-option-agy::gemini-4-neon"]');
+      await modelButtonShows("agy/gemini-4-neon");
+      await page.type('[data-testid="composer-input"]', "旧模型任务");
+      await page.click('[data-testid="composer-send-btn"]');
+      await waitForCompletedTaskRuns(repoRoot, 3);
+      expect(spawnedTargets.at(-1)).toEqual({ harness: "agy", model: "gemini-4-neon", reasoningEffort: "xhigh" });
+      await page.waitForFunction(() => !document.querySelector('[data-testid="new-task-canvas"]'), { timeout: 10_000 });
+
+      // Switch to model B inside that existing task; only its own draft and project memory change.
+      await page.click('[data-testid="composer-model-btn"]');
+      await page.waitForSelector('[data-testid="composer-model-search"]');
+      await page.type('[data-testid="composer-model-search"]', "gpt-6.2");
+      await page.waitForSelector('[data-testid="composer-model-option-codex::gpt-6.2-sol"]');
+      await page.click('[data-testid="composer-model-option-codex::gpt-6.2-sol"]');
+      await modelButtonShows("codex/gpt-6.2-sol");
+      await page.click('[data-testid="composer-effort-btn"]');
+      await page.waitForFunction(() =>
+        [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].some((item) =>
+          item.textContent?.includes("中 (medium)"),
+        ),
+      );
+      await page.evaluate(() => {
+        [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+          .find((item) => item.textContent?.includes("中 (medium)"))
+          ?.click();
+      });
+      await effortButtonShows("medium");
+
+      // A fresh blank canvas must follow the project's latest pick (B), not the submitted draft A.
+      await page.click(`[data-testid="new-task-btn-${projectAId}"]`);
+      await page.waitForSelector('[data-testid="new-task-canvas"]');
+      await modelButtonShows("codex/gpt-6.2-sol");
+      await effortButtonShows("medium");
+
+      const knownTaskIds = new Set(
+        fs.readdirSync(path.join(repoRoot, ".workbench", "tasks")).filter((name) => name.startsWith("task-")),
+      );
+      await page.type('[data-testid="composer-input"]', "新任务沿用项目内最新切换的模型");
+      await page.click('[data-testid="composer-send-btn"]');
+      await waitForCompletedTaskRuns(repoRoot, 4);
+      const newestTaskId = fs
+        .readdirSync(path.join(repoRoot, ".workbench", "tasks"))
+        .filter((name) => name.startsWith("task-"))
+        .find((name) => !knownTaskIds.has(name));
+      expect(newestTaskId).toBeDefined();
+      expect(getTask(repoRoot, newestTaskId!).state.runs.at(-1)).toMatchObject({
+        action: "turn",
+        harness: "codex",
+        model: "gpt-6.2-sol",
+        reasoningEffort: "medium",
+      });
+      expect(spawnedTargets.at(-1)).toEqual({ harness: "codex", model: "gpt-6.2-sol", reasoningEffort: "medium" });
+      expect(pageErrors).toEqual([]);
+    } finally {
+      await browser.close();
+    }
+  }, 60_000);
 });
