@@ -101,26 +101,9 @@ export function formatAttachmentSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-/** 需求附件正式目录：.workbench/items/<REQ>/attachments/ */
-export function requirementAttachmentsDir(root: string, requirementId: string): string {
-  return resolveSafePath(root, WORKBENCH_DIR, "items", requirementId, "attachments");
-}
-
-/** 会话附件根目录：.workbench/threads/<threadId>/attachments/ */
-export function threadAttachmentsRootDir(root: string, threadId: string): string {
-  return resolveSafePath(root, WORKBENCH_DIR, "threads", threadId, "attachments");
-}
-
-/** 单条会话消息的附件目录：.workbench/threads/<threadId>/attachments/<messageId>/ */
-export function threadMessageAttachmentsDir(
-  root: string,
-  threadId: string,
-  messageId: string,
-): string {
-  if (!TOKEN_ID_RE.test(messageId)) {
-    throw new WorkbenchError("invalid_path", `非法消息编号: ${String(messageId)}`);
-  }
-  return resolveSafePath(root, WORKBENCH_DIR, "threads", threadId, "attachments", messageId);
+/** 任务附件目录：.workbench/tasks/<taskId>/attachments/ */
+export function taskAttachmentsDir(root: string, taskId: string): string {
+  return resolveSafePath(root, WORKBENCH_DIR, "tasks", taskId, "attachments");
 }
 
 export function attachmentsStagingRoot(): string {

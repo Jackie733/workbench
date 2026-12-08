@@ -1,7 +1,7 @@
 {
   "name": "workbench",
-  "version": "5.0.0",
-  "description": "Lightweight SDD + VDD Spec & Verification Workbench for AI Coding Agents",
+  "version": "7.0.0",
+  "description": "Conversational Async Multi-Worktree Control Plane for AI Coding Agents",
   "type": "module",
   "bin": {
     "wb": "./src/cli/index.ts"
@@ -9,7 +9,6 @@
   "scripts": {
     "wb": "bun run src/cli/index.ts",
     "serve": "bun run src/cli/index.ts serve",
-    "mcp": "bun run src/cli/index.ts mcp",
     "deploy": "bun run scripts/deploy.ts",
     "deploy:check": "bun run scripts/check-deployment.ts",
     "test": "bun run scripts/test.ts",

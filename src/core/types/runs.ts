@@ -1,4 +1,4 @@
-export const AGENT_ACTIONS = ["ask", "design", "implement", "fix", "review"] as const;
+export const AGENT_ACTIONS = ["turn", "plan", "heal", "review"] as const;
 
 export type AgentAction = (typeof AGENT_ACTIONS)[number];
 
@@ -36,8 +36,7 @@ export interface PendingApprovalItem {
   runId: string;
   root: string;
   projectId?: string;
-  requirementId: string;
-  threadId?: string;
+  taskId: string;
   action: AgentAction;
   harness: string;
   kind: ApprovalKind;
@@ -45,11 +44,10 @@ export interface PendingApprovalItem {
   toolName: string;
   title: string;
   summary: string;
-  /** 用于 `allow_for_run` 内存匹配的同类规则键，如 `cmd:rm_rf`、`write:outside:/tmp/x`。 */
+  /** Rule key used for in-run memory matching (e.g. `cmd:rm_rf`, `write:outside:/tmp/x`). */
   ruleKey: string;
   command?: string;
   paths?: string[];
-  /** 触发人工审批的简明中文说明。 */
   reason: string;
   requestedAt: number;
 }
@@ -72,7 +70,6 @@ export interface ElicitationField {
   required: boolean;
   options?: ElicitationOption[];
   defaultValue?: string | number | boolean | string[];
-  /** 可选自定义文本伴随字段键名（如 OpenCode ACP 约定的 `${key}_custom`）。 */
   customFieldKey?: string;
   customPlaceholder?: string;
   minimum?: number;
@@ -85,8 +82,7 @@ export interface PendingElicitationItem {
   runId: string;
   root: string;
   projectId?: string;
-  requirementId: string;
-  threadId?: string;
+  taskId: string;
   action: AgentAction;
   harness: string;
   toolCallId?: string;
@@ -102,21 +98,14 @@ export interface ElicitationResponsePayload {
 
 export type RunDispatchReason =
   | "user"
-  | "route_primary"
-  | "session_affinity"
-  | "manual_fallback"
-  | "auto_fallback"
+  | "queued_turn"
+  | "slash_plan"
+  | "slash_review"
   | "auto_heal"
   | "auto_review"
-  | "auto_review_fix"
-  | "auto_re_review"
-  | "auto_design_review"
-  | "auto_design_revise"
-  | "design_review"
-  | "sota_escalate"
-  | "conflict_resolve"
-  | "refine"
-  | "ask";
+  | "auto_fallback"
+  | "session_affinity"
+  | "sota_escalate";
 
 export type RunToolCategory =
   | "read"
@@ -161,7 +150,7 @@ export interface HandoffSectionMetric {
 export interface RunContextSnapshot {
   schemaVersion: 1;
   runId: string;
-  requirementId: string;
+  taskId: string;
   action: AgentAction;
   capturedAt: number;
   handoffMode: RunHandoffMode;
@@ -170,8 +159,7 @@ export interface RunContextSnapshot {
   dispatchReason: RunDispatchReason;
   selectedTarget: { harness: string; model: string; reasoningEffort?: string };
   routeCandidates: Array<{ harness: string; model: string; reasoningEffort?: string; skippedReason?: string }>;
-  specHashBefore: string;
-  codeSnapshotHashBefore: string | null;
+  codeTreeHashBefore: string | null;
   handoffTotalBytes: number;
   handoffBudgetBytes: number;
   handoffEstTokens: number;
@@ -365,20 +353,17 @@ export type RunTraceEvent =
       contextWindow?: number;
       usage?: RunTokenUsage;
       cost?: RunCostSummary;
-      specChanged?: boolean;
       codeChanged?: boolean;
       errorSummary?: string;
     };
 
 export interface AgentRunRecord {
   id: string;
-  threadId?: string;
+  taskId: string;
   action: AgentAction;
   harness: string;
   model: string;
-  /** Model the CLI reported for the session, when it differs from the requested model. */
   effectiveModel?: string;
-  /** True when the CLI silently downgraded the requested model (e.g. requested model -> auto). */
   modelFallback?: boolean;
   reasoningEffort?: string;
   nativeSessionId?: string;
@@ -397,7 +382,6 @@ export interface AgentRunRecord {
   handoffMode?: RunHandoffMode;
   parentRunId?: string;
   usage?: RunTokenUsage;
-  /** Whether usage was reported by the harness or inferred from unstructured output. */
   usageSource?: "reported" | "estimated";
   cost?: RunCostSummary;
   turnsCount?: number;
@@ -409,12 +393,7 @@ export interface AgentRunRecord {
   llmDurationMs?: number;
   toolDurationMs?: number;
   ttftMs?: number;
-  specChanged?: boolean;
-  specHashAfter?: string;
   codeChanged?: boolean;
-  /** True when an implement run exited cleanly with zero changes relative to baseline (zero-change guard). */
-  noCodeChange?: boolean;
-  /** Commit SHA of the automatic WIP checkpoint created at run end, when applicable. */
   wipCommitHash?: string;
   tracePath?: string;
   contextPath?: string;
@@ -426,16 +405,10 @@ export interface ProviderSessionCursor {
   harness: string;
   model: string;
   sessionId: string;
-  /** Project thread: ID of the last ledger message synced into this native session. */
   lastSyncedMessageId?: string;
-  /** Requirement run: ID of the last AgentRunRecord synced into this native session. */
   lastSyncedRunId?: string;
-  /** Requirement run: specHash observed when this session last synced. */
-  lastSpecHash?: string;
   lastSyncedAt: number;
-  /** Dispatch fencing token: runId that last reserved/updated this bucket. */
   lastDispatchId: string;
-  /** Monotonic dispatch sequence number used to fence out stale late completions. */
   dispatchSeq?: number;
   healthy: boolean;
 }

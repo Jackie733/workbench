@@ -5,9 +5,7 @@ import { canonicalRoot } from "./fs.ts";
 import { getGitRemoteUrl, resolveDefaultBaseBranch } from "./git.ts";
 import type {
   ProjectGitHubConfig,
-  RequirementDetail,
-  RequirementGitHubIssueLink,
-  RequirementGitHubPrLink,
+  RemotePrLink,
 } from "./types.ts";
 import { sanitizeOutput, validateGitBranchName, validateGitHubRepoSlug } from "./validate.ts";
 
@@ -322,98 +320,12 @@ export function buildGitHubReasonMessageDetails(
   return { messageKey: "github.reasonRepoMissing" };
 }
 
-export function buildRequirementIssueBody(detail: RequirementDetail): string {
-  const { state, specMarkdown } = detail;
-  const lines: string[] = [
-    `> 由 **Workbench** 本地需求 [\`${state.id}\`] 同步创建（当前阶段：\`${state.stage}\` · 轨道：\`${state.track}\`）`,
-    "",
-    "## 需求目标与范围",
-    sanitizeOutput(specMarkdown.trim(), 16_000).text,
-  ];
-  if (state.criteria.length > 0) {
-    lines.push("", "## 验收条件");
-    for (const c of state.criteria) {
-      const req = c.required ? "必需" : "参考";
-      const cmd = c.command ? ` (\`${c.command}\`)` : "";
-      lines.push(`- [ ] **${c.id}** (${req}): ${sanitizeOutput(c.description, 800).text}${cmd}`);
-    }
-  }
-  if (state.attachments && state.attachments.length > 0) {
-    lines.push(
-      "",
-      "## 附件",
-      `本需求附带 ${state.attachments.length} 个附件（${state.attachments.map((a) => sanitizeOutput(a.name, 120).text).join("、")}）。`,
-      "二进制附件保存在 Workbench 本地工作区，请打开需求详情页查看或下载。",
-    );
-  }
-  return sanitizeOutput(lines.join("\n"), 32_000).text;
-}
-
-export function buildRequirementPrBody(detail: RequirementDetail, note?: string): string {
-  const { state, specMarkdown, designMarkdown, validity } = detail;
-  const lines: string[] = [];
-
-  if (state.github?.issue?.number !== undefined && state.github.issue.number !== "") {
-    lines.push(`Closes #${state.github.issue.number}`);
-    if (state.github.provider === "gitee" && state.github.issue.url) {
-      lines.push(
-        `> 关联 Gitee 工作项：[${sanitizeOutput(state.github.issue.title, 200).text} (#${state.github.issue.number})](${state.github.issue.url})`,
-      );
-    }
-    lines.push("");
-  }
-
-  lines.push(`> 由 **Workbench** 需求 \`${state.id}\` 验收通过后标准化提交（Snapshot: \`${state.acceptance?.snapshot?.id ?? state.acceptance?.codeSnapshotHash.slice(0, 12) ?? "-"}\`）`, "");
-  lines.push("## 需求目标");
-  lines.push(sanitizeOutput(specMarkdown.trim(), 4000).text || state.title);
-
-  if (designMarkdown.trim()) {
-    lines.push("", "## 技术方案摘要");
-    lines.push(sanitizeOutput(designMarkdown.trim(), 6000).text);
-  }
-
-  if (validity.coverage.items.length > 0) {
-    lines.push("", `## 验证证据（必需条件通过 ${validity.coverage.requiredPassed}/${validity.coverage.requiredTotal}）`);
-    for (const item of validity.coverage.items) {
-      const mark = item.state === "passed" ? "[x]" : "[ ]";
-      const cmd = item.criterion.command ? ` — \`${item.criterion.command}\`` : "";
-      lines.push(`- ${mark} **${item.criterion.id}** (${item.state}): ${sanitizeOutput(item.criterion.description, 500).text}${cmd}`);
-    }
-  }
-
-  if (state.reviewReport) {
-    const rev = state.reviewReport;
-    lines.push(
-      "",
-      "## 跨模型 Code Review",
-      `- **审查器**：\`${rev.reviewerHarness}/${rev.reviewerModel}\` · 结论：**\`${rev.verdict}\`**`,
-      `- **摘要**：${sanitizeOutput(rev.summary, 1000).text}`,
-    );
-    if (rev.findings && rev.findings.length > 0) {
-      for (const f of rev.findings.slice(0, 10)) {
-        lines.push(`  - [${f.severity}] \`${f.id}\` ${sanitizeOutput(f.title, 260).text}`);
-      }
-    }
-  }
-
-  if (state.acceptance?.overrideReason) {
-    lines.push(
-      "",
-      "## ⚠️ 人工风险放行说明",
-      `- **放行理由**：${sanitizeOutput(state.acceptance.overrideReason, 1000).text}`,
-    );
-    if (state.acceptance.reviewDisposition?.acceptedRisks?.length) {
-      lines.push(
-        `- **已确认接受的审查项**：${state.acceptance.reviewDisposition.acceptedRisks.map((r) => sanitizeOutput(r, 200).text).join("；")}`,
-      );
-    }
-  }
-
-  if (note?.trim()) {
-    lines.push("", "## 交付备注", sanitizeOutput(note.trim(), 1500).text);
-  }
-
-  return sanitizeOutput(lines.join("\n"), 40_000).text;
+export interface RemoteIssueLink {
+  number: number | string;
+  url: string;
+  title: string;
+  state: "open" | "closed";
+  lastSyncedAt: number;
 }
 
 export async function createGitHubIssue(
@@ -425,7 +337,7 @@ export async function createGitHubIssue(
     labels?: string[];
   },
   deps?: GitHubCommandDeps,
-): Promise<RequirementGitHubIssueLink> {
+): Promise<RemoteIssueLink> {
   const base = canonicalRoot(input.root);
   const repo = validateGitHubRepoSlug(input.repo);
   const { ghBin, runGh } = assertGhBin(deps);
@@ -590,7 +502,7 @@ export async function setGitHubIssueState(
 export async function findOpenPrForBranch(
   input: { root: string; repo: string; headBranch: string },
   deps?: GitHubCommandDeps,
-): Promise<RequirementGitHubPrLink | null> {
+): Promise<RemotePrLink | null> {
   const base = canonicalRoot(input.root);
   const repo = validateGitHubRepoSlug(input.repo);
   const headBranch = validateGitBranchName(input.headBranch);
@@ -648,7 +560,7 @@ export async function createOrUpdateGitHubPr(
     body: string;
   },
   deps?: GitHubCommandDeps,
-): Promise<RequirementGitHubPrLink & { created: boolean }> {
+): Promise<RemotePrLink & { created: boolean }> {
   const base = canonicalRoot(input.root);
   const repo = validateGitHubRepoSlug(input.repo);
   const headBranch = validateGitBranchName(input.headBranch);
@@ -744,7 +656,7 @@ export async function createOrUpdateGitHubPr(
 export async function viewGitHubPr(
   input: { root: string; repo: string; prNumber: number },
   deps?: GitHubCommandDeps,
-): Promise<RequirementGitHubPrLink> {
+): Promise<RemotePrLink> {
   const base = canonicalRoot(input.root);
   const repo = validateGitHubRepoSlug(input.repo);
   if (!Number.isSafeInteger(input.prNumber) || input.prNumber < 1) {

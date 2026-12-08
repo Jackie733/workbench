@@ -24,14 +24,13 @@ export interface ApprovalRunContext {
   runId: string;
   root: string; // canonical projectRoot
   codeRoot: string; // canonical cwd（Worktree 或主仓）
-  requirementId: string; // Thread 运行为空串 ""
-  threadId?: string;
+  taskId: string;
   action: AgentAction;
   isDesignReview: boolean;
   permissionPolicy: RunPermissionPolicy; // "read_only" | "active_review" | "write"
   harness: HarnessId;
-  screenshotOutDir?: string | null; // .workbench/tmp/screenshots/<id>
-  /** 来自 .workbench/project.json 的 verification.fastCommand / fullCommand / worktree.previewCommand */
+  screenshotOutDir?: string | null;
+  /** 来自 .workbench/project.json 的 checks.commands / worktree.previewCommand */
   allowedVerificationCommands?: string[];
   /** 运行自治档位：sandbox_auto（默认，沙箱内零打扰）| full_auto（全托管免打扰）| cautious（严格白名单） */
   autonomyMode?: ExecutionAutonomyMode;
@@ -61,8 +60,7 @@ export interface ApprovalResolvedPayload {
   approvalId: string;
   runId: string;
   root: string;
-  requirementId: string;
-  threadId?: string;
+  taskId: string;
   resolution: ApprovalResolutionStatus;
   source: "policy_l2" | "human" | "run_cleanup";
   decision?: ApprovalDecision;
@@ -70,7 +68,6 @@ export interface ApprovalResolvedPayload {
   reason?: string;
   waitingApprovalCount: number;
   resolvedAt: number;
-  /** 本次审批在服务端实际联动结算的全部 approvalId（含主请求及完整风险集获准的同运行兄弟项）。 */
   resolvedApprovalIds?: string[];
 }
 
@@ -2158,14 +2155,14 @@ function classifyHighRiskSegment(
     const inTmp = isPathWithin(canon, tmpDir, ctx.canonCodeRoot) || isPathWithin(canon, "/tmp", ctx.canonCodeRoot);
     if (!inAllowed && !inTmp) {
       if (
-        ctx.action === "design" &&
+        ctx.action === "plan" &&
         (isPathWithin(canon, ctx.canonCodeRoot, ctx.canonCodeRoot) ||
           isPathWithin(canon, ctx.canonRoot, ctx.canonCodeRoot))
       ) {
         return {
-          ruleKey: "write:design_outside_item",
+          ruleKey: "write:plan_outside_task",
           riskLevel: "medium",
-          reason: "设计阶段命令试图向当前需求目录之外的仓库路径写入输出",
+          reason: "Plan 模式下禁止向当前任务目录之外的仓库源码写入输出",
         };
       }
       return {
@@ -2335,7 +2332,7 @@ function isSafeCommandSegment(
   if (
     isSandboxAuto &&
     ctx.permissionPolicy === "write" &&
-    (ctx.action === "implement" || ctx.action === "fix") &&
+    (ctx.action === "turn" || ctx.action === "heal") &&
     (bin === "mkdir" ||
       bin === "touch" ||
       bin === "cp" ||
@@ -2353,10 +2350,10 @@ function getAllowedWriteRoots(ctx: NormalizedRunContext): string[] {
   if (ctx.permissionPolicy === "active_review") {
     return ctx.canonScreenshotOutDir ? [ctx.canonScreenshotOutDir] : [];
   }
-  if (ctx.action === "design") {
+  if (ctx.action === "plan") {
     return [...ctx.canonItemDirs];
   }
-  if (ctx.action === "implement" || ctx.action === "fix") {
+  if (ctx.action === "turn" || ctx.action === "heal") {
     const roots = [ctx.canonCodeRoot, ...ctx.canonItemDirs];
     if (ctx.canonScreenshotOutDir) roots.push(ctx.canonScreenshotOutDir);
     return roots;
@@ -2621,17 +2618,17 @@ export class ApprovalBroker {
     const effectiveAutonomyMode: ExecutionAutonomyMode = ctx.autonomyMode ?? "sandbox_auto";
     const isWorktreeIsolated = canonCodeRootPath !== canonRootPath;
     const itemDirs: string[] = [];
-    if (ctx.requirementId) {
+    if (ctx.taskId) {
       itemDirs.push(
         canonicalizeTargetPath(
-          path.join(canonRootPath, WORKBENCH_DIR, "items", ctx.requirementId),
+          path.join(canonRootPath, WORKBENCH_DIR, "tasks", ctx.taskId),
           canonRootPath,
         ),
       );
       if (isWorktreeIsolated) {
         itemDirs.push(
           canonicalizeTargetPath(
-            path.join(canonCodeRootPath, WORKBENCH_DIR, "items", ctx.requirementId),
+            path.join(canonCodeRootPath, WORKBENCH_DIR, "tasks", ctx.taskId),
             canonCodeRootPath,
           ),
         );
@@ -2998,8 +2995,8 @@ export class ApprovalBroker {
         risks.push({ ruleKey: "write:git_metadata", riskLevel: "high", reason: "禁止直接篡改 Git 版本库元数据（.git 目录）" });
       } else if (!allowedRoots.some((root) => isCanonPathWithin(canon, root))) {
         const inRepo = repoRoots.some((root) => isCanonPathWithin(canon, root));
-        risks.push(writing && ctx.action === "design" && inRepo
-          ? { ruleKey: "write:design_outside_item", riskLevel: "medium", reason: "设计阶段试图修改当前需求目录之外的仓库源码" }
+        risks.push(writing && ctx.action === "plan" && inRepo
+          ? { ruleKey: "write:plan_outside_task", riskLevel: "medium", reason: "Plan 模式下禁止修改仓库源码（仅允许更新 plan.md）" }
           : { ruleKey: `${writing ? "write" : "read"}:outside:${computeOutsideDirHint(canon)}`,
               riskLevel: "high", reason: `试图访问当前允许范围之外的路径：${canon}` });
       }
@@ -3165,8 +3162,7 @@ export class ApprovalBroker {
       approvalId,
       runId: ctx.runId,
       root: ctx.root,
-      requirementId: ctx.requirementId,
-      ...(ctx.threadId ? { threadId: ctx.threadId } : {}),
+      taskId: ctx.taskId,
       action: ctx.action,
       harness: ctx.harness,
       kind: req.kind,
@@ -3334,8 +3330,7 @@ export class ApprovalBroker {
         approvalId: target.item.approvalId,
         runId: target.item.runId,
         root: target.item.root,
-        requirementId: target.item.requirementId,
-        ...(target.item.threadId ? { threadId: target.item.threadId } : {}),
+        taskId: target.item.taskId,
         resolution,
         source: "human",
         decision,
@@ -3394,8 +3389,7 @@ export class ApprovalBroker {
         approvalId: entry.item.approvalId,
         runId: entry.item.runId,
         root: entry.item.root,
-        requirementId: entry.item.requirementId,
-        ...(entry.item.threadId ? { threadId: entry.item.threadId } : {}),
+        taskId: entry.item.taskId,
         resolution: "cancelled",
         source: "run_cleanup",
         ruleKey: entry.item.ruleKey,

@@ -307,7 +307,7 @@ export class RunTraceCollector {
         }
         const effectiveTurns = Math.max(this.turnsCount, this.maxTurnIndexSeen);
         if (
-          (this.opts.action === "implement" || this.opts.action === "fix") &&
+          (this.opts.action === "turn" || this.opts.action === "heal") &&
           !this.hasWriteActivity &&
           effectiveTurns >= 15 &&
           !this.warnedPureReadDrift

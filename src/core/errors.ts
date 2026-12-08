@@ -7,12 +7,15 @@ export type WorkbenchErrorCode =
   | "payload_too_large"
   | "not_found"
   | "revision_conflict"
+  | "conflict"
+  | "already_running"
   | "invalid_transition"
   | "approval_required"
   | "acceptance_gate_failed"
   | "corrupt_record"
   | "capability_unsupported"
   | "unsupported_schema"
+  | "schema_mismatch"
   | "lock_timeout"
   | "execution_failed";
 

@@ -1,20 +1,32 @@
 export {
-  REQUIREMENT_ID_RE,
-  THREAD_ID_RE,
+  CONTROL_CHARS,
+  LONE_SURROGATE,
+  TASK_ID_RE,
+  TOKEN_ID_RE,
+  SHA256_RE,
+  isSafeHttpsUrl,
   isRecord,
   isSafeText,
   isSafeInt,
-  assertRequirementId,
-  assertThreadId,
+  assertSafeExtensionKeys,
+  assertTaskId,
 } from "./validate/primitives.ts";
 
 export {
-  validateScreenshotShot,
-  validateScreenshotBatch,
-  validateScreenshotBatches,
-} from "./validate/screenshots.ts";
+  deriveTitleFromPrompt,
+  normalizeTitle,
+  normalizeReason,
+  validateMarkdownContent,
+  sanitizeOutput,
+  clipHeadTailUtf8,
+} from "./validate/input.ts";
 
 export {
+  GIT_REF_RE,
+  GIT_BRANCH_RE,
+  GITHUB_REPO_RE,
+  GITEE_ENTERPRISE_RE,
+  GITEE_ISSUE_IDENT_RE,
   validateGitHubRepoSlug,
   validateGiteeRepoSlug,
   validateGiteeEnterpriseSlug,
@@ -23,45 +35,25 @@ export {
 } from "./validate/git.ts";
 
 export {
-  validateAcceptanceGitEvidence,
-  validateAcceptanceVerificationEvidence,
-  validateAcceptanceSnapshot,
-} from "./validate/evidence.ts";
-
-export {
-  deriveTitleFromGoal,
-  normalizeTitle,
-  normalizeReason,
-  normalizeCriteria,
-  normalizeDecisionItems,
-  validateMarkdownContent,
-  sanitizeOutput,
-  clipHeadTailUtf8,
-} from "./validate/input.ts";
-
-export {
+  validateModelTarget,
   validateProjectRoutingConfig,
   validateProjectMetadata,
 } from "./validate/project.ts";
 
 export {
-  validateDeliverySettlement,
-  validateVerificationRecord,
-} from "./validate/records.ts";
-
-export {
-  validateRequirementState,
-} from "./validate/requirement.ts";
-
-export {
+  RUN_HANDOFF_MODES,
+  isFiniteNonNeg,
   validateAgentRunRecord,
   validateProviderSessions,
 } from "./validate/runs.ts";
 
 export {
-  validateThreadActionPayload,
-  validateThreadActionProposal,
-  validateThreadMessage,
-  validateProjectThread,
-  validateThreadsIndex,
-} from "./validate/threads.ts";
+  validateAttachmentMeta,
+  validateReviewReport,
+  validateTaskChecksSnapshot,
+  validateTaskMessage,
+  validateQueuedTurn,
+  validateTaskState,
+  validateTaskIndex,
+  isSlashCommand,
+} from "./validate/task.ts";

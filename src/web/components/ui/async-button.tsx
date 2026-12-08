@@ -27,7 +27,7 @@ export function AsyncButton({ onAction, loading, disabled, ...props }: AsyncButt
     try {
       await onAction(event);
     } catch (error) {
-      useUiStore.getState().showToastError(error);
+      useUiStore.getState().showToast(error instanceof Error ? error.message : String(error), "error");
     } finally {
       pendingRef.current = false;
       setPending(false);

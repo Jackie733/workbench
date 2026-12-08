@@ -4,15 +4,11 @@ export const CONTROL_CHARS = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/;
 
 export const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 
-export const REQUIREMENT_ID_RE = /^REQ-\d{3,}$/;
-
-export const THREAD_ID_RE = /^thr-[a-z0-9]{6,24}$/;
+export const TASK_ID_RE = /^task-[a-z0-9]{6,24}$/;
 
 export const TOKEN_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
 export const SHA256_RE = /^[a-f0-9]{64}$/;
-
-export const SNAPSHOT_PATH_RE = /^snapshots\/acceptance-[A-Za-z0-9][A-Za-z0-9._-]{0,63}\.json$/;
 
 export function isSafeHttpsUrl(raw: unknown, maxBytes = 1024): raw is string {
   if (!isSafeText(raw, maxBytes)) return false;
@@ -42,10 +38,6 @@ export function isSafeInt(value: unknown, min = 0): value is number {
 
 const FORBIDDEN_EXTENSION_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
-/**
- * Validates object keys on persisted records while allowing forward-compatible
- * optional extension fields (never allowing prototype-pollution keys).
- */
 export function assertSafeExtensionKeys(
   obj: Record<string, unknown>,
   label: string,
@@ -59,16 +51,9 @@ export function assertSafeExtensionKeys(
   }
 }
 
-export function assertRequirementId(id: string): string {
-  if (typeof id !== "string" || !REQUIREMENT_ID_RE.test(id)) {
-    throw new WorkbenchError("invalid_input", `无效的需求编号: ${String(id)}`);
-  }
-  return id;
-}
-
-export function assertThreadId(id: string): string {
-  if (typeof id !== "string" || !THREAD_ID_RE.test(id)) {
-    throw new WorkbenchError("invalid_input", `无效的话题编号: ${String(id)}`);
+export function assertTaskId(id: string): string {
+  if (typeof id !== "string" || !TASK_ID_RE.test(id)) {
+    throw new WorkbenchError("invalid_input", `无效的任务编号: ${String(id)}`);
   }
   return id;
 }

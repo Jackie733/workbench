@@ -128,11 +128,10 @@ export type CustomCommandBuilder = (
 ) => BuiltCommand;
 
 const ACTION_TIMEOUT_DEFAULTS: Record<AgentAction, { idleTimeoutMs: number; maxDurationMs: number }> = {
-  ask: { idleTimeoutMs: 5 * 60_000, maxDurationMs: 20 * 60_000 },
-  design: { idleTimeoutMs: 10 * 60_000, maxDurationMs: 60 * 60_000 },
+  plan: { idleTimeoutMs: 10 * 60_000, maxDurationMs: 60 * 60_000 },
   review: { idleTimeoutMs: 4 * 60_000, maxDurationMs: 15 * 60_000 },
-  implement: { idleTimeoutMs: 15 * 60_000, maxDurationMs: 2 * 60 * 60_000 },
-  fix: { idleTimeoutMs: 15 * 60_000, maxDurationMs: 2 * 60 * 60_000 },
+  turn: { idleTimeoutMs: 15 * 60_000, maxDurationMs: 2 * 60 * 60_000 },
+  heal: { idleTimeoutMs: 15 * 60_000, maxDurationMs: 2 * 60 * 60_000 },
 };
 
 /** Resolves sliding inactivity watchdog and protective wall-clock ceiling for a run. */
@@ -140,7 +139,7 @@ export function resolveRunTimeouts(
   action: AgentAction,
   overrides: { timeoutMs?: number; idleTimeoutMs?: number } = {},
 ): { idleTimeoutMs: number; maxDurationMs: number } {
-  const defaults = ACTION_TIMEOUT_DEFAULTS[action] ?? ACTION_TIMEOUT_DEFAULTS.implement;
+  const defaults = ACTION_TIMEOUT_DEFAULTS[action] ?? ACTION_TIMEOUT_DEFAULTS.turn;
   const maxDurationMs =
     typeof overrides.timeoutMs === "number" && Number.isFinite(overrides.timeoutMs) && overrides.timeoutMs > 0
       ? Math.floor(overrides.timeoutMs)
@@ -251,7 +250,7 @@ export function buildHarnessCommand(
   const structuredJson = ctx.structuredJson !== false;
   const isolateGlobal = ctx.isolateGlobalConfig !== false;
   const isolationFlags = buildHarnessIsolationArgs(target.harness, isolateGlobal);
-  const isReadOnly = ctx.action === "ask" || ctx.action === "review";
+  const isReadOnly = ctx.action === "plan" || ctx.action === "review";
   const effectiveSessionId =
     ctx.nativeSessionId && (ctx.action !== "review" || ctx.allowResumeOnReview === true)
       ? ctx.nativeSessionId
@@ -309,7 +308,7 @@ export function buildHarnessCommand(
       const modelInfo = info?.models.find((m) => m.id === model);
       const selection = resolveQoderModelSelection(model, effort, modelInfo);
       const permissionFlags = isReadOnly ? ["--permission-mode", "auto"] : ["--dangerously-skip-permissions"];
-      const partialFlags = structuredJson && ctx.action === "ask" ? ["--include-partial-messages"] : [];
+      const partialFlags = structuredJson && (ctx.action === "turn" || ctx.action === "plan") ? ["--include-partial-messages"] : [];
       const args = [
         "-w",
         ctx.root,

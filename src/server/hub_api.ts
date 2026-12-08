@@ -1,18 +1,12 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { stageUpload } from "../core/attachments.ts";
-import { getProjectStatus, initProject, updateProjectConfig } from "../core/engine.ts";
+import { getProjectStatus, initProject, isProjectInitialized, updateProjectConfig } from "../core/engine.ts";
 import { WorkbenchError } from "../core/errors.ts";
 import { canonicalRoot } from "../core/fs.ts";
 import { DEFAULT_OUTPUT_LANGUAGE, normalizeOutputLanguage } from "../core/language.ts";
-import { isProjectInitialized } from "../core/store.ts";
-import {
-  MAX_ATTACHMENT_TOTAL_BYTES,
-  type PrivacyMode,
-} from "../core/types.ts";
-import { isRecord } from "../core/validate.ts";
+import { MAX_ATTACHMENT_TOTAL_BYTES, type PrivacyMode } from "../core/types.ts";
 import type { HubExecutor } from "../hub/executor.ts";
-import { enrichAgentRunRecord } from "../hub/pricing.ts";
 import {
   browseDirectory,
   readHubConfig,
@@ -25,10 +19,7 @@ import {
 } from "../hub/registry.ts";
 import { buildInitialProjectRouting, normalizeRoutingConfig } from "../hub/routing.ts";
 import { clearModelCooldown, summarizeTelemetry } from "../hub/telemetry.ts";
-import {
-  type HubConfig,
-  type RoutingConfig,
-} from "../hub/types.ts";
+import { type HubConfig, type RoutingConfig } from "../hub/types.ts";
 import { buildLocalProjectSnapshot, jsonResponse, readBody, type LocalProjectSnapshot } from "./project_api.ts";
 
 export const findProjectId = (cfg: HubConfig, root: string): string | undefined =>
@@ -75,21 +66,15 @@ export function createHubApiHandler(context: HubApiContext) {
     if (param) {
       const cfg = readHubConfig();
       const byId = cfg.projects.find((p) => p.id === param);
-      if (byId) {
-        return { root: byId.root, projectId: byId.id };
-      }
-      if (!hubMode && param === "default") {
-        return { root: defaultRoot, projectId: null };
-      }
+      if (byId) return { root: byId.root, projectId: byId.id };
+      if (!hubMode && param === "default") return { root: defaultRoot, projectId: null };
       if (allowEmpty) return null;
       throw new WorkbenchError("not_found", `未找到目标项目: ${param}`);
     }
     if (hubMode) {
       const cfg = readHubConfig();
       const active = cfg.projects.find((p) => p.id === cfg.activeProjectId) ?? cfg.projects[0];
-      if (active) {
-        return { root: active.root, projectId: active.id };
-      }
+      if (active) return { root: active.root, projectId: active.id };
       if (allowEmpty) return null;
       throw new WorkbenchError("not_found", "当前 Hub 尚未纳管任何项目，请先添加本地项目");
     }
@@ -98,160 +83,76 @@ export function createHubApiHandler(context: HubApiContext) {
 
   const projectSnapshotCache = new Map<string, CachedProjectSnapshot>();
   let statsRefresh: Promise<void> | null = null;
-  let statsRefreshCooldownUntil = 0;
-  let statsSignature = "";
   let statsRefreshTimer: ReturnType<typeof setTimeout> | undefined;
-  let statsRefreshRequested = false;
   let stopped = false;
 
   const buildHubProjectsFast = (cfg: HubConfig) => {
     if (!hubMode) return [];
+    const activeRuns = executor.listActiveRuns();
     const localRunCounts = new Map<string, number>();
-    for (const run of executor.getActiveRuns()) {
-      if (!run.root) continue;
+    for (const run of activeRuns) {
       localRunCounts.set(run.root, (localRunCounts.get(run.root) ?? 0) + 1);
     }
+    const approvals = executor.listPendingApprovals();
+    const approvalCounts = new Map<string, number>();
+    for (const item of approvals) {
+      approvalCounts.set(item.root, (approvalCounts.get(item.root) ?? 0) + 1);
+    }
     return cfg.projects.map((entry) => {
-      const cached = projectSnapshotCache.get(entry.root)?.snapshot;
-      let initialized = false;
-      let routing: RoutingConfig | null = cached?.routing ?? null;
-      let projectError: { code: string; message: string } | undefined;
-      try {
-        const status = getProjectStatus(entry.root);
-        initialized = status.initialized;
-        routing = status.project?.routing ? normalizeRoutingConfig(status.project.routing) : (cached?.routing ?? null);
-      } catch (error) {
-        try {
-          initialized = isProjectInitialized(entry.root);
-        } catch {
-          initialized = false;
-        }
-        projectError = {
-          code: error instanceof WorkbenchError ? error.code : "execution_failed",
-          message: error instanceof Error ? error.message : String(error),
-        };
-        console.warn(`[workbench] 读取项目状态失败 ${entry.root}: ${projectError.message}`);
-      }
+      const snap = projectSnapshotCache.get(entry.root)?.snapshot ?? buildLocalProjectSnapshot(entry.root, executor);
+      projectSnapshotCache.set(entry.root, { snapshot: snap, at: Date.now() });
       return {
         ...entry,
-        initialized,
+        initialized: snap.initialized,
         isGitRepo: fs.existsSync(path.join(entry.root, ".git")),
-        activeCount: cached?.activeCount ?? 0,
-        decisionCount: cached?.decisionCount ?? 0,
+        openCount: snap.openCount,
+        attentionCount: snap.attentionCount,
         runningCount: localRunCounts.get(entry.root) ?? 0,
-        waitingApprovalCount: executor.getWaitingApprovalCountByRoot(entry.root),
-        routing,
-        ...(projectError ? { projectError } : {}),
-        ...(cached ? {} : { statsPending: true }),
+        waitingApprovalCount: approvalCounts.get(entry.root) ?? 0,
+        routing: snap.routing,
       };
     });
   };
 
-  const projectStatsSignature = (projects: Array<{
-    id: string;
-    initialized: boolean;
-    isGitRepo: boolean;
-    activeCount: number;
-    decisionCount: number;
-    routing?: unknown;
-    projectError?: { code: string; message: string };
-  }>) =>
-    JSON.stringify(
-      projects.map((p) => [
-        p.id,
-        p.initialized,
-        p.isGitRepo,
-        p.activeCount,
-        p.decisionCount,
-        p.routing ?? null,
-        p.projectError ?? null,
-      ]),
-    );
-
-  const buildHubProjectsSnapshot = async (opts: { stats: boolean }) => {
+  const buildHubProjectsSnapshot = (opts: { forceRefresh?: boolean } = {}) => {
     const cfg = readHubConfig();
-    if (!hubMode) {
-      return { cfg, projects: [] };
-    }
-    if (!opts.stats) {
-      return { cfg, projects: buildHubProjectsFast(cfg) };
-    }
-
-    // 刷新请求代表磁盘数据可能已变化：必须重建全部项目，不能按缓存年龄跳过，
-    // 否则时间上仍“新鲜”但内容已过期的快照会继续返回旧计数。
-    await Promise.all(
-      cfg.projects.map(async (entry) => {
+    if (!hubMode) return { cfg, projects: [] };
+    if (opts.forceRefresh) {
+      for (const entry of cfg.projects) {
         try {
-          const snapshot = await buildLocalProjectSnapshot(entry.root, executor);
-          projectSnapshotCache.set(entry.root, { snapshot, at: Date.now() });
-        } catch (error) {
-          console.warn(
-            `[workbench] 项目统计刷新失败 ${entry.root}: ${error instanceof Error ? error.message : String(error)}`,
-          );
+          projectSnapshotCache.set(entry.root, {
+            snapshot: buildLocalProjectSnapshot(entry.root, executor),
+            at: Date.now(),
+          });
+        } catch {
+          // Ignore individual project refresh error.
         }
-      }),
-    );
+      }
+    } else {
+      const now = Date.now();
+      for (const entry of cfg.projects) {
+        const cached = projectSnapshotCache.get(entry.root);
+        if (!cached || now - cached.at > PROJECT_SNAPSHOT_TTL_MS) {
+          try {
+            projectSnapshotCache.set(entry.root, {
+              snapshot: buildLocalProjectSnapshot(entry.root, executor),
+              at: now,
+            });
+          } catch {
+            // Ignore.
+          }
+        }
+      }
+    }
     return { cfg, projects: buildHubProjectsFast(cfg) };
   };
-
-  /** Refreshes display-only project counts after the fast Hub response, then notifies clients. */
-  const scheduleProjectStatsRefresh = (): void => {
-    if (stopped || !hubMode || !statsRefreshRequested || statsRefresh) return;
-    const cfg = readHubConfig();
-    let refreshAt = Infinity;
-    for (const entry of cfg.projects) {
-      const cached = projectSnapshotCache.get(entry.root);
-      refreshAt = Math.min(refreshAt, cached ? cached.at + PROJECT_SNAPSHOT_TTL_MS + 1 : 0);
-    }
-    clearTimeout(statsRefreshTimer);
-    statsRefreshTimer = undefined;
-    if (refreshAt === Infinity) {
-      statsRefreshRequested = false;
-      return;
-    }
-    const delay = Math.max(refreshAt, statsRefreshCooldownUntil) - Date.now();
-    if (delay > 0) {
-      statsRefreshTimer = setTimeout(() => {
-        statsRefreshTimer = undefined;
-        scheduleProjectStatsRefresh();
-      }, delay);
-      statsRefreshTimer.unref();
-      return;
-    }
-    statsRefreshRequested = false;
-    statsRefresh = (async () => {
-      try {
-        const { projects } = await buildHubProjectsSnapshot({ stats: true });
-        const signature = projectStatsSignature(projects);
-        if (!stopped && signature !== statsSignature) {
-          statsSignature = signature;
-          broadcastUi({ type: "hub.updated", reason: "projects.stats", at: Date.now() });
-        }
-      } catch (error) {
-        statsRefreshCooldownUntil = Date.now() + 10_000;
-        console.warn(
-          `[workbench] 后台项目统计刷新失败: ${error instanceof Error ? error.message : String(error)}`,
-        );
-      } finally {
-        statsRefreshCooldownUntil = Math.max(statsRefreshCooldownUntil, Date.now() + 2_000);
-        statsRefresh = null;
-        scheduleProjectStatsRefresh();
-      }
-    })();
-  };
-
-  const requestProjectStatsRefresh = (): void => {
-    statsRefreshRequested = true;
-    scheduleProjectStatsRefresh();
-  };
-
 
   const handleApi = async (req: Request, url: URL): Promise<Response> => {
     const pathname = url.pathname;
     const method = req.method.toUpperCase();
 
     if (method === "GET" && pathname === "/api/health") {
-      return jsonResponse({ ok: true, root: defaultRoot, serverPid: process.pid, hubMode });
+      return jsonResponse({ ok: true, root: defaultRoot, serverPid: process.pid, hubMode, schemaVersion: 7 });
     }
 
     if (method === "POST" && pathname === "/api/uploads") {
@@ -266,18 +167,11 @@ export function createHubApiHandler(context: HubApiContext) {
       if (!contentType.toLowerCase().includes("multipart/form-data")) {
         throw new WorkbenchError("invalid_input", "附件上传必须使用 multipart/form-data");
       }
-      let form: FormData;
-      try {
-        form = await req.formData();
-      } catch {
-        throw new WorkbenchError("invalid_input", "无法解析上传内容");
-      }
-      const rawFiles = form.getAll("files");
-      const files = rawFiles.filter((v): v is File => typeof v !== "string");
+      const form = await req.formData();
+      const files = form.getAll("files").filter((v): v is File => typeof v !== "string");
       if (files.length === 0) {
         throw new WorkbenchError("invalid_input", "请选择至少一个附件文件");
       }
-
       const inputs = await Promise.all(
         files.map(async (file) => ({
           name: file.name,
@@ -288,36 +182,23 @@ export function createHubApiHandler(context: HubApiContext) {
       return jsonResponse({ attachments }, 201);
     }
 
-    // --- Hub & Global Discovery/Routing Routes ---
     if (method === "GET" && pathname === "/api/hub/state") {
-      const wantsStats = url.searchParams.get("stats") !== "0";
-      const [{ cfg, projects }, localHarnesses] = await Promise.all([
-        buildHubProjectsSnapshot({ stats: wantsStats }),
-        executor.getHarnesses(false, false),
-      ]);
-      if (wantsStats) {
-        statsSignature = projectStatsSignature(projects);
-      } else {
-        requestProjectStatsRefresh();
-      }
+      const { cfg, projects } = buildHubProjectsSnapshot({ forceRefresh: url.searchParams.get("stats") === "1" });
+      const harnesses = await executor.getHarnesses(false);
       const telemetry = summarizeTelemetry();
       const activeId = hubMode ? (cfg.activeProjectId ?? projects[0]?.id ?? null) : null;
       const activeProj = activeId ? projects.find((p) => p.id === activeId) : undefined;
-      const activeRuns = executor.getActiveRuns().map((run) => ({
-        ...enrichAgentRunRecord(run, undefined, { harnesses: localHarnesses, observability: cfg.observability }),
-        projectId: run.root ? findProjectId(cfg, run.root) : undefined,
+      const activeRuns = executor.listActiveRuns().map((run) => ({
+        ...run,
+        projectId: findProjectId(cfg, run.root),
       }));
       let activeRouting: RoutingConfig | null = null;
       if (hubMode) {
         activeRouting = activeProj?.routing ?? null;
       } else {
-        try {
-          const localStatus = getProjectStatus(defaultRoot);
-          if (localStatus.initialized && localStatus.project?.routing) {
-            activeRouting = normalizeRoutingConfig(localStatus.project.routing);
-          }
-        } catch {
-          activeRouting = null;
+        const localStatus = getProjectStatus(defaultRoot);
+        if (localStatus.initialized && localStatus.project?.routing) {
+          activeRouting = normalizeRoutingConfig(localStatus.project.routing);
         }
       }
 
@@ -325,10 +206,18 @@ export function createHubApiHandler(context: HubApiContext) {
         hubMode,
         activeProjectId: activeId,
         projects: hubMode ? projects : [],
-        harnesses: localHarnesses,
+        harnesses,
         routing: activeRouting,
         outputLanguage: cfg.outputLanguage ?? DEFAULT_OUTPUT_LANGUAGE,
         activeRuns,
+        pendingApprovals: executor.listPendingApprovals().map((item) => ({
+          ...item,
+          projectId: findProjectId(cfg, item.root),
+        })),
+        pendingElicitations: executor.listPendingElicitations().map((item) => ({
+          ...item,
+          projectId: findProjectId(cfg, item.root),
+        })),
         cooldownCount: telemetry.activeCooldowns.length,
       });
     }
@@ -341,21 +230,19 @@ export function createHubApiHandler(context: HubApiContext) {
       }
       const cfg = updateHubPreferences({ outputLanguage });
       broadcastUi({ type: "hub.updated", reason: "preferences.updated", at: Date.now() });
-      return jsonResponse({
-        outputLanguage: cfg.outputLanguage ?? DEFAULT_OUTPUT_LANGUAGE,
-      });
+      return jsonResponse({ outputLanguage: cfg.outputLanguage ?? DEFAULT_OUTPUT_LANGUAGE });
     }
 
     if (method === "POST" && pathname === "/api/hub/projects") {
       const body = await readBody(req);
       const rawRoot = typeof body.root === "string" ? body.root : "";
-      const initPrivacy = body.initPrivacy === "local" || body.initPrivacy === "tracked" ? (body.initPrivacy as PrivacyMode) : undefined;
+      const initPrivacy = body.initPrivacy === "local" || body.initPrivacy === "tracked" ? (body.initPrivacy as PrivacyMode) : "local";
 
       const { project } = registerHubProject(rawRoot, {
         name: typeof body.name === "string" ? body.name : undefined,
         activate: body.activate !== false,
       });
-      if (initPrivacy && !getProjectStatus(project.root).initialized) {
+      if (!getProjectStatus(project.root).initialized) {
         const harnesses = await executor.getHarnesses(false);
         await initProject(project.root, {
           name: project.name,
@@ -365,7 +252,7 @@ export function createHubApiHandler(context: HubApiContext) {
       }
       ensureWatcherFor(project.root);
       broadcastUi({ type: "hub.updated", reason: "project.added", projectId: project.id, at: Date.now() });
-      const { cfg, projects } = await buildHubProjectsSnapshot({ stats: false });
+      const { cfg, projects } = buildHubProjectsSnapshot({ forceRefresh: true });
       return jsonResponse({ project, activeProjectId: cfg.activeProjectId, projects }, 201);
     }
 
@@ -375,25 +262,17 @@ export function createHubApiHandler(context: HubApiContext) {
       const { project } = setActiveHubProject(projectId);
       ensureWatcherFor(project.root);
       broadcastUi({ type: "hub.updated", reason: "project.activated", projectId: project.id, at: project.lastOpenedAt });
-      if (url.searchParams.get("summary") === "0") {
-        return jsonResponse({ project, activeProjectId: project.id });
-      }
-      const { cfg, projects } = await buildHubProjectsSnapshot({ stats: false });
+      const { cfg, projects } = buildHubProjectsSnapshot();
       return jsonResponse({ project, activeProjectId: cfg.activeProjectId, projects });
     }
 
     if (method === "POST" && pathname === "/api/hub/projects/meta") {
       const body = await readBody(req);
       const id = typeof body.projectId === "string" ? body.projectId.trim() : "";
-      if (!id) throw new WorkbenchError("invalid_input", "projectId 不能为空");
-      if (body.pinned !== undefined && typeof body.pinned !== "boolean") {
-        throw new WorkbenchError("invalid_input", "pinned 必须是布尔值");
+      if (!id || typeof body.pinned !== "boolean") {
+        throw new WorkbenchError("invalid_input", "请提供 projectId 与 pinned 字段");
       }
-      if (body.pinned === undefined) {
-        throw new WorkbenchError("invalid_input", "请提供 pinned 字段");
-      }
-      const pinned = body.pinned as boolean;
-      updateHubProjectMeta(id, { pinned });
+      updateHubProjectMeta(id, { pinned: body.pinned });
       broadcastUi({ type: "hub.updated", reason: "project.meta", projectId: id, at: Date.now() });
       return jsonResponse({ ok: true });
     }
@@ -402,42 +281,19 @@ export function createHubApiHandler(context: HubApiContext) {
     if (method === "PATCH" && hubProjectMatch) {
       const projectId = decodeURIComponent(hubProjectMatch[1]!);
       const body = await readBody(req);
-      const hasName = body.name !== undefined;
-      const hasRoot = body.root !== undefined;
-      const hasPinned = body.pinned !== undefined;
-      if (!hasName && !hasRoot && !hasPinned) {
-        throw new WorkbenchError("invalid_input", "请提供要修改的项目字段（name、root 或 pinned）");
-      }
-      if (hasName && typeof body.name !== "string") {
-        throw new WorkbenchError("invalid_input", "项目名称必须是字符串");
-      }
-      if (hasRoot && typeof body.root !== "string") {
-        throw new WorkbenchError("invalid_input", "项目目录路径必须是字符串");
-      }
-      if (hasPinned && typeof body.pinned !== "boolean") {
-        throw new WorkbenchError("invalid_input", "pinned 必须是布尔值");
-      }
-
       const existing = readHubConfig().projects.find((p) => p.id === projectId);
-      if (!existing) {
-        throw new WorkbenchError("not_found", `未找到已注册的项目: ${projectId}`);
-      }
-
+      if (!existing) throw new WorkbenchError("not_found", `未找到已注册的项目: ${projectId}`);
       if (typeof body.root === "string") {
         const candidateRoot = canonicalRoot(body.root.trim());
-        if (candidateRoot !== existing.root && executor.getActiveRuns(existing.root).length > 0) {
-          throw new WorkbenchError("invalid_transition", "该项目当前有正在执行的 Agent 任务，请先停止后再修改目录路径", {
-            messageKey: "projectManage.errRunningCannotChangePath",
-          });
+        if (candidateRoot !== existing.root && executor.listActiveRuns(existing.root).length > 0) {
+          throw new WorkbenchError("invalid_transition", "该项目有正在运行的任务，请先停止后再修改目录路径");
         }
       }
-
       const { project, previousRoot } = updateHubProject(projectId, {
         ...(typeof body.name === "string" ? { name: body.name } : {}),
         ...(typeof body.root === "string" ? { root: body.root } : {}),
         ...(typeof body.pinned === "boolean" ? { pinned: body.pinned } : {}),
       });
-
       const rootChanged = project.root !== previousRoot;
       if (rootChanged) {
         stopProjectPreviews?.(previousRoot);
@@ -446,39 +302,27 @@ export function createHubApiHandler(context: HubApiContext) {
         projectSnapshotCache.delete(project.root);
         ensureWatcherFor(project.root);
       }
-
       if (typeof body.name === "string" && isProjectInitialized(project.root)) {
         await updateProjectConfig(project.root, { name: project.name });
       }
-
-      broadcastUi({
-        type: "hub.updated",
-        reason: "project.updated",
-        projectId: project.id,
-        rootChanged,
-        at: Date.now(),
-      });
-      const { cfg, projects } = await buildHubProjectsSnapshot({ stats: false });
+      broadcastUi({ type: "hub.updated", reason: "project.updated", projectId: project.id, rootChanged, at: Date.now() });
+      const { cfg, projects } = buildHubProjectsSnapshot({ forceRefresh: true });
       return jsonResponse({ project, rootChanged, activeProjectId: cfg.activeProjectId, projects });
     }
 
     if (method === "DELETE" && hubProjectMatch) {
       const projectId = decodeURIComponent(hubProjectMatch[1]!);
       const existing = readHubConfig().projects.find((p) => p.id === projectId);
-      if (!existing) {
-        throw new WorkbenchError("not_found", `未找到已注册的项目: ${projectId}`);
-      }
-      if (executor.getActiveRuns(existing.root).length > 0) {
-        throw new WorkbenchError("invalid_transition", "该项目当前有正在执行的 Agent 任务，请先停止后再移除项目", {
-          messageKey: "projectManage.errRunningCannotRemove",
-        });
+      if (!existing) throw new WorkbenchError("not_found", `未找到已注册的项目: ${projectId}`);
+      if (executor.listActiveRuns(existing.root).length > 0) {
+        throw new WorkbenchError("invalid_transition", "该项目有正在运行的任务，请先停止后再移除");
       }
       stopProjectPreviews?.(existing.root);
       closeWatcherFor?.(existing.root);
       projectSnapshotCache.delete(existing.root);
       const cfg = removeHubProject(projectId);
       broadcastUi({ type: "hub.updated", reason: "project.removed", projectId, at: Date.now() });
-      return jsonResponse({ activeProjectId: cfg.activeProjectId, projects: (await buildHubProjectsSnapshot({ stats: false })).projects });
+      return jsonResponse({ activeProjectId: cfg.activeProjectId, projects: buildHubProjectsSnapshot().projects });
     }
 
     if (method === "GET" && pathname === "/api/fs/browse") {
@@ -486,20 +330,19 @@ export function createHubApiHandler(context: HubApiContext) {
     }
 
     if (method === "GET" && pathname === "/api/hub/harnesses") {
-      const harnesses = await executor.getHarnesses(false);
-      return jsonResponse({ harnesses });
+      return jsonResponse({ harnesses: await executor.getHarnesses(false) });
     }
 
     if (method === "POST" && pathname === "/api/hub/harnesses/refresh") {
-      const harnesses = await executor.getHarnesses(true);
-      return jsonResponse({ harnesses });
+      return jsonResponse({ harnesses: await executor.getHarnesses(true) });
     }
 
     if (method === "POST" && pathname === "/api/hub/telemetry/clear-cooldown") {
       const body = await readBody(req);
-      const harness = typeof body.harness === "string" ? body.harness : undefined;
-      const model = typeof body.model === "string" ? body.model : undefined;
-      clearModelCooldown(harness, model);
+      clearModelCooldown(
+        typeof body.harness === "string" ? body.harness : undefined,
+        typeof body.model === "string" ? body.model : undefined,
+      );
       broadcastUi({ type: "hub.updated", reason: "telemetry.cleared", at: Date.now() });
       return jsonResponse({ telemetry: summarizeTelemetry() });
     }
@@ -510,38 +353,24 @@ export function createHubApiHandler(context: HubApiContext) {
     }
 
     if (method === "GET" && pathname === "/api/runs/approvals") {
-      const explicitProject = url.searchParams.get("project") ?? req.headers.get("x-workbench-project");
-      const scope = url.searchParams.get("scope");
-      if (scope === "all" || (hubMode && !explicitProject)) {
-        const runId = url.searchParams.get("runId")?.trim() || undefined;
-        const cfg = hubMode ? readHubConfig() : null;
-        const approvals = executor
-          .listPendingApprovals({ ...(runId ? { runId } : {}) })
-          .map((item) => {
-            const pid = cfg ? findProjectId(cfg, item.root) : undefined;
-            return pid ? { ...item, projectId: pid } : item;
-          });
-        return jsonResponse({ approvals });
-      }
+      const cfg = hubMode ? readHubConfig() : null;
+      const approvals = executor.listPendingApprovals().map((item) => ({
+        ...item,
+        ...(cfg ? { projectId: findProjectId(cfg, item.root) } : {}),
+      }));
+      return jsonResponse({ approvals });
     }
 
     if (method === "GET" && pathname === "/api/runs/elicitations") {
-      const explicitProject = url.searchParams.get("project") ?? req.headers.get("x-workbench-project");
-      const scope = url.searchParams.get("scope");
-      if (scope === "all" || (hubMode && !explicitProject)) {
-        const runId = url.searchParams.get("runId")?.trim() || undefined;
-        const cfg = hubMode ? readHubConfig() : null;
-        const elicitations = executor
-          .listPendingElicitations({ ...(runId ? { runId } : {}) })
-          .map((item) => {
-            const pid = cfg ? findProjectId(cfg, item.root) : undefined;
-            return pid ? { ...item, projectId: pid } : item;
-          });
-        return jsonResponse({ elicitations });
-      }
+      const cfg = hubMode ? readHubConfig() : null;
+      const elicitations = executor.listPendingElicitations().map((item) => ({
+        ...item,
+        ...(cfg ? { projectId: findProjectId(cfg, item.root) } : {}),
+      }));
+      return jsonResponse({ elicitations });
     }
 
-    // --- Project-Scoped Routes (?project=<id> or default) ---
+    // Project-scoped routes (?project=<id> or default)
     const target = resolveRequestTarget(req, url)!;
     const handled = await handleProjectApi(req, url, target.root);
     if (handled) return handled;
@@ -552,7 +381,7 @@ export function createHubApiHandler(context: HubApiContext) {
   return Object.assign(handleApi, {
     stop() {
       stopped = true;
-      statsRefreshRequested = false;
+      void statsRefresh;
       clearTimeout(statsRefreshTimer);
       statsRefreshTimer = undefined;
     },

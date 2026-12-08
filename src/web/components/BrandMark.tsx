@@ -1,7 +1,7 @@
-export function BrandMark() {
+export function BrandMark({ className = "size-5" }: { className?: string }) {
   return (
     <img
-      className="brand-mark"
+      className={className}
       src="/brand/symbol-compact.svg"
       alt=""
       width={22}

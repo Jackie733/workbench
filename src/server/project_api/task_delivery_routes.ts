@@ -1,0 +1,162 @@
+import * as fs from "node:fs";
+import * as path from "node:path";
+import {
+  cleanupTaskWorktree,
+  createTaskPr,
+  getTask,
+  getTaskDiff,
+  mergeTaskToMain,
+  readProjectMeta,
+  readTaskState,
+  resolveTaskCodeRoot,
+  rollbackTaskToWipCheckpoint,
+  runTaskChecks,
+  syncTaskPrStatus,
+  syncTaskWorktreeWithMain,
+  taskChecksDir,
+} from "../../core/engine.ts";
+import { WorkbenchError } from "../../core/errors.ts";
+import { readBoundedText } from "../../core/fs.ts";
+import { MAX_CHECK_LOG_BYTES } from "../../core/types.ts";
+import { jsonResponse, readBody, type ProjectApiContext } from "./shared.ts";
+
+export async function handleTaskDeliveryRoutes(
+  req: Request,
+  _url: URL,
+  method: string,
+  pathname: string,
+  base: string,
+  ctx: ProjectApiContext,
+): Promise<Response | null> {
+  const match = /^\/api\/tasks\/(task-[a-z0-9]{6,24})\/(.*)$/.exec(pathname);
+  if (!match) return null;
+  const taskId = match[1]!;
+  const sub = match[2]!;
+
+  if (method === "GET" && sub === "diff") {
+    const diff = await getTaskDiff(base, taskId);
+    return jsonResponse(diff);
+  }
+
+  if (method === "POST" && sub === "checks") {
+    const body = await readBody<{ checkIds?: string[]; postSystemMessage?: boolean }>(req);
+    const snapshot = await runTaskChecks(base, taskId, {
+      checkIds: body.checkIds,
+      postSystemMessage: body.postSystemMessage === true,
+    });
+    ctx.broadcastUi({ type: "task.updated", root: base, taskId });
+    return jsonResponse({ snapshot, detail: getTask(base, taskId) });
+  }
+
+  const checkLogMatch = /^checks\/([A-Za-z0-9._-]+)\/log$/.exec(sub);
+  if (method === "GET" && checkLogMatch) {
+    const resultId = checkLogMatch[1]!;
+    const filePath = path.join(taskChecksDir(base, taskId), `${resultId}.log`);
+    if (!fs.existsSync(filePath)) {
+      throw new WorkbenchError("not_found", "未找到该检查项的原始日志");
+    }
+    return jsonResponse({ log: readBoundedText(filePath, MAX_CHECK_LOG_BYTES) });
+  }
+
+  if (method === "POST" && sub === "deliver/merge") {
+    const body = await readBody<{ commitMessage?: string }>(req);
+    ctx.previewManager.stopPreview(base, taskId, "cleanup");
+    const activeIds = ctx.executor.getActiveTaskIdsForRoot(base);
+    const res = await mergeTaskToMain(base, taskId, {
+      commitMessage: body.commitMessage,
+      activeTaskIds: activeIds,
+    });
+    ctx.broadcastUi({ type: "task.updated", root: base, taskId });
+    ctx.broadcastUi({ type: "project.updated", root: base });
+    return jsonResponse({ ...res, detail: getTask(base, taskId) });
+  }
+
+  if (method === "POST" && sub === "deliver/pr") {
+    const body = await readBody<{
+      commitMessage?: string;
+      prTitle?: string;
+      prBody?: string;
+      baseBranch?: string;
+      releaseLocalWorktree?: boolean;
+    }>(req);
+    if (body.releaseLocalWorktree) {
+      ctx.previewManager.stopPreview(base, taskId, "cleanup");
+    }
+    const res = await createTaskPr(base, taskId, {
+      commitMessage: body.commitMessage,
+      prTitle: body.prTitle,
+      prBody: body.prBody,
+      baseBranch: body.baseBranch,
+      releaseLocalWorktree: body.releaseLocalWorktree,
+      githubDeps: ctx.githubDeps,
+      giteeDeps: ctx.giteeDeps,
+    });
+    ctx.broadcastUi({ type: "task.updated", root: base, taskId });
+    return jsonResponse({ ...res, detail: getTask(base, taskId) });
+  }
+
+  if (method === "POST" && sub === "deliver/sync-pr") {
+    const res = await syncTaskPrStatus(base, taskId, {
+      githubDeps: ctx.githubDeps,
+      giteeDeps: ctx.giteeDeps,
+    });
+    if (res.merged) {
+      ctx.previewManager.stopPreview(base, taskId, "cleanup");
+    }
+    ctx.broadcastUi({ type: "task.updated", root: base, taskId });
+    return jsonResponse({ ...res, detail: getTask(base, taskId) });
+  }
+
+  if (method === "POST" && sub === "worktree/sync") {
+    const res = await syncTaskWorktreeWithMain(base, taskId);
+    ctx.broadcastUi({ type: "task.updated", root: base, taskId });
+    return jsonResponse(res);
+  }
+
+  if (method === "POST" && sub === "worktree/rollback") {
+    const body = await readBody<{ commitHash?: string }>(req);
+    if (!body.commitHash) throw new WorkbenchError("invalid_input", "缺少目标检查点 commitHash");
+    const res = await rollbackTaskToWipCheckpoint(base, taskId, body.commitHash);
+    ctx.broadcastUi({ type: "task.updated", root: base, taskId });
+    return jsonResponse(res);
+  }
+
+  if (method === "POST" && sub === "worktree/cleanup") {
+    const body = await readBody<{ force?: boolean }>(req);
+    ctx.previewManager.stopPreview(base, taskId, "cleanup");
+    const res = await cleanupTaskWorktree(base, taskId, {
+      force: body.force === true,
+      deleteBranch: true,
+    });
+    ctx.broadcastUi({ type: "task.updated", root: base, taskId });
+    return jsonResponse(res);
+  }
+
+  if (sub === "preview") {
+    const projectMeta = readProjectMeta(base);
+    const command = projectMeta.worktree?.previewCommand?.trim() ?? "";
+    if (method === "GET") {
+      return jsonResponse({ preview: ctx.previewManager.getPreview(base, taskId, command) });
+    }
+    if (method === "POST") {
+      if (!command) {
+        throw new WorkbenchError("invalid_input", "项目尚未配置 worktree.previewCommand");
+      }
+      const state = readTaskState(base, taskId);
+      const codeRoot = resolveTaskCodeRoot(base, state.worktree);
+      const preview = await ctx.previewManager.startPreview({
+        projectRoot: base,
+        taskId,
+        codeRoot,
+        command,
+      });
+      return jsonResponse({ preview });
+    }
+    if (method === "DELETE") {
+      const preview = ctx.previewManager.stopPreview(base, taskId, "manual");
+      return jsonResponse({ preview });
+    }
+  }
+
+  return null;
+}

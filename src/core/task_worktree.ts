@@ -1,0 +1,807 @@
+import { createHash } from "node:crypto";
+import { execFileSync, spawn } from "node:child_process";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { withCodeRootLock } from "./code_lock.ts";
+import { WorkbenchError } from "./errors.ts";
+import { atomicWriteBuffer, atomicWriteFile, canonicalRoot, readBoundedText, resolveSafePath } from "./fs.ts";
+import {
+  countCommitsBetween,
+  observeGitSnapshot,
+  resolveDefaultBaseBranch,
+  resolveGitCommitEnv,
+  resolveTargetMainRef,
+} from "./git.ts";
+import {
+  readProjectMetaOrNull,
+  readTaskIndex,
+  readTaskState,
+  updateTaskIndexDiffStats,
+} from "./task_store.ts";
+import { updateTaskMeta } from "./task_engine.ts";
+import type {
+  CascadeSyncItemResult,
+  CommitInfo,
+  ProjectMetadata,
+  TaskDiffStats,
+  TaskWorktreeState,
+} from "./types.ts";
+import { assertTaskId, sanitizeOutput } from "./validate.ts";
+
+const MAX_COPY_FILES = 64;
+const MAX_COPY_FILE_BYTES = 2 * 1024 * 1024;
+const WORKTREE_SETUP_TIMEOUT_MS = 5 * 60_000;
+
+export interface TaskWorktreeInspection {
+  exists: boolean;
+  isGitRepo: boolean;
+  codeRoot: string;
+  branch: string | null;
+  head: string | null;
+  baseHead: string | null;
+  codeTreeHash: string | null;
+  dirty: boolean;
+  aheadCommits: number;
+  hasUnsavedWork: boolean;
+  diffStats: TaskDiffStats;
+}
+
+function resolveHubBaseDir(): string {
+  const custom = process.env.WORKBENCH_HUB_DIR?.trim();
+  return custom ? path.resolve(custom) : path.join(os.homedir(), ".workbench-hub");
+}
+
+export function taskWorktreesRootDir(): string {
+  return path.join(resolveHubBaseDir(), "worktrees");
+}
+
+function projectWorktreeDir(projectRoot: string, taskId: string): string {
+  const projHash = createHash("sha256").update(canonicalRoot(projectRoot)).digest("hex").slice(0, 12);
+  return path.join(taskWorktreesRootDir(), projHash, taskId);
+}
+
+function isGitRepoDir(dir: string): boolean {
+  try {
+    execFileSync("git", ["-C", dir, "rev-parse", "--is-inside-work-tree"], { stdio: "ignore" });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function gitRun(cwd: string, args: string[]): string {
+  return execFileSync("git", ["-C", cwd, ...args], {
+    stdio: ["ignore", "pipe", "pipe"],
+    env: resolveGitCommitEnv(cwd),
+  })
+    .toString("utf8")
+    .trim();
+}
+
+function collectIncludeFileSpecs(base: string, projectMeta: ProjectMetadata | null): string[] {
+  const specs: string[] = [];
+  const includeFile = path.join(base, ".worktreeinclude");
+  if (fs.existsSync(includeFile)) {
+    try {
+      const stat = fs.lstatSync(includeFile);
+      if (!stat.isSymbolicLink() && stat.isFile()) {
+        for (const rawLine of readBoundedText(includeFile, 64 * 1024).split(/\r?\n/)) {
+          const line = rawLine.trim();
+          if (line && !line.startsWith("#")) specs.push(line);
+        }
+      }
+    } catch {
+      // Ignore unreadable .worktreeinclude.
+    }
+  }
+  for (const entry of projectMeta?.worktree?.copyFiles ?? []) {
+    const trimmed = entry.trim();
+    if (trimmed) specs.push(trimmed);
+  }
+  return Array.from(new Set(specs)).slice(0, MAX_COPY_FILES);
+}
+
+function copyGitIgnoredConfigs(base: string, wtPath: string, projectMeta: ProjectMetadata | null): string[] {
+  const specs = collectIncludeFileSpecs(base, projectMeta);
+  if (specs.length === 0) return [];
+  const candidates: string[] = [];
+  for (const spec of specs) {
+    const rel = spec.replace(/\\/g, "/").replace(/^\/+/, "").replace(/\/+$/, "");
+    if (!rel || rel.includes("..") || rel.startsWith(".git") || rel.startsWith(".workbench")) continue;
+    try {
+      const full = resolveSafePath(base, rel);
+      if (!fs.existsSync(full)) continue;
+      const st = fs.lstatSync(full);
+      if (st.isSymbolicLink() || !st.isFile() || st.size > MAX_COPY_FILE_BYTES) continue;
+      candidates.push(rel);
+    } catch {
+      // Skip invalid paths.
+    }
+  }
+  if (candidates.length === 0) return [];
+
+  let ignored = new Set<string>();
+  try {
+    const out = execFileSync("git", ["-C", base, "check-ignore", "--stdin", "-z"], {
+      input: `${candidates.join("\0")}\0`,
+      stdio: ["pipe", "pipe", "ignore"],
+    });
+    ignored = new Set(out.toString("utf8").split("\0").filter(Boolean));
+  } catch (err) {
+    const stdout = (err as { stdout?: Buffer | string })?.stdout;
+    if (stdout) {
+      const text = typeof stdout === "string" ? stdout : stdout.toString("utf8");
+      ignored = new Set(text.split("\0").filter(Boolean));
+    }
+  }
+
+  const copied: string[] = [];
+  for (const rel of candidates) {
+    if (!ignored.has(rel)) continue;
+    try {
+      const src = resolveSafePath(base, rel);
+      const dest = resolveSafePath(wtPath, rel);
+      atomicWriteBuffer(dest, fs.readFileSync(src));
+      copied.push(rel);
+    } catch {
+      // Best-effort config copy.
+    }
+  }
+  return copied;
+}
+
+async function runSetupScript(
+  wtPath: string,
+  projectRoot: string,
+  script: string,
+): Promise<{ status: "ok" | "failed"; error?: string }> {
+  return new Promise((resolve) => {
+    const child = spawn("sh", ["-lc", script], {
+      cwd: wtPath,
+      env: {
+        ...process.env,
+        WORKBENCH_PROJECT_ROOT: projectRoot,
+        WORKBENCH_WORKTREE_PATH: wtPath,
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let output = "";
+    const append = (chunk: Buffer) => {
+      if (output.length < 16_000) output += chunk.toString("utf8");
+    };
+    child.stdout?.on("data", append);
+    child.stderr?.on("data", append);
+
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        // Ignore kill failure.
+      }
+    }, WORKTREE_SETUP_TIMEOUT_MS);
+
+    child.once("close", (code) => {
+      clearTimeout(timer);
+      if (code === 0 && !timedOut) {
+        resolve({ status: "ok" });
+      } else {
+        const clean = sanitizeOutput(output.trim(), 2000).text;
+        resolve({
+          status: "failed",
+          error: timedOut ? "Worktree 初始化脚本执行超时" : clean || `setupScript exited with code ${code ?? -1}`,
+        });
+      }
+    });
+    child.once("error", (err) => {
+      clearTimeout(timer);
+      resolve({ status: "failed", error: err.message });
+    });
+  });
+}
+
+function ensureLocalWorktreeExclude(wtPath: string): void {
+  try {
+    const gitDir = gitRun(wtPath, ["rev-parse", "--git-dir"]);
+    const resolved = path.isAbsolute(gitDir) ? gitDir : path.resolve(wtPath, gitDir);
+    const excludePath = path.join(resolved, "info", "exclude");
+    fs.mkdirSync(path.dirname(excludePath), { recursive: true });
+    const existing = fs.existsSync(excludePath) ? fs.readFileSync(excludePath, "utf8") : "";
+    const lines = existing.split(/\r?\n/).map((l) => l.trim());
+    const additions: string[] = [];
+    if (!lines.includes("/.workbench/") && !lines.includes(".workbench/")) additions.push("/.workbench/");
+    if (!lines.includes("/.omp/workbench/")) additions.push("/.omp/workbench/");
+    if (additions.length > 0) {
+      const next = `${existing}${existing.endsWith("\n") || existing.length === 0 ? "" : "\n"}${additions.join("\n")}\n`;
+      atomicWriteFile(excludePath, next);
+    }
+  } catch {
+    // Non-fatal.
+  }
+}
+
+export function resolveTaskCodeRoot(projectRoot: string, worktree: TaskWorktreeState): string {
+  const base = canonicalRoot(projectRoot);
+  if (worktree.enabled && worktree.path && fs.existsSync(worktree.path)) {
+    return canonicalRoot(worktree.path);
+  }
+  return base;
+}
+
+/**
+ * Provisions a dedicated Git worktree for a task (called directly on task creation,
+ * or transparently when remounting an idle-recycled worktree).
+ */
+export async function createTaskWorktree(
+  projectRoot: string,
+  taskId: string,
+  opts: { baseBranch?: string; ignoreSetupFailure?: boolean } = {},
+): Promise<TaskWorktreeState> {
+  assertTaskId(taskId);
+  const base = canonicalRoot(projectRoot);
+  const projectMeta = readProjectMetaOrNull(base);
+  const worktreeEnabled = projectMeta?.worktree?.enabled !== false;
+
+  if (!worktreeEnabled || !isGitRepoDir(base)) {
+    const fallback: TaskWorktreeState = {
+      enabled: false,
+      path: null,
+      branch: null,
+      baseBranch: null,
+      baseHead: null,
+    };
+    await updateTaskMeta(base, taskId, { worktree: fallback });
+    return fallback;
+  }
+
+  return withCodeRootLock(base, "write", { kind: "worktree:create", taskId }, async () => {
+    const targetRef = await resolveTargetMainRef(base, opts.baseBranch ?? projectMeta?.github?.defaultBaseBranch ?? projectMeta?.gitee?.defaultBaseBranch);
+    const baseBranch = targetRef?.baseBranch ?? (await resolveDefaultBaseBranch(base)) ?? "main";
+    let baseHead: string | null = null;
+    try {
+      baseHead = gitRun(base, ["rev-parse", "HEAD"]);
+    } catch {
+      baseHead = null;
+    }
+    if (!baseHead) {
+      // Unborn repository (no commits yet): fall back to main checkout until initial commit exists.
+      const fallback: TaskWorktreeState = {
+        enabled: false,
+        path: null,
+        branch: null,
+        baseBranch,
+        baseHead: null,
+      };
+      await updateTaskMeta(base, taskId, { worktree: fallback });
+      return fallback;
+    }
+
+    const shortId = taskId.replace(/^task-/, "");
+    const branch = `task/${shortId}`;
+    const wtPath = projectWorktreeDir(base, taskId);
+    fs.mkdirSync(path.dirname(wtPath), { recursive: true });
+
+    // Clean any stale worktree metadata at target path.
+    if (fs.existsSync(wtPath)) {
+      try {
+        execFileSync("git", ["-C", base, "worktree", "remove", "--force", wtPath], { stdio: "ignore" });
+      } catch {
+        fs.rmSync(wtPath, { recursive: true, force: true });
+      }
+    }
+    try {
+      execFileSync("git", ["-C", base, "worktree", "prune"], { stdio: "ignore" });
+    } catch {
+      // Ignore prune failures.
+    }
+
+    // Reuse existing branch if present, otherwise create at baseHead.
+    let branchExists = false;
+    try {
+      execFileSync("git", ["-C", base, "rev-parse", "--verify", `refs/heads/${branch}`], { stdio: "ignore" });
+      branchExists = true;
+    } catch {
+      branchExists = false;
+    }
+
+    try {
+      if (branchExists) {
+        execFileSync("git", ["-C", base, "worktree", "add", wtPath, branch], {
+          stdio: ["ignore", "pipe", "pipe"],
+          env: resolveGitCommitEnv(base),
+        });
+      } else {
+        execFileSync("git", ["-C", base, "worktree", "add", "-b", branch, wtPath, baseHead], {
+          stdio: ["ignore", "pipe", "pipe"],
+          env: resolveGitCommitEnv(base),
+        });
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      throw new WorkbenchError("execution_failed", `创建 Worktree 失败: ${sanitizeOutput(msg, 600).text}`);
+    }
+
+    ensureLocalWorktreeExclude(wtPath);
+    const copiedFiles = copyGitIgnoredConfigs(base, wtPath, projectMeta);
+
+    // Optional setup script (or lightweight node_modules CoW fallback is left to user's setupScript).
+    let setupStatus: "ok" | "failed" | "skipped" = "skipped";
+    let setupError: string | undefined;
+    const setupScript = projectMeta?.worktree?.setupScript?.trim();
+    if (setupScript) {
+      const res = await runSetupScript(wtPath, base, setupScript);
+      setupStatus = res.status;
+      setupError = res.error;
+      if (res.status === "failed" && !opts.ignoreSetupFailure) {
+        // Persist worktree metadata with failure info so user can inspect or retry.
+      }
+    }
+
+    const wtState: TaskWorktreeState = {
+      enabled: true,
+      path: canonicalRoot(wtPath),
+      branch,
+      baseBranch,
+      baseHead,
+      setupStatus,
+      ...(setupError ? { setupError } : {}),
+      ...(copiedFiles.length > 0 ? { copiedFiles } : {}),
+      recycledAt: undefined,
+    };
+    await updateTaskMeta(base, taskId, { worktree: wtState });
+    return wtState;
+  });
+}
+
+/**
+ * Ensures a task's worktree is physically mounted before running an agent turn.
+ * If the worktree was previously recycled because it was idle with zero changes,
+ * this transparently remounts a fresh worktree at the latest main HEAD.
+ */
+export async function ensureTaskWorktreeMounted(projectRoot: string, taskId: string): Promise<{
+  codeRoot: string;
+  worktree: TaskWorktreeState;
+  remounted: boolean;
+}> {
+  const base = canonicalRoot(projectRoot);
+  const state = readTaskState(base, taskId);
+  if (!state.worktree.enabled) {
+    return { codeRoot: base, worktree: state.worktree, remounted: false };
+  }
+  if (state.worktree.path && fs.existsSync(state.worktree.path)) {
+    return { codeRoot: canonicalRoot(state.worktree.path), worktree: state.worktree, remounted: false };
+  }
+  const remountedState = await createTaskWorktree(base, taskId, {
+    baseBranch: state.worktree.baseBranch ?? undefined,
+  });
+  return {
+    codeRoot: resolveTaskCodeRoot(base, remountedState),
+    worktree: remountedState,
+    remounted: true,
+  };
+}
+
+export function parseGitNumstat(codeRoot: string, baseHead: string | null): TaskDiffStats {
+  let additions = 0;
+  let deletions = 0;
+  const touched = new Set<string>();
+  try {
+    const args = baseHead
+      ? ["diff", "--numstat", baseHead, "--", ".", ":(exclude).workbench", ":(exclude).omp/workbench"]
+      : ["diff", "--numstat", "HEAD", "--", ".", ":(exclude).workbench", ":(exclude).omp/workbench"];
+    const out = gitRun(codeRoot, args);
+    for (const line of out.split(/\r?\n/)) {
+      if (!line.trim()) continue;
+      const [addStr, delStr, ...rest] = line.split("\t");
+      const filePath = rest.join("\t").trim();
+      if (filePath) touched.add(filePath);
+      const a = Number(addStr);
+      const d = Number(delStr);
+      if (Number.isFinite(a)) additions += a;
+      if (Number.isFinite(d)) deletions += d;
+    }
+  } catch {
+    // Ignore numstat error.
+  }
+
+  // Count untracked files as additions.
+  try {
+    const untracked = execFileSync(
+      "git",
+      ["-C", codeRoot, "ls-files", "--others", "--exclude-standard", "-z", "--", ".", ":(exclude).workbench", ":(exclude).omp/workbench"],
+      { stdio: ["ignore", "pipe", "ignore"] },
+    )
+      .toString("utf8")
+      .split("\0")
+      .filter((p) => p && p !== "node_modules" && !p.startsWith("node_modules/"));
+    for (const rel of untracked) {
+      touched.add(rel);
+      try {
+        const full = path.join(codeRoot, rel);
+        const st = fs.lstatSync(full);
+        if (st.isFile() && st.size <= 512 * 1024) {
+          const buf = fs.readFileSync(full);
+          if (!buf.includes(0)) {
+            const lines = buf.toString("utf8").split("\n").length;
+            additions += lines;
+          }
+        }
+      } catch {
+        // Ignore single untracked read failure.
+      }
+    }
+  } catch {
+    // Ignore untracked listing failure.
+  }
+
+  return { additions, deletions, filesChanged: touched.size };
+}
+
+export async function inspectTaskWorktree(
+  projectRoot: string,
+  taskId: string,
+  opts: { syncIndex?: boolean } = {},
+): Promise<TaskWorktreeInspection> {
+  const base = canonicalRoot(projectRoot);
+  const state = readTaskState(base, taskId);
+  const wt = state.worktree;
+  const exists = Boolean(wt.enabled && wt.path && fs.existsSync(wt.path));
+  const codeRoot = exists ? canonicalRoot(wt.path!) : base;
+  const gitRepo = isGitRepoDir(codeRoot);
+  if (!gitRepo) {
+    return {
+      exists,
+      isGitRepo: false,
+      codeRoot,
+      branch: wt.branch,
+      head: null,
+      baseHead: wt.baseHead,
+      codeTreeHash: null,
+      dirty: false,
+      aheadCommits: 0,
+      hasUnsavedWork: false,
+      diffStats: { additions: 0, deletions: 0, filesChanged: 0 },
+    };
+  }
+
+  const snap = await observeGitSnapshot(codeRoot);
+  const head = snap?.head || null;
+  const baseHead = wt.baseHead;
+  let aheadCommits = 0;
+  if (head && baseHead && head !== baseHead) {
+    try {
+      aheadCommits = await countCommitsBetween(codeRoot, baseHead, head);
+    } catch {
+      aheadCommits = 0;
+    }
+  }
+  const diffStats = exists || !wt.enabled ? parseGitNumstat(codeRoot, baseHead) : { additions: 0, deletions: 0, filesChanged: 0 };
+  const dirty = Boolean(snap?.dirty);
+  const hasUnsavedWork = dirty || aheadCommits > 0;
+
+  if (opts.syncIndex !== false) {
+    await updateTaskIndexDiffStats(base, taskId, diffStats).catch(() => {});
+  }
+
+  return {
+    exists,
+    isGitRepo: true,
+    codeRoot,
+    branch: wt.branch,
+    head,
+    baseHead,
+    codeTreeHash: snap?.fingerprint ?? null,
+    dirty,
+    aheadCommits,
+    hasUnsavedWork,
+    diffStats,
+  };
+}
+
+/**
+ * Commits all non-workbench working tree edits in a task worktree as an automatic WIP checkpoint.
+ * Keeps `git diff <lastReviewCommit>..HEAD` exact and enables instant one-click rollback.
+ */
+export async function commitTaskWipCheckpoint(
+  projectRoot: string,
+  taskId: string,
+  label = "turn",
+): Promise<{ committed: boolean; commitHash?: string }> {
+  const base = canonicalRoot(projectRoot);
+  const state = readTaskState(base, taskId);
+  if (!state.worktree.enabled || !state.worktree.path || !fs.existsSync(state.worktree.path)) {
+    return { committed: false };
+  }
+  const wt = canonicalRoot(state.worktree.path);
+  return withCodeRootLock(wt, "write", { kind: "worktree:wip", taskId }, () => {
+    try {
+      execFileSync("git", ["-C", wt, "add", "-A", "--", ".", ":(exclude).workbench", ":(exclude).omp/workbench"], {
+        stdio: ["ignore", "pipe", "pipe"],
+        env: resolveGitCommitEnv(wt),
+      });
+      const staged = gitRun(wt, ["diff", "--cached", "--name-only"]);
+      if (!staged) return { committed: false };
+      const msg = `wip(${taskId}): ${label}`;
+      execFileSync("git", ["-C", wt, "commit", "-m", msg, "--no-verify"], {
+        stdio: ["ignore", "pipe", "pipe"],
+        env: resolveGitCommitEnv(wt),
+      });
+      const commitHash = gitRun(wt, ["rev-parse", "HEAD"]);
+      return { committed: true, commitHash };
+    } catch {
+      return { committed: false };
+    }
+  });
+}
+
+export function listTaskWipCheckpoints(projectRoot: string, taskId: string): CommitInfo[] {
+  const base = canonicalRoot(projectRoot);
+  const state = readTaskState(base, taskId);
+  if (!state.worktree.enabled || !state.worktree.path || !fs.existsSync(state.worktree.path) || !state.worktree.baseHead) {
+    return [];
+  }
+  const wt = canonicalRoot(state.worktree.path);
+  try {
+    const out = gitRun(wt, [
+      "log",
+      "--format=%H%x00%h%x00%an%x00%ct%x00%s",
+      "-n",
+      "30",
+      `${state.worktree.baseHead}..HEAD`,
+    ]);
+    if (!out) return [];
+    return out
+      .split(/\r?\n/)
+      .filter((line) => line.trim().length > 0)
+      .map((line) => {
+        const [hash = "", shortHash = "", author = "", ts = "0", ...subject] = line.split("\0");
+        return {
+          hash,
+          shortHash,
+          author,
+          at: Number(ts) * 1000,
+          subject: subject.join("\0"),
+        };
+      });
+  } catch {
+    return [];
+  }
+}
+
+export async function rollbackTaskToWipCheckpoint(
+  projectRoot: string,
+  taskId: string,
+  targetCommit: string,
+): Promise<{ head: string; diffStats: TaskDiffStats }> {
+  const base = canonicalRoot(projectRoot);
+  const state = readTaskState(base, taskId);
+  if (!state.worktree.enabled || !state.worktree.path || !fs.existsSync(state.worktree.path)) {
+    throw new WorkbenchError("not_found", "当前任务没有活跃的 Worktree 沙箱");
+  }
+  if (!/^[0-9a-f]{7,64}$/i.test(targetCommit)) {
+    throw new WorkbenchError("invalid_input", "无效的检查点 Commit SHA");
+  }
+  const wt = canonicalRoot(state.worktree.path);
+  return withCodeRootLock(wt, "write", { kind: "worktree:rollback", taskId }, async () => {
+    try {
+      execFileSync("git", ["-C", wt, "reset", "--hard", targetCommit], {
+        stdio: ["ignore", "pipe", "pipe"],
+        env: resolveGitCommitEnv(wt),
+      });
+      execFileSync("git", ["-C", wt, "clean", "-fd", "-e", ".workbench", "-e", ".omp/workbench"], {
+        stdio: ["ignore", "pipe", "pipe"],
+        env: resolveGitCommitEnv(wt),
+      });
+    } catch (err) {
+      throw new WorkbenchError("execution_failed", `回滚检查点失败: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    const head = gitRun(wt, ["rev-parse", "HEAD"]);
+    const diffStats = parseGitNumstat(wt, state.worktree.baseHead);
+    await updateTaskIndexDiffStats(base, taskId, diffStats);
+    return { head, diffStats };
+  });
+}
+
+/**
+ * Safely removes a task's physical worktree directory (and optionally its local branch).
+ * Refuses to delete dirty or unmerged work unless `force: true`.
+ */
+export async function cleanupTaskWorktree(
+  projectRoot: string,
+  taskId: string,
+  opts: { force?: boolean; deleteBranch?: boolean; markRecycled?: boolean } = {},
+): Promise<{ cleaned: boolean; hadUnsavedWork: boolean; reason?: string }> {
+  const base = canonicalRoot(projectRoot);
+  const state = readTaskState(base, taskId);
+  const wt = state.worktree;
+  if (!wt.path && !wt.branch) {
+    return { cleaned: false, hadUnsavedWork: false, reason: "no_worktree" };
+  }
+
+  const inspection = await inspectTaskWorktree(base, taskId, { syncIndex: false });
+  if (inspection.hasUnsavedWork && !opts.force) {
+    return {
+      cleaned: false,
+      hadUnsavedWork: true,
+      reason: "unsaved_work",
+    };
+  }
+
+  await withCodeRootLock(base, "write", { kind: "worktree:cleanup", taskId }, () => {
+    if (wt.path && fs.existsSync(wt.path)) {
+      try {
+        execFileSync("git", ["-C", base, "worktree", "remove", "--force", wt.path], {
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+      } catch {
+        fs.rmSync(wt.path, { recursive: true, force: true });
+        try {
+          execFileSync("git", ["-C", base, "worktree", "prune"], { stdio: "ignore" });
+        } catch {
+          // Ignore prune errors.
+        }
+      }
+    }
+    if (opts.deleteBranch !== false && wt.branch) {
+      try {
+        execFileSync("git", ["-C", base, "branch", "-D", wt.branch], { stdio: "ignore" });
+      } catch {
+        // Ignore if branch was already deleted.
+      }
+    }
+  });
+
+  await updateTaskMeta(base, taskId, {
+    worktree: {
+      ...wt,
+      path: null,
+      branch: opts.deleteBranch === false ? wt.branch : null,
+      ...(opts.markRecycled ? { recycledAt: Date.now() } : {}),
+    },
+  });
+  await updateTaskIndexDiffStats(base, taskId, { additions: 0, deletions: 0, filesChanged: 0 }).catch(() => {});
+  return { cleaned: true, hadUnsavedWork: inspection.hasUnsavedWork };
+}
+
+/**
+ * Level 3 automatic lifecycle: recycles idle zero-change worktrees older than `idleHours`
+ * so pure Q&A / stale tasks never bloat disk. Active running task IDs are skipped.
+ */
+export async function recycleIdleCleanWorktrees(
+  projectRoot: string,
+  opts: { activeTaskIds?: ReadonlySet<string>; now?: number; overrideIdleHours?: number } = {},
+): Promise<string[]> {
+  const base = canonicalRoot(projectRoot);
+  const meta = readProjectMetaOrNull(base);
+  if (!meta) return [];
+  const idleHours = opts.overrideIdleHours ?? meta.worktree?.autoCleanupIdleHours ?? 24;
+  if (idleHours <= 0) return [];
+
+  const now = opts.now ?? Date.now();
+  const thresholdMs = idleHours * 3600 * 1000;
+  const index = readTaskIndex(base);
+  const recycled: string[] = [];
+
+  for (const entry of index.tasks) {
+    if (!entry.worktreePath) continue;
+    if (opts.activeTaskIds?.has(entry.id)) continue;
+    if (now - entry.updatedAt < thresholdMs) continue;
+    try {
+      const res = await cleanupTaskWorktree(base, entry.id, {
+        force: false,
+        deleteBranch: true,
+        markRecycled: true,
+      });
+      if (res.cleaned) {
+        recycled.push(entry.id);
+      }
+    } catch {
+      // Skip individual failures during background sweep.
+    }
+  }
+  return recycled;
+}
+
+/**
+ * After merging a task into main, fast-forward clean sibling worktrees with zero changes
+ * so parallel tasks stay aligned with the latest main commit automatically.
+ */
+export async function cascadeFastForwardCleanWorktrees(
+  projectRoot: string,
+  excludeTaskId?: string,
+  activeTaskIds?: ReadonlySet<string>,
+): Promise<CascadeSyncItemResult[]> {
+  const base = canonicalRoot(projectRoot);
+  if (!isGitRepoDir(base)) return [];
+  let mainHead: string;
+  try {
+    mainHead = gitRun(base, ["rev-parse", "HEAD"]);
+  } catch {
+    return [];
+  }
+
+  const index = readTaskIndex(base);
+  const results: CascadeSyncItemResult[] = [];
+  for (const entry of index.tasks) {
+    if (entry.status !== "open" || entry.id === excludeTaskId) continue;
+    if (!entry.worktreePath || !fs.existsSync(entry.worktreePath)) continue;
+    if (activeTaskIds?.has(entry.id)) continue;
+
+    try {
+      const inspection = await inspectTaskWorktree(base, entry.id, { syncIndex: false });
+      if (!inspection.head || inspection.head === mainHead) {
+        results.push({ taskId: entry.id, status: "up_to_date", behindCount: 0 });
+        continue;
+      }
+      if (inspection.hasUnsavedWork) {
+        const behind = await countCommitsBetween(base, inspection.head, mainHead).catch(() => 1);
+        results.push({ taskId: entry.id, status: "drifted", behindCount: behind });
+        continue;
+      }
+      await withCodeRootLock(inspection.codeRoot, "write", { kind: "worktree:cascade", taskId: entry.id }, async () => {
+        execFileSync("git", ["-C", inspection.codeRoot, "reset", "--hard", mainHead], {
+          stdio: ["ignore", "pipe", "pipe"],
+          env: resolveGitCommitEnv(inspection.codeRoot),
+        });
+      });
+      const state = readTaskState(base, entry.id);
+      await updateTaskMeta(base, entry.id, {
+        worktree: { ...state.worktree, baseHead: mainHead },
+      });
+      results.push({ taskId: entry.id, status: "synced", behindCount: 0 });
+    } catch (err) {
+      results.push({
+        taskId: entry.id,
+        status: "error",
+        behindCount: 0,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+  return results;
+}
+
+/**
+ * Rebases/merges latest local main into a task's worktree branch when requested by the user.
+ */
+export async function syncTaskWorktreeWithMain(
+  projectRoot: string,
+  taskId: string,
+): Promise<{ synced: boolean; conflict: boolean; head: string; message: string }> {
+  const base = canonicalRoot(projectRoot);
+  const state = readTaskState(base, taskId);
+  if (!state.worktree.enabled || !state.worktree.path || !fs.existsSync(state.worktree.path)) {
+    throw new WorkbenchError("not_found", "当前任务没有活跃的 Worktree 沙箱");
+  }
+  const wt = canonicalRoot(state.worktree.path);
+  const mainHead = gitRun(base, ["rev-parse", "HEAD"]);
+  return withCodeRootLock(wt, "write", { kind: "worktree:sync", taskId }, async () => {
+    const inspection = await inspectTaskWorktree(base, taskId, { syncIndex: false });
+    if (!inspection.hasUnsavedWork) {
+      execFileSync("git", ["-C", wt, "reset", "--hard", mainHead], { stdio: "ignore" });
+      await updateTaskMeta(base, taskId, { worktree: { ...state.worktree, baseHead: mainHead } });
+      return { synced: true, conflict: false, head: mainHead, message: "已快进同步到最新主干" };
+    }
+    if (inspection.dirty) {
+      await commitTaskWipCheckpoint(base, taskId, "pre-sync");
+    }
+    try {
+      execFileSync("git", ["-C", wt, "merge", "--no-edit", mainHead], {
+        stdio: ["ignore", "pipe", "pipe"],
+        env: resolveGitCommitEnv(wt),
+      });
+      const head = gitRun(wt, ["rev-parse", "HEAD"]);
+      return { synced: true, conflict: false, head, message: "已将最新主干变更合入当前沙箱" };
+    } catch {
+      try {
+        execFileSync("git", ["-C", wt, "merge", "--abort"], { stdio: "ignore" });
+      } catch {
+        // Ignore abort errors.
+      }
+      const head = gitRun(wt, ["rev-parse", "HEAD"]);
+      return { synced: false, conflict: true, head, message: "与主干存在冲突，已自动中止合并，可在对话中让 Agent 协助解决" };
+    }
+  });
+}

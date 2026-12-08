@@ -1,0 +1,806 @@
+import { randomBytes, randomUUID } from "node:crypto";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import {
+  claimAttachments,
+  readAttachmentForServe,
+  removeAttachment,
+  taskAttachmentsDir,
+  type ServedAttachment,
+} from "./attachments.ts";
+import { WorkbenchError } from "./errors.ts";
+import { canonicalRoot, withProjectWriteLock } from "./fs.ts";
+import {
+  DEFAULT_PROJECT_AUTOMATION,
+  DEFAULT_PROJECT_ROUTING,
+  MAX_AGENT_RUNS,
+  MAX_QUEUED_TURNS,
+  MAX_TASK_MESSAGES,
+  SCHEMA_VERSION,
+  type AgentRunRecord,
+  type AttachmentMeta,
+  type ModelTarget,
+  type OutputLanguage,
+  type PrivacyMode,
+  type ProjectAutomationConfig,
+  type ProjectCheckCommand,
+  type ProjectChecksConfig,
+  type ProjectGitHubConfig,
+  type ProjectGiteeConfig,
+  type ProjectMetadata,
+  type ProjectWorktreeConfig,
+  type ProviderSessionCursor,
+  type QueuedTurn,
+  type ReviewReport,
+  type RoutingConfig,
+  type SlashCommandKind,
+  type TaskChecksSnapshot,
+  type TaskDeliveryState,
+  type TaskDerivedStatus,
+  type TaskDetail,
+  type TaskDiffStats,
+  type TaskFileMention,
+  type TaskIndexEntry,
+  type TaskInteractionMode,
+  type TaskMessage,
+  type TaskPermissionMode,
+  type TaskState,
+  type TaskStatus,
+  type TaskSummary,
+  type TaskTier,
+  type TaskWorktreeState,
+} from "./types.ts";
+import {
+  createTaskRecord,
+  deleteTaskRecord,
+  ensureGitLocalExclude,
+  generateTaskId,
+  isProjectInitialized,
+  mutateTask,
+  readProjectMeta,
+  readProjectMetaOrNull,
+  readTaskIndex,
+  readTaskPlanMarkdown,
+  readTaskState,
+  rebuildTaskIndex,
+  writeProjectMeta,
+} from "./task_store.ts";
+import { assertTaskId, deriveTitleFromPrompt, normalizeTitle, validateProjectRoutingConfig } from "./validate.ts";
+
+export interface RuntimeTaskSignals {
+  isRunning?: boolean;
+  waitingApprovalCount?: number;
+  waitingElicitationCount?: number;
+}
+
+export function autoDetectProjectChecks(root: string): ProjectCheckCommand[] {
+  const base = canonicalRoot(root);
+  const pkgPath = path.join(base, "package.json");
+  if (!fs.existsSync(pkgPath)) return [];
+  try {
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8")) as { scripts?: Record<string, string> };
+    const scripts = pkg.scripts ?? {};
+    const useBun = fs.existsSync(path.join(base, "bun.lock")) || fs.existsSync(path.join(base, "bun.lockb"));
+    const runner = useBun ? "bun run" : "npm run";
+    const commands: ProjectCheckCommand[] = [];
+    if (scripts.typecheck) {
+      commands.push({ id: "typecheck", name: "Typecheck", command: `${runner} typecheck`, runOnAutoCheck: true });
+    }
+    if (scripts.test) {
+      commands.push({ id: "test", name: "Tests", command: `${runner} test`, runOnAutoCheck: true });
+    }
+    if (scripts.lint && commands.length < 3) {
+      commands.push({ id: "lint", name: "Lint", command: `${runner} lint`, runOnAutoCheck: false });
+    }
+    return commands;
+  } catch {
+    return [];
+  }
+}
+
+export function getProjectStatus(root: string): {
+  initialized: boolean;
+  root: string;
+  project: ProjectMetadata | null;
+} {
+  const base = canonicalRoot(root);
+  const project = readProjectMetaOrNull(base);
+  return {
+    initialized: project !== null,
+    root: base,
+    project,
+  };
+}
+
+export async function initProject(
+  root: string,
+  input: {
+    name?: string;
+    privacyMode?: PrivacyMode;
+    outputLanguage?: OutputLanguage;
+    routing?: RoutingConfig;
+    automation?: ProjectAutomationConfig;
+    checks?: ProjectChecksConfig;
+    worktree?: ProjectWorktreeConfig;
+  } = {},
+): Promise<ProjectMetadata> {
+  const base = canonicalRoot(root);
+  return withProjectWriteLock(base, () => {
+    const existing = readProjectMetaOrNull(base);
+    if (existing) return existing;
+
+    const now = Date.now();
+    const privacyMode: PrivacyMode = input.privacyMode ?? "local";
+    const detectedChecks = input.checks?.commands ?? autoDetectProjectChecks(base);
+    const meta: ProjectMetadata = {
+      schemaVersion: SCHEMA_VERSION,
+      projectId: `proj-${randomBytes(4).toString("hex")}`,
+      name: normalizeTitle(input.name?.trim() || path.basename(base) || "project"),
+      privacyMode,
+      ...(input.outputLanguage ? { outputLanguage: input.outputLanguage } : {}),
+      routing: input.routing ?? DEFAULT_PROJECT_ROUTING,
+      automation: input.automation ?? DEFAULT_PROJECT_AUTOMATION,
+      checks: { commands: detectedChecks },
+      worktree: {
+        enabled: true,
+        autoCleanupIdleHours: 24,
+        ...(input.worktree ?? {}),
+      },
+      createdAt: now,
+      updatedAt: now,
+    };
+    writeProjectMeta(base, meta);
+    if (privacyMode === "local") {
+      ensureGitLocalExclude(base);
+    }
+    rebuildTaskIndex(base);
+    return meta;
+  });
+}
+
+export async function updateProjectConfig(
+  root: string,
+  patch: {
+    name?: string;
+    privacyMode?: PrivacyMode;
+    outputLanguage?: OutputLanguage | null;
+    routing?: RoutingConfig;
+    automation?: Partial<ProjectAutomationConfig>;
+    checks?: ProjectChecksConfig;
+    github?: ProjectGitHubConfig | null;
+    gitee?: ProjectGiteeConfig | null;
+    worktree?: Partial<ProjectWorktreeConfig>;
+  },
+): Promise<ProjectMetadata> {
+  const base = canonicalRoot(root);
+  return withProjectWriteLock(base, () => {
+    const current = readProjectMeta(base);
+    const next: ProjectMetadata = {
+      ...current,
+      ...(patch.name !== undefined ? { name: normalizeTitle(patch.name) } : {}),
+      ...(patch.privacyMode !== undefined ? { privacyMode: patch.privacyMode } : {}),
+      ...(patch.outputLanguage === null
+        ? { outputLanguage: undefined }
+        : patch.outputLanguage !== undefined
+          ? { outputLanguage: patch.outputLanguage }
+          : {}),
+      ...(patch.routing !== undefined ? { routing: validateProjectRoutingConfig(patch.routing) } : {}),
+      ...(patch.automation !== undefined
+        ? {
+            automation: {
+              ...(current.automation ?? DEFAULT_PROJECT_AUTOMATION),
+              ...patch.automation,
+            },
+          }
+        : {}),
+      ...(patch.checks !== undefined ? { checks: patch.checks } : {}),
+      ...(patch.github === null
+        ? { github: undefined }
+        : patch.github !== undefined
+          ? { github: patch.github }
+          : {}),
+      ...(patch.gitee === null
+        ? { gitee: undefined }
+        : patch.gitee !== undefined
+          ? { gitee: patch.gitee }
+          : {}),
+      ...(patch.worktree !== undefined
+        ? {
+            worktree: {
+              ...(current.worktree ?? { enabled: true, autoCleanupIdleHours: 24 }),
+              ...patch.worktree,
+            },
+          }
+        : {}),
+      updatedAt: Date.now(),
+    };
+    writeProjectMeta(base, next);
+    if (next.privacyMode === "local") {
+      ensureGitLocalExclude(base);
+    }
+    return next;
+  });
+}
+
+export function deriveTaskStatus(
+  input: {
+    status: TaskStatus;
+    attentionReason?: string | null;
+    checksAllPassed: boolean | null;
+    reviewVerdict: "pass" | "concern" | "block" | null;
+    hasCodeChanges: boolean;
+  },
+  runtime: RuntimeTaskSignals = {},
+): TaskDerivedStatus {
+  if (input.status === "closed") return "closed";
+  if (
+    (runtime.waitingApprovalCount ?? 0) > 0 ||
+    (runtime.waitingElicitationCount ?? 0) > 0 ||
+    Boolean(input.attentionReason)
+  ) {
+    return "needs_attention";
+  }
+  if (runtime.isRunning) return "running";
+  if (input.checksAllPassed === false) return "checks_failed";
+  if (input.reviewVerdict === "block" || input.reviewVerdict === "concern") return "review_concern";
+  if (input.hasCodeChanges) return "ready_to_deliver";
+  return "idle";
+}
+
+export function computeTaskSummary(entry: TaskIndexEntry, runtime: RuntimeTaskSignals = {}): TaskSummary {
+  const hasCodeChanges = entry.diffStats.filesChanged > 0 || entry.diffStats.additions > 0 || entry.diffStats.deletions > 0;
+  return {
+    ...entry,
+    derivedStatus: deriveTaskStatus(
+      {
+        status: entry.status,
+        attentionReason: entry.attentionReason,
+        checksAllPassed: entry.checksAllPassed,
+        reviewVerdict: entry.reviewVerdict,
+        hasCodeChanges,
+      },
+      runtime,
+    ),
+    isRunning: Boolean(runtime.isRunning),
+    waitingApprovalCount: runtime.waitingApprovalCount ?? 0,
+    waitingElicitationCount: runtime.waitingElicitationCount ?? 0,
+  };
+}
+
+export function computeTaskDetail(
+  root: string,
+  state: TaskState,
+  opts: {
+    diffStats?: TaskDiffStats;
+    currentCodeTreeHash?: string | null;
+    runtime?: RuntimeTaskSignals;
+  } = {},
+): TaskDetail {
+  const planMarkdown = readTaskPlanMarkdown(root, state.id);
+  const diffStats = opts.diffStats ?? { additions: 0, deletions: 0, filesChanged: 0 };
+  const currentCodeTreeHash = opts.currentCodeTreeHash ?? null;
+  const checksStale = Boolean(
+    state.latestChecks &&
+      currentCodeTreeHash &&
+      state.latestChecks.codeTreeHash &&
+      state.latestChecks.codeTreeHash !== currentCodeTreeHash,
+  );
+  const reviewStale = Boolean(
+    state.latestReview &&
+      currentCodeTreeHash &&
+      state.latestReview.reviewedCodeTreeHash &&
+      state.latestReview.reviewedCodeTreeHash !== currentCodeTreeHash,
+  );
+  const hasCodeChanges = diffStats.filesChanged > 0 || diffStats.additions > 0 || diffStats.deletions > 0;
+  const derivedStatus = deriveTaskStatus(
+    {
+      status: state.status,
+      attentionReason: state.attentionReason,
+      checksAllPassed: state.latestChecks && !checksStale ? state.latestChecks.allPassed : null,
+      reviewVerdict: state.latestReview && !reviewStale ? state.latestReview.verdict : null,
+      hasCodeChanges,
+    },
+    opts.runtime,
+  );
+  return {
+    state,
+    derivedStatus,
+    planMarkdown,
+    diffStats,
+    checksStale,
+    reviewStale,
+    currentCodeTreeHash,
+    isRunning: Boolean(opts.runtime?.isRunning),
+    waitingApprovalCount: opts.runtime?.waitingApprovalCount ?? 0,
+    waitingElicitationCount: opts.runtime?.waitingElicitationCount ?? 0,
+  };
+}
+
+export function listTasks(
+  root: string,
+  opts: {
+    scope?: "open" | "closed" | "all";
+    query?: string;
+    runtimeByTaskId?: Map<string, RuntimeTaskSignals>;
+  } = {},
+): TaskSummary[] {
+  const base = canonicalRoot(root);
+  if (!isProjectInitialized(base)) return [];
+  const index = readTaskIndex(base);
+  const scope = opts.scope ?? "open";
+  const q = opts.query?.trim().toLowerCase() ?? "";
+
+  const summaries: TaskSummary[] = [];
+  for (const entry of index.tasks) {
+    if (scope === "open" && entry.status !== "open") continue;
+    if (scope === "closed" && entry.status !== "closed") continue;
+    if (q && !entry.title.toLowerCase().includes(q) && !entry.id.toLowerCase().includes(q) && !(entry.branch ?? "").toLowerCase().includes(q)) {
+      continue;
+    }
+    summaries.push(computeTaskSummary(entry, opts.runtimeByTaskId?.get(entry.id)));
+  }
+  return summaries;
+}
+
+export function getTask(
+  root: string,
+  taskId: string,
+  opts: {
+    diffStats?: TaskDiffStats;
+    currentCodeTreeHash?: string | null;
+    runtime?: RuntimeTaskSignals;
+  } = {},
+): TaskDetail {
+  const base = canonicalRoot(root);
+  assertTaskId(taskId);
+  const state = readTaskState(base, taskId);
+  return computeTaskDetail(base, state, opts);
+}
+
+export async function createTask(
+  root: string,
+  input: {
+    title?: string;
+    initialPrompt?: string;
+    mode?: TaskInteractionMode;
+    permissionMode?: TaskPermissionMode;
+    tier?: TaskTier;
+    worktree?: Partial<TaskWorktreeState>;
+  } = {},
+): Promise<TaskState> {
+  const base = canonicalRoot(root);
+  if (!isProjectInitialized(base)) {
+    await initProject(base);
+  }
+  const now = Date.now();
+  const id = generateTaskId();
+  const title = input.title?.trim()
+    ? normalizeTitle(input.title)
+    : input.initialPrompt?.trim()
+      ? deriveTitleFromPrompt(input.initialPrompt)
+      : "新任务";
+
+  const state: TaskState = {
+    schemaVersion: SCHEMA_VERSION,
+    id,
+    title,
+    status: "open",
+    revision: 1,
+    mode: input.mode ?? "auto",
+    permissionMode: input.permissionMode ?? "sandbox_auto",
+    tier: input.tier ?? "standard",
+    worktree: {
+      enabled: input.worktree?.enabled ?? true,
+      path: input.worktree?.path ?? null,
+      branch: input.worktree?.branch ?? null,
+      baseBranch: input.worktree?.baseBranch ?? null,
+      baseHead: input.worktree?.baseHead ?? null,
+      ...(input.worktree?.setupStatus ? { setupStatus: input.worktree.setupStatus } : {}),
+      ...(input.worktree?.setupError ? { setupError: input.worktree.setupError } : {}),
+      ...(input.worktree?.copiedFiles ? { copiedFiles: input.worktree.copiedFiles } : {}),
+    },
+    messages: [],
+    queuedTurns: [],
+    runs: [],
+    providerSessions: {},
+    latestChecks: null,
+    latestReview: null,
+    delivery: null,
+    attachments: [],
+    attentionReason: null,
+    compactedSummary: null,
+    createdAt: now,
+    updatedAt: now,
+  };
+  return createTaskRecord(base, state);
+}
+
+export async function updateTaskMeta(
+  root: string,
+  taskId: string,
+  patch: {
+    title?: string;
+    mode?: TaskInteractionMode;
+    permissionMode?: TaskPermissionMode;
+    tier?: TaskTier;
+    worktree?: Partial<TaskWorktreeState>;
+    attentionReason?: string | null;
+    compactedSummary?: string | null;
+  },
+  expectedRevision?: number,
+): Promise<TaskState> {
+  return mutateTask(root, taskId, expectedRevision, (current) => ({
+    state: {
+      ...current,
+      ...(patch.title !== undefined ? { title: normalizeTitle(patch.title) } : {}),
+      ...(patch.mode !== undefined ? { mode: patch.mode } : {}),
+      ...(patch.permissionMode !== undefined ? { permissionMode: patch.permissionMode } : {}),
+      ...(patch.tier !== undefined ? { tier: patch.tier } : {}),
+      ...(patch.worktree !== undefined ? { worktree: { ...current.worktree, ...patch.worktree } } : {}),
+      ...(patch.attentionReason !== undefined ? { attentionReason: patch.attentionReason } : {}),
+      ...(patch.compactedSummary !== undefined ? { compactedSummary: patch.compactedSummary } : {}),
+    },
+  }));
+}
+
+export async function appendTaskMessage(
+  root: string,
+  taskId: string,
+  input: Omit<TaskMessage, "id" | "at"> & { id?: string; at?: number; autoTitle?: boolean },
+): Promise<{ state: TaskState; message: TaskMessage }> {
+  let createdMessage!: TaskMessage;
+  const state = await mutateTask(root, taskId, undefined, (current, now) => {
+    createdMessage = {
+      id: input.id ?? `msg-${randomBytes(5).toString("hex")}`,
+      at: input.at ?? now,
+      role: input.role,
+      text: input.text,
+      ...(input.mode ? { mode: input.mode } : {}),
+      ...(input.runId ? { runId: input.runId } : {}),
+      ...(input.harness ? { harness: input.harness } : {}),
+      ...(input.model ? { model: input.model } : {}),
+      ...(input.effectiveModel ? { effectiveModel: input.effectiveModel } : {}),
+      ...(input.modelFallback ? { modelFallback: input.modelFallback } : {}),
+      ...(input.attachments && input.attachments.length > 0 ? { attachments: input.attachments } : {}),
+      ...(input.mentions && input.mentions.length > 0 ? { mentions: input.mentions } : {}),
+      ...(input.slashCommand ? { slashCommand: input.slashCommand } : {}),
+      ...(input.skillName ? { skillName: input.skillName } : {}),
+      ...(input.stepsSummary ? { stepsSummary: input.stepsSummary } : {}),
+      ...(input.reviewReport ? { reviewReport: input.reviewReport } : {}),
+      ...(input.checksSnapshot ? { checksSnapshot: input.checksSnapshot } : {}),
+    };
+    const nextMessages = [...current.messages, createdMessage].slice(-MAX_TASK_MESSAGES);
+    const shouldAutoTitle =
+      input.autoTitle !== false &&
+      input.role === "user" &&
+      current.messages.length === 0 &&
+      (current.title === "新任务" || current.title === "New Task") &&
+      input.text.trim().length > 0;
+    return {
+      state: {
+        ...current,
+        title: shouldAutoTitle ? deriveTitleFromPrompt(input.text) : current.title,
+        messages: nextMessages,
+        attentionReason: input.role === "user" ? null : current.attentionReason,
+      },
+    };
+  });
+  return { state, message: createdMessage };
+}
+
+export async function enqueueTurn(
+  root: string,
+  taskId: string,
+  input: {
+    text: string;
+    mode: TaskInteractionMode;
+    attachments?: AttachmentMeta[];
+    mentions?: TaskFileMention[];
+    runnerOverride?: ModelTarget;
+    slashCommand?: SlashCommandKind;
+    skillName?: string;
+  },
+): Promise<{ state: TaskState; queued: QueuedTurn }> {
+  let queued!: QueuedTurn;
+  const state = await mutateTask(root, taskId, undefined, (current, now) => {
+    if (current.queuedTurns.length >= MAX_QUEUED_TURNS) {
+      throw new WorkbenchError("invalid_input", `排队消息已达上限（${MAX_QUEUED_TURNS} 条）`);
+    }
+    queued = {
+      id: `q-${randomBytes(4).toString("hex")}`,
+      createdAt: now,
+      text: input.text,
+      mode: input.mode,
+      ...(input.attachments && input.attachments.length > 0 ? { attachments: input.attachments } : {}),
+      ...(input.mentions && input.mentions.length > 0 ? { mentions: input.mentions } : {}),
+      ...(input.runnerOverride ? { runnerOverride: input.runnerOverride } : {}),
+      ...(input.slashCommand ? { slashCommand: input.slashCommand } : {}),
+      ...(input.skillName ? { skillName: input.skillName } : {}),
+    };
+    return {
+      state: {
+        ...current,
+        queuedTurns: [...current.queuedTurns, queued],
+      },
+    };
+  });
+  return { state, queued };
+}
+
+export async function dequeueTurn(root: string, taskId: string): Promise<{ state: TaskState; turn: QueuedTurn | null }> {
+  let popped: QueuedTurn | null = null;
+  const state = await mutateTask(root, taskId, undefined, (current) => {
+    if (current.queuedTurns.length === 0) return { state: current };
+    const [first, ...rest] = current.queuedTurns;
+    popped = first ?? null;
+    return {
+      state: {
+        ...current,
+        queuedTurns: rest,
+      },
+    };
+  });
+  return { state, turn: popped };
+}
+
+export async function removeQueuedTurn(root: string, taskId: string, queuedId: string): Promise<TaskState> {
+  return mutateTask(root, taskId, undefined, (current) => ({
+    state: {
+      ...current,
+      queuedTurns: current.queuedTurns.filter((item) => item.id !== queuedId),
+    },
+  }));
+}
+
+export async function updateQueuedTurn(
+  root: string,
+  taskId: string,
+  queuedId: string,
+  text: string,
+): Promise<TaskState> {
+  return mutateTask(root, taskId, undefined, (current) => ({
+    state: {
+      ...current,
+      queuedTurns: current.queuedTurns.map((item) => (item.id === queuedId ? { ...item, text } : item)),
+    },
+  }));
+}
+
+export async function saveTaskPlan(root: string, taskId: string, markdown: string): Promise<TaskState> {
+  return mutateTask(root, taskId, undefined, (current) => ({
+    state: current,
+    planMarkdown: markdown,
+  }));
+}
+
+export async function deleteTaskPlan(root: string, taskId: string): Promise<TaskState> {
+  return mutateTask(root, taskId, undefined, (current) => ({
+    state: current,
+    planMarkdown: null,
+  }));
+}
+
+export async function upsertTaskRun(root: string, taskId: string, run: AgentRunRecord): Promise<TaskState> {
+  return mutateTask(root, taskId, undefined, (current) => {
+    const idx = current.runs.findIndex((r) => r.id === run.id);
+    const nextRuns =
+      idx === -1
+        ? [...current.runs, run].slice(-MAX_AGENT_RUNS)
+        : current.runs.map((r, i) => (i === idx ? run : r));
+    return {
+      state: {
+        ...current,
+        runs: nextRuns,
+      },
+    };
+  });
+}
+
+export async function updateTaskProviderSession(
+  root: string,
+  taskId: string,
+  bucketKey: string,
+  cursor: ProviderSessionCursor,
+): Promise<TaskState> {
+  return mutateTask(root, taskId, undefined, (current) => {
+    const prev = current.providerSessions[bucketKey];
+    if (
+      prev?.dispatchSeq !== undefined &&
+      cursor.dispatchSeq !== undefined &&
+      cursor.dispatchSeq < prev.dispatchSeq
+    ) {
+      return { state: current };
+    }
+    return {
+      state: {
+        ...current,
+        providerSessions: {
+          ...current.providerSessions,
+          [bucketKey]: cursor,
+        },
+      },
+    };
+  });
+}
+
+export async function clearTaskProviderSessions(
+  root: string,
+  taskId: string,
+  compactedSummary: string,
+): Promise<TaskState> {
+  return mutateTask(root, taskId, undefined, (current) => ({
+    state: {
+      ...current,
+      providerSessions: {},
+      compactedSummary,
+    },
+  }));
+}
+
+export async function recordTaskChecks(
+  root: string,
+  taskId: string,
+  snapshot: TaskChecksSnapshot,
+  diffStats?: TaskDiffStats,
+): Promise<TaskState> {
+  return mutateTask(root, taskId, undefined, (current) => ({
+    state: {
+      ...current,
+      latestChecks: snapshot,
+    },
+    ...(diffStats ? { diffStats } : {}),
+  }));
+}
+
+export async function recordTaskReview(
+  root: string,
+  taskId: string,
+  report: ReviewReport,
+): Promise<TaskState> {
+  return mutateTask(root, taskId, undefined, (current) => ({
+    state: {
+      ...current,
+      latestReview: report,
+    },
+  }));
+}
+
+export async function recordTaskDelivery(
+  root: string,
+  taskId: string,
+  delivery: TaskDeliveryState,
+  opts: { closeTask?: boolean; clearWorktree?: boolean } = {},
+): Promise<TaskState> {
+  return mutateTask(root, taskId, undefined, (current, now) => ({
+    state: {
+      ...current,
+      delivery,
+      ...(opts.closeTask ? { status: "closed" as const, closedAt: now, attentionReason: null } : {}),
+      ...(opts.clearWorktree
+        ? {
+            worktree: {
+              ...current.worktree,
+              path: null,
+              branch: null,
+            },
+          }
+        : {}),
+    },
+    ...(opts.clearWorktree ? { diffStats: { additions: 0, deletions: 0, filesChanged: 0 } } : {}),
+  }));
+}
+
+export async function closeTask(root: string, taskId: string): Promise<TaskState> {
+  return mutateTask(root, taskId, undefined, (current, now) => ({
+    state: {
+      ...current,
+      status: "closed",
+      closedAt: now,
+      attentionReason: null,
+      queuedTurns: [],
+    },
+  }));
+}
+
+export async function reopenTask(root: string, taskId: string): Promise<TaskState> {
+  return mutateTask(root, taskId, undefined, (current) => ({
+    state: {
+      ...current,
+      status: "open",
+      closedAt: undefined,
+    },
+  }));
+}
+
+export async function deleteTask(root: string, taskId: string): Promise<void> {
+  await deleteTaskRecord(root, taskId);
+}
+
+export async function claimTaskAttachments(
+  root: string,
+  taskId: string,
+  stagedIds: string[],
+): Promise<AttachmentMeta[]> {
+  if (stagedIds.length === 0) return [];
+  const base = canonicalRoot(root);
+  const destDir = taskAttachmentsDir(base, taskId);
+  const claimed = claimAttachments(stagedIds, destDir);
+  await mutateTask(base, taskId, undefined, (current) => {
+    const existingIds = new Set(current.attachments.map((a) => a.id));
+    const added = claimed.filter((a) => !existingIds.has(a.id));
+    return {
+      state: {
+        ...current,
+        attachments: [...current.attachments, ...added],
+      },
+    };
+  });
+  return claimed;
+}
+
+export function serveTaskAttachment(root: string, taskId: string, attachmentId: string): ServedAttachment {
+  const base = canonicalRoot(root);
+  const state = readTaskState(base, taskId);
+  const allMetas = [...state.attachments, ...state.messages.flatMap((m) => m.attachments ?? [])];
+  return readAttachmentForServe(taskAttachmentsDir(base, taskId), attachmentId, allMetas);
+}
+
+export async function deleteTaskAttachment(root: string, taskId: string, attachmentId: string): Promise<TaskState> {
+  const base = canonicalRoot(root);
+  return mutateTask(base, taskId, undefined, (current) => {
+    const remaining = removeAttachment(taskAttachmentsDir(base, taskId), attachmentId, current.attachments);
+    return {
+      state: {
+        ...current,
+        attachments: remaining,
+      },
+    };
+  });
+}
+
+export function listCodeRootFiles(codeRoot: string, query = "", limit = 40): string[] {
+  const base = canonicalRoot(codeRoot);
+  const q = query.trim().toLowerCase();
+  const out: string[] = [];
+  const IGNORE_DIRS = new Set([".git", "node_modules", ".workbench", "dist", "build", ".next", ".turbo", ".cache", "coverage"]);
+
+  const walk = (dir: string, relPrefix: string) => {
+    if (out.length >= 2000) return;
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (out.length >= 2000) break;
+      if (entry.isSymbolicLink()) continue;
+      if (entry.isDirectory()) {
+        if (IGNORE_DIRS.has(entry.name)) continue;
+        walk(path.join(dir, entry.name), relPrefix ? `${relPrefix}/${entry.name}` : entry.name);
+      } else if (entry.isFile()) {
+        const rel = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
+        if (!q || rel.toLowerCase().includes(q)) {
+          out.push(rel);
+        }
+      }
+    }
+  };
+
+  walk(base, "");
+  out.sort((a, b) => {
+    if (q) {
+      const aBase = path.basename(a).toLowerCase();
+      const bBase = path.basename(b).toLowerCase();
+      const aStarts = aBase.startsWith(q) ? 0 : aBase.includes(q) ? 1 : 2;
+      const bStarts = bBase.startsWith(q) ? 0 : bBase.includes(q) ? 1 : 2;
+      if (aStarts !== bStarts) return aStarts - bStarts;
+    }
+    return a.length - b.length || a.localeCompare(b);
+  });
+  return out.slice(0, limit);
+}
+
+export function makeRunId(): string {
+  return `run-${Date.now().toString(36)}-${randomUUID().slice(0, 6)}`;
+}

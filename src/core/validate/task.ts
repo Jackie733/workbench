@@ -1,0 +1,240 @@
+import { WorkbenchError } from "../errors.ts";
+import {
+  REVIEW_CHECK_STATUSES,
+  REVIEW_FINDING_SEVERITIES,
+  REVIEW_VERDICTS,
+  type ReviewReport,
+} from "../types/review.ts";
+import {
+  MAX_AGENT_RUNS,
+  MAX_ATTACHMENTS_PER_ITEM,
+  MAX_ATTACHMENT_BYTES,
+  MAX_ATTACHMENT_NAME_CHARS,
+  MAX_QUEUED_TURNS,
+  MAX_TASK_MESSAGES,
+  SCHEMA_VERSION,
+  type AttachmentMeta,
+} from "../types/shared.ts";
+import {
+  SLASH_COMMANDS,
+  TASK_INTERACTION_MODES,
+  TASK_PERMISSION_MODES,
+  TASK_STATUSES,
+  TASK_TIERS,
+  type QueuedTurn,
+  type SlashCommandKind,
+  type TaskChecksSnapshot,
+  type TaskIndexEntry,
+  type TaskIndexFile,
+  type TaskInteractionMode,
+  type TaskMessage,
+  type TaskPermissionMode,
+  type TaskState,
+  type TaskStatus,
+  type TaskTier,
+} from "../types/task.ts";
+import { assertSafeExtensionKeys, isRecord, isSafeInt, isSafeText, SHA256_RE, TASK_ID_RE, TOKEN_ID_RE } from "./primitives.ts";
+import { validateModelTarget } from "./project.ts";
+import { validateAgentRunRecord, validateProviderSessions } from "./runs.ts";
+
+export function validateAttachmentMeta(raw: unknown): AttachmentMeta {
+  if (!isRecord(raw)) throw new WorkbenchError("corrupt_record", "attachment 元数据必须是对象");
+  assertSafeExtensionKeys(raw, "attachment");
+  if (
+    typeof raw.id !== "string" ||
+    !TOKEN_ID_RE.test(raw.id) ||
+    !isSafeText(raw.name, MAX_ATTACHMENT_NAME_CHARS) ||
+    !isSafeText(raw.mimeType, 120) ||
+    !isSafeInt(raw.size, 0) ||
+    raw.size > MAX_ATTACHMENT_BYTES ||
+    typeof raw.sha256 !== "string" ||
+    !SHA256_RE.test(raw.sha256) ||
+    !isSafeInt(raw.addedAt, 0)
+  ) {
+    throw new WorkbenchError("corrupt_record", "attachment 元数据字段损坏");
+  }
+  return raw as unknown as AttachmentMeta;
+}
+
+export function validateReviewReport(raw: unknown): ReviewReport {
+  if (!isRecord(raw)) throw new WorkbenchError("corrupt_record", "reviewReport 必须是对象");
+  assertSafeExtensionKeys(raw, "reviewReport");
+  if (
+    typeof raw.id !== "string" ||
+    !TOKEN_ID_RE.test(raw.id) ||
+    !isSafeText(raw.reviewerHarness, 64) ||
+    !isSafeText(raw.reviewerModel, 200) ||
+    !(REVIEW_VERDICTS as readonly string[]).includes(String(raw.verdict)) ||
+    !isSafeText(raw.summary, 4000) ||
+    !isSafeText(raw.markdown, 256 * 1024, true) ||
+    (raw.reviewedCodeTreeHash !== null &&
+      raw.reviewedCodeTreeHash !== undefined &&
+      !isSafeText(raw.reviewedCodeTreeHash, 128)) ||
+    !isSafeInt(raw.reviewedAt, 0)
+  ) {
+    throw new WorkbenchError("corrupt_record", "reviewReport 字段损坏");
+  }
+  if (raw.findings !== undefined) {
+    if (!Array.isArray(raw.findings) || raw.findings.length > 64) {
+      throw new WorkbenchError("corrupt_record", "reviewReport.findings 必须是数组");
+    }
+    for (const f of raw.findings) {
+      if (
+        !isRecord(f) ||
+        !isSafeText(f.id, 64) ||
+        !(REVIEW_FINDING_SEVERITIES as readonly string[]).includes(String(f.severity)) ||
+        !isSafeText(f.title, 400)
+      ) {
+        throw new WorkbenchError("corrupt_record", "reviewReport.findings 项损坏");
+      }
+    }
+  }
+  if (raw.verifiedChecks !== undefined) {
+    if (!Array.isArray(raw.verifiedChecks) || raw.verifiedChecks.length > 64) {
+      throw new WorkbenchError("corrupt_record", "reviewReport.verifiedChecks 必须是数组");
+    }
+    for (const c of raw.verifiedChecks) {
+      if (
+        !isRecord(c) ||
+        !isSafeText(c.name, 200) ||
+        !(REVIEW_CHECK_STATUSES as readonly string[]).includes(String(c.status))
+      ) {
+        throw new WorkbenchError("corrupt_record", "reviewReport.verifiedChecks 项损坏");
+      }
+    }
+  }
+  return raw as unknown as ReviewReport;
+}
+
+export function validateTaskChecksSnapshot(raw: unknown): TaskChecksSnapshot {
+  if (!isRecord(raw)) throw new WorkbenchError("corrupt_record", "checksSnapshot 必须是对象");
+  assertSafeExtensionKeys(raw, "checksSnapshot");
+  if (
+    typeof raw.id !== "string" ||
+    !TOKEN_ID_RE.test(raw.id) ||
+    !isSafeInt(raw.ranAt, 0) ||
+    (raw.codeTreeHash !== null && !isSafeText(raw.codeTreeHash, 128)) ||
+    typeof raw.allPassed !== "boolean" ||
+    !Array.isArray(raw.results)
+  ) {
+    throw new WorkbenchError("corrupt_record", "checksSnapshot 字段损坏");
+  }
+  return raw as unknown as TaskChecksSnapshot;
+}
+
+export function validateTaskMessage(raw: unknown): TaskMessage {
+  if (!isRecord(raw)) throw new WorkbenchError("corrupt_record", "taskMessage 必须是对象");
+  assertSafeExtensionKeys(raw, "taskMessage");
+  if (
+    typeof raw.id !== "string" ||
+    !TOKEN_ID_RE.test(raw.id) ||
+    !["user", "assistant", "reviewer", "system"].includes(String(raw.role)) ||
+    !isSafeInt(raw.at, 0) ||
+    !isSafeText(raw.text, 512 * 1024, true)
+  ) {
+    throw new WorkbenchError("corrupt_record", "taskMessage 字段损坏");
+  }
+  if (raw.attachments !== undefined) {
+    if (!Array.isArray(raw.attachments) || raw.attachments.length > MAX_ATTACHMENTS_PER_ITEM) {
+      throw new WorkbenchError("corrupt_record", "taskMessage.attachments 损坏");
+    }
+    raw.attachments.forEach(validateAttachmentMeta);
+  }
+  if (raw.reviewReport !== undefined) validateReviewReport(raw.reviewReport);
+  if (raw.checksSnapshot !== undefined) validateTaskChecksSnapshot(raw.checksSnapshot);
+  return raw as unknown as TaskMessage;
+}
+
+export function validateQueuedTurn(raw: unknown): QueuedTurn {
+  if (!isRecord(raw)) throw new WorkbenchError("corrupt_record", "queuedTurn 必须是对象");
+  assertSafeExtensionKeys(raw, "queuedTurn");
+  if (
+    typeof raw.id !== "string" ||
+    !TOKEN_ID_RE.test(raw.id) ||
+    !isSafeInt(raw.createdAt, 0) ||
+    !isSafeText(raw.text, 256 * 1024, true) ||
+    !(TASK_INTERACTION_MODES as readonly string[]).includes(String(raw.mode))
+  ) {
+    throw new WorkbenchError("corrupt_record", "queuedTurn 字段损坏");
+  }
+  if (raw.runnerOverride !== undefined) {
+    validateModelTarget(raw.runnerOverride, "queuedTurn.runnerOverride");
+  }
+  if (raw.slashCommand !== undefined && !(SLASH_COMMANDS as readonly string[]).includes(String(raw.slashCommand))) {
+    throw new WorkbenchError("corrupt_record", "queuedTurn.slashCommand 无效");
+  }
+  return raw as unknown as QueuedTurn;
+}
+
+export function validateTaskState(raw: unknown): TaskState {
+  if (!isRecord(raw)) throw new WorkbenchError("corrupt_record", "task.json 必须是对象");
+  assertSafeExtensionKeys(raw, "task.json");
+  if (raw.schemaVersion !== SCHEMA_VERSION) {
+    throw new WorkbenchError(
+      "schema_mismatch",
+      `不支持的 task.json schemaVersion: ${String(raw.schemaVersion)}（当前需要 v${SCHEMA_VERSION}）`,
+    );
+  }
+  if (
+    typeof raw.id !== "string" ||
+    !TASK_ID_RE.test(raw.id) ||
+    !isSafeText(raw.title, 256) ||
+    !(TASK_STATUSES as readonly string[]).includes(String(raw.status)) ||
+    !isSafeInt(raw.revision, 1) ||
+    !(TASK_INTERACTION_MODES as readonly string[]).includes(String(raw.mode)) ||
+    !(TASK_PERMISSION_MODES as readonly string[]).includes(String(raw.permissionMode)) ||
+    !(TASK_TIERS as readonly string[]).includes(String(raw.tier)) ||
+    !isRecord(raw.worktree) ||
+    typeof raw.worktree.enabled !== "boolean" ||
+    !Array.isArray(raw.messages) ||
+    raw.messages.length > MAX_TASK_MESSAGES ||
+    !Array.isArray(raw.queuedTurns) ||
+    raw.queuedTurns.length > MAX_QUEUED_TURNS ||
+    !Array.isArray(raw.runs) ||
+    raw.runs.length > MAX_AGENT_RUNS ||
+    !Array.isArray(raw.attachments) ||
+    !isSafeInt(raw.createdAt, 0) ||
+    !isSafeInt(raw.updatedAt, 0)
+  ) {
+    throw new WorkbenchError("corrupt_record", "task.json 字段损坏或缺失");
+  }
+  raw.messages.forEach(validateTaskMessage);
+  raw.queuedTurns.forEach(validateQueuedTurn);
+  raw.runs.forEach(validateAgentRunRecord);
+  raw.attachments.forEach(validateAttachmentMeta);
+  validateProviderSessions(raw.providerSessions ?? {});
+  if (raw.latestChecks !== null && raw.latestChecks !== undefined) {
+    validateTaskChecksSnapshot(raw.latestChecks);
+  }
+  if (raw.latestReview !== null && raw.latestReview !== undefined) {
+    validateReviewReport(raw.latestReview);
+  }
+  return {
+    ...(raw as unknown as TaskState),
+    status: raw.status as TaskStatus,
+    mode: raw.mode as TaskInteractionMode,
+    permissionMode: raw.permissionMode as TaskPermissionMode,
+    tier: raw.tier as TaskTier,
+    providerSessions: (raw.providerSessions ?? {}) as TaskState["providerSessions"],
+  };
+}
+
+export function validateTaskIndex(raw: unknown): TaskIndexFile {
+  if (!isRecord(raw)) throw new WorkbenchError("corrupt_record", "tasks/index.json 必须是对象");
+  assertSafeExtensionKeys(raw, "tasks/index.json");
+  if (raw.schemaVersion !== SCHEMA_VERSION || !Array.isArray(raw.tasks)) {
+    throw new WorkbenchError("corrupt_record", "tasks/index.json 版本或结构不合法");
+  }
+  const tasks: TaskIndexEntry[] = [];
+  for (const item of raw.tasks) {
+    if (!isRecord(item) || typeof item.id !== "string" || !TASK_ID_RE.test(item.id) || !isSafeText(item.title, 256)) {
+      throw new WorkbenchError("corrupt_record", "tasks/index.json 条目损坏");
+    }
+    tasks.push(item as unknown as TaskIndexEntry);
+  }
+  return { schemaVersion: SCHEMA_VERSION, tasks };
+}
+
+export function isSlashCommand(raw: string): raw is SlashCommandKind {
+  return (SLASH_COMMANDS as readonly string[]).includes(raw);
+}

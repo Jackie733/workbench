@@ -8,7 +8,7 @@ export type SandboxPreviewState = "idle" | "starting" | "running" | "failed" | "
 
 export interface SandboxPreviewInfo {
   projectRoot: string;
-  requirementId: string;
+  taskId: string;
   codeRoot: string;
   command: string;
   state: SandboxPreviewState;
@@ -32,7 +32,7 @@ export interface PreviewManagerOptions {
 interface PreviewEntry {
   key: string;
   projectRoot: string;
-  requirementId: string;
+  taskId: string;
   codeRoot: string;
   command: string;
   state: SandboxPreviewState;
@@ -158,7 +158,7 @@ function appendLogTail(current: string, chunk: string): string {
 function toSnapshot(entry: PreviewEntry): SandboxPreviewInfo {
   return {
     projectRoot: entry.projectRoot,
-    requirementId: entry.requirementId,
+    taskId: entry.taskId,
     codeRoot: entry.codeRoot,
     command: entry.command,
     state: entry.state,
@@ -187,9 +187,9 @@ export class PreviewManager {
     this.onChange = options.onChange;
   }
 
-  private makeKey(projectRoot: string, requirementId: string): { key: string; base: string } {
+  private makeKey(projectRoot: string, taskId: string): { key: string; base: string } {
     const base = canonicalRoot(projectRoot);
-    return { key: `${base}::${requirementId}`, base };
+    return { key: `${base}::${taskId}`, base };
   }
 
   private armIdleTimer(entry: PreviewEntry): void {
@@ -200,18 +200,18 @@ export class PreviewManager {
     if (entry.idleTimeoutMs <= 0 || entry.state !== "running") return;
     entry.idleTimer = setTimeout(() => {
       if (this.entries.get(entry.key) !== entry || entry.state !== "running") return;
-      this.stopPreview(entry.projectRoot, entry.requirementId, "idle_timeout");
+      this.stopPreview(entry.projectRoot, entry.taskId, "idle_timeout");
     }, entry.idleTimeoutMs);
     entry.idleTimer.unref?.();
   }
 
-  getPreview(projectRoot: string, requirementId: string, commandHint = ""): SandboxPreviewInfo {
-    const { key, base } = this.makeKey(projectRoot, requirementId);
+  getPreview(projectRoot: string, taskId: string, commandHint = ""): SandboxPreviewInfo {
+    const { key, base } = this.makeKey(projectRoot, taskId);
     const entry = this.entries.get(key);
     if (!entry) {
       return {
         projectRoot: base,
-        requirementId,
+        taskId,
         codeRoot: "",
         command: commandHint,
         state: "idle",
@@ -237,13 +237,13 @@ export class PreviewManager {
     return toSnapshot(entry);
   }
 
-  touchPreview(projectRoot: string, requirementId: string): { touched: boolean; preview: SandboxPreviewInfo } {
-    const { key, base } = this.makeKey(projectRoot, requirementId);
+  touchPreview(projectRoot: string, taskId: string): { touched: boolean; preview: SandboxPreviewInfo } {
+    const { key, base } = this.makeKey(projectRoot, taskId);
     const entry = this.entries.get(key);
     if (!entry) {
       return {
         touched: false,
-        preview: this.getPreview(base, requirementId),
+        preview: this.getPreview(base, taskId),
       };
     }
     if (entry.state === "running") {
@@ -270,13 +270,13 @@ export class PreviewManager {
 
   async startPreview(input: {
     projectRoot: string;
-    requirementId: string;
+    taskId: string;
     codeRoot: string;
     command: string;
     idleTimeoutMs?: number;
     readyTimeoutMs?: number;
   }): Promise<SandboxPreviewInfo> {
-    const { key, base } = this.makeKey(input.projectRoot, input.requirementId);
+    const { key, base } = this.makeKey(input.projectRoot, input.taskId);
     const resolvedCodeRoot = canonicalRoot(input.codeRoot);
     const cleanCommand = input.command.trim();
     if (!cleanCommand) {
@@ -307,7 +307,7 @@ export class PreviewManager {
       return existing.startingPromise;
     }
     if (existing) {
-      this.stopPreview(base, input.requirementId, "cleanup");
+      this.stopPreview(base, input.taskId, "cleanup");
     }
 
     const idleTimeoutMs = input.idleTimeoutMs ?? this.defaultIdleTimeoutMs;
@@ -319,7 +319,7 @@ export class PreviewManager {
     const entry: PreviewEntry = {
       key,
       projectRoot: base,
-      requirementId: input.requirementId,
+      taskId: input.taskId,
       codeRoot: resolvedCodeRoot,
       command: cleanCommand,
       state: "starting",
@@ -379,7 +379,7 @@ export class PreviewManager {
                 WORKBENCH_PREVIEW_PORT: String(port),
                 WORKBENCH_PREVIEW_HOST: this.bindHost,
                 WORKBENCH_ROOT: base,
-                WORKBENCH_REQ_ID: input.requirementId,
+                WORKBENCH_TASK_ID: input.taskId,
               },
             })
           : spawn("bash", ["-lc", cleanCommand], {
@@ -393,7 +393,7 @@ export class PreviewManager {
                 WORKBENCH_PREVIEW_PORT: String(port),
                 WORKBENCH_PREVIEW_HOST: this.bindHost,
                 WORKBENCH_ROOT: base,
-                WORKBENCH_REQ_ID: input.requirementId,
+                WORKBENCH_TASK_ID: input.taskId,
               },
             });
 
@@ -496,17 +496,17 @@ export class PreviewManager {
 
   stopPreview(
     projectRoot: string,
-    requirementId: string,
+    taskId: string,
     reason: "manual" | "idle_timeout" | "cleanup" | "shutdown" = "manual",
   ): { stopped: boolean; preview: SandboxPreviewInfo } {
-    const { key, base } = this.makeKey(projectRoot, requirementId);
+    const { key, base } = this.makeKey(projectRoot, taskId);
     const entry = this.entries.get(key);
     if (!entry) {
       return {
         stopped: false,
         preview: {
           projectRoot: base,
-          requirementId,
+          taskId,
           codeRoot: "",
           command: "",
           state: "idle",
@@ -558,7 +558,7 @@ export class PreviewManager {
     let stopped = 0;
     for (const entry of Array.from(this.entries.values())) {
       if (entry.projectRoot !== targetRoot) continue;
-      this.stopPreview(entry.projectRoot, entry.requirementId, "cleanup");
+      this.stopPreview(entry.projectRoot, entry.taskId, "cleanup");
       this.entries.delete(entry.key);
       stopped += 1;
     }
@@ -567,7 +567,7 @@ export class PreviewManager {
 
   stopAll(): void {
     for (const entry of Array.from(this.entries.values())) {
-      this.stopPreview(entry.projectRoot, entry.requirementId, "shutdown");
+      this.stopPreview(entry.projectRoot, entry.taskId, "shutdown");
     }
     this.entries.clear();
   }

@@ -1,4 +1,3 @@
-import { classifyWorkbenchFile, mergeUiFileChanges, type UiFileChanges } from "../core/ui_changes.ts";
 import packageInfo from "../../package.json";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -12,14 +11,12 @@ import { WORKBENCH_DIR } from "../core/types.ts";
 import { HubExecutor } from "../hub/executor.ts";
 import { PreviewManager } from "../hub/preview.ts";
 import {
-  findHubProjectByRoot,
   findHubProjectIdByRoot,
   isAutoRegistrableProjectRoot,
   readHubConfig,
   registerHubProject,
   removeDaemonInfo,
   resolveHubDir,
-  syncHubProjectNameByRoot,
   writeDaemonInfo,
 } from "../hub/registry.ts";
 import {
@@ -49,7 +46,6 @@ export interface WorkbenchServerHandle {
   stop(): void;
 }
 
-
 export async function startWorkbenchServer(options: {
   root: string;
   port?: number;
@@ -69,15 +65,13 @@ export async function startWorkbenchServer(options: {
   const isAuthenticated = createSessionVerifier(hubDir);
   const webDir = options.webDir ?? path.resolve(import.meta.dir, "../web");
   const isDevWeb = process.env.WORKBENCH_DEV_WEB === "1";
+
   const executor =
     options.executor ??
     new HubExecutor({
       getHubPreferences: () => {
         const cfg = readHubConfig();
-        return {
-          outputLanguage: cfg.outputLanguage,
-          observability: cfg.observability,
-        };
+        return { outputLanguage: cfg.outputLanguage, observability: cfg.observability };
       },
     });
 
@@ -85,17 +79,8 @@ export async function startWorkbenchServer(options: {
     registerHubProject(defaultRoot, { activate: false });
   }
 
-  const recoveryRoots = hubMode
-    ? [defaultRoot, ...readHubConfig().projects.map((p) => p.root)]
-    : [defaultRoot];
-
-  // Parallelize web asset bundling with orphan run recovery to cut cold startup latency.
-  const [webAssets] = await Promise.all([
-    createWebAssets(webDir, isDevWeb, (event) => broadcastUi(event)),
-    executor.recoverOrphanedRuns(recoveryRoots).catch((err) => {
-      console.error(`[workbench] orphan run recovery warning: ${err instanceof Error ? err.message : String(err)}`);
-    }),
-  ]);
+  const getManagedRoots = () =>
+    hubMode ? Array.from(new Set([defaultRoot, ...readHubConfig().projects.map((p) => p.root)])) : [defaultRoot];
 
   const uiSockets = new Set<ServerWebSocket<WsClientData>>();
   const watchers = new Map<string, fs.FSWatcher>();
@@ -139,21 +124,24 @@ export async function startWorkbenchServer(options: {
       : typeof event.root === "string" && hubMode
         ? findHubProjectIdByRoot(event.root)
         : undefined;
-    const enriched = !hasProjectId && projectId ? { ...event, projectId } : event;
+    const enriched: Record<string, unknown> =
+      !hasProjectId && projectId
+        ? { ...event, projectId, at: event.at ?? Date.now() }
+        : { ...event, at: event.at ?? Date.now() };
 
     const eventType = enriched.type;
     if (
-      (eventType === "agent.run.delta" && typeof enriched.runId === "string" && typeof enriched.delta === "string") ||
-      (eventType === "agent.run.output" && typeof enriched.runId === "string" && typeof enriched.chunk === "string")
+      (eventType === "run.delta" && typeof enriched.runId === "string" && typeof enriched.text === "string") ||
+      (eventType === "run.log" && typeof enriched.runId === "string" && typeof enriched.chunk === "string")
     ) {
-      const channel = typeof enriched.channel === "string" ? enriched.channel : "";
-      const key = `${eventType}:${enriched.runId}:${channel}`;
+      const kind = typeof enriched.kind === "string" ? enriched.kind : "";
+      const key = `${eventType}:${enriched.runId}:${kind}`;
       const existing = pendingStreamEvents.get(key);
       if (existing) {
-        if (eventType === "agent.run.delta") {
-          existing.delta = String(existing.delta ?? "") + enriched.delta;
+        if (eventType === "run.delta") {
+          existing.text = String(existing.text ?? "") + String(enriched.text);
         } else {
-          existing.chunk = String(existing.chunk ?? "") + enriched.chunk;
+          existing.chunk = String(existing.chunk ?? "") + String(enriched.chunk);
         }
         existing.at = enriched.at;
       } else {
@@ -165,55 +153,45 @@ export async function startWorkbenchServer(options: {
       return;
     }
 
-    // Flush buffered stream deltas before lifecycle/other events to preserve event ordering.
     if (pendingStreamEvents.size > 0) {
       flushPendingStreamEvents();
     }
     sendPayloadToUi(JSON.stringify(enriched));
   };
 
+  const [webAssets] = await Promise.all([
+    createWebAssets(webDir, isDevWeb, (event) => broadcastUi(event)),
+    executor.recoverOrphanedRuns(getManagedRoots()).catch((err) => {
+      console.error(`[workbench] orphan run recovery warning: ${err instanceof Error ? err.message : String(err)}`);
+    }),
+  ]);
 
-  const { reloadWebBundle } = webAssets;
+  executor.startBackgroundSweep(getManagedRoots);
 
   const unsubExecutor = executor.subscribe((ev) => {
-    if (uiSockets.size === 0) return;
-    const projectId = hubMode && ev.root ? findHubProjectIdByRoot(ev.root) : undefined;
-    const payload: Record<string, unknown> = {
-      ...(ev as unknown as Record<string, unknown>),
-      ...(projectId ? { projectId } : {}),
-    };
-    if (ev.approval && projectId) {
-      payload.approval = { ...ev.approval, projectId };
-    }
-    broadcastUi(payload);
+    broadcastUi(ev);
   });
-
-  const watchChanges = new Map<string, UiFileChanges>();
 
   const ensureWatcherFor = (projectRoot: string) => {
     if (watchers.has(projectRoot)) return;
     const wbDir = path.join(projectRoot, WORKBENCH_DIR);
     if (!fs.existsSync(wbDir)) return;
     try {
-      const w = fs.watch(wbDir, { recursive: true }, (eventType, filename) => {
-        const change = classifyWorkbenchFile(typeof filename === "string" ? filename : null, eventType);
-        if (!change) return;
-        watchChanges.set(projectRoot, mergeUiFileChanges(watchChanges.get(projectRoot), change));
+      const w = fs.watch(wbDir, { recursive: true }, (_eventType, filename) => {
+        if (typeof filename === "string" && filename.includes(".tmp-")) return;
         const prevTimer = watchDebounces.get(projectRoot);
         if (prevTimer) clearTimeout(prevTimer);
         watchDebounces.set(
           projectRoot,
           setTimeout(() => {
-            const changes = watchChanges.get(projectRoot);
-            watchChanges.delete(projectRoot);
             watchDebounces.delete(projectRoot);
-            broadcastUi({ type: "workbench.updated", reason: "fs", root: projectRoot, changes, at: Date.now() });
-          }, 60),
+            broadcastUi({ type: "project.updated", reason: "fs", root: projectRoot, at: Date.now() });
+          }, 80),
         );
       });
       watchers.set(projectRoot, w);
     } catch {
-      // Ignore watch errors on unsupported filesystems; API broadcasts still run.
+      // Non-fatal on unsupported filesystems.
     }
   };
 
@@ -221,58 +199,38 @@ export async function startWorkbenchServer(options: {
     const prevTimer = watchDebounces.get(projectRoot);
     if (prevTimer) clearTimeout(prevTimer);
     watchDebounces.delete(projectRoot);
-    watchChanges.delete(projectRoot);
     const watcher = watchers.get(projectRoot);
     if (watcher) {
       try {
         watcher.close();
       } catch {
-        // Ignore close errors.
+        // Ignore.
       }
       watchers.delete(projectRoot);
     }
   };
 
-  const syncAllWatchers = () => {
-    if (hubMode) {
-      const cfg = readHubConfig();
-      for (const p of cfg.projects) {
-        ensureWatcherFor(p.root);
-      }
-      return;
-    }
-    ensureWatcherFor(defaultRoot);
-  };
-
-  syncAllWatchers();
+  for (const root of getManagedRoots()) {
+    ensureWatcherFor(root);
+  }
 
   const previewManager = new PreviewManager({
     onChange: (info) => {
       broadcastUi({
-        type: "workbench.updated",
+        type: "task.updated",
         reason: "preview.updated",
         root: info.projectRoot,
-        id: info.requirementId,
+        taskId: info.taskId,
         at: Date.now(),
       });
     },
   });
 
-  const localRequests = new WeakMap<Request, boolean>();
-
   const handleProjectApi = createProjectApiHandler({
     executor,
     previewManager,
-    isLocalClient: (req) => localRequests.get(req) ?? true,
     broadcastUi,
     ensureWatcherFor,
-    reloadWebBundle,
-    getHubOutputLanguage: () => readHubConfig().outputLanguage,
-    onProjectNameUpdated: hubMode
-      ? (projectRoot, name) => {
-          syncHubProjectNameByRoot(projectRoot, name);
-        }
-      : undefined,
     githubDeps: options.githubDeps,
     giteeDeps: options.giteeDeps,
   });
@@ -281,27 +239,22 @@ export async function startWorkbenchServer(options: {
     defaultRoot,
     hubMode,
     executor,
-    reloadWebBundle,
+    reloadWebBundle: webAssets.reloadWebBundle,
     broadcastUi,
     ensureWatcherFor,
     closeWatcherFor,
-    stopProjectPreviews: (projectRoot) => {
-      previewManager.stopProjectPreviews(projectRoot);
-    },
+    stopProjectPreviews: (projectRoot) => previewManager.stopProjectPreviews(projectRoot),
     handleProjectApi,
   });
 
   const server = Bun.serve<WsClientData>({
     hostname,
     port: options.port ?? 0,
-    // 批准、Worktree 初始化（最长 5 分钟）与首次实施交接都可能超过 Bun 默认的 10 秒请求超时；
-    // 超时会截断响应，使浏览器误以为操作失败。放宽到 Bun 允许的上限，避免批准成功后拿不到响应。
     idleTimeout: 255,
     async fetch(req, bunServer) {
       const url = new URL(req.url);
       const remoteAddress = bunServer.requestIP(req)?.address ?? null;
       const local = isLocalRequest(remoteAddress, req.headers.get("host"), hostname);
-      localRequests.set(req, local);
       const authed = local || isAuthenticated(req);
 
       if (url.pathname === "/api/auth/status" && req.method === "GET") {
@@ -315,15 +268,7 @@ export async function startWorkbenchServer(options: {
             429,
           );
         }
-        let body: Record<string, unknown>;
-        try {
-          body = await readBody(req);
-        } catch (error) {
-          return jsonResponse(
-            { error: { code: "invalid_input", message: error instanceof Error ? error.message : String(error) } },
-            400,
-          );
-        }
+        const body = await readBody(req);
         const password = typeof body.password === "string" ? body.password : "";
         if (!verifyLoginPassword(password, hubDir)) {
           recordLoginFailure(remoteAddress);
@@ -357,21 +302,9 @@ export async function startWorkbenchServer(options: {
         if (url.pathname === "/ws") {
           return new Response("Unauthorized", { status: 401 });
         }
-        // Static assets stay public so the login view itself can load.
       }
-      if (req.method === "POST" && /^\/api\/requirements\/REQ-\d{3,}\/archive$/.test(url.pathname)) {
-        const origin = req.headers.get("origin");
-        if ((origin !== null && origin !== url.origin) || req.headers.get("sec-fetch-site") === "cross-site") {
-          return jsonResponse({ error: { code: "forbidden", message: "归档与恢复操作只接受同源浏览器请求" } }, 403);
-        }
-      }
-
 
       if (url.pathname === "/ws") {
-        const role = url.searchParams.get("role");
-        if (role !== null && role !== "ui") {
-          return new Response("Unsupported WebSocket role", { status: 400 });
-        }
         const upgraded = bunServer.upgrade(req, { data: {} });
         if (upgraded) return undefined;
         return new Response("WebSocket upgrade failed", { status: 400 });
@@ -380,7 +313,6 @@ export async function startWorkbenchServer(options: {
       if (url.pathname.startsWith("/api/")) {
         try {
           const response = await handleApi(req, url);
-          // Thresholded gzip compression for JSON API payloads (>1 KB) when client accepts gzip.
           const acceptEncoding = req.headers.get("accept-encoding") ?? "";
           const contentType = response.headers.get("content-type") ?? "";
           if (
@@ -404,7 +336,7 @@ export async function startWorkbenchServer(options: {
           return response;
         } catch (error) {
           if (error instanceof WorkbenchError) {
-            return jsonResponse({ error: error.toJSON() }, httpStatusForError(error.code));
+            return jsonResponse({ error: error.toJSON() }, httpStatusForError(error));
           }
           return jsonResponse(
             {
@@ -463,7 +395,7 @@ export async function startWorkbenchServer(options: {
     stop() {
       handleApi.stop();
       unsubExecutor();
-      executor.stopAllRuns();
+      void executor.shutdownAll();
       previewManager.stopAll();
       for (const timer of watchDebounces.values()) clearTimeout(timer);
       watchDebounces.clear();

@@ -1,0 +1,365 @@
+import { randomBytes } from "node:crypto";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { WorkbenchError } from "./errors.ts";
+import {
+  atomicWriteFile,
+  atomicWriteJson,
+  canonicalRoot,
+  listDirSafe,
+  readBoundedText,
+  readJsonStrict,
+  resolveSafePath,
+  withProjectWriteLock,
+} from "./fs.ts";
+import {
+  MAX_PLAN_BYTES,
+  MAX_TASK_BYTES,
+  SCHEMA_VERSION,
+  WORKBENCH_DIR,
+  type ProjectMetadata,
+  type TaskDiffStats,
+  type TaskIndexEntry,
+  type TaskIndexFile,
+  type TaskState,
+} from "./types.ts";
+import {
+  assertTaskId,
+  TASK_ID_RE,
+  validateMarkdownContent,
+  validateProjectMetadata,
+  validateTaskIndex,
+  validateTaskState,
+} from "./validate.ts";
+
+export function workbenchDir(root: string): string {
+  return resolveSafePath(canonicalRoot(root), WORKBENCH_DIR);
+}
+
+export function projectMetaPath(root: string): string {
+  return resolveSafePath(canonicalRoot(root), WORKBENCH_DIR, "project.json");
+}
+
+export function tasksRootDir(root: string): string {
+  return resolveSafePath(canonicalRoot(root), WORKBENCH_DIR, "tasks");
+}
+
+export function tasksIndexPath(root: string): string {
+  return resolveSafePath(canonicalRoot(root), WORKBENCH_DIR, "tasks", "index.json");
+}
+
+export function taskDir(root: string, taskId: string): string {
+  assertTaskId(taskId);
+  return resolveSafePath(canonicalRoot(root), WORKBENCH_DIR, "tasks", taskId);
+}
+
+export function taskJsonPath(root: string, taskId: string): string {
+  assertTaskId(taskId);
+  return resolveSafePath(canonicalRoot(root), WORKBENCH_DIR, "tasks", taskId, "task.json");
+}
+
+export function taskPlanPath(root: string, taskId: string): string {
+  assertTaskId(taskId);
+  return resolveSafePath(canonicalRoot(root), WORKBENCH_DIR, "tasks", taskId, "plan.md");
+}
+
+export function taskHandoffPath(root: string, taskId: string): string {
+  assertTaskId(taskId);
+  return resolveSafePath(canonicalRoot(root), WORKBENCH_DIR, "tasks", taskId, "handoff.md");
+}
+
+export function taskRunsDir(root: string, taskId: string): string {
+  assertTaskId(taskId);
+  return resolveSafePath(canonicalRoot(root), WORKBENCH_DIR, "tasks", taskId, "runs");
+}
+
+export function taskChecksDir(root: string, taskId: string): string {
+  assertTaskId(taskId);
+  return resolveSafePath(canonicalRoot(root), WORKBENCH_DIR, "tasks", taskId, "checks");
+}
+
+export function taskAttachmentsDirPath(root: string, taskId: string): string {
+  assertTaskId(taskId);
+  return resolveSafePath(canonicalRoot(root), WORKBENCH_DIR, "tasks", taskId, "attachments");
+}
+
+export function generateTaskId(): string {
+  const rand = randomBytes(5).toString("hex");
+  return `task-${rand}`;
+}
+
+export function isProjectInitialized(root: string): boolean {
+  try {
+    const meta = readProjectMeta(root);
+    return meta.schemaVersion === SCHEMA_VERSION;
+  } catch {
+    return false;
+  }
+}
+
+export function readProjectMeta(root: string): ProjectMetadata {
+  const filePath = projectMetaPath(root);
+  const raw = readJsonStrict<unknown>(filePath, 256 * 1024);
+  return validateProjectMetadata(raw);
+}
+
+export function readProjectMetaOrNull(root: string): ProjectMetadata | null {
+  try {
+    return readProjectMeta(root);
+  } catch (err) {
+    if (err instanceof WorkbenchError && (err.code === "not_found" || err.code === "schema_mismatch")) {
+      return null;
+    }
+    throw err;
+  }
+}
+
+export function writeProjectMeta(root: string, meta: ProjectMetadata): void {
+  const validated = validateProjectMetadata(meta);
+  atomicWriteJson(projectMetaPath(root), validated);
+}
+
+export function ensureGitLocalExclude(root: string): void {
+  const base = canonicalRoot(root);
+  const gitDirPath = path.join(base, ".git");
+  if (!fs.existsSync(gitDirPath)) return;
+  let resolvedGitDir = gitDirPath;
+  try {
+    const st = fs.lstatSync(gitDirPath);
+    if (st.isFile()) {
+      const content = fs.readFileSync(gitDirPath, "utf8").trim();
+      const match = /^gitdir:\s*(.+)$/i.exec(content);
+      if (match?.[1]) {
+        resolvedGitDir = path.resolve(base, match[1].trim());
+      }
+    }
+  } catch {
+    return;
+  }
+  const excludePath = path.join(resolvedGitDir, "info", "exclude");
+  try {
+    fs.mkdirSync(path.dirname(excludePath), { recursive: true });
+    const existing = fs.existsSync(excludePath) ? fs.readFileSync(excludePath, "utf8") : "";
+    const lines = existing.split(/\r?\n/);
+    if (!lines.some((l) => l.trim() === "/.workbench/" || l.trim() === ".workbench/")) {
+      const next = existing.endsWith("\n") || existing.length === 0
+        ? `${existing}/.workbench/\n`
+        : `${existing}\n/.workbench/\n`;
+      atomicWriteFile(excludePath, next);
+    }
+  } catch {
+    // Non-fatal if .git/info/exclude cannot be updated.
+  }
+}
+
+export function readTaskPlanMarkdown(root: string, taskId: string): string | null {
+  const filePath = taskPlanPath(root, taskId);
+  if (!fs.existsSync(filePath)) return null;
+  try {
+    return readBoundedText(filePath, MAX_PLAN_BYTES);
+  } catch (err) {
+    if (err instanceof WorkbenchError && err.code === "not_found") return null;
+    throw err;
+  }
+}
+
+export function writeTaskPlanMarkdown(root: string, taskId: string, markdown: string): void {
+  validateMarkdownContent(markdown, "plan", true);
+  const filePath = taskPlanPath(root, taskId);
+  atomicWriteFile(filePath, markdown);
+}
+
+export function deleteTaskPlanMarkdown(root: string, taskId: string): void {
+  const filePath = taskPlanPath(root, taskId);
+  if (fs.existsSync(filePath)) {
+    fs.rmSync(filePath, { force: true });
+  }
+}
+
+export function toTaskIndexEntry(
+  root: string,
+  state: TaskState,
+  diffStats: TaskDiffStats = { additions: 0, deletions: 0, filesChanged: 0 },
+): TaskIndexEntry {
+  const hasPlan = fs.existsSync(taskPlanPath(root, state.id));
+  return {
+    id: state.id,
+    title: state.title,
+    status: state.status,
+    tier: state.tier,
+    branch: state.worktree.branch,
+    worktreePath: state.worktree.path,
+    hasPlan,
+    messageCount: state.messages.length,
+    queuedCount: state.queuedTurns.length,
+    checksAllPassed: state.latestChecks ? state.latestChecks.allPassed : null,
+    reviewVerdict: state.latestReview ? state.latestReview.verdict : null,
+    hasDelivery: Boolean(state.delivery),
+    attentionReason: state.attentionReason ?? null,
+    diffStats,
+    createdAt: state.createdAt,
+    updatedAt: state.updatedAt,
+    ...(state.closedAt !== undefined ? { closedAt: state.closedAt } : {}),
+  };
+}
+
+export function readTaskState(root: string, taskId: string): TaskState {
+  const filePath = taskJsonPath(root, taskId);
+  const raw = readJsonStrict<unknown>(filePath, MAX_TASK_BYTES);
+  return validateTaskState(raw);
+}
+
+export function readTaskStateOrNull(root: string, taskId: string): TaskState | null {
+  try {
+    return readTaskState(root, taskId);
+  } catch (err) {
+    if (err instanceof WorkbenchError && err.code === "not_found") return null;
+    throw err;
+  }
+}
+
+export function rebuildTaskIndex(root: string, existingDiffStats?: Map<string, TaskDiffStats>): TaskIndexFile {
+  const dir = tasksRootDir(root);
+  const entries: TaskIndexEntry[] = [];
+  if (fs.existsSync(dir)) {
+    for (const dirent of listDirSafe(dir)) {
+      if (!dirent.isDirectory() || !TASK_ID_RE.test(dirent.name)) continue;
+      try {
+        const state = readTaskState(root, dirent.name);
+        const stats = existingDiffStats?.get(state.id) ?? { additions: 0, deletions: 0, filesChanged: 0 };
+        entries.push(toTaskIndexEntry(root, state, stats));
+      } catch {
+        // Skip unreadable or non-v7 task directories during rebuild.
+      }
+    }
+  }
+  entries.sort((a, b) => b.updatedAt - a.updatedAt);
+  const indexFile: TaskIndexFile = { schemaVersion: SCHEMA_VERSION, tasks: entries };
+  if (fs.existsSync(workbenchDir(root))) {
+    atomicWriteJson(tasksIndexPath(root), indexFile);
+  }
+  return indexFile;
+}
+
+export function readTaskIndex(root: string): TaskIndexFile {
+  const idxPath = tasksIndexPath(root);
+  if (!fs.existsSync(idxPath)) {
+    return rebuildTaskIndex(root);
+  }
+  try {
+    const raw = readJsonStrict<unknown>(idxPath, 1024 * 1024);
+    return validateTaskIndex(raw);
+  } catch {
+    return rebuildTaskIndex(root);
+  }
+}
+
+function upsertIndexEntryUnlocked(root: string, state: TaskState, diffStats?: TaskDiffStats): void {
+  const current = readTaskIndex(root);
+  const prev = current.tasks.find((item) => item.id === state.id);
+  const nextEntry = toTaskIndexEntry(root, state, diffStats ?? prev?.diffStats ?? { additions: 0, deletions: 0, filesChanged: 0 });
+  const nextTasks = [nextEntry, ...current.tasks.filter((item) => item.id !== state.id)].sort(
+    (a, b) => b.updatedAt - a.updatedAt,
+  );
+  atomicWriteJson(tasksIndexPath(root), { schemaVersion: SCHEMA_VERSION, tasks: nextTasks } satisfies TaskIndexFile);
+}
+
+function removeIndexEntryUnlocked(root: string, taskId: string): void {
+  const current = readTaskIndex(root);
+  const nextTasks = current.tasks.filter((item) => item.id !== taskId);
+  atomicWriteJson(tasksIndexPath(root), { schemaVersion: SCHEMA_VERSION, tasks: nextTasks } satisfies TaskIndexFile);
+}
+
+export async function createTaskRecord(
+  root: string,
+  state: TaskState,
+  initialPlanMarkdown?: string | null,
+): Promise<TaskState> {
+  const base = canonicalRoot(root);
+  return withProjectWriteLock(base, () => {
+    const validated = validateTaskState(state);
+    fs.mkdirSync(taskDir(base, validated.id), { recursive: true });
+    atomicWriteJson(taskJsonPath(base, validated.id), validated);
+    if (initialPlanMarkdown !== undefined && initialPlanMarkdown !== null) {
+      writeTaskPlanMarkdown(base, validated.id, initialPlanMarkdown);
+    }
+    upsertIndexEntryUnlocked(base, validated);
+    return validated;
+  });
+}
+
+export async function mutateTask(
+  root: string,
+  taskId: string,
+  expectedRevision: number | undefined,
+  mutator: (
+    current: TaskState,
+    now: number,
+  ) =>
+    | { state: TaskState; planMarkdown?: string | null; diffStats?: TaskDiffStats }
+    | Promise<{ state: TaskState; planMarkdown?: string | null; diffStats?: TaskDiffStats }>,
+): Promise<TaskState> {
+  const base = canonicalRoot(root);
+  assertTaskId(taskId);
+  return withProjectWriteLock(base, async () => {
+    const current = readTaskState(base, taskId);
+    if (expectedRevision !== undefined && current.revision !== expectedRevision) {
+      throw new WorkbenchError("revision_conflict", `任务 ${taskId} 已被其他操作更新，请刷新后重试`, {
+        expectedRevision,
+        actualRevision: current.revision,
+      });
+    }
+    const now = Date.now();
+    const res = await mutator(current, now);
+    const next: TaskState = validateTaskState({
+      ...res.state,
+      revision: current.revision + 1,
+      updatedAt: Math.max(now, res.state.updatedAt ?? now),
+    });
+    atomicWriteJson(taskJsonPath(base, taskId), next);
+    if (res.planMarkdown === null) {
+      deleteTaskPlanMarkdown(base, taskId);
+    } else if (typeof res.planMarkdown === "string") {
+      writeTaskPlanMarkdown(base, taskId, res.planMarkdown);
+    }
+    upsertIndexEntryUnlocked(base, next, res.diffStats);
+    return next;
+  });
+}
+
+export async function updateTaskIndexDiffStats(
+  root: string,
+  taskId: string,
+  diffStats: TaskDiffStats,
+): Promise<void> {
+  const base = canonicalRoot(root);
+  assertTaskId(taskId);
+  await withProjectWriteLock(base, () => {
+    const current = readTaskIndex(base);
+    const idx = current.tasks.findIndex((item) => item.id === taskId);
+    if (idx === -1) return;
+    const prev = current.tasks[idx]!;
+    if (
+      prev.diffStats.additions === diffStats.additions &&
+      prev.diffStats.deletions === diffStats.deletions &&
+      prev.diffStats.filesChanged === diffStats.filesChanged
+    ) {
+      return;
+    }
+    const updated = [...current.tasks];
+    updated[idx] = { ...prev, diffStats };
+    atomicWriteJson(tasksIndexPath(base), { schemaVersion: SCHEMA_VERSION, tasks: updated } satisfies TaskIndexFile);
+  });
+}
+
+export async function deleteTaskRecord(root: string, taskId: string): Promise<void> {
+  const base = canonicalRoot(root);
+  assertTaskId(taskId);
+  await withProjectWriteLock(base, () => {
+    const dir = taskDir(base, taskId);
+    if (fs.existsSync(dir)) {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+    removeIndexEntryUnlocked(base, taskId);
+  });
+}

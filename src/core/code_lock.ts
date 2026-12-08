@@ -6,7 +6,7 @@ export type CodeRootLockMode = "read" | "write";
 
 export interface CodeRootLockOwner {
   kind: string;
-  requirementId?: string;
+  taskId?: string;
   runId?: string;
 }
 
@@ -33,7 +33,7 @@ interface RootLockBucket {
 const rootBuckets = new Map<string, RootLockBucket>();
 
 function formatOwner(owner: CodeRootLockOwner): string {
-  const parts = [owner.requirementId, owner.kind].filter(Boolean);
+  const parts = [owner.taskId, owner.kind].filter(Boolean);
   return parts.length > 0 ? parts.join(" / ") : "unknown";
 }
 

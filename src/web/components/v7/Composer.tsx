@@ -1,0 +1,676 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  ArrowUp,
+  AtSign,
+  ChevronDown,
+  CornerDownRight,
+  Cpu,
+  FileCode2,
+  GitBranch,
+  ListPlus,
+  Loader2,
+  Paperclip,
+  Shield,
+  Sparkles,
+  Square,
+  Zap,
+} from "lucide-react";
+import {
+  LARGE_PASTE_THRESHOLD_BYTES,
+  type DiscoveredSkill,
+  type ModelTarget,
+  type PendingApprovalItem,
+  type PendingElicitationItem,
+  type QueuedTurn,
+  type TaskInteractionMode,
+  type TaskPermissionMode,
+  type TaskTier,
+} from "../../../core/types.ts";
+import { api, type LiveRunInfo } from "../../api.ts";
+import { invalidateProjectTasks, useHubStateQuery, useProjectQuery, useTaskFilesQuery } from "../../queries.ts";
+import { EMPTY_DRAFT, useDraftStore } from "../../stores/draftStore.ts";
+import { useUiStore } from "../../stores/uiStore.ts";
+import { Button } from "../ui/button.tsx";
+import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu.tsx";
+import { ComposerDock } from "./ComposerDock.tsx";
+
+interface SlashEntry {
+  kind: "command" | "skill";
+  id: string;
+  label: string;
+  description: string;
+  insertText?: string;
+}
+
+const CORE_SLASH_COMMANDS: SlashEntry[] = [
+  { kind: "command", id: "plan", label: "/plan", description: "只读规划模式，产出或更新 plan.md", insertText: "/plan " },
+  { kind: "command", id: "review", label: "/review", description: "调度异构 Reviewer 独立审查当前 Worktree Diff", insertText: "/review" },
+  { kind: "command", id: "check", label: "/check", description: "立即运行项目 Checks（零 LLM 消耗）", insertText: "/check" },
+  { kind: "command", id: "compact", label: "/compact", description: "收敛压缩上下文并在新会话继续", insertText: "/compact" },
+];
+
+const PERMISSION_LABELS: Record<TaskPermissionMode, string> = {
+  sandbox_auto: "沙箱自动",
+  supervised: "每步确认",
+  full_access: "完全放行",
+};
+
+export function Composer({
+  projectId,
+  taskId,
+  taskMode,
+  taskPermissionMode,
+  taskTier,
+  taskClosed,
+  activeRun,
+  queuedTurns,
+  pendingApprovals,
+  pendingElicitations,
+}: {
+  projectId: string | null;
+  taskId: string | null;
+  taskMode: TaskInteractionMode;
+  taskPermissionMode: TaskPermissionMode;
+  taskTier: TaskTier;
+  taskClosed: boolean;
+  activeRun: LiveRunInfo | null;
+  queuedTurns: QueuedTurn[];
+  pendingApprovals: PendingApprovalItem[];
+  pendingElicitations: PendingElicitationItem[];
+}) {
+  const draftKey = taskId ?? `__new__:${projectId ?? "__local__"}`;
+  const draft = useDraftStore((s) => s.draftsByKey[draftKey] ?? EMPTY_DRAFT);
+  const patchDraft = useDraftStore((s) => s.patchDraft);
+  const addMention = useDraftStore((s) => s.addMention);
+  const removeMention = useDraftStore((s) => s.removeMention);
+  const addAttachments = useDraftStore((s) => s.addAttachments);
+  const removeAttachment = useDraftStore((s) => s.removeAttachment);
+  const clearAfterSend = useDraftStore((s) => s.clearAfterSend);
+
+  const selectTask = useUiStore((s) => s.selectTask);
+  const showToast = useUiStore((s) => s.showToast);
+
+  const { data: hub } = useHubStateQuery();
+  const { data: projectData } = useProjectQuery(projectId);
+  const skills: DiscoveredSkill[] = projectData?.skills ?? [];
+
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const [slashQuery, setSlashQuery] = useState<string | null>(null);
+  const [mentionQuery, setMentionQuery] = useState<string | null>(null);
+  const [menuIdx, setMenuIdx] = useState(0);
+
+  const effectiveMode: TaskInteractionMode = taskId ? taskMode : draft.mode;
+  const effectivePerm: TaskPermissionMode = taskId ? taskPermissionMode : draft.permissionMode;
+  const effectiveTier: TaskTier = taskId ? taskTier : draft.tier;
+  const isRunning = Boolean(activeRun && activeRun.status === "running");
+  const canSteer = Boolean(isRunning && activeRun?.capabilities?.steerMode && activeRun.capabilities.steerMode !== "none");
+
+  const { data: filesData } = useTaskFilesQuery(projectId, taskId, mentionQuery ?? "", mentionQuery !== null && Boolean(taskId));
+  const mentionFiles = filesData?.files ?? [];
+
+  const slashItems = useMemo<SlashEntry[]>(() => {
+    if (slashQuery === null) return [];
+    const q = slashQuery.trim().toLowerCase();
+    const skillEntries: SlashEntry[] = skills.map((s) => ({
+      kind: "skill",
+      id: s.name,
+      label: `/${s.name}`,
+      description: s.description || `${s.source === "project" ? "项目" : "全局"} Skill`,
+    }));
+    const all = [...CORE_SLASH_COMMANDS, ...skillEntries];
+    return q ? all.filter((item) => item.id.toLowerCase().includes(q) || item.description.toLowerCase().includes(q)) : all;
+  }, [skills, slashQuery]);
+
+  const modelChoices = useMemo<Array<{ label: string; target: ModelTarget }>>(() => {
+    const out: Array<{ label: string; target: ModelTarget }> = [];
+    for (const h of hub?.harnesses ?? []) {
+      if (!h.installed) continue;
+      for (const m of h.models.slice(0, 8)) {
+        out.push({ label: `${h.id}/${m.id}`, target: { harness: h.id, model: m.id } });
+      }
+    }
+    return out;
+  }, [hub?.harnesses]);
+
+  // Auto-resize textarea height cleanly.
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 220)}px`;
+  }, [draft.text]);
+
+  const handleUploadFiles = async (files: File[]) => {
+    if (files.length === 0) return;
+    setUploading(true);
+    try {
+      const res = await api.uploadFiles(files);
+      addAttachments(draftKey, res.attachments);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "上传附件失败", "error");
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const handleModeChange = async (next: TaskInteractionMode) => {
+    patchDraft(draftKey, { mode: next });
+    if (taskId) {
+      await api.updateTask(taskId, { mode: next }, projectId).catch(() => {});
+      invalidateProjectTasks(projectId, taskId);
+    }
+  };
+
+  const handlePermissionChange = async (next: TaskPermissionMode) => {
+    patchDraft(draftKey, { permissionMode: next });
+    if (taskId) {
+      await api.updateTask(taskId, { permissionMode: next }, projectId).catch(() => {});
+      invalidateProjectTasks(projectId, taskId);
+    }
+  };
+
+  const handleTierChange = async (next: TaskTier) => {
+    patchDraft(draftKey, { tier: next, runnerOverride: null });
+    if (taskId) {
+      await api.updateTask(taskId, { tier: next }, projectId).catch(() => {});
+      invalidateProjectTasks(projectId, taskId);
+    }
+  };
+
+  const submitMessage = async (opts: { dispatch?: "send" | "steer" | "queue"; stayNewAfterCreate?: boolean } = {}) => {
+    const text = draft.text.trim();
+    if (!text || submitting || taskClosed) return;
+    setSubmitting(true);
+    try {
+      const stagedAttachmentIds = draft.attachments.map((a) => a.id);
+      if (!taskId) {
+        const res = await api.createTask(
+          {
+            initialPrompt: text,
+            mode: draft.mode,
+            permissionMode: draft.permissionMode,
+            tier: draft.tier,
+            useWorktree: draft.useWorktree,
+            stagedAttachmentIds,
+            mentions: draft.mentions,
+            runnerOverride: draft.runnerOverride ?? undefined,
+            skillName: draft.skillName ?? undefined,
+          },
+          projectId,
+        );
+        clearAfterSend(draftKey);
+        invalidateProjectTasks(projectId, res.detail.state.id);
+        if (opts.stayNewAfterCreate) {
+          showToast(`已在后台启动：${res.detail.state.title}`, "success");
+        } else {
+          selectTask(res.detail.state.id, projectId);
+        }
+      } else {
+        const dispatchMode = opts.dispatch ?? (isRunning ? "queue" : "send");
+        const res = await api.dispatchTurn(
+          taskId,
+          {
+            text,
+            mode: effectiveMode,
+            stagedAttachmentIds,
+            mentions: draft.mentions,
+            runnerOverride: draft.runnerOverride ?? undefined,
+            skillName: draft.skillName ?? undefined,
+            dispatch: dispatchMode,
+          },
+          projectId,
+        );
+        clearAfterSend(draftKey);
+        invalidateProjectTasks(projectId, taskId);
+        if (res.result.kind === "queued") {
+          showToast("已加入待发队列，本轮结束后自动执行", "info");
+        } else if (res.result.kind === "steered") {
+          showToast("已实时插话引导当前任务", "info");
+        }
+      }
+      setSlashQuery(null);
+      setMentionQuery(null);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "发送失败", "error");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleStop = async () => {
+    if (!taskId) return;
+    try {
+      await api.stopTask(taskId, activeRun?.id, projectId);
+      invalidateProjectTasks(projectId, taskId);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "停止失败", "error");
+    }
+  };
+
+  const onTextChange = (val: string) => {
+    patchDraft(draftKey, { text: val });
+    // Detect leading /command
+    const slashMatch = /^\/([^\s/]{0,32})$/.exec(val);
+    if (slashMatch) {
+      setSlashQuery(slashMatch[1]!);
+      setMentionQuery(null);
+      setMenuIdx(0);
+      return;
+    }
+    setSlashQuery(null);
+
+    // Detect @file mention
+    const atMatch = /(?:^|[\s([{"'`])@([^\s@]{0,40})$/.exec(val);
+    if (atMatch && taskId) {
+      setMentionQuery(atMatch[1]!);
+      setMenuIdx(0);
+    } else {
+      setMentionQuery(null);
+    }
+  };
+
+  const applySlashEntry = (entry: SlashEntry) => {
+    setSlashQuery(null);
+    if (entry.kind === "skill") {
+      patchDraft(draftKey, { skillName: entry.id, text: "" });
+    } else {
+      patchDraft(draftKey, { text: entry.insertText ?? `/${entry.id} ` });
+    }
+    textareaRef.current?.focus();
+  };
+
+  const applyFileMention = (filePath: string) => {
+    const cleaned = draft.text.replace(/(^|[\s([{"'`])@[^\s@]{0,40}$/, "$1");
+    patchDraft(draftKey, { text: cleaned });
+    addMention(draftKey, { path: filePath });
+    setMentionQuery(null);
+    textareaRef.current?.focus();
+  };
+
+  const modelLabel = draft.runnerOverride
+    ? `${draft.runnerOverride.harness}/${draft.runnerOverride.model}`
+    : effectiveTier === "sota"
+      ? "SOTA 旗舰"
+      : "主力路由";
+
+  return (
+    <div className="shrink-0 px-4 pb-4 pt-1 sm:px-8">
+      <div
+        data-testid="v7-composer"
+        className="relative mx-auto w-full max-w-3xl rounded-2xl border border-border bg-card shadow-xs transition-shadow focus-within:border-foreground/25 focus-within:shadow-sm"
+      >
+        {/* Slash Command / Skill Popover Menu */}
+        {slashQuery !== null && slashItems.length > 0 && (
+          <div
+            data-testid="composer-slash-menu"
+            className="absolute right-2 bottom-full left-2 z-30 mb-1.5 max-h-60 overflow-y-auto rounded-xl border border-border bg-popover p-1 shadow-lg"
+          >
+            {slashItems.map((item, idx) => (
+              <button
+                key={`${item.kind}:${item.id}`}
+                type="button"
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  applySlashEntry(item);
+                }}
+                className={`flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-1.5 text-left text-xs ${
+                  idx === menuIdx ? "bg-accent text-foreground" : "hover:bg-accent/60"
+                }`}
+              >
+                <div className="flex items-center gap-2 font-mono font-medium">
+                  {item.kind === "skill" && <Sparkles className="size-3 text-blue-500" />}
+                  <span>{item.label}</span>
+                </div>
+                <span className="truncate text-muted-foreground">{item.description}</span>
+              </button>
+            ))}
+          </div>
+        )}
+
+        {/* @File Fuzzy Mention Popover Menu */}
+        {mentionQuery !== null && taskId && (
+          <div
+            data-testid="composer-mention-menu"
+            className="absolute right-2 bottom-full left-2 z-30 mb-1.5 max-h-56 overflow-y-auto rounded-xl border border-border bg-popover p-1 shadow-lg"
+          >
+            {mentionFiles.length === 0 ? (
+              <div className="px-2.5 py-1.5 text-xs text-muted-foreground">未找到匹配文件</div>
+            ) : (
+              mentionFiles.map((fp, idx) => (
+                <button
+                  key={fp}
+                  type="button"
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    applyFileMention(fp);
+                  }}
+                  className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left font-mono text-xs ${
+                    idx === menuIdx ? "bg-accent text-foreground" : "hover:bg-accent/60"
+                  }`}
+                >
+                  <FileCode2 className="size-3.5 shrink-0 text-muted-foreground" />
+                  <span className="truncate">{fp}</span>
+                </button>
+              ))
+            )}
+          </div>
+        )}
+
+        {/* Layer 1: Dynamic Dock (empty when idle!) */}
+        <ComposerDock
+          projectId={projectId}
+          taskId={taskId}
+          pendingApprovals={pendingApprovals}
+          pendingElicitations={pendingElicitations}
+          queuedTurns={queuedTurns}
+          attachments={draft.attachments}
+          mentions={draft.mentions}
+          skillName={draft.skillName}
+          onRemoveAttachment={(id) => removeAttachment(draftKey, id)}
+          onRemoveMention={(fp) => removeMention(draftKey, fp)}
+          onClearSkill={() => patchDraft(draftKey, { skillName: null })}
+        />
+
+        {/* Layer 2: Pure Textarea Editor */}
+        <div className="px-3.5 pt-3 pb-1.5">
+          <textarea
+            ref={textareaRef}
+            id="v7-composer-input"
+            data-testid="composer-input"
+            rows={2}
+            disabled={taskClosed}
+            value={draft.text}
+            onChange={(e) => onTextChange(e.target.value)}
+            placeholder={
+              taskClosed
+                ? "任务已关闭（如需继续请先在左栏重新打开）"
+                : isRunning
+                  ? canSteer
+                    ? "输入下一条指令（Enter 排队 · Cmd/Ctrl+Enter 立即插话）..."
+                    : "输入下一条指令（Enter 加入待发队列）..."
+                  : effectiveMode === "plan"
+                    ? "Plan 只读模式：讨论方案、梳理架构，回车继续（Shift+Tab 切回 Auto）..."
+                    : "描述需求、问题，或输入 /plan /review /check、@文件..."
+            }
+            onPaste={(e) => {
+              const files = Array.from(e.clipboardData?.files ?? []);
+              if (files.length > 0) {
+                e.preventDefault();
+                void handleUploadFiles(files);
+                return;
+              }
+              const pasted = e.clipboardData?.getData("text/plain") ?? "";
+              if (new Blob([pasted]).size > LARGE_PASTE_THRESHOLD_BYTES) {
+                e.preventDefault();
+                const file = new File([pasted], `paste-${Date.now().toString(36)}.txt`, { type: "text/plain" });
+                void handleUploadFiles([file]);
+                showToast("超大粘贴内容已自动转为文本附件", "info");
+              }
+            }}
+            onKeyDown={(e) => {
+              // Shift+Tab toggles Auto / Plan mode
+              if (e.key === "Tab" && e.shiftKey) {
+                e.preventDefault();
+                void handleModeChange(effectiveMode === "plan" ? "auto" : "plan");
+                return;
+              }
+              // Slash or @file menu keyboard nav
+              if (slashQuery !== null && slashItems.length > 0) {
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  setSlashQuery(null);
+                  return;
+                }
+                if (e.key === "ArrowDown") {
+                  e.preventDefault();
+                  setMenuIdx((i) => (i + 1) % slashItems.length);
+                  return;
+                }
+                if (e.key === "ArrowUp") {
+                  e.preventDefault();
+                  setMenuIdx((i) => (i - 1 + slashItems.length) % slashItems.length);
+                  return;
+                }
+                if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) {
+                  e.preventDefault();
+                  applySlashEntry(slashItems[Math.min(menuIdx, slashItems.length - 1)]!);
+                  return;
+                }
+              }
+              if (mentionQuery !== null && mentionFiles.length > 0) {
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  setMentionQuery(null);
+                  return;
+                }
+                if (e.key === "ArrowDown") {
+                  e.preventDefault();
+                  setMenuIdx((i) => (i + 1) % mentionFiles.length);
+                  return;
+                }
+                if (e.key === "ArrowUp") {
+                  e.preventDefault();
+                  setMenuIdx((i) => (i - 1 + mentionFiles.length) % mentionFiles.length);
+                  return;
+                }
+                if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) {
+                  e.preventDefault();
+                  applyFileMention(mentionFiles[Math.min(menuIdx, mentionFiles.length - 1)]!);
+                  return;
+                }
+              }
+
+              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                const mod = e.metaKey || e.ctrlKey;
+                if (!taskId && mod && e.altKey) {
+                  void submitMessage({ stayNewAfterCreate: true });
+                } else if (isRunning) {
+                  void submitMessage({ dispatch: mod && canSteer ? "steer" : "queue" });
+                } else {
+                  void submitMessage({ dispatch: "send" });
+                }
+              }
+            }}
+            className="w-full resize-none bg-transparent text-[14px] leading-relaxed text-foreground placeholder:text-muted-foreground/75 outline-none"
+          />
+        </div>
+
+        {/* Layer 3: Minimal 4-Control Footer */}
+        <div className="flex items-center justify-between gap-2 px-2.5 pb-2.5 pt-1">
+          <div className="flex flex-wrap items-center gap-1">
+            {/* 1. Auto / Plan Mode Pill */}
+            <button
+              type="button"
+              data-testid="composer-mode-toggle"
+              title="切换 Auto / Plan 只读模式 (Shift+Tab)"
+              onClick={() => void handleModeChange(effectiveMode === "plan" ? "auto" : "plan")}
+              className={`inline-flex h-7 items-center gap-1 rounded-lg px-2 text-xs font-medium transition-colors ${
+                effectiveMode === "plan"
+                  ? "bg-blue-500/15 text-blue-700 dark:text-blue-300"
+                  : "text-muted-foreground hover:bg-accent hover:text-foreground"
+              }`}
+            >
+              <span>{effectiveMode === "plan" ? "Plan" : "Auto"}</span>
+            </button>
+
+            {/* 2. Model / Tier Picker Pill */}
+            <Menu>
+              <MenuTrigger
+                render={
+                  <button
+                    type="button"
+                    data-testid="composer-model-btn"
+                    className="inline-flex h-7 max-w-[190px] items-center gap-1 rounded-lg px-2 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                  >
+                    {effectiveTier === "sota" ? (
+                      <Zap className="size-3.5 shrink-0 text-amber-500" />
+                    ) : (
+                      <Cpu className="size-3.5 shrink-0" />
+                    )}
+                    <span className="truncate">{modelLabel}</span>
+                    <ChevronDown className="size-3 shrink-0 opacity-70" />
+                  </button>
+                }
+              />
+              <MenuPopup align="start" side="top" sideOffset={6} className="max-h-72 min-w-52 overflow-y-auto">
+                <MenuItem nativeButton onClick={() => void handleTierChange("standard")} render={<button type="button" />}>
+                  <Cpu className="size-3.5" />
+                  <span>主力路由（defaultLead）</span>
+                </MenuItem>
+                <MenuItem nativeButton onClick={() => void handleTierChange("sota")} render={<button type="button" />}>
+                  <Zap className="size-3.5 text-amber-500" />
+                  <span>SOTA 旗舰（sotaLead）</span>
+                </MenuItem>
+                {modelChoices.length > 0 && <MenuSeparator />}
+                {modelChoices.map((choice) => (
+                  <MenuItem
+                    key={choice.label}
+                    nativeButton
+                    onClick={() => patchDraft(draftKey, { runnerOverride: choice.target })}
+                    render={<button type="button" />}
+                  >
+                    <span className="truncate font-mono text-xs">{choice.label}</span>
+                  </MenuItem>
+                ))}
+              </MenuPopup>
+            </Menu>
+
+            {/* 3. Permission Mode Pill */}
+            <Menu>
+              <MenuTrigger
+                render={
+                  <button
+                    type="button"
+                    data-testid="composer-perm-btn"
+                    className="inline-flex h-7 items-center gap-1 rounded-lg px-2 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                  >
+                    <Shield className="size-3.5 shrink-0" />
+                    <span>{PERMISSION_LABELS[effectivePerm]}</span>
+                  </button>
+                }
+              />
+              <MenuPopup align="start" side="top" sideOffset={6} className="min-w-44">
+                {(["sandbox_auto", "supervised", "full_access"] as const).map((pm) => (
+                  <MenuItem
+                    key={pm}
+                    nativeButton
+                    onClick={() => void handlePermissionChange(pm)}
+                    render={<button type="button" />}
+                  >
+                    <span>{PERMISSION_LABELS[pm]}</span>
+                  </MenuItem>
+                ))}
+              </MenuPopup>
+            </Menu>
+
+            {/* New-task Worktree Toggle */}
+            {!taskId && (
+              <button
+                type="button"
+                title="是否为新任务分配独立 Git Worktree 沙箱"
+                onClick={() => patchDraft(draftKey, { useWorktree: !draft.useWorktree })}
+                className={`inline-flex h-7 items-center gap-1 rounded-lg px-2 text-xs transition-colors ${
+                  draft.useWorktree
+                    ? "text-emerald-700 hover:bg-emerald-500/10 dark:text-emerald-400"
+                    : "text-muted-foreground hover:bg-accent"
+                }`}
+              >
+                <GitBranch className="size-3.5" />
+                <span>{draft.useWorktree ? "Worktree" : "主目录"}</span>
+              </button>
+            )}
+
+            {/* Utility icons: Attach & @File */}
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              hidden
+              onChange={(e) => void handleUploadFiles(Array.from(e.target.files ?? []))}
+            />
+            <button
+              type="button"
+              title="添加附件"
+              disabled={uploading || taskClosed}
+              onClick={() => fileInputRef.current?.click()}
+              className="inline-flex size-7 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-40"
+            >
+              {uploading ? <Loader2 className="size-3.5 animate-spin" /> : <Paperclip className="size-3.5" />}
+            </button>
+            {taskId && (
+              <button
+                type="button"
+                title="引用 Worktree 文件 (@)"
+                disabled={taskClosed}
+                onClick={() => {
+                  const next = `${draft.text}${draft.text && !/\s$/.test(draft.text) ? " " : ""}@`;
+                  patchDraft(draftKey, { text: next });
+                  setMentionQuery("");
+                  textareaRef.current?.focus();
+                }}
+                className="inline-flex size-7 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-40"
+              >
+                <AtSign className="size-3.5" />
+              </button>
+            )}
+          </div>
+
+          {/* Single Right Action Group: Send / Stop / Steer+Queue */}
+          <div className="flex items-center gap-1.5">
+            {isRunning && draft.text.trim() ? (
+              <>
+                {canSteer && (
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    disabled={submitting}
+                    data-testid="composer-steer-btn"
+                    title="立即插话引导 (Cmd/Ctrl+Enter)"
+                    onClick={() => void submitMessage({ dispatch: "steer" })}
+                  >
+                    <CornerDownRight className="size-3.5" />
+                    <span>插话</span>
+                  </Button>
+                )}
+                <Button
+                  size="xs"
+                  disabled={submitting}
+                  data-testid="composer-queue-btn"
+                  title="加入待发队列 (Enter)"
+                  onClick={() => void submitMessage({ dispatch: "queue" })}
+                >
+                  <ListPlus className="size-3.5" />
+                  <span>排队</span>
+                </Button>
+              </>
+            ) : isRunning ? (
+              <Button
+                size="icon-sm"
+                variant="destructive"
+                data-testid="composer-stop-btn"
+                title="停止运行"
+                onClick={() => void handleStop()}
+              >
+                <Square className="size-3.5" />
+              </Button>
+            ) : (
+              <Button
+                size="icon-sm"
+                disabled={submitting || !draft.text.trim() || taskClosed}
+                data-testid="composer-send-btn"
+                title="发送 (Enter)"
+                onClick={() => void submitMessage({ dispatch: "send" })}
+              >
+                {submitting ? <Loader2 className="size-3.5 animate-spin" /> : <ArrowUp className="size-4" />}
+              </Button>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

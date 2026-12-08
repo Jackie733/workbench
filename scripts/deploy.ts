@@ -130,7 +130,7 @@ async function deployLocked(requested: { port?: number; host?: string }, signal:
 
   for (const relative of [
     "package.json", "bun.lock", "src/cli/index.ts", "src/cli/service.ts",
-    "src/server/index.ts", "src/mcp/server.ts", "src/web/index.html", "src/web/app.tsx", "src/web/styles.css",
+    "src/server/index.ts", "src/core/task_engine.ts", "src/web/index.html", "src/web/app.tsx", "src/web/styles.css",
   ]) {
     const file = path.join(SOURCE_ROOT, relative);
     fs.accessSync(file, fs.constants.R_OK);

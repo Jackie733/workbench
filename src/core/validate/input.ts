@@ -1,17 +1,16 @@
 import { WorkbenchError } from "../errors.ts";
-import { CONTROL_CHARS, LONE_SURROGATE, isRecord, isSafeText, TOKEN_ID_RE, isSafeInt } from "./primitives.ts";
-import { MAX_TITLE_CHARS, MAX_REASON_CHARS, MAX_CRITERIA, MAX_SPEC_BYTES, MAX_DESIGN_BYTES, MAX_HANDOFF_BYTES } from "../types/shared.ts";
-import type { CriterionInput, Criterion, CriterionKind, DecisionItem, DecisionOption } from "../types/requirement.ts";
+import { CONTROL_CHARS, LONE_SURROGATE, isSafeText } from "./primitives.ts";
+import { MAX_HANDOFF_BYTES, MAX_PLAN_BYTES, MAX_REASON_CHARS, MAX_TITLE_CHARS } from "../types/shared.ts";
 
-/** Derives a clean single-line title from raw goal markdown if the user omitted a title. */
-export function deriveTitleFromGoal(goal: string): string {
+/** Derives a clean single-line title from raw user prompt text. */
+export function deriveTitleFromPrompt(text: string): string {
   const firstNonEmpty =
-    goal
+    text
       .split(/\r?\n/)
-      .map((line) => line.replace(/^#+\s*/, "").trim())
+      .map((line) => line.replace(/^#+\s*/, "").replace(/^\/[a-z]+\s*/i, "").trim())
       .find((line) => line.length > 0) ?? "";
   if (!firstNonEmpty) {
-    throw new WorkbenchError("invalid_input", "需求目标不能为空");
+    return "新任务";
   }
   const chars = Array.from(firstNonEmpty);
   return chars.length <= 60 ? firstNonEmpty : `${chars.slice(0, 57).join("").trimEnd()}...`;
@@ -20,11 +19,11 @@ export function deriveTitleFromGoal(goal: string): string {
 export function normalizeTitle(title: string): string {
   const clean = title.replace(/\s+/g, " ").trim();
   if (!clean) {
-    throw new WorkbenchError("invalid_input", "需求标题不能为空");
+    throw new WorkbenchError("invalid_input", "任务标题不能为空");
   }
   const chars = Array.from(clean);
   if (chars.length > MAX_TITLE_CHARS || CONTROL_CHARS.test(clean) || LONE_SURROGATE.test(clean)) {
-    throw new WorkbenchError("invalid_input", `需求标题无效或超过 ${MAX_TITLE_CHARS} 字符`);
+    throw new WorkbenchError("invalid_input", `任务标题无效或超过 ${MAX_TITLE_CHARS} 字符`);
   }
   return clean;
 }
@@ -40,142 +39,12 @@ export function normalizeReason(reason: string, label = "原因"): string {
   return clean;
 }
 
-export function normalizeCriteria(inputs: CriterionInput[]): Criterion[] {
-  if (!Array.isArray(inputs) || inputs.length > MAX_CRITERIA) {
-    throw new WorkbenchError("invalid_input", `验收条件数量不能超过 ${MAX_CRITERIA} 条`);
-  }
-  const usedIds = new Set<string>();
-  const result: Criterion[] = [];
-  for (let i = 0; i < inputs.length; i++) {
-    const raw = inputs[i] as unknown as Record<string, unknown>;
-    if (!isRecord(raw) || !isSafeText(raw.description, 1000)) {
-      throw new WorkbenchError("invalid_input", `第 ${i + 1} 条验收条件描述无效`);
-    }
-    const id = typeof raw.id === "string" && raw.id.trim() ? raw.id.trim() : `AC-${i + 1}`;
-    if (!TOKEN_ID_RE.test(id)) {
-      throw new WorkbenchError("invalid_input", `验收条件 ID 格式无效: ${id}`);
-    }
-    if (usedIds.has(id)) {
-      throw new WorkbenchError("invalid_input", `验收条件 ID 重复: ${id}`);
-    }
-    usedIds.add(id);
-    const rawKind =
-      raw.kind === "manual" || raw.type === "manual" || raw.manual === true
-        ? "manual"
-        : raw.kind === "command" || raw.type === "command"
-          ? "command"
-          : undefined;
-    const item: Criterion = {
-      id,
-      description: raw.description.trim(),
-      required: raw.required === undefined ? true : Boolean(raw.required),
-      ...(rawKind ? { kind: rawKind as CriterionKind } : {}),
-    };
-    if (rawKind !== "manual" && typeof raw.command === "string" && raw.command.trim().length > 0) {
-      if (!isSafeText(raw.command, 512)) {
-        throw new WorkbenchError("invalid_input", `验收条件 ${id} 的验证命令无效或过长`);
-      }
-      item.command = raw.command.trim();
-    }
-    if (typeof raw.steps === "string" && raw.steps.trim().length > 0) {
-      if (!isSafeText(raw.steps, 1000)) {
-        throw new WorkbenchError("invalid_input", `验收条件 ${id} 的人工检查步骤无效或过长`);
-      }
-      item.steps = raw.steps.trim();
-      if (!item.kind && !item.command) {
-        item.kind = "manual";
-      }
-    }
-    if (raw.systemInjected === true) {
-      item.systemInjected = true;
-    }
-    result.push(item);
-  }
-  return result;
-}
-
-export const MAX_DECISION_ITEMS = 12;
-
-export function normalizeDecisionItems(inputs: unknown): DecisionItem[] {
-  if (!Array.isArray(inputs) || inputs.length > MAX_DECISION_ITEMS) {
-    throw new WorkbenchError("invalid_input", `待拍板决策数量不能超过 ${MAX_DECISION_ITEMS} 项`);
-  }
-  const usedIds = new Set<string>();
-  const result: DecisionItem[] = [];
-  for (let i = 0; i < inputs.length; i++) {
-    const raw = inputs[i];
-    if (!isRecord(raw) || !isSafeText(raw.question, 600)) {
-      throw new WorkbenchError("invalid_input", `第 ${i + 1} 项决策问题无效`);
-    }
-    const id = typeof raw.id === "string" && raw.id.trim() ? raw.id.trim() : `D-${i + 1}`;
-    if (!TOKEN_ID_RE.test(id)) {
-      throw new WorkbenchError("invalid_input", `决策 ID 格式无效: ${id}`);
-    }
-    if (usedIds.has(id)) {
-      throw new WorkbenchError("invalid_input", `决策 ID 重复: ${id}`);
-    }
-    usedIds.add(id);
-
-    if (!Array.isArray(raw.options) || raw.options.length < 2 || raw.options.length > 4) {
-      throw new WorkbenchError("invalid_input", `决策 ${id} 必须提供 2 到 4 个选项`);
-    }
-    const usedOptIds = new Set<string>();
-    const options: DecisionOption[] = [];
-    for (let j = 0; j < raw.options.length; j++) {
-      const opt = raw.options[j];
-      if (!isRecord(opt) || !isSafeText(opt.label, 300)) {
-        throw new WorkbenchError("invalid_input", `决策 ${id} 第 ${j + 1} 个选项标题无效`);
-      }
-      const optId = typeof opt.id === "string" && opt.id.trim() ? opt.id.trim() : `opt-${j + 1}`;
-      if (!TOKEN_ID_RE.test(optId) || usedOptIds.has(optId)) {
-        throw new WorkbenchError("invalid_input", `决策 ${id} 选项 ID 无效或重复: ${optId}`);
-      }
-      usedOptIds.add(optId);
-      const option: DecisionOption = {
-        id: optId,
-        label: opt.label.trim(),
-        ...(typeof opt.description === "string" && opt.description.trim()
-          ? { description: sanitizeOutput(opt.description.trim(), 500).text.trim() }
-          : {}),
-        ...(opt.recommended === true ? { recommended: true } : {}),
-      };
-      options.push(option);
-    }
-
-    const selectedOptionId =
-      typeof raw.selectedOptionId === "string" && raw.selectedOptionId.trim() && usedOptIds.has(raw.selectedOptionId.trim())
-        ? raw.selectedOptionId.trim()
-        : null;
-    const customAnswer =
-      typeof raw.customAnswer === "string" && raw.customAnswer.trim()
-        ? sanitizeOutput(raw.customAnswer.trim(), 1000).text.trim()
-        : null;
-    result.push({
-      id,
-      question: raw.question.trim(),
-      ...(typeof raw.context === "string" && raw.context.trim()
-        ? { context: sanitizeOutput(raw.context.trim(), 600).text.trim() }
-        : {}),
-      options,
-      ...(selectedOptionId ? { selectedOptionId } : {}),
-      ...(customAnswer ? { customAnswer } : {}),
-      ...(isSafeInt(raw.decidedAt, 0) ? { decidedAt: raw.decidedAt } : {}),
-    });
-  }
-  return result;
-}
-
 export function validateMarkdownContent(
   content: string,
-  kind: "spec" | "design" | "handoff",
+  kind: "plan" | "handoff",
   allowEmpty: boolean,
 ): string {
-  const maxBytes =
-    kind === "spec"
-      ? MAX_SPEC_BYTES
-      : kind === "design"
-        ? MAX_DESIGN_BYTES
-        : MAX_HANDOFF_BYTES;
+  const maxBytes = kind === "plan" ? MAX_PLAN_BYTES : MAX_HANDOFF_BYTES;
   if (!isSafeText(content, maxBytes, allowEmpty)) {
     throw new WorkbenchError("invalid_input", `${kind}.md 内容无效或超出 ${maxBytes} 字节上限`);
   }
@@ -221,10 +90,6 @@ function sliceUtf8Tail(buf: Buffer, maxBytes: number): string {
   return buf.subarray(start).toString("utf8");
 }
 
-/**
- * Redacts ANSI/credentials and clips oversized text using head + tail preservation
- * so both error headers and trailing summaries survive truncation.
- */
 export function clipHeadTailUtf8(
   raw: string,
   headBytes: number,

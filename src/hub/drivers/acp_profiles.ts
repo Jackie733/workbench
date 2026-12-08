@@ -23,7 +23,7 @@ export interface AcpHarnessProfile {
   resolveConfigSelection?(target: ModelTarget, modelInfo?: DiscoveredModel): AcpConfigSelection;
 }
 
-const ALL_ACTIONS: readonly AgentAction[] = ["ask", "design", "implement", "fix", "review"];
+const ALL_ACTIONS: readonly AgentAction[] = ["turn", "plan", "heal", "review"];
 
 export const OPENCODE_ACP_PROFILE: AcpHarnessProfile = {
   harness: "opencode",

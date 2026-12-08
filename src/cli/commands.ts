@@ -1,57 +1,81 @@
-import * as path from "node:path";
-import {
-  appendBugRegressionCriteria,
-  createRequirement,
-  getProjectStatus,
-  getRequirement,
-  initProject,
-  linkRequirementGitHubIssue,
-  listRequirements,
-  recordReviewReport,
-  spawnSubRequirements,
-  updateProjectConfig,
-} from "../core/engine.ts";
-import { discardStagedAttachments } from "../core/attachments.ts";
 import { WorkbenchError } from "../core/errors.ts";
-import { getGitRemoteUrl, observeGitSnapshot } from "../core/git.ts";
-import {
-  buildRequirementIssueBody,
-  createGitHubIssue,
-  inspectGitHubEnvironment,
-  parseGitHubRepoFromRemoteUrl,
-  viewGitHubIssue,
-} from "../core/github.ts";
-import { DEFAULT_OUTPUT_LANGUAGE, normalizeOutputLanguage, resolveEffectiveOutputLanguage } from "../core/language.ts";
-import { runAllVerifications } from "../core/runner.ts";
-import { resolveCodeRoot } from "../core/sandbox.ts";
-import {
-  REVIEW_VERDICTS,
-  type CriterionInput,
-  type OutputLanguage,
-  type PrivacyMode,
-  type RequirementKind,
-  type ReviewVerdict,
-} from "../core/types.ts";
-import { discoverHarnessesQuick } from "../hub/discovery.ts";
-import { isAutoRegistrableProjectRoot, readHubConfig, registerHubProject, updateHubPreferences } from "../hub/registry.ts";
+import { initProject, listTasks } from "../core/engine.ts";
+import { normalizeOutputLanguage } from "../core/language.ts";
+import { discoverHarnesses } from "../hub/discovery.ts";
+import { isAutoRegistrableProjectRoot, registerHubProject } from "../hub/registry.ts";
 import { buildInitialProjectRouting } from "../hub/routing.ts";
-import { startMcpServer } from "../mcp/server.ts";
-import { executeWorkbenchTool } from "../mcp/tools.ts";
 import { ensureAuthCredentials, isLoopbackBind, resetAuthPassword } from "../server/auth.ts";
 import { startWorkbenchServer } from "../server/index.ts";
-import { getDaemonStatus, lanUrlFor, openUrlInBrowser, startDaemon, stopDaemon } from "./daemon.ts";
-import type * as userService from "./service.ts";
 import { resolveForegroundServePort, type ParsedArgs } from "./args.ts";
-import { parseJsonValue, printResult, readScreenshotManifest, readValueOrFile, stageCliAttachments } from "./helpers.ts";
+import { getDaemonStatus, lanUrlFor, openUrlInBrowser, startDaemon, stopDaemon } from "./daemon.ts";
+import { printJson } from "./helpers.ts";
+import type * as userService from "./service.ts";
 
-export async function executeCliCommand(parsed: ParsedArgs, root: string, asJson: boolean, services: Pick<typeof userService, "readServiceInstallation" | "installUserService" | "controlUserService">): Promise<number> {
-  switch (parsed.command) {
+function printResult(value: unknown, asJson: boolean): void {
+  if (asJson) {
+    printJson(value);
+  } else if (typeof value === "string") {
+    process.stdout.write(`${value}\n`);
+  } else {
+    printJson(value);
+  }
+}
+
+export async function executeCliCommand(
+  parsed: ParsedArgs,
+  root: string,
+  asJson: boolean,
+  services: Pick<typeof userService, "readServiceInstallation" | "installUserService" | "controlUserService">,
+): Promise<number> {
+  const { command, positionals, flags } = parsed;
+
+  switch (command) {
+    case "init": {
+      const name = typeof flags.get("name") === "string" ? (flags.get("name") as string) : undefined;
+      const privacy = flags.get("privacy") === "tracked" ? "tracked" : "local";
+      const outputLanguage =
+        typeof flags.get("lang") === "string" ? normalizeOutputLanguage(flags.get("lang") as string) : undefined;
+      const harnesses = await discoverHarnesses();
+      const project = await initProject(root, {
+        name,
+        privacyMode: privacy,
+        outputLanguage,
+        routing: buildInitialProjectRouting(harnesses),
+      });
+      if (asJson) printJson({ project });
+      else process.stdout.write(`已初始化 Workbench v7 项目：${project.name} (${root})\n`);
+      return 0;
+    }
+
+    case "tasks":
+    case "list": {
+      const scope =
+        flags.get("scope") === "closed" || flags.get("scope") === "all"
+          ? (flags.get("scope") as "closed" | "all")
+          : "open";
+      const items = listTasks(root, { scope });
+      if (asJson) {
+        printJson({ items });
+      } else if (items.length === 0) {
+        process.stdout.write("暂无任务。\n");
+      } else {
+        for (const item of items) {
+          const diff =
+            item.diffStats.filesChanged > 0
+              ? ` (+${item.diffStats.additions} -${item.diffStats.deletions})`
+              : "";
+          process.stdout.write(`[${item.derivedStatus}] ${item.id}  ${item.title}${diff}\n`);
+        }
+      }
+      return 0;
+    }
+
     case "service": {
-      const action = parsed.positionals[0];
-      if (!action || !["install", "uninstall", "start", "stop", "restart", "status", "password"].includes(action) || parsed.positionals.length !== 1) {
+      const action = positionals[0];
+      if (!action || !["install", "uninstall", "start", "stop", "restart", "status", "password"].includes(action) || positionals.length !== 1) {
         throw new WorkbenchError("invalid_input", "用法: wb service install [--port <1..65535>] [--host <addr>] | start | stop | restart | status | password | uninstall");
       }
-      for (const flag of parsed.flags.keys()) {
+      for (const flag of flags.keys()) {
         if (flag !== "json" && flag !== "root" && !(action === "install" && (flag === "port" || flag === "host"))) {
           throw new WorkbenchError("invalid_input", `未知服务参数: --${flag}`);
         }
@@ -59,17 +83,17 @@ export async function executeCliCommand(parsed: ParsedArgs, root: string, asJson
       if (action === "password") {
         const { password } = resetAuthPassword();
         if (asJson) {
-          printResult({ password }, true);
+          printJson({ password });
         } else {
           process.stdout.write(`已生成新的局域网访问密码：\n\n  ${password}\n\n请妥善保存；浏览器登录或使用 Authorization: Bearer 访问时输入此密码即可。\n`);
         }
         return 0;
       }
-      const portFlag = parsed.flags.get("port");
+      const portFlag = flags.get("port");
       if (portFlag !== undefined && (typeof portFlag !== "string" || !/^\d+$/.test(portFlag) || Number(portFlag) < 1 || Number(portFlag) > 65535)) {
         throw new WorkbenchError("invalid_input", `无效端口号: ${String(portFlag)}`);
       }
-      const hostFlag = parsed.flags.get("host");
+      const hostFlag = flags.get("host");
       if (hostFlag !== undefined && (typeof hostFlag !== "string" || !hostFlag.trim())) {
         throw new WorkbenchError("invalid_input", `无效监听地址: ${String(hostFlag)}`);
       }
@@ -83,24 +107,14 @@ export async function executeCliCommand(parsed: ParsedArgs, root: string, asJson
             ...(typeof hostFlag === "string" ? { host: hostFlag.trim() } : {}),
           })
         : await services.controlUserService(action as "start" | "stop" | "restart" | "status" | "uninstall");
-      printResult(
-        preCreds?.password ? { ...result, generatedPassword: preCreds.password } : result,
-        asJson,
-      );
-      if (!asJson && action === "install" && typeof hostFlag === "string" && !isLoopbackBind(hostFlag.trim())) {
-        if (preCreds?.password) {
-          process.stderr.write(`\n首次开启局域网访问，已自动生成访问密码：${preCreds.password}\n`);
-        } else {
-          process.stderr.write(`\n局域网密码已存在；如需查看或重置，请运行：wb service password\n`);
-        }
-      }
+      printResult(preCreds?.password ? { ...result, generatedPassword: preCreds.password } : result, asJson);
       return 0;
     }
 
     case "start": {
       const installation = services.readServiceInstallation();
-      const portFlag = parsed.flags.get("port");
-      const hostFlag = parsed.flags.get("host");
+      const portFlag = flags.get("port");
+      const hostFlag = flags.get("host");
       const expectedHost = installation?.host ?? "127.0.0.1";
       const port = typeof portFlag === "string" ? Number(portFlag) : installation?.port ?? 4318;
       const hostname = typeof hostFlag === "string" ? hostFlag : expectedHost;
@@ -139,15 +153,14 @@ export async function executeCliCommand(parsed: ParsedArgs, root: string, asJson
         printResult(await services.controlUserService("stop"), asJson);
         return 0;
       }
-      const res = await stopDaemon();
-      printResult(res, asJson);
+      printResult(await stopDaemon(), asJson);
       return 0;
     }
 
     case "restart": {
       const installation = services.readServiceInstallation();
-      const portFlag = parsed.flags.get("port");
-      const hostFlag = parsed.flags.get("host");
+      const portFlag = flags.get("port");
+      const hostFlag = flags.get("host");
       const expectedHost = installation?.host ?? "127.0.0.1";
       const port = typeof portFlag === "string" ? Number(portFlag) : installation?.port ?? 4318;
       const hostname = typeof hostFlag === "string" ? hostFlag : expectedHost;
@@ -183,8 +196,8 @@ export async function executeCliCommand(parsed: ParsedArgs, root: string, asJson
       const installation = services.readServiceInstallation();
       if (installation) {
         const expectedHost = installation.host ?? "127.0.0.1";
-        const portFlag = parsed.flags.get("port");
-        const hostFlag = parsed.flags.get("host");
+        const portFlag = flags.get("port");
+        const hostFlag = flags.get("host");
         if ((portFlag !== undefined && (typeof portFlag !== "string" || Number(portFlag) !== installation.port)) || (hostFlag !== undefined && hostFlag !== expectedHost)) {
           throw new WorkbenchError(
             "invalid_input",
@@ -210,541 +223,23 @@ export async function executeCliCommand(parsed: ParsedArgs, root: string, asJson
       return 0;
     }
 
-    case "mcp": {
-      await startMcpServer(root);
-      return 0;
-    }
-
     case "serve": {
-      const portFlag = parsed.flags.get("port");
-      const hostFlag = parsed.flags.get("host");
-      const hubMode = parsed.flags.get("hub") === true;
-      const port = resolveForegroundServePort(portFlag);
-      const hostname = typeof hostFlag === "string" ? hostFlag : "127.0.0.1";
-      if (!Number.isSafeInteger(port) || port < 0 || port > 65535) {
-        throw new WorkbenchError("invalid_input", `无效端口号: ${String(portFlag)}`);
-      }
-      const handle = await startWorkbenchServer({ root, port, hostname, hubMode });
-      printResult({ url: handle.url, port: handle.port, root: handle.root, pid: process.pid, hubMode }, asJson);
-      await new Promise<void>((resolve) => {
-        const shutdown = () => {
-          handle.stop();
-          resolve();
-        };
-        process.once("SIGINT", shutdown);
-        process.once("SIGTERM", shutdown);
-      });
-      return 0;
-    }
-
-    case "init": {
-      const privacyMode: PrivacyMode = parsed.flags.get("tracked") === true ? "tracked" : "local";
-      const nameFlag = parsed.flags.get("name");
-      const langFlag = parsed.flags.get("lang");
-      let outputLanguage: OutputLanguage | undefined;
-      if (langFlag !== undefined) {
-        outputLanguage = typeof langFlag === "string" ? normalizeOutputLanguage(langFlag) : undefined;
-        if (!outputLanguage) {
-          throw new WorkbenchError("invalid_input", `不支持的输出语言: ${String(langFlag)}（可选: zh-CN, en, auto）`);
-        }
-      }
-      const meta = await initProject(root, {
-        name: typeof nameFlag === "string" ? nameFlag : undefined,
-        privacyMode,
-        routing: buildInitialProjectRouting(discoverHarnessesQuick()),
-        ...(outputLanguage ? { outputLanguage } : {}),
-      });
-      printResult(meta, asJson);
-      return 0;
-    }
-
-    case "config": {
-      const isGlobal = parsed.flags.get("global") === true;
-      const langFlag = parsed.flags.get("output-language");
-      const repoFlag = parsed.flags.get("github-repo");
-      const autoCreateFlag = parsed.flags.get("auto-create-issue");
-      const autoSyncFlag = parsed.flags.get("auto-sync-issue");
-      const baseBranchFlag = parsed.flags.get("base-branch");
-      const fastCmdFlag = parsed.flags.get("fast-command");
-      const fullCmdFlag = parsed.flags.get("full-command");
-
-      if (isGlobal) {
-        if (langFlag !== undefined) {
-          const valid = typeof langFlag === "string" ? normalizeOutputLanguage(langFlag) : undefined;
-          if (!valid) {
-            throw new WorkbenchError("invalid_input", `全局输出语言必须是 zh-CN | en | auto: ${String(langFlag)}`);
-          }
-          const nextHub = updateHubPreferences({ outputLanguage: valid });
-          printResult({ scope: "hub", outputLanguage: nextHub.outputLanguage ?? DEFAULT_OUTPUT_LANGUAGE }, asJson);
-          return 0;
-        }
-        const hubCfg = readHubConfig();
-        printResult({ scope: "hub", outputLanguage: hubCfg.outputLanguage ?? DEFAULT_OUTPUT_LANGUAGE }, asJson);
-        return 0;
-      }
-
-      const hasProjectUpdates =
-        langFlag !== undefined ||
-        repoFlag !== undefined ||
-        autoCreateFlag !== undefined ||
-        autoSyncFlag !== undefined ||
-        baseBranchFlag !== undefined ||
-        fastCmdFlag !== undefined ||
-        fullCmdFlag !== undefined;
-
-      if (hasProjectUpdates) {
-        let langPatch: OutputLanguage | null | undefined;
-        if (langFlag === "inherit") {
-          langPatch = null;
-        } else if (langFlag !== undefined) {
-          const valid = typeof langFlag === "string" ? normalizeOutputLanguage(langFlag) : undefined;
-          if (!valid) {
-            throw new WorkbenchError("invalid_input", `输出语言必须是 zh-CN | en | auto | inherit: ${String(langFlag)}`);
-          }
-          langPatch = valid;
-        }
-        const parseBoolFlag = (v: string | boolean | undefined): boolean | undefined => {
-          if (v === undefined) return undefined;
-          if (v === true || v === "true") return true;
-          if (v === false || v === "false") return false;
-          throw new WorkbenchError("invalid_input", `布尔参数值无效: ${String(v)}`);
-        };
-        const ghPatch =
-          repoFlag !== undefined || autoCreateFlag !== undefined || autoSyncFlag !== undefined || baseBranchFlag !== undefined
-            ? {
-                ...(typeof repoFlag === "string" ? { repo: repoFlag } : {}),
-                ...(typeof baseBranchFlag === "string" ? { defaultBaseBranch: baseBranchFlag } : {}),
-                ...(autoCreateFlag !== undefined ? { autoCreateIssue: parseBoolFlag(autoCreateFlag) } : {}),
-                ...(autoSyncFlag !== undefined ? { autoSyncIssue: parseBoolFlag(autoSyncFlag) } : {}),
-              }
-            : undefined;
-
-        const verPatch =
-          fastCmdFlag !== undefined || fullCmdFlag !== undefined
-            ? {
-                ...(typeof fastCmdFlag === "string" ? { fastCommand: fastCmdFlag } : {}),
-                ...(typeof fullCmdFlag === "string" ? { fullCommand: fullCmdFlag } : {}),
-              }
-            : undefined;
-
-        const updated = await updateProjectConfig(root, {
-          ...(langPatch !== undefined ? { outputLanguage: langPatch } : {}),
-          ...(ghPatch !== undefined ? { github: ghPatch } : {}),
-          ...(verPatch !== undefined ? { verification: verPatch } : {}),
-        });
-        printResult({ scope: "project", project: updated }, asJson);
-        return 0;
-      }
-
-      const hubCfg = readHubConfig();
-      const proj = getProjectStatus(root).project;
-      printResult(
-        {
-          hubOutputLanguage: hubCfg.outputLanguage ?? DEFAULT_OUTPUT_LANGUAGE,
-          projectOutputLanguage: proj?.outputLanguage ?? null,
-          effectiveOutputLanguage: resolveEffectiveOutputLanguage({
-            projectLanguage: proj?.outputLanguage,
-            hubLanguage: hubCfg.outputLanguage,
-          }),
-          github: proj?.github ?? null,
-          verification: proj?.verification ?? null,
-        },
-        asJson,
-      );
-      return 0;
-    }
-
-    case "github": {
-      const subCmd = parsed.positionals[0] ?? "status";
-      const projectMeta = getProjectStatus(root).project;
-      if (subCmd === "status") {
-        const status = await inspectGitHubEnvironment(root, projectMeta?.github);
-        printResult(status, asJson);
-        return 0;
-      }
-      if (subCmd === "import") {
-        const issueRef = parsed.positionals[1];
-        if (!issueRef) throw new WorkbenchError("invalid_input", "请提供 Issue 编号或 URL，例如: wb github import 42");
-        const remoteRepo = projectMeta?.github?.repo ?? parseGitHubRepoFromRemoteUrl(await getGitRemoteUrl(root));
-        const issue = await viewGitHubIssue({ root, repo: remoteRepo, issueRef });
-        const snap = await observeGitSnapshot(root);
-        const existing = listRequirements(root, { scope: "all", currentCodeSnapshotHash: snap?.fingerprint ?? null }).find(
-          (i) => i.github?.repo === issue.repo && i.github?.issue?.number === issue.number,
-        );
-        if (existing) {
-          printResult({ alreadyExisted: true, id: existing.id, issue }, asJson);
-          return 0;
-        }
-        const created = await createRequirement(root, {
-          title: issue.title,
-          goal: `# ${issue.title}\n\n> 导入自 GitHub Issue: ${issue.url}\n\n${issue.body || issue.title}`,
-          currentCodeSnapshotHash: snap?.fingerprint ?? null,
-        });
-        const linked = await linkRequirementGitHubIssue(root, created.state.id, {
-          repo: issue.repo,
-          issue: {
-            number: issue.number,
-            url: issue.url,
-            title: issue.title,
-            state: issue.state,
-            lastSyncedAt: Date.now(),
-          },
-          currentCodeSnapshotHash: snap?.fingerprint ?? null,
-        });
-        printResult({ alreadyExisted: false, id: linked.state.id, github: linked.state.github }, asJson);
-        return 0;
-      }
-      if (subCmd === "link-issue") {
-        const reqId = parsed.positionals[1];
-        const issueRef = parsed.positionals[2];
-        if (!reqId) throw new WorkbenchError("invalid_input", "用法: wb github link-issue <REQ-ID> [issueRef]");
-        const snap = await observeGitSnapshot(resolveCodeRoot(root, reqId));
-        const detail = getRequirement(root, reqId, { currentCodeSnapshotHash: snap?.fingerprint ?? null });
-        if (issueRef) {
-          const remoteRepo = projectMeta?.github?.repo ?? parseGitHubRepoFromRemoteUrl(await getGitRemoteUrl(root));
-          const issue = await viewGitHubIssue({ root, repo: remoteRepo, issueRef });
-          const linked = await linkRequirementGitHubIssue(root, reqId, {
-            repo: issue.repo,
-            issue: {
-              number: issue.number,
-              url: issue.url,
-              title: issue.title,
-              state: issue.state,
-              lastSyncedAt: Date.now(),
-            },
-            currentCodeSnapshotHash: snap?.fingerprint ?? null,
-          });
-          printResult({ id: linked.state.id, github: linked.state.github }, asJson);
-          return 0;
-        }
-        const env = await inspectGitHubEnvironment(root, projectMeta?.github);
-        if (!env.ready || !env.repo) {
-          throw new WorkbenchError("execution_failed", env.reason ?? "GitHub CLI 环境未就绪");
-        }
-        const issue = await createGitHubIssue({
-          root,
-          repo: env.repo,
-          title: `[${reqId}] ${detail.state.title}`,
-          body: buildRequirementIssueBody(detail),
-        });
-        const linked = await linkRequirementGitHubIssue(root, reqId, {
-          repo: env.repo,
-          issue,
-          currentCodeSnapshotHash: snap?.fingerprint ?? null,
-        });
-        printResult({ id: linked.state.id, github: linked.state.github }, asJson);
-        return 0;
-      }
-      throw new WorkbenchError("invalid_input", `未知 github 子命令: ${subCmd}（支持 status | import | link-issue）`);
-    }
-
-    case "list": {
-      const scope = parsed.flags.get("scope");
-      const stage = parsed.flags.get("stage");
-      const res = (await executeWorkbenchTool(root, "wb_list", {
-        ...(typeof scope === "string" ? { scope } : {}),
-        ...(typeof stage === "string" ? { stage } : {}),
-      })) as { items: Array<Record<string, unknown>>; total: number };
-      if (asJson) {
-        printResult(res, true);
-      } else if (res.items.length === 0) {
-        process.stdout.write("暂无匹配的需求。\n");
-      } else {
-        for (const item of res.items) {
-          process.stdout.write(`${item.id}  [${item.stage}]  ${item.title}  (${item.progressText})\n`);
-        }
-      }
-      return 0;
-    }
-
-    case "get": {
-      const id = parsed.positionals[0];
-      if (!id) throw new WorkbenchError("invalid_input", "请提供需求编号，例如: wb get REQ-001");
-      const res = await executeWorkbenchTool(root, "wb_get", {
-        id,
-        includeDiff: parsed.flags.get("diff") === true,
-      });
-      printResult(res, asJson);
-      return 0;
-    }
-
-    case "create": {
-      const goalRaw = parsed.positionals[0];
-      if (!goalRaw) throw new WorkbenchError("invalid_input", "请提供需求目标描述或 @文件路径");
-      const goal = readValueOrFile(goalRaw);
-      const titleFlag = parsed.flags.get("title");
-      const parentFlag = parsed.flags.get("parent");
-      const kindFlag = parsed.flags.get("kind");
-      const kind: RequirementKind | undefined =
-        kindFlag === "bug" ? "bug" : kindFlag === "feature" ? "feature" : undefined;
-      if (typeof kindFlag === "string" && kindFlag !== "bug" && kindFlag !== "feature") {
-        throw new WorkbenchError("invalid_input", `无效的 kind: ${kindFlag}（应为 feature 或 bug）`);
-      }
-      const attachmentIds = stageCliAttachments(parsed.attachments);
-      let detail: Awaited<ReturnType<typeof createRequirement>>;
-      try {
-        detail = await createRequirement(root, {
-          goal,
-          ...(kind ? { kind } : {}),
-          title: typeof titleFlag === "string" ? titleFlag : undefined,
-          parentId: typeof parentFlag === "string" ? parentFlag : undefined,
-          track: parsed.flags.get("fast-track") === true ? "fast_track" : "plan_first",
-          tier: parsed.flags.get("sota") === true ? "sota" : "standard",
-          ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
-        });
-      } catch (error) {
-        discardStagedAttachments(attachmentIds);
-        throw error;
-      }
-      printResult(
-        {
-          id: detail.state.id,
-          kind: detail.state.kind ?? "feature",
-          ...(detail.state.parentId ? { parentId: detail.state.parentId } : {}),
-          title: detail.state.title,
-          stage: detail.state.stage,
-          track: detail.state.track,
-          revision: detail.state.revision,
-          attachments: detail.state.attachments ?? [],
-        },
-        asJson,
-      );
-      return 0;
-    }
-
-    case "spawn": {
-      const parentId = parsed.positionals[0];
-      if (!parentId) throw new WorkbenchError("invalid_input", "请提供父需求编号，例如: wb spawn REQ-001");
-      const snap = await observeGitSnapshot(root);
-      const res = await spawnSubRequirements(root, parentId, {
-        track: parsed.flags.get("fast-track") === true ? "fast_track" : "plan_first",
-        currentCodeSnapshotHash: snap?.fingerprint ?? null,
-      });
-      printResult(
-        {
-          parentId: res.parent.state.id,
-          created: res.created.map((c) => ({
-            id: c.state.id,
-            title: c.state.title,
-            stage: c.state.stage,
-            track: c.state.track,
-          })),
-        },
-        asJson,
-      );
-      return 0;
-    }
-
-    case "propose": {
-      const id = parsed.positionals[0];
-      if (!id) throw new WorkbenchError("invalid_input", "请提供需求编号，例如: wb propose REQ-001 ...");
-      const title = parsed.flags.get("title");
-      const spec = parsed.flags.get("spec");
-      const design = parsed.flags.get("design");
-      const criteria = parsed.flags.get("criteria");
-      const summary = parsed.flags.get("summary");
-      const revision = parsed.flags.get("revision");
-
-      const payload: Record<string, unknown> = { id };
-      if (typeof title === "string") payload.title = title;
-      if (typeof spec === "string") payload.spec = readValueOrFile(spec);
-      if (typeof design === "string") payload.design = readValueOrFile(design);
-      if (typeof criteria === "string") payload.criteria = parseJsonValue<CriterionInput[]>(criteria, "criteria");
-      if (typeof summary === "string") payload.summary = summary;
-      if (typeof revision === "string") payload.expectedRevision = Number(revision);
-
-      const res = await executeWorkbenchTool(root, "wb_propose", payload);
-      printResult(res, asJson);
-      return 0;
-    }
-
-    case "bug-criteria": {
-      const id = parsed.positionals[0];
-      if (!id) throw new WorkbenchError("invalid_input", "请提供需求编号，例如: wb bug-criteria REQ-001 --criteria '[...]'");
-      const criteriaFlag = parsed.flags.get("criteria");
-      if (typeof criteriaFlag !== "string") {
-        throw new WorkbenchError("invalid_input", "请通过 --criteria 提供要追加的回归测试验收条件 JSON 数组");
-      }
-      const criteria = parseJsonValue<CriterionInput[]>(criteriaFlag, "criteria");
-      const revision = parsed.flags.get("revision");
-      const snap = await observeGitSnapshot(resolveCodeRoot(root, id));
-      const detail = await appendBugRegressionCriteria(root, id, {
-        criteria,
-        actor: "agent",
-        ...(typeof revision === "string" ? { expectedRevision: Number(revision) } : {}),
-        currentCodeSnapshotHash: snap?.fingerprint ?? null,
-      });
-      printResult(
-        {
-          id: detail.state.id,
-          revision: detail.state.revision,
-          criteriaCount: detail.state.criteria.length,
-        },
-        asJson,
-      );
-      return 0;
-    }
-
-    case "screenshot": {
-      const isAdd = parsed.positionals[0] === "add";
-      const id = isAdd ? parsed.positionals[1] : parsed.positionals[0];
-      if (!id) {
-        throw new WorkbenchError(
-          "invalid_input",
-          isAdd
-            ? "请提供需求编号，例如: wb screenshot add REQ-001 --file shot.png --label \"目标状态\""
-            : "请提供需求编号，例如: wb screenshot REQ-001 --label \"通用页面巡检\"",
-        );
-      }
-      if (isAdd) {
-        const file = parsed.flags.get("file");
-        const manifest = parsed.flags.get("manifest");
-        if (typeof file === "string" && typeof manifest === "string") {
-          throw new WorkbenchError("invalid_input", "--file 与 --manifest 不能同时使用");
-        }
-        if (typeof file !== "string" && typeof manifest !== "string") {
-          throw new WorkbenchError("invalid_input", "请通过 --file 提交单张截图，或通过 --manifest 批量提交截图清单");
-        }
-        let shots: Array<Record<string, unknown>>;
-        if (typeof manifest === "string") {
-          shots = readScreenshotManifest(manifest);
-        } else {
-          if (typeof file !== "string") {
-            throw new WorkbenchError("invalid_input", "请通过 --file 提供 PNG 截图路径");
-          }
-          const label = parsed.flags.get("label");
-          if (typeof label !== "string" || !label.trim()) {
-            throw new WorkbenchError("invalid_input", "单张截图必须通过 --label 提供场景标题");
-          }
-          const criteria = parsed.flags.get("criteria");
-          shots = [
-            {
-              file: path.resolve(process.cwd(), file),
-              label: label.trim(),
-              ...(typeof parsed.flags.get("description") === "string"
-                ? { description: parsed.flags.get("description") }
-                : {}),
-              ...(typeof parsed.flags.get("phase") === "string" ? { phase: parsed.flags.get("phase") } : {}),
-              ...(typeof parsed.flags.get("viewport") === "string" ? { viewport: parsed.flags.get("viewport") } : {}),
-              ...(typeof parsed.flags.get("theme") === "string" ? { theme: parsed.flags.get("theme") } : {}),
-              ...(typeof parsed.flags.get("url") === "string" ? { urlPath: parsed.flags.get("url") } : {}),
-              ...(typeof criteria === "string" && criteria.trim()
-                ? {
-                    criterionIds: criteria
-                      .split(",")
-                      .map((value) => value.trim())
-                      .filter(Boolean),
-                  }
-                : {}),
-            },
-          ];
-        }
-        const res = await executeWorkbenchTool(root, "wb_screenshot_add", { id, shots });
-        printResult(res, asJson);
-        return 0;
-      }
-      const label = parsed.flags.get("label");
-      const res = await executeWorkbenchTool(root, "wb_screenshot", {
-        id,
-        ...(typeof label === "string" && label.trim() ? { label: label.trim() } : {}),
-      });
-      printResult(res, asJson);
-      return 0;
-    }
-
-    case "verify": {
-      const id = parsed.positionals[0];
-      if (!id) throw new WorkbenchError("invalid_input", "请提供需求编号，例如: wb verify REQ-001 --cmd ...");
-      const timeoutFlag = parsed.flags.get("timeout");
-      const timeoutMs = typeof timeoutFlag === "string" ? Number(timeoutFlag) : undefined;
-
-      if (parsed.flags.get("all") === true) {
-        const runAction = process.env.WORKBENCH_RUN_ACTION?.trim();
-        if (process.env.WORKBENCH_HUB_PID?.trim() && (runAction === "implement" || runAction === "fix")) {
-          throw new WorkbenchError(
-            "invalid_transition",
-            "当前处于工作台托管的编码/修复会话中，禁止手动执行 wb verify --all；请仅运行快速或定向测试并直接结束本轮，宿主将在退出后统一执行完整验收。",
-          );
-        }
-        const force = parsed.flags.get("force") === true;
-        const allRes = await runAllVerifications(root, id, {
-          timeoutMs,
-          force,
-          onProgress: (line) => process.stderr.write(line),
-        });
-        printResult(
-          {
-            id: allRes.detail.state.id,
-            stage: allRes.detail.state.stage,
-            runs: allRes.runs.map((r) => ({
-              id: r.record.id,
-              command: r.record.command,
-              criterionIds: r.record.criterionIds,
-              passed: r.record.passed,
-              exitCode: r.record.exitCode,
-              ...(r.reused ? { reused: true } : {}),
-            })),
-            coverage: allRes.detail.validity.coverage,
-          },
-          asJson,
-        );
-        return 0;
-      }
-
-      const cmd = parsed.flags.get("cmd");
-      if (typeof cmd !== "string") {
-        throw new WorkbenchError("invalid_input", "请指定 --cmd <命令> 或 --all");
-      }
-      const criteriaFlag = parsed.flags.get("criteria");
-      const criterionIds =
-        typeof criteriaFlag === "string"
-          ? criteriaFlag
-              .split(",")
-              .map((s) => s.trim())
-              .filter(Boolean)
-          : [];
-
-      const res = await executeWorkbenchTool(root, "wb_verify", {
-        id,
-        command: cmd,
-        criterionIds,
-        ...(timeoutMs !== undefined ? { timeoutMs } : {}),
-      });
-      printResult(res, asJson);
-      return 0;
-    }
-
-    case "review": {
-      const id = parsed.positionals[0];
-      if (!id) throw new WorkbenchError("invalid_input", "请提供需求编号，例如: wb review REQ-001 --verdict pass --summary ...");
-      const verdict = parsed.flags.get("verdict");
-      const summary = parsed.flags.get("summary");
-      if (typeof verdict !== "string" || !REVIEW_VERDICTS.includes(verdict as ReviewVerdict)) {
-        throw new WorkbenchError("invalid_input", "--verdict 必须是 pass | concern | block");
-      }
-      if (typeof summary !== "string" || !summary.trim()) {
-        throw new WorkbenchError("invalid_input", "请提供 --summary <一句话结论>");
-      }
-      const bodyFlag = parsed.flags.get("body");
-      const markdown = typeof bodyFlag === "string" ? readValueOrFile(bodyFlag) : summary.trim();
-      const harnessFlag = parsed.flags.get("harness");
-      const modelFlag = parsed.flags.get("model");
-      const snapshot = await observeGitSnapshot(resolveCodeRoot(root, id));
-      const detail = getRequirement(root, id, { currentCodeSnapshotHash: snapshot?.fingerprint ?? null });
-      const updated = await recordReviewReport(root, id, {
-        reviewerHarness: typeof harnessFlag === "string" ? harnessFlag : "cli",
-        reviewerModel: typeof modelFlag === "string" ? modelFlag : "manual",
-        verdict: verdict as ReviewVerdict,
-        summary: summary.trim(),
-        markdown,
-        reviewedSpecHash: detail.state.specHash,
-        reviewedCodeSnapshotHash: snapshot?.fingerprint ?? detail.state.specHash,
-      });
-      printResult({ id: updated.state.id, reviewReport: updated.state.reviewReport }, asJson);
+      const hubMode = flags.get("hub") === true;
+      const host = typeof flags.get("host") === "string" ? (flags.get("host") as string) : "127.0.0.1";
+      const port = resolveForegroundServePort(flags.get("port"));
+      const handle = await startWorkbenchServer({ root, port, hostname: host, hubMode });
+      process.stdout.write(`Workbench ${hubMode ? "Hub" : "Server"} listening at ${handle.url}\n`);
+      const shutdown = () => {
+        handle.stop();
+        process.exit(0);
+      };
+      process.once("SIGINT", shutdown);
+      process.once("SIGTERM", shutdown);
+      await new Promise(() => {});
       return 0;
     }
 
     default:
-      throw new WorkbenchError("invalid_input", `未知子命令: ${parsed.command}（使用 --help 查看帮助）`);
+      throw new WorkbenchError("invalid_input", `未知命令: ${command}（运行 wb --help 查看可用命令）`);
   }
 }

@@ -1,804 +1,1295 @@
-import type { ChildProcess } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { spawn, type ChildProcess } from "node:child_process";
+import * as fs from "node:fs";
 import * as path from "node:path";
-import { getProjectStatus } from "../core/engine.ts";
+import { acquireCodeRootLock, type CodeRootLockLease } from "../core/code_lock.ts";
+import {
+  appendTaskMessage,
+  clearTaskProviderSessions,
+  commitTaskWipCheckpoint,
+  dequeueTurn,
+  enqueueTurn,
+  ensureTaskWorktreeMounted,
+  getTaskDiff,
+  inspectTaskWorktree,
+  makeRunId,
+  readProjectMeta,
+  readTaskState,
+  recordTaskReview,
+  recycleIdleCleanWorktrees,
+  runTaskChecks,
+  taskHandoffPath,
+  taskRunsDir,
+  updateTaskMeta,
+  updateTaskProviderSession,
+  upsertTaskRun,
+} from "../core/engine.ts";
 import { WorkbenchError } from "../core/errors.ts";
-import { canonicalRoot } from "../core/fs.ts";
-import type {
-  AgentRunRecord,
-  ApprovalDecision,
-  ElicitationResponsePayload,
-  OutputLanguage,
-  PendingApprovalItem,
-  PendingElicitationItem,
-  ProjectThread,
-  RequirementDetail,
-  RunTraceEvent,
-  SteerMode,
+import { atomicWriteFile, atomicWriteJson, canonicalRoot, isProcessAlive, readBoundedText, readJsonlTraceIncremental } from "../core/fs.ts";
+import { resolveEffectiveOutputLanguage } from "../core/language.ts";
+import {
+  DEFAULT_PROJECT_AUTOMATION,
+  DEFAULT_PROJECT_ROUTING,
+  MAX_RUN_LOG_BYTES,
+  type AgentAction,
+  type AgentRunRecord,
+  type AttachmentMeta,
+  type DriverCapabilities,
+  type ElicitationResponsePayload,
+  type ExecutionAutonomyMode,
+  type HarnessId,
+  type ModelTarget,
+  type OutputLanguage,
+  type PendingApprovalItem,
+  type PendingElicitationItem,
+  type RunDispatchReason,
+  type RunHandoffMode,
+  type RunTokenUsage,
+  type RunTraceEvent,
+  type SlashCommandKind,
+  type SteerMode,
+  type TaskFileMention,
+  type TaskInteractionMode,
+  type TaskPermissionMode,
+  type TaskState,
 } from "../core/types.ts";
-import { isSafeText } from "../core/validate.ts";
+import { clipHeadTailUtf8, sanitizeOutput } from "../core/validate.ts";
+import { ApprovalBroker, type ResolveApprovalInput } from "./approval_broker.ts";
+import { discoverHarnesses } from "./discovery.ts";
+import { shouldFallbackToHeadless } from "./drivers/headless_driver.ts";
+import { DEFAULT_RUN_DRIVERS, RunDriverRegistry } from "./drivers/registry.ts";
+import type { RunDriverSession, RunPermissionPolicy } from "./drivers/types.ts";
+import { ElicitationBroker } from "./elicitation_broker.ts";
+import { buildHarnessCommand } from "./harness_cmd.ts";
+import { computeRunCost, resolveModelSpec, resolveQuotaPool } from "./pricing.ts";
 import {
-  ApprovalBroker,
-  type ApprovalResolvedPayload,
-} from "./approval_broker.ts";
-import {
-  ElicitationBroker,
-  type ElicitationResolvedPayload,
-} from "./elicitation_broker.ts";
-import { discoverHarnesses, discoverHarnessesQuick, getLocalCatalogFingerprint } from "./discovery.ts";
-import type { DriverCapabilities, DriverResolveContext } from "./drivers/types.ts";
-import { DEFAULT_RUN_DRIVERS, RunDriverRegistry, type RunDriverPlan } from "./drivers/registry.ts";
-import type { CustomCommandBuilder, TimeoutReason } from "./harness_cmd.ts";
-import { normalizeRoutingConfig } from "./routing.ts";
+  buildHealPrompt,
+  buildReviewPrompt,
+  buildTurnPrompt,
+  parseReviewReportFromReply,
+  summarizeTraceSteps,
+} from "./prompt_v7.ts";
+import { readHubConfig } from "./registry.ts";
+import { detectRateLimitOrQuotaError, resolveRouteCandidates } from "./routing.ts";
 import { recordModelRunOutcome } from "./telemetry.ts";
 import { RunTraceCollector } from "./trace_collector.ts";
-import type { HarnessId, HarnessInfo, HubObservabilityConfig, ModelTarget, RoutingConfig } from "./types.ts";
-import { recoverOrphanedRunsInRoots } from "./executor/orphan_recovery.ts";
-import { executeRequirementRun } from "./executor/requirement_run.ts";
-import { executeThreadRun } from "./executor/thread_run.ts";
-import {
-  type ActiveJob,
-  type ExecutorHost,
-  type RunExecutorEvent,
-  type RunSteerRecord,
-  type StartRunInput,
-  type StartThreadRunInput,
-  type SteerRunInput,
-  type SteerRunOutput,
-  type TelemetryOutcomeInput,
-} from "./executor/types.ts";
+import type { HarnessInfo } from "./types.ts";
 
-export {
-  type RunExecutorEvent,
-  type RunSteerRecord,
-  type StartRunInput,
-  type StartThreadRunInput,
-  type SteerRunInput,
-  type SteerRunOutput,
-  type TelemetryOutcomeInput,
-} from "./executor/types.ts";
-export { buildExecutionPrompt, buildProjectThreadPrompt } from "./prompt.ts";
-export {
-  buildHarnessCommand,
-  buildHarnessIsolationEnv,
-  buildOpencodeNonInteractiveConfig,
-  HARNESS_ISOLATION_MATRIX,
-  resolveRunTimeouts,
-  type BuiltCommand,
-  type CustomCommandBuilder,
-  type TimeoutReason,
-} from "./harness_cmd.ts";
+export interface LiveRunHandle {
+  runId: string;
+  taskId: string;
+  root: string;
+  codeRoot: string;
+  action: AgentAction;
+  harness: HarnessId;
+  model: string;
+  effectiveModel?: string;
+  modelFallback?: boolean;
+  reasoningEffort?: string;
+  status: "running" | "succeeded" | "failed" | "cancelled";
+  startedAt: number;
+  endedAt: number | null;
+  exitCode: number | null;
+  durationMs: number;
+  capabilities?: DriverCapabilities;
+  child?: ChildProcess;
+  session?: RunDriverSession;
+  lockLease?: CodeRootLockLease;
+  rawLog: string;
+  traceEvents: RunTraceEvent[];
+  cancelled: boolean;
+  waitingApprovalCount: number;
+  waitingElicitationCount: number;
+}
+
+export interface DispatchTurnInput {
+  text: string;
+  mode?: TaskInteractionMode;
+  attachments?: AttachmentMeta[];
+  mentions?: TaskFileMention[];
+  runnerOverride?: ModelTarget;
+  skillName?: string;
+  dispatch?: "send" | "steer" | "queue";
+}
+
+export interface DispatchTurnResult {
+  kind: "dispatched" | "steered" | "queued" | "checks" | "compacted";
+  runId?: string;
+  queuedId?: string;
+  steerMode?: SteerMode;
+  checksAllPassed?: boolean;
+}
+
+export interface HubExecutorOptions {
+  getHubPreferences?: () => {
+    outputLanguage?: OutputLanguage;
+    observability?: unknown;
+  };
+  initialHarnesses?: HarnessInfo[];
+  driverRegistry?: RunDriverRegistry;
+  onBroadcast?: (event: Record<string, unknown>) => void;
+}
+
+const DEFAULT_IDLE_TIMEOUT_MS = 10 * 60_000;
+const IDLE_WORKTREE_SWEEP_MS = 15 * 60_000;
+
+function parseSlashCommand(rawText: string): {
+  command: SlashCommandKind | null;
+  rest: string;
+} {
+  const trimmed = rawText.trim();
+  const m = /^\/(plan|review|check|compact)(?:\s+([\s\S]*))?$/i.exec(trimmed);
+  if (!m) return { command: null, rest: trimmed };
+  return {
+    command: m[1]!.toLowerCase() as SlashCommandKind,
+    rest: (m[2] ?? "").trim(),
+  };
+}
+
+function mapPermissionToAutonomy(mode: TaskPermissionMode): ExecutionAutonomyMode {
+  if (mode === "full_access") return "full_auto";
+  if (mode === "supervised") return "cautious";
+  return "sandbox_auto";
+}
+
+function killProcessGroup(child: ChildProcess | undefined): void {
+  if (!child?.pid) return;
+  const pid = child.pid;
+  try {
+    process.kill(-pid, "SIGTERM");
+  } catch {
+    try {
+      child.kill("SIGTERM");
+    } catch {
+      // Ignore.
+    }
+  }
+  setTimeout(() => {
+    try {
+      process.kill(-pid, "SIGKILL");
+    } catch {
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        // Ignore.
+      }
+    }
+  }, 1500).unref();
+}
 
 export class HubExecutor {
-  private readonly activeJobs = new Map<string, ActiveJob>();
-  private readonly startingThreads = new Set<string>();
-  private readonly runLogs = new Map<string, string>();
-  private readonly traceCollectors = new Map<string, RunTraceCollector>();
+  private readonly runs = new Map<string, LiveRunHandle>();
+  private readonly activeRunByTask = new Map<string, string>();
+  private readonly pipelineBusyTasks = new Set<string>();
+  private readonly listeners = new Set<(event: Record<string, unknown>) => void>();
+  private readonly driverRegistry: RunDriverRegistry;
+  private readonly getHubPreferences: NonNullable<HubExecutorOptions["getHubPreferences"]>;
   private readonly approvalBroker: ApprovalBroker;
   private readonly elicitationBroker: ElicitationBroker;
-  private readonly plainTextFallbackHarnesses = new Set<HarnessId>();
-  private readonly rpcFallbackHarnesses = new Set<HarnessId>();
-  private readonly runDriverRegistry = new RunDriverRegistry(DEFAULT_RUN_DRIVERS);
-  private readonly listeners = new Set<(ev: RunExecutorEvent) => void>();
-  private readonly cliEntryPath: string;
-  private readonly commandBuilder?: CustomCommandBuilder;
-  private readonly getHubPreferences?: () => {
-    outputLanguage?: OutputLanguage;
-    observability?: HubObservabilityConfig;
-  };
-  private readonly onTelemetryOutcome?: (outcome: TelemetryOutcomeInput) => void;
-  private readonly hasCustomInitialHarnesses: boolean;
-  private readonly discoverQuickFn: () => HarnessInfo[];
-  private readonly discoverFullFn: (signal?: AbortSignal) => Promise<HarnessInfo[]>;
-  private cachedHarnesses: HarnessInfo[] | null = null;
-  private lastFullRefreshAt = 0;
-  private cachedCatalogFingerprint = "";
-  private lastFingerprintCheckAt = 0;
-  private inFlightRefresh: Promise<HarnessInfo[]> | null = null;
-  private refreshAbortController: AbortController | null = null;
+  private harnessesCache: { at: number; items: HarnessInfo[] } | null = null;
+  private dispatchSeqCounter = 0;
+  private sweepTimer: ReturnType<typeof setInterval> | null = null;
 
-  constructor(options: {
-    cliEntryPath?: string;
-    commandBuilder?: CustomCommandBuilder;
-    initialHarnesses?: HarnessInfo[];
-    discoverQuick?: () => HarnessInfo[];
-    discoverFull?: (signal?: AbortSignal) => Promise<HarnessInfo[]>;
-    getHubPreferences?: () => {
-      outputLanguage?: OutputLanguage;
-      observability?: HubObservabilityConfig;
-    };
-    onTelemetryOutcome?: (outcome: TelemetryOutcomeInput) => void;
-  } = {}) {
-    this.cliEntryPath = options.cliEntryPath ?? path.resolve(import.meta.dir, "../cli/index.ts");
-    this.commandBuilder = options.commandBuilder;
-    this.discoverQuickFn = options.discoverQuick ?? (() => discoverHarnessesQuick());
-    this.discoverFullFn = options.discoverFull ?? ((signal) => discoverHarnesses({ signal }));
-    this.getHubPreferences = options.getHubPreferences;
-    this.onTelemetryOutcome = options.onTelemetryOutcome;
-    this.hasCustomInitialHarnesses = Boolean(options.initialHarnesses);
-    if (options.initialHarnesses) {
-      this.cachedHarnesses = options.initialHarnesses;
-      this.lastFullRefreshAt = Date.now();
-    }
-    const syncIdleTimerPause = (runId: string) => {
-      const job = this.activeJobs.get(runId);
-      if (!job) return;
-      const totalWaiting =
-        this.approvalBroker.getWaitingApprovalCount(runId) +
-        this.elicitationBroker.getWaitingCount(runId);
-      if (totalWaiting > 0) {
-        job.onPauseIdleTimer?.();
-      } else {
-        job.onResumeIdleTimer?.();
-      }
-    };
-    this.approvalBroker = new ApprovalBroker({
-      onPendingCountChanged: (runId) => {
-        syncIdleTimerPause(runId);
-      },
-      onRequested: (item, waitingApprovalCount) => {
-        this.traceCollectors.get(item.runId)?.append({
-          type: "approval.requested",
-          approvalId: item.approvalId,
-          kind: item.kind,
-          riskLevel: item.riskLevel,
-          toolName: item.toolName,
-          summary: item.summary,
-          ruleKey: item.ruleKey,
-          reason: item.reason,
-          ...(item.command ? { command: item.command } : {}),
-          ...(item.paths && item.paths.length > 0 ? { paths: item.paths } : {}),
-        });
-        this.activeJobs
-          .get(item.runId)
-          ?.onDisplayNote?.(
-            `[workbench] ⏸️ 等待人类审批 (${item.toolName}): ${item.summary} — ${item.reason}\n`,
-          );
-        this.emit({
-          type: "agent.approval.requested",
-          root: item.root,
-          requirementId: item.requirementId,
-          ...(item.threadId ? { threadId: item.threadId } : {}),
-          runId: item.runId,
-          approval: item,
-          approvalId: item.approvalId,
-          ruleKey: item.ruleKey,
-          waitingApprovalCount,
-          at: item.requestedAt,
-        });
-      },
-      onResolved: (payload) => {
-        this.traceCollectors.get(payload.runId)?.append({
-          type: "approval.resolved",
-          approvalId: payload.approvalId,
-          resolution: payload.resolution,
-          source: payload.source,
-          ...(payload.decision ? { decision: payload.decision } : {}),
-          ruleKey: payload.ruleKey,
-          ...(payload.reason ? { reason: payload.reason } : {}),
-        });
-        const statusNote =
-          payload.resolution === "approved_once"
-            ? "✅ 人类已允许（仅本次）"
-            : payload.resolution === "approved_for_run"
-              ? "✅ 人类已允许（本次运行同类放行）"
-              : payload.resolution === "denied"
-                ? "⛔ 人类已拒绝"
-                : "⏹️ 审批已取消";
-        this.activeJobs
-          .get(payload.runId)
-          ?.onDisplayNote?.(
-            `[workbench] ${statusNote} [${payload.ruleKey}]${payload.reason ? `：${payload.reason}` : ""}\n`,
-          );
-        this.emit({
-          type: "agent.approval.resolved",
-          root: payload.root,
-          requirementId: payload.requirementId,
-          ...(payload.threadId ? { threadId: payload.threadId } : {}),
-          runId: payload.runId,
-          approvalId: payload.approvalId,
-          ...(payload.decision ? { approvalDecision: payload.decision } : {}),
-          approvalResolution: payload.resolution,
-          ruleKey: payload.ruleKey,
-          ...(payload.reason ? { reason: payload.reason } : {}),
-          waitingApprovalCount: payload.waitingApprovalCount,
-          at: payload.resolvedAt,
-        });
-      },
-      onPolicyDenied: (ctx, info) => {
-        this.traceCollectors.get(ctx.runId)?.append({
-          type: "approval.resolved",
-          approvalId: `POL-${Date.now()}-${randomUUID().slice(0, 6)}`,
-          resolution: "auto_denied",
-          source: "policy_l2",
-          ruleKey: info.ruleKey,
-          reason: info.reason,
-        });
-        this.activeJobs
-          .get(ctx.runId)
-          ?.onDisplayNote?.(
-            `[workbench] 🛡️ 策略自动拒绝 (${info.toolName}): ${info.summary} — ${info.reason}\n`,
-          );
-      },
-    });
-    this.elicitationBroker = new ElicitationBroker({
-      onPendingCountChanged: (runId) => {
-        syncIdleTimerPause(runId);
-      },
-      onRequested: (item, waitingElicitationCount) => {
-        this.activeJobs
-          .get(item.runId)
-          ?.onDisplayNote?.(`[workbench] ❓ 等待人类选择：${item.message}\n`);
-        this.emit({
-          type: "agent.elicitation.requested",
-          root: item.root,
-          requirementId: item.requirementId,
-          ...(item.threadId ? { threadId: item.threadId } : {}),
-          runId: item.runId,
-          elicitation: item,
-          elicitationId: item.elicitationId,
-          waitingElicitationCount,
-          at: item.requestedAt,
-        });
-      },
-      onResolved: (payload) => {
-        const statusNote =
-          payload.action === "accept"
-            ? "✅ 人类已提交选择"
-            : payload.action === "decline"
-              ? "⏭️ 人类已跳过选择"
-              : "⏹️ 选择提问已取消";
-        this.activeJobs
-          .get(payload.runId)
-          ?.onDisplayNote?.(`[workbench] ${statusNote}\n`);
-        this.emit({
-          type: "agent.elicitation.resolved",
-          root: payload.root,
-          requirementId: payload.requirementId,
-          ...(payload.threadId ? { threadId: payload.threadId } : {}),
-          runId: payload.runId,
-          elicitationId: payload.elicitationId,
-          elicitationAction: payload.action,
-          waitingElicitationCount: payload.waitingCount,
-          at: payload.resolvedAt,
-        });
-      },
-    });
-  }
-
-  subscribe(fn: (ev: RunExecutorEvent) => void): () => void {
-    this.listeners.add(fn);
-    return () => this.listeners.delete(fn);
-  }
-
-  private emit(ev: RunExecutorEvent): void {
-    for (const fn of this.listeners) {
-      try {
-        fn(ev);
-      } catch {
-        // Ignore subscriber failures.
-      }
-    }
-  }
-
-  private resolveRunDriver(ctx: DriverResolveContext): RunDriverPlan {
-    return this.runDriverRegistry.resolve(ctx);
-  }
-
-  private createRunTimeoutController(
-    job: ActiveJob,
-    idleTimeoutMs: number,
-    maxDurationMs: number,
-    isFinalized: () => boolean,
-  ): {
-    resetIdleTimer: () => void;
-    pauseIdleTimer: () => void;
-    resumeIdleTimer: () => void;
-    clearTimers: () => void;
-  } {
-    let idleTimer: ReturnType<typeof setTimeout> | undefined;
-    let idlePaused = false;
-    let lastActivityAt = Date.now();
-    const triggerTimeout = (reason: TimeoutReason) => {
-      if (isFinalized() || job.cancelled || job.timedOut) return;
-      job.timedOut = true;
-      job.timeoutReason = reason;
-      this.approvalBroker.clearRun(job.runId, "任务已超时");
-      this.elicitationBroker.clearRun(job.runId);
-      job.onCancel?.();
-      this.killProcessGroup(job);
-    };
-    const armIdleTimer = (delayMs: number) => {
-      idleTimer = setTimeout(() => {
-        idleTimer = undefined;
-        if (idlePaused || isFinalized() || job.cancelled || job.timedOut) return;
-        const elapsed = Date.now() - lastActivityAt;
-        const remaining = idleTimeoutMs - elapsed;
-        if (remaining > 5) {
-          armIdleTimer(remaining);
-          return;
-        }
-        triggerTimeout("idle");
-      }, Math.max(1, delayMs));
-    };
-    const resetIdleTimer = () => {
-      if (idlePaused || isFinalized() || job.cancelled || job.timedOut) return;
-      lastActivityAt = Date.now();
-      if (!idleTimer) {
-        armIdleTimer(idleTimeoutMs);
-      }
-    };
-    const pauseIdleTimer = () => {
-      idlePaused = true;
-      if (idleTimer) {
-        clearTimeout(idleTimer);
-        idleTimer = undefined;
-      }
-    };
-    const resumeIdleTimer = () => {
-      if (!idlePaused) return;
-      idlePaused = false;
-      lastActivityAt = Date.now();
-      if (!idleTimer) {
-        armIdleTimer(idleTimeoutMs);
-      }
-    };
-    armIdleTimer(idleTimeoutMs);
-    const maxDurationTimer = setTimeout(() => triggerTimeout("max_duration"), maxDurationMs);
-    return {
-      resetIdleTimer,
-      pauseIdleTimer,
-      resumeIdleTimer,
-      clearTimers: () => {
-        idlePaused = false;
-        if (idleTimer) clearTimeout(idleTimer);
-        idleTimer = undefined;
-        clearTimeout(maxDurationTimer);
-      },
-    };
-  }
-
-  private dispatchRunSidecars(outcome: TelemetryOutcomeInput): void {
-    queueMicrotask(() => {
-      try {
-        if (this.onTelemetryOutcome) {
-          this.onTelemetryOutcome(outcome);
-        } else {
-          recordModelRunOutcome(outcome);
-        }
-      } catch {
-        // Sidecar telemetry must never crash executor.
-      }
-    });
-  }
-
-  private harnessesSignature(list: HarnessInfo[] | null): string {
-    if (!list) return "";
-    return list
-      .map(
-        (h) =>
-          `${h.id}:${h.installed}:${h.defaultModel ?? ""}:${h.note ?? ""}:${h.models
-            .map(
-              (m) =>
-                `${m.id}@${m.source}@${m.tier}@${m.label ?? ""}@${m.defaultEffort ?? ""}@${m.supportedEfforts?.join(",") ?? ""}`,
-            )
-            .join("|")}`,
-      )
-      .join(";");
-  }
-
-  private runFullHarnessRefresh(): Promise<HarnessInfo[]> {
-    if (this.inFlightRefresh) return this.inFlightRefresh;
-    const prevSig = this.harnessesSignature(this.cachedHarnesses);
-    const ac = new AbortController();
-    this.refreshAbortController = ac;
-    this.inFlightRefresh = this.discoverFullFn(ac.signal)
-      .then((full) => {
-        if (ac.signal.aborted) {
-          return this.cachedHarnesses ?? full;
-        }
-        const now = Date.now();
-        this.cachedHarnesses = full;
-        this.lastFullRefreshAt = now;
-        this.cachedCatalogFingerprint = getLocalCatalogFingerprint();
-        if (this.harnessesSignature(full) !== prevSig) {
-          this.emit({
-            type: "hub.updated",
-            reason: "harnesses.refreshed",
-            root: "",
-            requirementId: "",
-            runId: "",
-            at: now,
-          });
-        }
-        return full;
-      })
-      .finally(() => {
-        if (this.refreshAbortController === ac) {
-          this.refreshAbortController = null;
-        }
-        this.inFlightRefresh = null;
+  constructor(options: HubExecutorOptions = {}) {
+    this.driverRegistry = options.driverRegistry ?? new RunDriverRegistry(DEFAULT_RUN_DRIVERS);
+    this.getHubPreferences =
+      options.getHubPreferences ??
+      (() => {
+        const cfg = readHubConfig();
+        return { outputLanguage: cfg.outputLanguage, observability: cfg.observability };
       });
-    return this.inFlightRefresh;
+    if (options.initialHarnesses) {
+      this.harnessesCache = { at: Date.now(), items: options.initialHarnesses };
+    }
+    if (options.onBroadcast) {
+      this.listeners.add(options.onBroadcast);
+    }
+
+    this.approvalBroker = new ApprovalBroker({
+      onPendingCountChanged: (runId, nextCount) => {
+        const handle = this.runs.get(runId);
+        if (handle) handle.waitingApprovalCount = nextCount;
+      },
+      onRequested: (item, waitingCount) => {
+        this.emit({ type: "approval.pending", item, waitingApprovalCount: waitingCount });
+      },
+      onResolved: (payload) => {
+        this.emit({ type: "approval.resolved", ...payload });
+      },
+    });
+
+    this.elicitationBroker = new ElicitationBroker({
+      onPendingCountChanged: (runId, nextCount) => {
+        const handle = this.runs.get(runId);
+        if (handle) handle.waitingElicitationCount = nextCount;
+      },
+      onRequested: (item, waitingCount) => {
+        this.emit({ type: "elicitation.pending", item, waitingElicitationCount: waitingCount });
+      },
+      onResolved: (payload) => {
+        this.emit({ type: "elicitation.resolved", ...payload });
+      },
+    });
   }
 
-  async getHarnesses(forceRefresh = false, quickOnly = false): Promise<HarnessInfo[]> {
-    const HARNESS_REFRESH_TTL_MS = 30 * 60_000;
-    if (forceRefresh) {
-      return this.runFullHarnessRefresh();
-    }
-    if (!this.cachedHarnesses) {
-      this.cachedHarnesses = this.discoverQuickFn();
-      this.cachedCatalogFingerprint = getLocalCatalogFingerprint();
-      if (!quickOnly && !this.hasCustomInitialHarnesses) {
-        void this.runFullHarnessRefresh().catch(() => {});
-      }
-      return this.cachedHarnesses;
-    }
-    if (!quickOnly && !this.hasCustomInitialHarnesses) {
-      const now = Date.now();
-      const expired =
-        this.lastFullRefreshAt === 0 || now - this.lastFullRefreshAt > HARNESS_REFRESH_TTL_MS;
-      let fpChanged = false;
-      if (!expired && now - this.lastFingerprintCheckAt >= 10_000) {
-        this.lastFingerprintCheckAt = now;
-        fpChanged = getLocalCatalogFingerprint() !== this.cachedCatalogFingerprint;
-      }
-      if (expired || fpChanged) {
-        void this.runFullHarnessRefresh().catch(() => {});
-      }
-    }
-    return this.cachedHarnesses;
+  subscribe(listener: (event: Record<string, unknown>) => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
   }
 
-  /**
-   * Strict project-scoped routing resolution (Zero Global Fallback).
-   * Runtime reads ONLY `.workbench/project.json`'s `routing` field.
-   */
-  private resolveProjectRouting(projectRoot: string): RoutingConfig {
-    const status = getProjectStatus(projectRoot);
-    if (!status.initialized || !status.project) {
-      throw new WorkbenchError("not_initialized", "项目尚未初始化 .workbench/，请先执行初始化");
-    }
-    if (!status.project.routing) {
-      throw new WorkbenchError(
-        "invalid_input",
-        "项目尚未配置模型路由（.workbench/project.json 缺少 routing），请在项目路由设置中保存配置",
-      );
-    }
-    return normalizeRoutingConfig(status.project.routing);
-  }
-
-  getActiveRuns(
-    root?: string,
-  ): Array<
-    AgentRunRecord & {
-      requirementId: string;
-      threadId?: string;
-      root?: string;
-      capabilities: DriverCapabilities;
-      waitingApprovalCount?: number;
-    }
-  > {
-    const out: Array<
-      AgentRunRecord & {
-        requirementId: string;
-        threadId?: string;
-        root?: string;
-        capabilities: DriverCapabilities;
-        waitingApprovalCount?: number;
-      }
-    > = [];
-    let normalizedRoot = root;
-    if (root) {
+  private emit(event: Record<string, unknown>): void {
+    for (const listener of this.listeners) {
       try {
-        normalizedRoot = canonicalRoot(root);
+        listener(event);
       } catch {
-        // Keep raw root when directory is missing or inaccessible so read queries never throw.
+        // Keep other listeners healthy.
       }
     }
-    for (const job of this.activeJobs.values()) {
-      if (normalizedRoot && job.root !== normalizedRoot) continue;
-      const liveMetrics = this.traceCollectors.get(job.runId)?.snapshotMetrics();
+  }
+
+  private taskKey(root: string, taskId: string): string {
+    return `${canonicalRoot(root)}::${taskId}`;
+  }
+
+  async getHarnesses(forceRefresh = false): Promise<HarnessInfo[]> {
+    const now = Date.now();
+    if (!forceRefresh && this.harnessesCache && now - this.harnessesCache.at < 60_000) {
+      return this.harnessesCache.items;
+    }
+    const items = await discoverHarnesses();
+    this.harnessesCache = { at: Date.now(), items };
+    return items;
+  }
+
+  startBackgroundSweep(getRoots: () => string[]): void {
+    if (this.sweepTimer) return;
+    this.sweepTimer = setInterval(() => {
+      const roots = getRoots();
+      for (const root of roots) {
+        const activeIds = this.getActiveTaskIdsForRoot(root);
+        void recycleIdleCleanWorktrees(root, { activeTaskIds: activeIds }).catch(() => {});
+      }
+    }, IDLE_WORKTREE_SWEEP_MS);
+    this.sweepTimer.unref();
+  }
+
+  isTaskBusy(root: string, taskId: string): boolean {
+    const key = this.taskKey(root, taskId);
+    const activeId = this.activeRunByTask.get(key);
+    const active = activeId ? this.runs.get(activeId) : undefined;
+    return Boolean((active && active.status === "running") || this.pipelineBusyTasks.has(key));
+  }
+
+  getActiveTaskIdsForRoot(root: string): Set<string> {
+    const base = canonicalRoot(root);
+    const ids = new Set<string>();
+    for (const handle of this.runs.values()) {
+      if (handle.status === "running" && handle.root === base) {
+        ids.add(handle.taskId);
+      }
+    }
+    const prefix = `${base}::`;
+    for (const key of this.pipelineBusyTasks) {
+      if (key.startsWith(prefix)) ids.add(key.slice(prefix.length));
+    }
+    return ids;
+  }
+
+  getRuntimeSignalsForRoot(root: string): Map<
+    string,
+    { isRunning: boolean; waitingApprovalCount: number; waitingElicitationCount: number }
+  > {
+    const base = canonicalRoot(root);
+    const map = new Map<string, { isRunning: boolean; waitingApprovalCount: number; waitingElicitationCount: number }>();
+    for (const handle of this.runs.values()) {
+      if (handle.root !== base || handle.status !== "running") continue;
+      map.set(handle.taskId, {
+        isRunning: true,
+        waitingApprovalCount: handle.waitingApprovalCount,
+        waitingElicitationCount: handle.waitingElicitationCount,
+      });
+    }
+    const prefix = `${base}::`;
+    for (const key of this.pipelineBusyTasks) {
+      if (!key.startsWith(prefix)) continue;
+      const tid = key.slice(prefix.length);
+      if (!map.has(tid)) {
+        map.set(tid, { isRunning: true, waitingApprovalCount: 0, waitingElicitationCount: 0 });
+      }
+    }
+    return map;
+  }
+
+  listActiveRuns(root?: string): Array<{
+    id: string;
+    taskId: string;
+    root: string;
+    action: AgentAction;
+    harness: string;
+    model: string;
+    effectiveModel?: string;
+    modelFallback?: boolean;
+    reasoningEffort?: string;
+    status: "running" | "succeeded" | "failed" | "cancelled";
+    startedAt: number;
+    endedAt: number | null;
+    exitCode: number | null;
+    durationMs: number;
+    capabilities?: DriverCapabilities;
+    waitingApprovalCount: number;
+    waitingElicitationCount: number;
+  }> {
+    const base = root ? canonicalRoot(root) : null;
+    const out = [];
+    for (const h of this.runs.values()) {
+      if (base && h.root !== base) continue;
+      if (h.status !== "running") continue;
       out.push({
-        id: job.runId,
-        requirementId: job.requirementId,
-        ...(job.threadId ? { threadId: job.threadId } : {}),
-        root: job.root,
-        capabilities: job.capabilities,
-        waitingApprovalCount: this.approvalBroker.getWaitingApprovalCount(job.runId),
-        action: job.action,
-        harness: job.target.harness,
-        model: job.target.model,
-        ...(job.effectiveModel ? { effectiveModel: job.effectiveModel } : {}),
-        ...(job.modelFallback ? { modelFallback: true } : {}),
-        ...(job.target.reasoningEffort ? { reasoningEffort: job.target.reasoningEffort } : {}),
-        quotaPool: job.quotaPool,
-        billingMode: job.billingMode,
-        dispatchReason: job.dispatchReason,
-        handoffMode: job.handoffMode,
-        ...(job.parentRunId ? { parentRunId: job.parentRunId } : {}),
-        contextWindow: job.contextWindow,
-        tracePath: job.tracePath,
-        contextPath: job.contextPath,
-        ...(liveMetrics ?? {}),
-        status: "running",
-        startedAt: job.startedAt,
-        endedAt: null,
-        exitCode: null,
-        durationMs: Date.now() - job.startedAt,
-        logPath: `runs/run-${job.runId}.log`,
+        id: h.runId,
+        taskId: h.taskId,
+        root: h.root,
+        action: h.action,
+        harness: h.harness,
+        model: h.model,
+        ...(h.effectiveModel ? { effectiveModel: h.effectiveModel } : {}),
+        ...(h.modelFallback ? { modelFallback: h.modelFallback } : {}),
+        ...(h.reasoningEffort ? { reasoningEffort: h.reasoningEffort } : {}),
+        status: h.status,
+        startedAt: h.startedAt,
+        endedAt: h.endedAt,
+        exitCode: h.exitCode,
+        durationMs: Date.now() - h.startedAt,
+        ...(h.capabilities ? { capabilities: h.capabilities } : {}),
+        waitingApprovalCount: h.waitingApprovalCount,
+        waitingElicitationCount: h.waitingElicitationCount,
       });
     }
     return out;
   }
 
-  getLiveLog(runId: string): string | null {
-    return this.runLogs.get(runId) ?? null;
+  listPendingApprovals(root?: string): PendingApprovalItem[] {
+    return this.approvalBroker.listPendingApprovals(root ? { root: canonicalRoot(root) } : undefined);
   }
 
-  getLiveTrace(
-    runId: string,
-    afterSeq = 0,
-    limit = 2000,
-  ): { events: RunTraceEvent[]; nextSeq: number; totalEvents: number; hasMore: boolean } | null {
-    const collector = this.traceCollectors.get(runId);
-    if (!collector) return null;
-    return collector.getEvents(afterSeq, limit);
-  }
-
-  listPendingApprovals(filter?: { root?: string; runId?: string }): PendingApprovalItem[] {
-    return this.approvalBroker.listPendingApprovals(filter);
-  }
-
-  resolveRunApproval(input: {
-    runId: string;
-    approvalId: string;
-    decision: ApprovalDecision;
-    reason?: string;
-    root?: string;
-  }): ApprovalResolvedPayload {
+  resolveApproval(input: ResolveApprovalInput) {
     return this.approvalBroker.resolveApproval(input);
   }
 
-  getWaitingApprovalCount(runId: string): number {
-    return this.approvalBroker.getWaitingApprovalCount(runId);
+  listPendingElicitations(root?: string): PendingElicitationItem[] {
+    return this.elicitationBroker.listPending(root ? { root: canonicalRoot(root) } : undefined);
   }
 
-  listPendingElicitations(filter?: { root?: string; runId?: string }): PendingElicitationItem[] {
-    return this.elicitationBroker.listPending(filter);
+  resolveElicitation(runId: string, elicitationId: string, payload: ElicitationResponsePayload) {
+    return this.elicitationBroker.resolve({ runId, elicitationId, response: payload });
   }
 
-  resolveRunElicitation(input: {
-    runId: string;
-    elicitationId: string;
-    response: ElicitationResponsePayload;
-    root?: string;
-  }): ElicitationResolvedPayload {
-    return this.elicitationBroker.resolve(input);
+  readRunLog(root: string, taskId: string, runId: string): string {
+    const live = this.runs.get(runId);
+    if (live && live.root === canonicalRoot(root) && live.taskId === taskId) {
+      return live.rawLog;
+    }
+    const logPath = path.join(taskRunsDir(root, taskId), `${runId}.log`);
+    if (!fs.existsSync(logPath)) return "";
+    return readBoundedText(logPath, MAX_RUN_LOG_BYTES);
   }
 
-  getWaitingApprovalCountByRoot(root: string): number {
-    return this.approvalBroker.getWaitingApprovalCountByRoot(root);
+  readRunTrace(root: string, taskId: string, runId: string): { events: RunTraceEvent[]; hasTrace: boolean } {
+    const live = this.runs.get(runId);
+    if (live && live.root === canonicalRoot(root) && live.taskId === taskId) {
+      return { events: [...live.traceEvents], hasTrace: live.traceEvents.length > 0 };
+    }
+    const tracePath = path.join(taskRunsDir(root, taskId), `${runId}.events.jsonl`);
+    if (!fs.existsSync(tracePath)) return { events: [], hasTrace: false };
+    const parsed = readJsonlTraceIncremental<RunTraceEvent>(tracePath, 0, 8 * 1024 * 1024, 2000);
+    return { events: parsed.events, hasTrace: parsed.events.length > 0 };
   }
 
-  private getHost(): ExecutorHost {
-    return {
-      activeJobs: this.activeJobs,
-      startingThreads: this.startingThreads,
-      runLogs: this.runLogs,
-      traceCollectors: this.traceCollectors,
-      approvalBroker: this.approvalBroker,
-      elicitationBroker: this.elicitationBroker,
-      plainTextFallbackHarnesses: this.plainTextFallbackHarnesses,
-      rpcFallbackHarnesses: this.rpcFallbackHarnesses,
-      cliEntryPath: this.cliEntryPath,
-      commandBuilder: this.commandBuilder,
-      getHubPreferences: this.getHubPreferences,
-      emit: (ev) => this.emit(ev),
-      resolveRunDriver: (ctx) => this.resolveRunDriver(ctx),
-      createRunTimeoutController: (job, idleTimeoutMs, maxDurationMs, isFinalized) =>
-        this.createRunTimeoutController(job, idleTimeoutMs, maxDurationMs, isFinalized),
-      dispatchRunSidecars: (outcome) => this.dispatchRunSidecars(outcome),
-      getHarnesses: (forceRefresh, quickOnly) => this.getHarnesses(forceRefresh, quickOnly),
-      resolveProjectRouting: (projectRoot) => this.resolveProjectRouting(projectRoot),
-      getActiveRuns: (root) => this.getActiveRuns(root),
-      killProcessGroup: (job) => this.killProcessGroup(job),
-      startRun: (input) => this.startRun(input),
-      startThreadRun: (input) => this.startThreadRun(input),
-    };
-  }
-
-  async startRun(
-    input: StartRunInput,
-  ): Promise<{ run: AgentRunRecord; detail: RequirementDetail; target: ModelTarget; capabilities: DriverCapabilities }> {
-    return executeRequirementRun(this.getHost(), input);
-  }
-
-  /**
-   * Starts a strictly read-only project-scoped thread turn.
-   * Never acquires a `codeRoot` write lock and runs concurrently with requirement tasks.
-   */
-  async startThreadRun(
-    input: StartThreadRunInput,
-  ): Promise<{ run: AgentRunRecord; thread: ProjectThread; target: ModelTarget; capabilities: DriverCapabilities }> {
-    return executeThreadRun(this.getHost(), input);
-  }
-
-  async steerRun(input: SteerRunInput): Promise<SteerRunOutput> {
-    const text = typeof input.text === "string" ? input.text.trim() : "";
-    if (!text || !isSafeText(text, 8000)) {
-      throw new WorkbenchError("invalid_input", "运行中引导内容不能为空或超过长度上限");
-    }
-    const base = canonicalRoot(input.root);
-    const job = this.activeJobs.get(input.runId);
-    if (!job) {
-      throw new WorkbenchError("revision_conflict", "当前任务已结束，本次引导未注入；草稿已保留", {
-        reason: "not_running",
-        messageKey: "steer.errNotRunning",
-        runId: input.runId,
-      });
-    }
-    if (job.root !== base) {
-      throw new WorkbenchError("not_found", `未找到属于当前项目的运行任务: ${input.runId}`, {
-        runId: input.runId,
-      });
-    }
-    if (input.threadId !== undefined && job.threadId !== input.threadId) {
-      throw new WorkbenchError("not_found", `未找到属于当前话题的运行任务: ${input.runId}`, {
-        runId: input.runId,
-        threadId: input.threadId,
-      });
-    }
-    if (input.requirementId !== undefined && job.requirementId !== input.requirementId) {
-      throw new WorkbenchError("not_found", `未找到属于当前需求的运行任务: ${input.runId}`, {
-        runId: input.runId,
-        requirementId: input.requirementId,
-      });
-    }
-    if (job.cancelled || job.timedOut) {
-      throw new WorkbenchError("revision_conflict", "当前任务已结束，本次引导未注入；草稿已保留", {
-        reason: "not_running",
-        messageKey: "steer.errNotRunning",
-        runId: input.runId,
-      });
-    }
-    if (job.capabilities.steerMode === "none" || !job.onSteer) {
-      throw new WorkbenchError("capability_unsupported", "当前运行模式不支持运行中引导", {
-        reason: "unsupported",
-        messageKey: "steer.errUnsupported",
-        steerMode: job.capabilities.steerMode,
-        runId: input.runId,
-      });
-    }
-
-    const steerId = `STR-${Date.now()}-${randomUUID().slice(0, 6)}`;
-    const res = await job.onSteer({ text, steerId });
-    if (!res.accepted) {
-      const reason = res.reason ?? "turn_completed";
-      if (reason === "unsupported") {
-        throw new WorkbenchError("capability_unsupported", "当前运行模式不支持运行中引导", {
-          reason,
-          messageKey: "steer.errUnsupported",
-          ...(res.detail ? { detail: res.detail } : {}),
-          runId: input.runId,
-        });
-      }
-      const message =
-        reason === "initializing"
-          ? "Agent 正在初始化连接，本次引导未注入；草稿已保留"
-          : reason === "turn_completed"
-            ? "当前回合刚刚结束，本次引导未注入；草稿已保留"
-            : "当前任务已结束，本次引导未注入；草稿已保留";
-      const messageKey =
-        reason === "initializing"
-          ? "steer.errInitializing"
-          : reason === "turn_completed"
-            ? "steer.errTurnCompleted"
-            : "steer.errNotRunning";
-      throw new WorkbenchError("revision_conflict", message, {
-        reason,
-        messageKey,
-        ...(res.detail ? { detail: res.detail } : {}),
-        runId: input.runId,
-      });
-    }
-
-    const mode = (
-      res.mode === "native_mid_turn" || res.mode === "cancel_and_continue"
-        ? res.mode
-        : job.capabilities.steerMode
-    ) as Exclude<SteerMode, "none">;
-    const turnIndex = Math.max(1, res.turnIndex ?? 1);
-    const at = Date.now();
-
-    job.onActivity?.();
-    job.steers.push({ steerId, text, mode, turnIndex, at });
-    this.traceCollectors.get(input.runId)?.append({
-      type: "user.steer",
-      steerId,
-      text,
-      mode,
-      turnIndex,
-    });
-    job.onDisplayNote?.(`[workbench] 🎯 运行中引导 (${mode}): ${text}\n`);
-    this.emit({
-      type: "agent.run.steered",
-      root: job.root,
-      requirementId: job.requirementId,
-      ...(job.threadId ? { threadId: job.threadId } : {}),
-      runId: job.runId,
-      steerId,
-      steerText: text,
-      steerMode: mode,
-      turnIndex,
-      at,
-    });
-
-    return {
-      accepted: true,
-      runId: job.runId,
-      steerId,
-      mode,
-      turnIndex,
-      at,
-    };
-  }
-
-  private killProcessGroup(job: ActiveJob): void {
-    try {
-      job.child.stdout?.destroy();
-      job.child.stderr?.destroy();
-    } catch {
-      // Ignore stream destroy errors.
-    }
-    try {
-      if (process.platform !== "win32" && job.child.pid) {
-        process.kill(-job.child.pid, "SIGTERM");
-      } else {
-        job.child.kill("SIGTERM");
-      }
-    } catch {
-      // Ignore already exited process.
-    }
-    job.killTimer = setTimeout(() => {
+  async recoverOrphanedRuns(roots: string[]): Promise<void> {
+    for (const root of roots) {
+      const base = canonicalRoot(root);
+      let index;
       try {
-        if (process.platform !== "win32" && job.child.pid) {
-          process.kill(-job.child.pid, "SIGKILL");
-        } else {
-          job.child.kill("SIGKILL");
+        index = readTaskState; // ensure module loaded
+        const tasksDir = path.join(base, ".workbench", "tasks");
+        if (!fs.existsSync(tasksDir)) continue;
+        for (const entry of fs.readdirSync(tasksDir, { withFileTypes: true })) {
+          if (!entry.isDirectory() || !entry.name.startsWith("task-")) continue;
+          try {
+            const state = readTaskState(base, entry.name);
+            for (const run of state.runs) {
+              if (run.status === "running" && (!run.hubPid || !isProcessAlive(run.hubPid))) {
+                await upsertTaskRun(base, state.id, {
+                  ...run,
+                  status: "failed",
+                  endedAt: Date.now(),
+                  errorSummary: "Hub 重启后检测到中断的孤儿运行",
+                });
+              }
+            }
+          } catch {
+            // Skip unreadable tasks.
+          }
         }
       } catch {
-        // Already gone.
+        // Ignore project recovery errors.
       }
-    }, 150);
-    job.killTimer.unref?.();
+      void index;
+    }
   }
 
-  cancelRun(runId: string): boolean {
-    const job = this.activeJobs.get(runId);
-    if (!job) return false;
-    job.cancelled = true;
-    this.approvalBroker.clearRun(runId, "任务已取消");
-    this.elicitationBroker.clearRun(runId);
-    job.onCancel?.();
-    this.killProcessGroup(job);
+  async cancelTaskRun(root: string, taskId: string, runId?: string): Promise<boolean> {
+    const base = canonicalRoot(root);
+    const activeId = runId ?? this.activeRunByTask.get(this.taskKey(base, taskId));
+    if (!activeId) return false;
+    const handle = this.runs.get(activeId);
+    if (!handle || handle.status !== "running") return false;
+    handle.cancelled = true;
+    this.approvalBroker.clearRun(activeId);
+    this.elicitationBroker.clearRun(activeId);
+    try {
+      handle.session?.cancel();
+    } catch {
+      // Ignore driver cancel error.
+    }
+    killProcessGroup(handle.child);
     return true;
   }
 
-
-  async recoverOrphanedRuns(roots: string[]): Promise<Array<{ root: string; requirementId: string; runId: string }>> {
-    return recoverOrphanedRunsInRoots(this.getHost(), roots);
+  async shutdownAll(): Promise<void> {
+    if (this.sweepTimer) {
+      clearInterval(this.sweepTimer);
+      this.sweepTimer = null;
+    }
+    for (const handle of this.runs.values()) {
+      if (handle.status === "running") {
+        handle.cancelled = true;
+        this.approvalBroker.clearRun(handle.runId);
+        this.elicitationBroker.clearRun(handle.runId);
+        killProcessGroup(handle.child);
+      }
+    }
   }
 
-  stopAllRuns(): void {
-    this.refreshAbortController?.abort();
-    this.refreshAbortController = null;
-    this.approvalBroker.clearAll("工作台服务已停止");
-    this.elicitationBroker.clearAll();
-    for (const job of this.activeJobs.values()) {
-      job.cancelled = true;
-      this.killProcessGroup(job);
+  /**
+   * Single unified turn dispatch entry point for the v7 Composer:
+   * handles /check, /compact, /review, /plan, Steer, Queue, and normal conversational execution.
+   */
+  async dispatchTaskTurn(root: string, taskId: string, input: DispatchTurnInput): Promise<DispatchTurnResult> {
+    const base = canonicalRoot(root);
+    const state = readTaskState(base, taskId);
+    if (state.status === "closed") {
+      throw new WorkbenchError("invalid_transition", "任务已关闭，请先重新打开后再继续对话");
     }
+
+    const { command, rest } = parseSlashCommand(input.text);
+    const effectiveMode: TaskInteractionMode = command === "plan" ? "plan" : input.mode ?? state.mode;
+    const key = this.taskKey(base, taskId);
+    const activeRunId = this.activeRunByTask.get(key);
+    const activeHandle = activeRunId ? this.runs.get(activeRunId) : undefined;
+    const isTaskRunning = Boolean((activeHandle && activeHandle.status === "running") || this.pipelineBusyTasks.has(key));
+
+    // 1. Handle running task: Steer vs Queue.
+    if (isTaskRunning) {
+      const wantsSteer = input.dispatch === "steer" && !command;
+      if (wantsSteer && activeHandle?.session?.steer && activeHandle.capabilities?.steerMode !== "none") {
+        const steerRes = await activeHandle.session.steer({
+          text: input.text.trim(),
+          steerId: `steer-${Date.now().toString(36)}`,
+        });
+        if (steerRes.accepted) {
+          await appendTaskMessage(base, taskId, {
+            role: "user",
+            text: input.text.trim(),
+            mode: effectiveMode,
+            attachments: input.attachments,
+            mentions: input.mentions,
+          });
+          this.emit({ type: "task.updated", root: base, taskId });
+          return { kind: "steered", runId: activeHandle.runId, steerMode: steerRes.mode };
+        }
+      }
+      // Queue for automatic execution once current run settles.
+      const { queued } = await enqueueTurn(base, taskId, {
+        text: input.text.trim(),
+        mode: effectiveMode,
+        attachments: input.attachments,
+        mentions: input.mentions,
+        runnerOverride: input.runnerOverride,
+        slashCommand: command ?? undefined,
+        skillName: input.skillName,
+      });
+      this.emit({ type: "task.updated", root: base, taskId });
+      return { kind: "queued", queuedId: queued.id };
+    }
+
+    // 2. Immediate non-LLM slash command: /check
+    if (command === "check") {
+      await appendTaskMessage(base, taskId, {
+        role: "user",
+        text: input.text.trim(),
+        slashCommand: "check",
+      });
+      const snapshot = await runTaskChecks(base, taskId, { postSystemMessage: true });
+      this.emit({ type: "task.updated", root: base, taskId });
+      return { kind: "checks", checksAllPassed: snapshot.allPassed };
+    }
+
+    // 3. Immediate context compaction: /compact
+    if (command === "compact") {
+      await appendTaskMessage(base, taskId, {
+        role: "user",
+        text: input.text.trim(),
+        slashCommand: "compact",
+      });
+      const latestState = readTaskState(base, taskId);
+      const summaryLines = latestState.messages
+        .slice(-12)
+        .map((m) => `- [${m.role}] ${m.text.slice(0, 260).replace(/\s+/g, " ")}`);
+      const compacted = `Compacted ${latestState.messages.length} messages at ${new Date().toISOString()}:\n${summaryLines.join("\n")}`;
+      await clearTaskProviderSessions(base, taskId, compacted);
+      await appendTaskMessage(base, taskId, {
+        role: "system",
+        text: "上下文已收敛压缩，下一轮将在干净会话中基于紧凑摘要继续。",
+      });
+      this.emit({ type: "task.updated", root: base, taskId });
+      return { kind: "compacted" };
+    }
+
+    // 4. Explicit /review slash command
+    if (command === "review") {
+      await appendTaskMessage(base, taskId, {
+        role: "user",
+        text: input.text.trim(),
+        slashCommand: "review",
+      });
+      const runId = await this.startRunInternal({
+        root: base,
+        taskId,
+        action: "review",
+        dispatchReason: "slash_review",
+        userText: rest,
+        runnerOverride: input.runnerOverride,
+      });
+      return { kind: "dispatched", runId };
+    }
+
+    // 5. Normal conversational turn or /plan turn.
+    const { message: userMsg } = await appendTaskMessage(base, taskId, {
+      role: "user",
+      text: input.text.trim(),
+      mode: effectiveMode,
+      attachments: input.attachments,
+      mentions: input.mentions,
+      slashCommand: command ?? undefined,
+      skillName: input.skillName,
+    });
+    this.emit({ type: "task.updated", root: base, taskId });
+
+    const runId = await this.startRunInternal({
+      root: base,
+      taskId,
+      action: effectiveMode === "plan" ? "plan" : "turn",
+      dispatchReason: command === "plan" ? "slash_plan" : "user",
+      userText: command === "plan" ? rest || "请分析当前需求并撰写或更新技术方案（plan.md）。" : input.text.trim(),
+      mode: effectiveMode,
+      attachments: input.attachments,
+      mentions: input.mentions,
+      skillName: input.skillName,
+      runnerOverride: input.runnerOverride,
+      userMessageId: userMsg.id,
+      healAttempt: 0,
+    });
+
+    return { kind: "dispatched", runId };
+  }
+
+  private async startRunInternal(opts: {
+    root: string;
+    taskId: string;
+    action: AgentAction;
+    dispatchReason: RunDispatchReason;
+    userText: string;
+    mode?: TaskInteractionMode;
+    attachments?: AttachmentMeta[];
+    mentions?: TaskFileMention[];
+    skillName?: string;
+    runnerOverride?: ModelTarget;
+    userMessageId?: string;
+    healAttempt?: number;
+    fallbackIndex?: number;
+    disableRpcStdio?: boolean;
+    forceFreshHandoff?: boolean;
+    parentRunId?: string;
+  }): Promise<string> {
+    const base = canonicalRoot(opts.root);
+    const projectMeta = readProjectMeta(base);
+    const routing = projectMeta.routing ?? DEFAULT_PROJECT_ROUTING;
+    const harnesses = await this.getHarnesses();
+    const { codeRoot } = await ensureTaskWorktreeMounted(base, opts.taskId);
+    const task = readTaskState(base, opts.taskId);
+
+    // Resolve target harness/model (honoring override, tier, role, and 429 fallback index).
+    const candidates = opts.runnerOverride
+      ? [opts.runnerOverride]
+      : resolveRouteCandidates(routing, harnesses, opts.action, task.tier);
+    const fallbackIdx = opts.fallbackIndex ?? 0;
+    const target: ModelTarget = candidates[fallbackIdx] ?? candidates[0] ?? routing.defaultLead.primary;
+
+    const targetHarnessInfo = harnesses.find((h) => h.id === target.harness);
+    const runId = makeRunId();
+    const dispatchSeq = ++this.dispatchSeqCounter;
+    const runsDir = taskRunsDir(base, opts.taskId);
+    fs.mkdirSync(runsDir, { recursive: true });
+    const logPath = path.join(runsDir, `${runId}.log`);
+    const tracePath = path.join(runsDir, `${runId}.events.jsonl`);
+    const contextPath = path.join(runsDir, `${runId}.context.json`);
+
+    // WB-26 dual-layer session lookup (separate review sessions from lead sessions).
+    const sessionScope = opts.action === "review" ? "review" : "lead";
+    const bucketKey = `${sessionScope}::${target.harness}::${target.model}`;
+    const existingCursor = !opts.forceFreshHandoff ? task.providerSessions[bucketKey] : undefined;
+    const canResume = Boolean(existingCursor?.healthy && existingCursor.sessionId && opts.action !== "review");
+    const handoffMode: RunHandoffMode = canResume
+      ? "native_resume"
+      : task.runs.length === 0
+        ? "first_run"
+        : "fresh_handoff";
+
+    const hubPrefs = this.getHubPreferences();
+    const outputLanguage = resolveEffectiveOutputLanguage({
+      projectLanguage: projectMeta.outputLanguage,
+      hubLanguage: hubPrefs.outputLanguage,
+    });
+
+    // Build focused v7 prompt.
+    let prompt = "";
+    let codeTreeBefore: string | null = null;
+    if (opts.action === "review") {
+      const diffRes = await getTaskDiff(base, opts.taskId);
+      codeTreeBefore = diffRes.observation.fingerprint;
+      prompt = buildReviewPrompt({
+        projectRoot: base,
+        codeRoot,
+        task,
+        diffText: diffRes.observation.diff,
+        changedFiles: diffRes.observation.files.map((f) => f.path),
+        userFocus: opts.userText,
+        outputLanguage,
+      });
+    } else if (opts.action === "heal" && task.latestChecks) {
+      const insp = await inspectTaskWorktree(base, opts.taskId, { syncIndex: false });
+      codeTreeBefore = insp.codeTreeHash;
+      prompt = buildHealPrompt({
+        projectRoot: base,
+        codeRoot,
+        task,
+        checks: task.latestChecks,
+        attempt: opts.healAttempt ?? 1,
+        handoffMode,
+        outputLanguage,
+      });
+    } else {
+      const insp = await inspectTaskWorktree(base, opts.taskId, { syncIndex: false });
+      codeTreeBefore = insp.codeTreeHash;
+      prompt = buildTurnPrompt({
+        projectRoot: base,
+        codeRoot,
+        task,
+        userText: opts.userText,
+        mode: opts.action === "plan" ? "plan" : "auto",
+        handoffMode,
+        lastSyncedMessageId: canResume ? existingCursor?.lastSyncedMessageId : undefined,
+        mentions: opts.mentions,
+        attachments: opts.attachments,
+        skillName: opts.skillName,
+        outputLanguage,
+        excludeMessageId: opts.userMessageId,
+      });
+    }
+
+    // Write bounded handoff snapshot for auditability.
+    atomicWriteFile(taskHandoffPath(base, opts.taskId), clipHeadTailUtf8(prompt, 4096, 4096).text);
+    atomicWriteJson(contextPath, {
+      schemaVersion: 1,
+      runId,
+      taskId: opts.taskId,
+      action: opts.action,
+      capturedAt: Date.now(),
+      handoffMode,
+      ...(opts.parentRunId ? { parentRunId: opts.parentRunId } : {}),
+      ...(canResume && existingCursor?.sessionId ? { resumedSessionId: existingCursor.sessionId } : {}),
+      dispatchReason: opts.dispatchReason,
+      selectedTarget: target,
+      routeCandidates: candidates,
+      codeTreeHashBefore: codeTreeBefore,
+      handoffTotalBytes: Buffer.byteLength(prompt, "utf8"),
+      handoffBudgetBytes: 64 * 1024,
+      handoffEstTokens: Math.ceil(Buffer.byteLength(prompt, "utf8") / 4),
+      promptBytes: Buffer.byteLength(prompt, "utf8"),
+      promptEstTokens: Math.ceil(Buffer.byteLength(prompt, "utf8") / 4),
+      sections: [],
+      truncatedSections: [],
+      handoffMarkdown: "",
+      promptText: prompt,
+    });
+
+    const isReadOnly = opts.action === "plan" || opts.action === "review";
+    const permissionPolicy: RunPermissionPolicy =
+      opts.action === "review" ? "active_review" : opts.action === "plan" ? "read_only" : "write";
+    const lockMode = opts.action === "review" ? "read" : "write";
+    const lockLease = acquireCodeRootLock(codeRoot, lockMode, { kind: `run:${opts.action}`, taskId: opts.taskId, runId });
+
+    const built = buildHarnessCommand(target, {
+      root: codeRoot,
+      action: opts.action,
+      prompt,
+      nativeSessionId: canResume ? existingCursor?.sessionId : undefined,
+      harnesses,
+      structuredJson: true,
+    });
+
+    const resolveCtx = {
+      target,
+      targetHarnessInfo,
+      action: opts.action,
+      structuredJsonEnabled: true,
+      rpcFallbackHarnesses: new Set<HarnessId>(),
+      commandBuilderAvailable: false,
+      built,
+      resumedSessionId: canResume ? existingCursor?.sessionId : undefined,
+      disableRpcStdio: opts.disableRpcStdio === true,
+    };
+    const driverPlan = this.driverRegistry.resolve(resolveCtx);
+    const driver = driverPlan.driver;
+    const spawnSpec = driverPlan.spawn;
+    const capabilities = driverPlan.capabilities;
+
+    const quotaInfo = resolveQuotaPool(target.harness, target.model);
+    const modelSpec = resolveModelSpec(target.harness, target.model, harnesses);
+    const quotaPool = quotaInfo.quotaPool;
+    const billingMode = quotaInfo.billingMode;
+    const startedAt = Date.now();
+    const initialRunRecord: AgentRunRecord = {
+      id: runId,
+      taskId: opts.taskId,
+      action: opts.action,
+      harness: target.harness,
+      model: target.model,
+      ...(target.reasoningEffort ? { reasoningEffort: target.reasoningEffort } : {}),
+      hubPid: process.pid,
+      status: "running",
+      startedAt,
+      endedAt: null,
+      exitCode: null,
+      durationMs: 0,
+      logPath: `runs/${runId}.log`,
+      tracePath: `runs/${runId}.events.jsonl`,
+      contextPath: `runs/${runId}.context.json`,
+      quotaPool,
+      billingMode,
+      dispatchReason: opts.dispatchReason,
+      handoffMode,
+      ...(opts.parentRunId ? { parentRunId: opts.parentRunId } : {}),
+    };
+    await upsertTaskRun(base, opts.taskId, initialRunRecord);
+
+    const handle: LiveRunHandle = {
+      runId,
+      taskId: opts.taskId,
+      root: base,
+      codeRoot,
+      action: opts.action,
+      harness: target.harness,
+      model: target.model,
+      reasoningEffort: target.reasoningEffort,
+      status: "running",
+      startedAt,
+      endedAt: null,
+      exitCode: null,
+      durationMs: 0,
+      capabilities,
+      lockLease,
+      rawLog: `$ ${spawnSpec.displayCommand}\n`,
+      traceEvents: [],
+      cancelled: false,
+      waitingApprovalCount: 0,
+      waitingElicitationCount: 0,
+    };
+    this.runs.set(runId, handle);
+    this.activeRunByTask.set(this.taskKey(base, opts.taskId), runId);
+
+    this.emit({
+      type: "run.started",
+      root: base,
+      taskId: opts.taskId,
+      run: {
+        ...initialRunRecord,
+        capabilities,
+      },
+    });
+
+    // Spawn child process in detached process group for clean -pgid termination.
+    const child = spawn(spawnSpec.command, spawnSpec.args, {
+      cwd: codeRoot,
+      detached: true,
+      stdio: spawnSpec.stdioPipe ? ["pipe", "pipe", "pipe"] : ["ignore", "pipe", "pipe"],
+      env: {
+        ...process.env,
+        WORKBENCH_TASK_ID: opts.taskId,
+        WORKBENCH_RUN_ID: runId,
+        WORKBENCH_ROOT: base,
+      },
+    });
+    handle.child = child;
+
+    const traceCollector = new RunTraceCollector({
+      runId,
+      action: opts.action,
+      traceFilePath: tracePath,
+      startedAt,
+      billingMode,
+      quotaPool,
+      modelSpec,
+      onEvent: (ev) => {
+        handle.traceEvents.push(ev);
+        this.emit({ type: "run.trace", root: base, taskId: opts.taskId, runId, event: ev });
+      },
+    });
+
+    traceCollector.append({
+      type: "run.init",
+      action: opts.action,
+      harness: target.harness,
+      model: target.model,
+      ...(target.reasoningEffort ? { reasoningEffort: target.reasoningEffort } : {}),
+      quotaPool,
+      billingMode,
+      dispatchReason: opts.dispatchReason,
+      handoffMode,
+      ...(opts.parentRunId ? { parentRunId: opts.parentRunId } : {}),
+      ...(canResume && existingCursor?.sessionId ? { resumedSessionId: existingCursor.sessionId } : {}),
+      structuredJson: true,
+    });
+
+    let lastActivityAt = Date.now();
+    let capturedSessionId: string | undefined = canResume ? existingCursor?.sessionId : undefined;
+    let replyParts: string[] = [];
+    let authoritativeUsage: RunTokenUsage | undefined;
+    let authoritativeTurnsCount: number | undefined;
+    let spawnErrorMsg: string | undefined;
+
+    const autonomyMode = mapPermissionToAutonomy(task.permissionMode);
+    const allowedCheckCommands = [
+      ...(projectMeta.checks?.commands.map((c) => c.command) ?? []),
+      ...(projectMeta.worktree?.previewCommand ? [projectMeta.worktree.previewCommand] : []),
+    ];
+
+    this.approvalBroker.registerRun({
+      runId,
+      root: base,
+      codeRoot,
+      taskId: opts.taskId,
+      action: opts.action,
+      isDesignReview: false,
+      permissionPolicy,
+      harness: target.harness,
+      allowedVerificationCommands: allowedCheckCommands,
+      autonomyMode,
+    });
+    this.elicitationBroker.registerRun({
+      runId,
+      root: base,
+      taskId: opts.taskId,
+      action: opts.action,
+      harness: target.harness,
+    });
+
+    const appendLog = (chunk: string) => {
+      if (!chunk) return;
+      if (handle.rawLog.length < MAX_RUN_LOG_BYTES) {
+        handle.rawLog += chunk;
+      }
+      this.emit({ type: "run.log", root: base, taskId: opts.taskId, runId, chunk });
+    };
+
+    child.stderr?.on("data", (buf: Buffer) => {
+      lastActivityAt = Date.now();
+      appendLog(buf.toString("utf8"));
+    });
+
+    child.once("error", (err) => {
+      spawnErrorMsg = err.message;
+      appendLog(`\n[spawn error] ${err.message}\n`);
+    });
+
+    const session = driver.attach(child, {
+      cwd: codeRoot,
+      prompt,
+      harness: target.harness,
+      model: target.model,
+      reasoningEffort: target.reasoningEffort,
+      targetModelInfo: targetHarnessInfo?.models.find((m) => m.id === target.model),
+      resumedSessionId: canResume ? existingCursor?.sessionId : undefined,
+      readOnly: isReadOnly,
+      permissionPolicy,
+      structuredJsonEnabled: true,
+      onActivity: () => {
+        lastActivityAt = Date.now();
+      },
+      onSessionId: (sid) => {
+        if (sid) capturedSessionId = sid;
+      },
+      onEffectiveModel: (upd) => {
+        if (upd.model) handle.effectiveModel = upd.model;
+        if (upd.fallback) handle.modelFallback = true;
+      },
+      onDelta: (kind, text) => {
+        lastActivityAt = Date.now();
+        this.emit({ type: "run.delta", root: base, taskId: opts.taskId, runId, kind, text });
+      },
+      onTraceEvent: (ev) => {
+        lastActivityAt = Date.now();
+        traceCollector.append(ev);
+      },
+      onAuthoritativeTotals: (totals) => {
+        if (totals.usage) authoritativeUsage = totals.usage;
+        if (totals.turnsCount !== undefined) authoritativeTurnsCount = totals.turnsCount;
+      },
+      onReplyText: (text) => {
+        if (text.trim()) replyParts.push(text.trim());
+      },
+      onDisplayText: (text) => {
+        appendLog(text);
+      },
+      onWarning: (msg) => {
+        appendLog(`\n[warning] ${msg}\n`);
+      },
+      onApprovalRequest: async (req) => {
+        return this.approvalBroker.evaluate(runId, req);
+      },
+      onElicitationRequest: async (req) => {
+        return this.elicitationBroker.request(runId, req);
+      },
+    });
+    handle.session = session;
+
+    // Idle timeout watchdog (paused while waiting for human approval/elicitation).
+    let timedOut = false;
+    const watchdog = setInterval(() => {
+      if (handle.waitingApprovalCount > 0 || handle.waitingElicitationCount > 0) {
+        lastActivityAt = Date.now();
+        return;
+      }
+      if (Date.now() - lastActivityAt > DEFAULT_IDLE_TIMEOUT_MS) {
+        timedOut = true;
+        appendLog("\n[timeout] 运行长时间无输出，已自动终止\n");
+        killProcessGroup(child);
+      }
+    }, 10_000);
+    watchdog.unref();
+
+    // Handle completion asynchronously without blocking HTTP response.
+    void session.done
+      .then(async (driverResult) => {
+        clearInterval(watchdog);
+        session.flush();
+        this.approvalBroker.clearRun(runId);
+        this.elicitationBroker.clearRun(runId);
+        handle.lockLease?.release();
+
+        const endedAt = Date.now();
+        const durationMs = Math.max(0, endedAt - startedAt);
+        const exitCode = driverResult.exitCode;
+        const rateLimited = !handle.cancelled && detectRateLimitOrQuotaError(handle.rawLog, exitCode);
+        const succeeded = !handle.cancelled && !timedOut && !spawnErrorMsg && exitCode === 0 && !rateLimited;
+        const status: AgentRunRecord["status"] = handle.cancelled ? "cancelled" : succeeded ? "succeeded" : "failed";
+
+        handle.status = status;
+        handle.endedAt = endedAt;
+        handle.exitCode = exitCode;
+        handle.durationMs = durationMs;
+
+        const errorSummary =
+          status === "succeeded"
+            ? undefined
+            : handle.cancelled
+              ? "已手动停止"
+              : timedOut
+                ? "运行超时"
+                : rateLimited
+                  ? "触发模型限流（429）"
+                  : spawnErrorMsg || driverResult.errorMessage || `进程异常退出（code ${exitCode ?? "?"}）`;
+
+        const costSummary = computeRunCost(authoritativeUsage, modelSpec, billingMode, quotaPool);
+
+        traceCollector.append({
+          type: "run.end",
+          status,
+          exitCode,
+          durationMs,
+          ...(authoritativeTurnsCount !== undefined ? { turnsCount: authoritativeTurnsCount } : {}),
+          ...(authoritativeUsage ? { usage: authoritativeUsage } : {}),
+          ...(costSummary ? { cost: costSummary } : {}),
+          ...(errorSummary ? { errorSummary } : {}),
+        });
+        traceCollector.flushSync();
+        atomicWriteFile(logPath, sanitizeOutput(handle.rawLog, MAX_RUN_LOG_BYTES).text);
+
+        recordModelRunOutcome({
+          harness: target.harness,
+          model: target.model,
+          action: opts.action,
+          status,
+          durationMs,
+          quotaPool,
+          rateLimited,
+          timedOut,
+          ...(rateLimited ? { cooldownMs: 5 * 60_000 } : {}),
+          ...(authoritativeUsage ? { tokens: authoritativeUsage.totalTokens, cacheReadTokens: authoritativeUsage.cacheReadTokens } : {}),
+          ...(costSummary ? { apiCostUsd: costSummary.apiCostUsd, equivalentCostUsd: costSummary.equivalentCostUsd } : {}),
+        });
+
+        const taskKey = this.taskKey(base, opts.taskId);
+        this.pipelineBusyTasks.add(taskKey);
+        try {
+          // Clear active task lock before potential continuation.
+          if (this.activeRunByTask.get(taskKey) === runId) {
+            this.activeRunByTask.delete(taskKey);
+          }
+
+          // Check if code changed & create automatic WIP checkpoint for worktree write turns.
+          let codeChanged = false;
+          let wipCommitHash: string | undefined;
+          let afterCodeTreeHash: string | null = codeTreeBefore;
+          if (!isReadOnly) {
+            const insp = await inspectTaskWorktree(base, opts.taskId, { syncIndex: true });
+            afterCodeTreeHash = insp.codeTreeHash;
+            codeChanged = Boolean(afterCodeTreeHash && afterCodeTreeHash !== codeTreeBefore);
+            if (insp.dirty) {
+              const wip = await commitTaskWipCheckpoint(base, opts.taskId, opts.action);
+              if (wip.committed) {
+                codeChanged = true;
+                wipCommitHash = wip.commitHash;
+              }
+            }
+          }
+
+          const finalRecord: AgentRunRecord = {
+            ...initialRunRecord,
+            status,
+            endedAt,
+            exitCode,
+            durationMs,
+            ...(handle.effectiveModel ? { effectiveModel: handle.effectiveModel } : {}),
+            ...(handle.modelFallback ? { modelFallback: true } : {}),
+            ...(capturedSessionId ? { nativeSessionId: capturedSessionId } : {}),
+            ...(rateLimited ? { rateLimited: true } : {}),
+            ...(errorSummary ? { errorSummary } : {}),
+            ...(authoritativeUsage ? { usage: authoritativeUsage, usageSource: "reported" } : {}),
+            ...(costSummary ? { cost: costSummary } : {}),
+            ...(authoritativeTurnsCount !== undefined ? { turnsCount: authoritativeTurnsCount } : {}),
+            codeChanged,
+            ...(wipCommitHash ? { wipCommitHash } : {}),
+          };
+          await upsertTaskRun(base, opts.taskId, finalRecord);
+
+          // Handshake failure single-hop downgrade to Headless CLI.
+          if (
+            shouldFallbackToHeadless({
+              rpcStdio: driver.id !== "headless_cli",
+              disableRpcStdio: opts.disableRpcStdio,
+              cancelled: handle.cancelled,
+              timedOut,
+              spawnErr: spawnErrorMsg,
+              exitCode,
+              handshakeFailed: driverResult.handshakeFailed,
+            })
+          ) {
+            this.emit({ type: "run.ended", root: base, taskId: opts.taskId, run: finalRecord });
+            await this.startRunInternal({
+              ...opts,
+              disableRpcStdio: true,
+              parentRunId: runId,
+            });
+            return;
+          }
+
+          // Same-tier 429 automatic fallback relay.
+          if (rateLimited && !opts.runnerOverride && fallbackIdx + 1 < candidates.length) {
+            this.emit({ type: "run.ended", root: base, taskId: opts.taskId, run: finalRecord });
+            await this.startRunInternal({
+              ...opts,
+              fallbackIndex: fallbackIdx + 1,
+              dispatchReason: "auto_fallback",
+              forceFreshHandoff: true,
+              parentRunId: runId,
+            });
+            return;
+          }
+
+          const finalReply =
+            replyParts.join("\n\n").trim() ||
+            session.readReplyTail().trim() ||
+            (succeeded ? "已完成本轮处理。" : errorSummary || "执行失败。");
+          const stepsSummary = summarizeTraceSteps(handle.traceEvents);
+
+          // Persist conversation reply message.
+          let latestMessageId: string | undefined;
+          if (opts.action === "review" && succeeded) {
+            const insp = await inspectTaskWorktree(base, opts.taskId, { syncIndex: true });
+            const report = parseReviewReportFromReply({
+              replyText: finalReply,
+              reviewerHarness: target.harness,
+              reviewerModel: handle.effectiveModel || target.model,
+              reviewedCodeTreeHash: insp.codeTreeHash,
+              reviewedCommit: insp.head ?? undefined,
+              reviewerSessionId: capturedSessionId,
+            });
+            await recordTaskReview(base, opts.taskId, report);
+            const { message } = await appendTaskMessage(base, opts.taskId, {
+              role: "reviewer",
+              text: report.markdown,
+              runId,
+              harness: target.harness,
+              model: target.model,
+              effectiveModel: handle.effectiveModel,
+              modelFallback: handle.modelFallback,
+              stepsSummary,
+              reviewReport: report,
+            });
+            latestMessageId = message.id;
+          } else {
+            const { message } = await appendTaskMessage(base, opts.taskId, {
+              role: "assistant",
+              text: finalReply,
+              mode: opts.mode,
+              runId,
+              harness: target.harness,
+              model: target.model,
+              effectiveModel: handle.effectiveModel,
+              modelFallback: handle.modelFallback,
+              stepsSummary,
+            });
+            latestMessageId = message.id;
+          }
+
+          // Persist WB-26 provider session cursor on success.
+          if (succeeded && capturedSessionId) {
+            await updateTaskProviderSession(base, opts.taskId, bucketKey, {
+              harness: target.harness,
+              model: target.model,
+              sessionId: capturedSessionId,
+              lastSyncedMessageId: latestMessageId,
+              lastSyncedRunId: runId,
+              lastSyncedAt: endedAt,
+              lastDispatchId: runId,
+              dispatchSeq,
+              healthy: true,
+            });
+          } else if (!succeeded && !handle.cancelled) {
+            await updateTaskMeta(base, opts.taskId, {
+              attentionReason: errorSummary || "运行失败",
+            });
+          }
+
+          this.emit({ type: "run.ended", root: base, taskId: opts.taskId, run: finalRecord });
+          this.emit({ type: "task.updated", root: base, taskId: opts.taskId });
+
+          // L1 background async post-run pipeline (only for successful code-changing turn/heal).
+          if (succeeded && (opts.action === "turn" || opts.action === "heal") && codeChanged) {
+            const automation = projectMeta.automation ?? DEFAULT_PROJECT_AUTOMATION;
+            const autoCheckCmds = (projectMeta.checks?.commands ?? []).filter((c) => c.runOnAutoCheck !== false);
+            let checksPassed = true;
+
+            if (automation.autoCheck && autoCheckCmds.length > 0) {
+              const snap = await runTaskChecks(base, opts.taskId, { onlyAutoCheck: true, postSystemMessage: true });
+              checksPassed = snap.allPassed;
+              this.emit({ type: "task.updated", root: base, taskId: opts.taskId });
+
+              if (!checksPassed) {
+                const isInfraFailure = snap.results.some((r) => !r.passed && (r.timedOut || r.exitCode === 127));
+                const nextHealAttempt = (opts.healAttempt ?? 0) + 1;
+                if (!isInfraFailure && automation.autoHeal && nextHealAttempt <= 2) {
+                  await this.startRunInternal({
+                    root: base,
+                    taskId: opts.taskId,
+                    action: "heal",
+                    dispatchReason: "auto_heal",
+                    userText: "自动修复失败的 Checks",
+                    mode: "auto",
+                    healAttempt: nextHealAttempt,
+                    forceFreshHandoff: nextHealAttempt >= 2,
+                    parentRunId: runId,
+                  });
+                  return;
+                }
+                await updateTaskMeta(base, opts.taskId, {
+                  attentionReason: isInfraFailure ? "项目检查执行环境异常或超时" : "自动修复已达上限，检查仍未通过",
+                });
+                this.emit({ type: "task.updated", root: base, taskId: opts.taskId });
+              }
+            }
+
+            // When checks pass and autoReview is enabled, run heterogeneous review ONCE and post to chat.
+            // Per product decision: even on `block`, NEVER auto-fix — leave fix decision to the human!
+            if (checksPassed && automation.autoReview) {
+              await this.startRunInternal({
+                root: base,
+                taskId: opts.taskId,
+                action: "review",
+                dispatchReason: "auto_review",
+                userText: "",
+                parentRunId: runId,
+              });
+              return;
+            }
+          }
+
+          // Finally, automatically dequeue and execute the next queued turn if present.
+          if (!handle.cancelled) {
+            this.pipelineBusyTasks.delete(taskKey);
+            await this.drainNextQueuedTurn(base, opts.taskId);
+            return;
+          }
+        } finally {
+          this.pipelineBusyTasks.delete(taskKey);
+        }
+      })
+      .catch(async (err) => {
+        clearInterval(watchdog);
+        this.approvalBroker.clearRun(runId);
+        this.elicitationBroker.clearRun(runId);
+        handle.lockLease?.release();
+        if (this.activeRunByTask.get(this.taskKey(base, opts.taskId)) === runId) {
+          this.activeRunByTask.delete(this.taskKey(base, opts.taskId));
+        }
+        handle.status = "failed";
+        handle.endedAt = Date.now();
+        const msg = err instanceof Error ? err.message : String(err);
+        await upsertTaskRun(base, opts.taskId, {
+          ...initialRunRecord,
+          status: "failed",
+          endedAt: handle.endedAt,
+          errorSummary: msg,
+        }).catch(() => {});
+        await updateTaskMeta(base, opts.taskId, { attentionReason: msg }).catch(() => {});
+        this.emit({ type: "task.updated", root: base, taskId: opts.taskId });
+      });
+
+    return runId;
+  }
+
+  private async drainNextQueuedTurn(root: string, taskId: string): Promise<void> {
+    const { turn } = await dequeueTurn(root, taskId);
+    if (!turn) return;
+    this.emit({ type: "task.updated", root, taskId });
+    await this.dispatchTaskTurn(root, taskId, {
+      text: turn.text,
+      mode: turn.mode,
+      attachments: turn.attachments,
+      mentions: turn.mentions,
+      runnerOverride: turn.runnerOverride,
+      skillName: turn.skillName,
+      dispatch: "send",
+    });
   }
 }

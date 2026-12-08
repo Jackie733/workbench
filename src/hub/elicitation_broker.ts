@@ -13,8 +13,7 @@ import type {
 export interface ElicitationRunContext {
   runId: string;
   root: string;
-  requirementId: string;
-  threadId?: string;
+  taskId: string;
   action: AgentAction;
   harness: string;
 }
@@ -29,8 +28,7 @@ export interface ElicitationResolvedPayload {
   elicitationId: string;
   runId: string;
   root: string;
-  requirementId: string;
-  threadId?: string;
+  taskId: string;
   action: ElicitationAction;
   source: "human" | "run_cleanup";
   waitingCount: number;
@@ -290,8 +288,7 @@ export class ElicitationBroker {
       elicitationId,
       runId,
       root: ctx.root,
-      requirementId: ctx.requirementId,
-      ...(ctx.threadId ? { threadId: ctx.threadId } : {}),
+      taskId: ctx.taskId,
       action: ctx.action,
       harness: ctx.harness,
       ...(input.toolCallId ? { toolCallId: input.toolCallId } : {}),
@@ -346,8 +343,7 @@ export class ElicitationBroker {
       elicitationId: entry.item.elicitationId,
       runId: entry.item.runId,
       root: entry.item.root,
-      requirementId: entry.item.requirementId,
-      ...(entry.item.threadId ? { threadId: entry.item.threadId } : {}),
+      taskId: entry.item.taskId,
       action: sanitizedResponse.action,
       source: "human",
       waitingCount: nextCount,
@@ -378,8 +374,7 @@ export class ElicitationBroker {
         elicitationId: entry.item.elicitationId,
         runId: entry.item.runId,
         root: entry.item.root,
-        requirementId: entry.item.requirementId,
-        ...(entry.item.threadId ? { threadId: entry.item.threadId } : {}),
+        taskId: entry.item.taskId,
         action: "cancel",
         source: "run_cleanup",
         waitingCount: 0,

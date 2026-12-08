@@ -2,7 +2,7 @@ import { WorkbenchError } from "./errors.ts";
 import { canonicalRoot } from "./fs.ts";
 import { getGitRemoteUrl, resolveDefaultBaseBranch } from "./git.ts";
 import { parseGitHubRepoFromRemoteUrl } from "./github.ts";
-import type { GitRemoteProvider, ProjectGiteeConfig, RequirementGitHubPrLink } from "./types.ts";
+import type { GitRemoteProvider, ProjectGiteeConfig, RemotePrLink } from "./types.ts";
 import {
   sanitizeOutput,
   validateGitBranchName,
@@ -870,7 +870,7 @@ export function buildGiteeReasonMessageDetails(
   return { messageKey: "gitee.statusNotReady" };
 }
 
-function mapPr(raw: RawPr, repo: string): RequirementGitHubPrLink {
+function mapPr(raw: RawPr, repo: string): RemotePrLink {
   if (!isId(raw.id) || !isId(raw.iid)) {
     throw new WorkbenchError("execution_failed", "Gitee 企业 PR 返回了无效的标识", {
       messageKey: "gitee.errPrMissingNumber",
@@ -923,7 +923,7 @@ async function listPullRequests(
 export async function findOpenGiteePrForBranch(
   input: { repo: string; enterprise?: string | null; headBranch: string; baseBranch?: string },
   deps?: GiteeApiDeps,
-): Promise<RequirementGitHubPrLink | null> {
+): Promise<RemotePrLink | null> {
   const repo = validateGiteeRepoSlug(input.repo);
   const headBranch = validateGitBranchName(input.headBranch);
   const baseBranch = input.baseBranch ? validateGitBranchName(input.baseBranch) : undefined;
@@ -956,7 +956,7 @@ export async function createOrUpdateGiteePr(
     body: string;
   },
   deps?: GiteeApiDeps,
-): Promise<RequirementGitHubPrLink & { created: boolean }> {
+): Promise<RemotePrLink & { created: boolean }> {
   const repo = validateGiteeRepoSlug(input.repo);
   const headBranch = validateGitBranchName(input.headBranch);
   const baseBranch = validateGitBranchName(input.baseBranch);
@@ -1019,7 +1019,7 @@ export async function createOrUpdateGiteePr(
 export async function viewGiteePr(
   input: { repo: string; enterprise?: string | null; prNumber: number; providerId?: number | null },
   deps?: GiteeApiDeps,
-): Promise<RequirementGitHubPrLink> {
+): Promise<RemotePrLink> {
   const repo = validateGiteeRepoSlug(input.repo);
   if (!Number.isSafeInteger(input.prNumber) || input.prNumber < 1) {
     throw new WorkbenchError("invalid_input", `无效的 PR 编号: ${input.prNumber}`, {

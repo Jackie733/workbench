@@ -1,0 +1,319 @@
+import {
+  claimTaskAttachments,
+  cleanupTaskWorktree,
+  closeTask,
+  createTask,
+  createTaskWorktree,
+  deleteTask,
+  deleteTaskAttachment,
+  deleteTaskPlan,
+  getTask,
+  inspectTaskWorktree,
+  listCodeRootFiles,
+  listTasks,
+  readTaskPlanMarkdown,
+  readTaskState,
+  removeQueuedTurn,
+  reopenTask,
+  resolveTaskCodeRoot,
+  saveTaskPlan,
+  serveTaskAttachment,
+  updateQueuedTurn,
+  updateTaskMeta,
+} from "../../core/engine.ts";
+import { WorkbenchError } from "../../core/errors.ts";
+import type {
+  ModelTarget,
+  TaskFileMention,
+  TaskInteractionMode,
+  TaskPermissionMode,
+  TaskTier,
+} from "../../core/types.ts";
+import { jsonResponse, readBody, readStringArray, type ProjectApiContext } from "./shared.ts";
+
+export async function handleTaskRoutes(
+  req: Request,
+  url: URL,
+  method: string,
+  pathname: string,
+  base: string,
+  ctx: ProjectApiContext,
+): Promise<Response | null> {
+  // Collection: GET /api/tasks, POST /api/tasks
+  if (method === "GET" && pathname === "/api/tasks") {
+    const scopeParam = url.searchParams.get("scope");
+    const scope = scopeParam === "closed" || scopeParam === "all" ? scopeParam : "open";
+    const query = url.searchParams.get("q") ?? "";
+    const runtime = ctx.executor.getRuntimeSignalsForRoot(base);
+    const items = listTasks(base, { scope, query, runtimeByTaskId: runtime });
+    return jsonResponse({ items });
+  }
+
+  if (method === "POST" && pathname === "/api/tasks") {
+    const body = await readBody<{
+      title?: string;
+      initialPrompt?: string;
+      mode?: TaskInteractionMode;
+      permissionMode?: TaskPermissionMode;
+      tier?: TaskTier;
+      useWorktree?: boolean;
+      stagedAttachmentIds?: string[];
+      mentions?: TaskFileMention[];
+      runnerOverride?: ModelTarget;
+      skillName?: string;
+    }>(req);
+
+    const created = await createTask(base, {
+      title: body.title,
+      initialPrompt: body.initialPrompt,
+      mode: body.mode,
+      permissionMode: body.permissionMode,
+      tier: body.tier,
+      worktree: { enabled: body.useWorktree !== false },
+    });
+
+    // Direct worktree provisioning on creation (unless explicitly disabled).
+    if (body.useWorktree !== false) {
+      await createTaskWorktree(base, created.id).catch(() => {});
+    }
+
+    const attachmentIds = readStringArray(body.stagedAttachmentIds, 12);
+    const claimed = attachmentIds.length > 0 ? await claimTaskAttachments(base, created.id, attachmentIds) : [];
+
+    let dispatchResult = null;
+    if (body.initialPrompt?.trim()) {
+      dispatchResult = await ctx.executor.dispatchTaskTurn(base, created.id, {
+        text: body.initialPrompt.trim(),
+        mode: body.mode,
+        attachments: claimed,
+        mentions: body.mentions,
+        runnerOverride: body.runnerOverride,
+        skillName: body.skillName,
+        dispatch: "send",
+      });
+    }
+
+    const runtime = ctx.executor.getRuntimeSignalsForRoot(base).get(created.id);
+    const detail = getTask(base, created.id, { runtime });
+    ctx.broadcastUi({ type: "task.updated", root: base, taskId: created.id });
+    return jsonResponse({ detail, dispatch: dispatchResult }, 201);
+  }
+
+  // Item routes: /api/tasks/:id[/...]
+  const match = /^\/api\/tasks\/(task-[a-z0-9]{6,24})(?:\/(.*))?$/.exec(pathname);
+  if (!match) return null;
+  const taskId = match[1]!;
+  const sub = match[2] ?? "";
+
+  if (method === "GET" && sub === "") {
+    const inspection = await inspectTaskWorktree(base, taskId, { syncIndex: true }).catch(() => null);
+    const runtime = ctx.executor.getRuntimeSignalsForRoot(base).get(taskId);
+    const detail = getTask(base, taskId, {
+      diffStats: inspection?.diffStats,
+      currentCodeTreeHash: inspection?.codeTreeHash ?? null,
+      runtime,
+    });
+    const activeRun = ctx.executor.listActiveRuns(base).find((r) => r.taskId === taskId) ?? null;
+    const preview = ctx.previewManager.getPreview(base, taskId);
+    return jsonResponse({ detail, activeRun, preview });
+  }
+
+  if (method === "PATCH" && sub === "") {
+    const body = await readBody<{
+      title?: string;
+      mode?: TaskInteractionMode;
+      permissionMode?: TaskPermissionMode;
+      tier?: TaskTier;
+      expectedRevision?: number;
+    }>(req);
+    await updateTaskMeta(
+      base,
+      taskId,
+      {
+        ...(body.title !== undefined ? { title: body.title } : {}),
+        ...(body.mode !== undefined ? { mode: body.mode } : {}),
+        ...(body.permissionMode !== undefined ? { permissionMode: body.permissionMode } : {}),
+        ...(body.tier !== undefined ? { tier: body.tier } : {}),
+      },
+      body.expectedRevision,
+    );
+    const runtime = ctx.executor.getRuntimeSignalsForRoot(base).get(taskId);
+    const detail = getTask(base, taskId, { runtime });
+    ctx.broadcastUi({ type: "task.updated", root: base, taskId });
+    return jsonResponse({ detail });
+  }
+
+  if (method === "POST" && sub === "turns") {
+    const body = await readBody<{
+      text?: string;
+      mode?: TaskInteractionMode;
+      stagedAttachmentIds?: string[];
+      mentions?: TaskFileMention[];
+      runnerOverride?: ModelTarget;
+      skillName?: string;
+      dispatch?: "send" | "steer" | "queue";
+    }>(req);
+    const text = (body.text ?? "").trim();
+    if (!text) {
+      throw new WorkbenchError("invalid_input", "消息内容不能为空");
+    }
+    const attachmentIds = readStringArray(body.stagedAttachmentIds, 12);
+    const claimed = attachmentIds.length > 0 ? await claimTaskAttachments(base, taskId, attachmentIds) : [];
+    const result = await ctx.executor.dispatchTaskTurn(base, taskId, {
+      text,
+      mode: body.mode,
+      attachments: claimed,
+      mentions: body.mentions,
+      runnerOverride: body.runnerOverride,
+      skillName: body.skillName,
+      dispatch: body.dispatch ?? "send",
+    });
+    const runtime = ctx.executor.getRuntimeSignalsForRoot(base).get(taskId);
+    const detail = getTask(base, taskId, { runtime });
+    return jsonResponse({ result, detail });
+  }
+
+  if (method === "POST" && sub === "stop") {
+    const body = await readBody<{ runId?: string }>(req);
+    const cancelled = await ctx.executor.cancelTaskRun(base, taskId, body.runId);
+    ctx.broadcastUi({ type: "task.updated", root: base, taskId });
+    return jsonResponse({ cancelled });
+  }
+
+  // Queued turn management: DELETE/PATCH /api/tasks/:id/queue/:queuedId
+  const queueMatch = /^queue\/([A-Za-z0-9._-]+)(?:\/(steer))?$/.exec(sub);
+  if (queueMatch) {
+    const queuedId = queueMatch[1]!;
+    const queueAction = queueMatch[2];
+    if (method === "DELETE" && !queueAction) {
+      await removeQueuedTurn(base, taskId, queuedId);
+      ctx.broadcastUi({ type: "task.updated", root: base, taskId });
+      return jsonResponse({ detail: getTask(base, taskId, { runtime: ctx.executor.getRuntimeSignalsForRoot(base).get(taskId) }) });
+    }
+    if (method === "PATCH" && !queueAction) {
+      const body = await readBody<{ text?: string }>(req);
+      if (!body.text?.trim()) throw new WorkbenchError("invalid_input", "消息内容不能为空");
+      await updateQueuedTurn(base, taskId, queuedId, body.text.trim());
+      ctx.broadcastUi({ type: "task.updated", root: base, taskId });
+      return jsonResponse({ detail: getTask(base, taskId, { runtime: ctx.executor.getRuntimeSignalsForRoot(base).get(taskId) }) });
+    }
+    if (method === "POST" && queueAction === "steer") {
+      const state = readTaskState(base, taskId);
+      const item = state.queuedTurns.find((q) => q.id === queuedId);
+      if (!item) throw new WorkbenchError("not_found", "排队消息不存在");
+      await removeQueuedTurn(base, taskId, queuedId);
+      const result = await ctx.executor.dispatchTaskTurn(base, taskId, {
+        text: item.text,
+        mode: item.mode,
+        attachments: item.attachments,
+        mentions: item.mentions,
+        runnerOverride: item.runnerOverride,
+        skillName: item.skillName,
+        dispatch: "steer",
+      });
+      ctx.broadcastUi({ type: "task.updated", root: base, taskId });
+      return jsonResponse({ result, detail: getTask(base, taskId, { runtime: ctx.executor.getRuntimeSignalsForRoot(base).get(taskId) }) });
+    }
+  }
+
+  // Close / Reopen / Delete with Level 2 clean/dirty Worktree protection
+  if (method === "POST" && sub === "close") {
+    const body = await readBody<{ discardWorktree?: boolean }>(req);
+    await ctx.executor.cancelTaskRun(base, taskId);
+    ctx.previewManager.stopPreview(base, taskId, "cleanup");
+    const cleanup = await cleanupTaskWorktree(base, taskId, {
+      force: body.discardWorktree === true,
+      deleteBranch: true,
+    });
+    // If worktree had unsaved changes and user hasn't explicitly chosen discard or keep:
+    if (cleanup.hadUnsavedWork && body.discardWorktree === undefined) {
+      return jsonResponse(
+        {
+          needsWorktreeDecision: true,
+          message: "此任务沙箱中存在未合并代码改动，请选择保留 Worktree 仅关闭，或丢弃改动并清理磁盘",
+        },
+        409,
+      );
+    }
+    await closeTask(base, taskId);
+    ctx.broadcastUi({ type: "task.updated", root: base, taskId });
+    return jsonResponse({ detail: getTask(base, taskId), worktreeCleaned: cleanup.cleaned });
+  }
+
+  if (method === "POST" && sub === "reopen") {
+    await reopenTask(base, taskId);
+    ctx.broadcastUi({ type: "task.updated", root: base, taskId });
+    return jsonResponse({ detail: getTask(base, taskId) });
+  }
+
+  if (method === "DELETE" && sub === "") {
+    const force = url.searchParams.get("force") === "1";
+    await ctx.executor.cancelTaskRun(base, taskId);
+    ctx.previewManager.stopPreview(base, taskId, "cleanup");
+    const cleanup = await cleanupTaskWorktree(base, taskId, { force, deleteBranch: true });
+    if (cleanup.hadUnsavedWork && !force) {
+      throw new WorkbenchError("conflict", "沙箱内存在未合并代码改动，请确认后再强制删除任务");
+    }
+    await deleteTask(base, taskId);
+    ctx.broadcastUi({ type: "task.deleted", root: base, taskId });
+    return jsonResponse({ deleted: true });
+  }
+
+  // Optional plan.md CRUD
+  if (sub === "plan") {
+    if (method === "GET") {
+      return jsonResponse({ planMarkdown: readTaskPlanMarkdown(base, taskId) });
+    }
+    if (method === "PUT") {
+      const body = await readBody<{ markdown?: string }>(req);
+      await saveTaskPlan(base, taskId, body.markdown ?? "");
+      ctx.broadcastUi({ type: "task.updated", root: base, taskId });
+      return jsonResponse({ planMarkdown: readTaskPlanMarkdown(base, taskId) });
+    }
+    if (method === "DELETE") {
+      await deleteTaskPlan(base, taskId);
+      ctx.broadcastUi({ type: "task.updated", root: base, taskId });
+      return jsonResponse({ planMarkdown: null });
+    }
+  }
+
+  // Fuzzy file search inside task's codeRoot for Composer @mentions
+  if (method === "GET" && sub === "files") {
+    const q = url.searchParams.get("q") ?? "";
+    const state = readTaskState(base, taskId);
+    const codeRoot = resolveTaskCodeRoot(base, state.worktree);
+    const files = listCodeRootFiles(codeRoot, q, 40);
+    return jsonResponse({ files });
+  }
+
+  // Run logs & traces
+  const runMatch = /^runs\/([A-Za-z0-9._-]+)\/(log|trace)$/.exec(sub);
+  if (method === "GET" && runMatch) {
+    const runId = runMatch[1]!;
+    const kind = runMatch[2]!;
+    if (kind === "log") {
+      return jsonResponse({ log: ctx.executor.readRunLog(base, taskId, runId) });
+    }
+    return jsonResponse(ctx.executor.readRunTrace(base, taskId, runId));
+  }
+
+  // Attachments
+  const attMatch = /^attachments\/([A-Za-z0-9._-]+)$/.exec(sub);
+  if (attMatch) {
+    const attId = attMatch[1]!;
+    if (method === "GET") {
+      const served = serveTaskAttachment(base, taskId, attId);
+      return new Response(new Uint8Array(served.bytes), {
+        status: 200,
+        headers: served.headers,
+      });
+    }
+    if (method === "DELETE") {
+      await deleteTaskAttachment(base, taskId, attId);
+      ctx.broadcastUi({ type: "task.updated", root: base, taskId });
+      return jsonResponse({ deleted: true });
+    }
+  }
+
+  return null;
+}

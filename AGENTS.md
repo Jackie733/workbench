@@ -2,29 +2,28 @@
 
 ## Project Overview
 
-Workbench is a single-machine, multi-project Hub coordinating design, implementation, review, and verification across local Git projects and coding-agent CLIs. Humans approve designs and accept results. Keep those decisions out of agent-facing tools; verification evidence must match the current spec and Git snapshot.
+Workbench v7 is a single-machine, multi-project **Conversational Async Worktree Control Plane** coordinating coding-agent CLIs (`codex`, `qodercn`, `opencode`, `agy`, `omp`) across isolated Git worktrees. Each task owns a single unified conversation stream and a dedicated worktree; project checks and heterogeneous reviews surface as transparent signals rather than hard blocking gates.
 
 ## Architecture & Data Flow
 
-- **Project state lives on disk.** Each repo owns its `.workbench/project.json` (including routing) and `.workbench/items/REQ-*/` (spec, design, state, evidence, and runs). `~/.workbench-hub/` holds the cross-project registry and telemetry, not the authoritative requirement state.
-- **All transports share the domain engine.** CLI, stdio MCP, and HTTP handlers call `src/core/engine.ts`. Put transition and verification rules there, not in a route or React component. Hub requests call the local project API handler directly.
-- **A browser mutation makes a round trip.** The handler calls core; core validates and persists the change under a project lock; the server broadcasts an update. The browser invalidates TanStack Query data and refetches. Live run events update stream state directly; preserve the timestamp guard so an older snapshot cannot overwrite a newer event.
+- **Project state lives on disk (Schema v7).** Each repo owns `.workbench/project.json` (routing, automation, checks, worktree config) and `.workbench/tasks/task-*/` (`task.json`, optional `plan.md`, `handoff.md`, `attachments/`, `checks/`, and `runs/`). `~/.workbench-hub/` holds the cross-project registry, worktrees, and telemetry.
+- **All transports share the domain engine.** CLI and HTTP handlers call `src/core/engine.ts` (`task_store.ts`, `task_engine.ts`, `task_worktree.ts`, `task_delivery.ts`, `skills.ts`). Keep state transitions, worktree lifecycle rules, and delivery safety checks in `src/core/`, not in routes or React components.
+- **Browser sync.** Mutations call the project API handler, core validates and persists under a project lock, and the server broadcasts WebSocket updates. The browser invalidates TanStack Query caches and refetches; live streaming deltas/traces update `streamStore` directly with timestamp guards.
 
 ## Key Directories
 
-- `src/core/`: project contracts, storage, Git operations, lifecycle gates, and verification.
-- `src/hub/`: local project registry, harness routing, subprocess execution, stream adapters, and run telemetry.
-- `src/cli/`, `src/mcp/`, `src/server/`: command, stdio tool, and HTTP/WebSocket boundaries. MCP is not an HTTP endpoint.
-- `src/web/`: React client. `queries.ts` owns server-state synchronization; `stores/` holds Zustand UI, draft, and live-stream state. Do not mirror fetched project records in a second store.
+- `src/core/`: v7 task contracts, atomic storage, Git/Worktree 4-level lifecycle, transparent checks/delivery, and portable `SKILL.md` discovery.
+- `src/hub/`: unified L1 `HubExecutor`, prompt builder (`prompt_v7.ts`), multi-CLI drivers (`drivers/`, `codex_app_server.ts`), `ApprovalBroker` / `ElicitationBroker`, routing, discovery, pricing, telemetry, and sandbox preview manager.
+- `src/cli/`, `src/server/`: lean `wb` CLI (`start/stop/restart/status/open/serve/init/tasks/service`) and HTTP/WebSocket Hub server.
+- `src/web/`: React 19 client (`components/v7/`, `queries.ts`, `stores/`). `queries.ts` owns server state; `stores/` holds UI, per-task draft, and live stream state.
 
 ## Development Commands
 
 ```sh
 bun install
 bun run serve --hub --host 127.0.0.1 --port 4318 --root "$PWD"  # foreground Hub
-bun run mcp --root "$PWD"                                      # stdio; initialized project
 bun run typecheck                                               # strict tsc --noEmit
-bun test tests/core/engine.test.ts                              # focused domain tests
+bun test tests/core/task_engine.test.ts                         # focused domain tests
 bun run test                                                    # isolated full regression
 ```
 
@@ -32,23 +31,17 @@ There is no standalone build or lint script. The server bundles the browser entr
 
 ## Code Conventions & Common Patterns
 
-- Match the surrounding TypeScript: two-space indentation, double quotes, semicolons, camelCase functions, PascalCase types and React components.
-- Use `WorkbenchError` with a stable code and optional structured details. Map codes to HTTP status at the transport boundary; do not branch on human-readable messages. On `revision_conflict`, refresh authoritative state rather than overwriting it.
-- Inject services through typed factory parameters: `createProjectApiHandler(deps: ProjectApiDeps)` takes the executor, broadcaster, and watcher hooks. Extend that seam rather than introducing globals or duplicating project API implementations.
-- Keep asynchronous agent runs in `HubExecutor`; it owns active jobs, cancellation, logs, and code-root locks. Use core storage helpers for atomic writes and safe paths instead of editing item JSON from an adapter.
+- Two-space indentation, double quotes, semicolons, camelCase functions, PascalCase types and React components.
+- Use `WorkbenchError` with stable machine-readable codes and map codes to HTTP status in `src/server/project_api/shared.ts`.
+- Inject services through typed factory parameters (`createProjectApiHandler(deps: ProjectApiDeps)`).
+- Keep asynchronous agent runs, cancellation (`-pgid`), turn queueing/steering, and code-root locks inside `HubExecutor`.
 
 ## Important Files
 
-- `src/cli/index.ts`: `wb` entry and command dispatch. `src/server/index.ts`: server composition and web bundling. `src/web/app.tsx`: React entry.
-- `src/core/types.ts`, `src/core/validate.ts`, `src/core/store.ts`: check these together when changing a persisted shape. For schema v6, use `docs/DOMAIN_CONTRACT.md` rather than older README examples or archived plans.
-- `docs/FLOW.md` describes the intended workflow; `docs/TASKS.md` tracks implementation progress.
-
-## Runtime/Tooling Preferences
-
-Use current stable Bun and Git. `package.json` exposes TypeScript source directly as `wb`; install with Bun using `bun.lock`, not npm. `tsconfig.json` uses strict checking and bundler module resolution. Agent CLIs are integrations, not the host runtime. For service installation use `docs/DEPLOYMENT.md`; deployment is not a build check.
+- `src/cli/index.ts`: `wb` entry. `src/server/index.ts`: server composition and web bundling. `src/web/app.tsx`: React entry.
+- `src/core/types.ts`, `src/core/validate.ts`, `src/core/task_store.ts`, `src/core/task_engine.ts`: check these together when changing persisted v7 shapes.
+- `docs/DESIGN.md`, `docs/FLOW.md`, `docs/DOMAIN_CONTRACT.md`: authoritative v7 architecture and workflow specifications.
 
 ## Testing & QA
 
-Use `bun:test`. During iteration run typecheck and the affected `tests/<area>/*.test.ts` files, including caller tests when shared behavior changes. For storage or Git behavior, follow the temporary-project setup and cleanup in `tests/core/engine.test.ts`.
-
-With no arguments, `scripts/test.ts` runs each file in its own process and temporary Hub directory. Arguments pass through to plain `bun test` without that isolation. Set `WORKBENCH_TEST_FLAKY_RETRIES=0` to diagnose first-attempt failures. Browser suites can skip when Chromium is unavailable: for UI changes, confirm the relevant Puppeteer case ran, not just that the command exited successfully. No numeric coverage threshold is configured.
+Use `bun:test`. Run `bun run typecheck` and affected `tests/<area>/*.test.ts` during iteration, and `bun run test` for full isolated regression. For UI changes, confirm `tests/web/v7_workbench_browser.test.ts` actually ran in Chromium (not skipped).

@@ -1,11 +1,11 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { canonicalRoot } from "../fs.ts";
-import { MAX_ACCEPTANCE_DIFF_BYTES, type ChangedFile, type CommitInfo, type DiffEvidenceStatus, type GitObservation, type UiMessageParams } from "../types.ts";
+import { type ChangedFile, type CommitInfo, type DiffEvidenceStatus, type GitObservation } from "../types.ts";
 import { EXCLUDE_PATHSPECS, execGit, parsePorcelainZ, resolveGitToplevel } from "./commands.ts";
 import { observeGitSnapshotWithEntries } from "./snapshot.ts";
 
-const DEFAULT_MAX_DIFF_BYTES = MAX_ACCEPTANCE_DIFF_BYTES;
+const DEFAULT_MAX_DIFF_BYTES = 512 * 1024;
 
 export function truncateUtf8(text: string, maxBytes: number): { text: string; truncated: boolean } {
   const buf = Buffer.from(text, "utf8");
@@ -121,8 +121,7 @@ export async function observeGitChanges(
   if (!observed) {
     return empty({
       isGitRepo: false,
-      diffReason: "代码根目录不是 Git 仓库，无法采集评审 Diff",
-      diffReasonKey: "core.diff.notGitRepo",
+      diffReason: "代码根目录不是 Git 仓库，无法采集 Diff",
     });
   }
   const { snapshot, entries } = observed;
@@ -139,9 +138,7 @@ export async function observeGitChanges(
       head: snapshot.head,
       fingerprint: snapshot.fingerprint,
       dirty: snapshot.dirty,
-      diffReason: `验收基线 ${sinceHead.slice(0, 12)} 在当前仓库中不可用，无法生成基线相对 Diff`,
-      diffReasonKey: "core.diff.baselineUnavailable",
-      diffReasonParams: { head: sinceHead.slice(0, 12) },
+      diffReason: `基线 ${sinceHead.slice(0, 12)} 在当前仓库中不可用，无法生成基线相对 Diff`,
     });
   }
 
@@ -187,21 +184,16 @@ export async function observeGitChanges(
 
   let diffChunks: string[] = [];
   let diffReason: string | null = null;
-  let diffReasonKey: string | undefined;
-  let diffReasonParams: UiMessageParams | undefined;
   if (includeDiff && diffRes) {
     if (diffRes.code === 0) {
       const text = diffRes.stdout.toString("utf8");
       if (text) diffChunks.push(text);
     } else if (validBaseRef) {
-      diffReason = "基线相对 diff 生成失败，评审证据不完整";
-      diffReasonKey = "core.diff.baselineDiffFailed";
+      diffReason = "基线相对 diff 生成失败";
     } else if (snapshot.head) {
-      diffReason = "工作区 diff 生成失败，评审证据不完整";
-      diffReasonKey = "core.diff.worktreeDiffFailed";
+      diffReason = "工作区 diff 生成失败";
     } else {
-      diffReason = "暂存区 diff 生成失败，评审证据不完整";
-      diffReasonKey = "core.diff.cachedDiffFailed";
+      diffReason = "暂存区 diff 生成失败";
     }
 
     const hasUntracked = entries.some((entry) => entry.xy === "??");
@@ -250,8 +242,6 @@ export async function observeGitChanges(
     diffTruncated: diffStatus === "captured" ? boundedDiff.truncated : false,
     diffStatus,
     diffReason,
-    ...(diffReasonKey ? { diffReasonKey } : {}),
-    ...(diffReasonParams ? { diffReasonParams } : {}),
     binaryFiles: diffStatus === "captured" ? omitted.binaryFiles : [],
     omittedFiles: diffStatus === "captured" ? omitted.omittedFiles : [],
     baselineRequested: sinceHead,

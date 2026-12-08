@@ -3,7 +3,6 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { canonicalRoot } from "../fs.ts";
-import { listProjectSandboxes } from "../sandbox.ts";
 import type { BaselineSnapshot, ChangedFile } from "../types.ts";
 import { EXCLUDE_PATHSPECS, GIT_TIMEOUT_MS, execGit, parsePorcelainZ, resolveGitToplevel, revParseCommit, type ExecResult } from "./commands.ts";
 
@@ -290,29 +289,6 @@ export async function observeGitSnapshotWithEntries(root: string): Promise<GitSn
 export async function observeGitSnapshot(root: string): Promise<BaselineSnapshot | null> {
   const observed = await observeGitSnapshotWithEntries(root);
   return observed ? observed.snapshot : null;
-}
-
-/**
- * Resolves the repository base snapshot plus per-requirement snapshots for active RSI sandboxes.
- * Avoids extra git spawns when no active sandbox exists for the project.
- */
-export async function resolveProjectRequirementSnapshots(root: string): Promise<{
-  baseSnapshot: BaselineSnapshot | null;
-  byReqId: Map<string, string | null>;
-}> {
-  const base = canonicalRoot(root);
-  const baseSnapshot = await observeGitSnapshot(base);
-  const sandboxes = listProjectSandboxes(base);
-  const byReqId = new Map<string, string | null>();
-  if (sandboxes.length > 0) {
-    await Promise.all(
-      sandboxes.map(async (sb) => {
-        const snap = await observeGitSnapshot(sb.worktreePath);
-        byReqId.set(sb.requirementId, snap?.fingerprint ?? null);
-      }),
-    );
-  }
-  return { baseSnapshot, byReqId };
 }
 
 /** Reads current branch, HEAD, and uncommitted files (excluding .workbench metadata) for delivery wrap-up. */

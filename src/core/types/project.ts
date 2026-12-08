@@ -42,27 +42,21 @@ export interface RoleRouteRule {
 }
 
 export interface RoutingConfig {
-  /** Standard workhorse lead running ask/design/implement/fix end-to-end. */
+  /** Standard workhorse lead running conversational turns, planning, and auto-heal. */
   defaultLead: RoleRouteRule;
-  /** Flagship SOTA lead running complex/escalated tasks end-to-end (or auto-escalated in turbo cascade). */
+  /** Flagship SOTA lead used when the task is switched to SOTA tier. */
   sotaLead: RoleRouteRule;
-  /** Independent heterogeneous reviewer for blind review after verification passes. */
+  /** Independent heterogeneous reviewer for blind review after checks pass or on /review. */
   reviewer: RoleRouteRule;
-  /** Automatically dispatch cross-model blind review after coding verification passes (defaults to true). */
+  /** Automatically dispatch cross-model blind review after code changes pass checks (defaults to true). */
   autoReview?: boolean;
-  /** Automatically resume same session to fix failing verification commands after implement/fix exit 0 (defaults to true). */
+  /** Automatically attempt up to 2 fix rounds when auto checks fail (defaults to true). */
   autoHeal?: boolean;
-  /** Execution speed & cost profile: "turbo" enables session reuse, adaptive effort, fast-first cascade, and small-diff review skip. */
+  /** Execution speed & cost profile. */
   speedProfile?: ExecutionSpeedProfile;
-  /** Execution autonomy level: "sandbox_auto" (default, 0-popup inside worktree/sandbox), "full_auto" (never block on human), or "cautious" (strict command allowlist). */
+  /** Default execution autonomy level. */
   autonomyMode?: ExecutionAutonomyMode;
-  /** Fine-grained override: allow reusing a healthy same-model `design` session on first `implement`. */
-  reuseDesignSession?: boolean;
-  /** Fine-grained override: skip auto-review for small, low-risk, test-verified diffs (manual review remains available). */
-  smartReviewSkip?: boolean;
-  /** Fine-grained override: dynamically calibrate reasoningEffort by action, complexity, and retry attempt. */
   adaptiveEffort?: boolean;
-  /** Fine-grained override: route low-complexity/initial steps to faster/cheaper models and auto-escalate on failure. */
   autoCascade?: boolean;
 }
 
@@ -92,50 +86,68 @@ export const DEFAULT_PROJECT_ROUTING: RoutingConfig = {
   autoHeal: true,
 };
 
+export interface ProjectAutomationConfig {
+  /** Automatically run configured project checks after a coding turn changes code (defaults to true). */
+  autoCheck: boolean;
+  /** Automatically heal failing compilation/test checks up to 2 rounds (defaults to true). */
+  autoHeal: boolean;
+  /** Automatically dispatch heterogeneous reviewer after checks pass; findings are posted to the chat for human decision (defaults to true). */
+  autoReview: boolean;
+}
+
+export const DEFAULT_PROJECT_AUTOMATION: ProjectAutomationConfig = {
+  autoCheck: true,
+  autoHeal: true,
+  autoReview: true,
+};
+
+export interface ProjectCheckCommand {
+  id: string;
+  name: string;
+  command: string;
+  /** Run automatically after code-modifying turns when autoCheck is enabled (defaults to true). */
+  runOnAutoCheck?: boolean;
+}
+
+export interface ProjectChecksConfig {
+  commands: ProjectCheckCommand[];
+}
+
 export interface ProjectGitHubConfig {
   repo?: string;
-  autoCreateIssue?: boolean;
-  autoSyncIssue?: boolean;
   defaultBaseBranch?: string;
 }
 
 export interface ProjectGiteeConfig {
-  /** Gitee repository slug (owner/repo); auto-detected from origin remote when omitted. */
   repo?: string;
-  /** Gitee enterprise path (e.g. openstring) used to list enterprise issues without a repository binding. */
   enterprise?: string;
-  /** Default PR target branch (e.g. master). */
   defaultBaseBranch?: string;
 }
 
-export interface ProjectVerificationConfig {
-  fastCommand?: string;
-  fullCommand?: string;
-  autoScreenshots?: boolean;
-}
-
 export interface ProjectWorktreeConfig {
-  /** Default true for Git repos; set false to opt out of automatic worktree isolation on entering coding. */
+  /** Default true for Git repos; tasks automatically allocate isolated worktrees on creation. */
   enabled?: boolean;
   /** Additional gitignored local files to copy into newly created worktrees (complements .worktreeinclude). */
   copyFiles?: string[];
   /** Optional shell command executed once inside a newly created worktree (e.g. offline install / CoW clone). */
   setupScript?: string;
-  /** Optional shell command to start an interactive sandbox preview in `codeRoot` with `PORT` / `WORKBENCH_PREVIEW_PORT` / `HOST=127.0.0.1` injected. */
+  /** Optional shell command to start an interactive sandbox preview in codeRoot with PORT / WORKBENCH_PREVIEW_PORT / HOST=127.0.0.1 injected. */
   previewCommand?: string;
+  /** Automatically recycle idle zero-change worktrees after this many hours (0 disables; defaults to 24). */
+  autoCleanupIdleHours?: number;
 }
 
 export interface ProjectMetadata {
   schemaVersion: typeof SCHEMA_VERSION;
   projectId: string;
   name: string;
-  nextNumber: number;
   privacyMode: PrivacyMode;
   outputLanguage?: OutputLanguage;
   routing?: RoutingConfig;
+  automation?: ProjectAutomationConfig;
+  checks?: ProjectChecksConfig;
   github?: ProjectGitHubConfig;
   gitee?: ProjectGiteeConfig;
-  verification?: ProjectVerificationConfig;
   worktree?: ProjectWorktreeConfig;
   createdAt: number;
   updatedAt: number;

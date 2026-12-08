@@ -1,5 +1,4 @@
-import { DEFAULT_PROJECT_ROUTING, type AgentAction, type ExecutionAutonomyMode, type ExecutionSpeedProfile, type RequirementDetail, type RequirementTier } from "../core/types.ts";
-import { extractDesignContextManifest } from "./context_pack.ts";
+import { DEFAULT_PROJECT_ROUTING, type AgentAction, type ExecutionAutonomyMode, type ExecutionSpeedProfile, type TaskTier } from "../core/types.ts";
 import { resolveModelSpec } from "./pricing.ts";
 import { isModelCoolingDown } from "./telemetry.ts";
 import {
@@ -162,7 +161,7 @@ export function buildInitialProjectRouting(harnesses?: HarnessInfo[] | null): Ro
   };
 }
 
-export function resolveRoleForAction(action: AgentAction, tier: RequirementTier = "standard"): RoutingRole {
+export function resolveRoleForAction(action: AgentAction, tier: TaskTier = "standard"): RoutingRole {
   if (action === "review") return "reviewer";
   return tier === "sota" ? "sotaLead" : "defaultLead";
 }
@@ -216,8 +215,6 @@ export function normalizeRoutingConfig(raw: unknown, fallback: RoutingConfig = F
     ...(obj.autonomyMode === "sandbox_auto" || obj.autonomyMode === "full_auto" || obj.autonomyMode === "cautious"
       ? { autonomyMode: obj.autonomyMode as ExecutionAutonomyMode }
       : {}),
-    ...(typeof obj.reuseDesignSession === "boolean" ? { reuseDesignSession: obj.reuseDesignSession } : {}),
-    ...(typeof obj.smartReviewSkip === "boolean" ? { smartReviewSkip: obj.smartReviewSkip } : {}),
     ...(typeof obj.adaptiveEffort === "boolean" ? { adaptiveEffort: obj.adaptiveEffort } : {}),
     ...(typeof obj.autoCascade === "boolean" ? { autoCascade: obj.autoCascade } : {}),
   };
@@ -232,75 +229,30 @@ export function resolveEffectiveAutonomyMode(routing?: RoutingConfig | null): Ex
 
 export interface ResolvedSpeedConfig {
   speedProfile: ExecutionSpeedProfile;
-  reuseDesignSession: boolean;
-  smartReviewSkip: boolean;
   adaptiveEffort: boolean;
   autoCascade: boolean;
 }
 
-/** Resolves effective speed/cost optimization toggles from `speedProfile` plus any fine-grained overrides. */
 export function resolveEffectiveSpeedConfig(routing?: RoutingConfig | null): ResolvedSpeedConfig {
   const speedProfile: ExecutionSpeedProfile = routing?.speedProfile === "turbo" ? "turbo" : "standard";
   const isTurbo = speedProfile === "turbo";
   return {
     speedProfile,
-    reuseDesignSession: routing?.reuseDesignSession ?? isTurbo,
-    smartReviewSkip: routing?.smartReviewSkip ?? isTurbo,
     adaptiveEffort: routing?.adaptiveEffort ?? isTurbo,
     autoCascade: routing?.autoCascade ?? isTurbo,
   };
 }
 
-export type RequirementComplexity = "simple" | "standard" | "complex";
+export type TaskComplexity = "simple" | "standard" | "complex";
 
-const COMPLEX_KEYWORD_RE =
-  /\b(?:architect(?:ure)?|migrat(?:e|ion)|refactor|security|auth(?:entication|orization)?|oauth|jwt|rbac|concurren(?:t|cy)|distributed|protocol|schema\s*v\d+|transaction|deadlock)\b|架构|重构|迁移|权限|鉴权|安全|并发|分布式|协议|数据库迁移/i;
-
-/** Deterministically estimates requirement complexity for L2 fast-first cascade & adaptive reasoning effort. */
-export function estimateRequirementComplexity(detail: RequirementDetail): RequirementComplexity {
-  if (detail.state.tier === "sota") return "complex";
-  const specText = detail.specMarkdown?.trim() ?? "";
-  const designText = detail.designMarkdown?.trim() ?? "";
-  const combinedText = `${detail.state.title}\n${specText}\n${designText}`;
-  const manifest = extractDesignContextManifest(designText);
-  const totalBytes = Buffer.byteLength(specText, "utf8") + Buffer.byteLength(designText, "utf8");
-  const criteriaCount = detail.state.criteria.length;
-
-  if (
-    COMPLEX_KEYWORD_RE.test(combinedText) ||
-    manifest.files.length >= 6 ||
-    totalBytes >= 8000 ||
-    criteriaCount >= 6
-  ) {
-    return "complex";
-  }
-
-  if (
-    (detail.state.track === "fast_track" && detail.state.kind !== "bug") ||
-    (Buffer.byteLength(specText, "utf8") <= 900 &&
-      manifest.files.length <= 2 &&
-      criteriaCount <= 2 &&
-      detail.state.uiRelated !== true)
-  ) {
-    return "simple";
-  }
-
-  return "standard";
-}
-
-/**
- * Calibrates reasoning effort by action, complexity, and retry attempt when `adaptiveEffort` is active.
- * Always respects explicit user effort overrides and clamps strictly to the model's supported effort range.
- */
 export function resolveAdaptiveReasoningEffort(input: {
   action: AgentAction;
-  tier: RequirementTier;
-  complexity: RequirementComplexity;
+  tier: TaskTier;
+  complexity: TaskComplexity;
   adaptiveEffort: boolean;
   configuredEffort?: ReasoningEffort;
   explicitEffort?: ReasoningEffort;
   autoHealAttempt?: number;
-  reviewFixCycle?: number;
   reviewMode?: "static_fast" | "active_full";
   modelInfo?: DiscoveredModel;
 }): ReasoningEffort | undefined {
@@ -312,27 +264,13 @@ export function resolveAdaptiveReasoningEffort(input: {
   }
 
   const healAttempt = input.autoHealAttempt ?? 0;
-  const reviewCycle = input.reviewFixCycle ?? 0;
   let desired: ReasoningEffort;
 
-  if (input.action === "ask") {
-    desired = "low";
-  } else if (input.action === "review") {
-    if (input.reviewMode === "static_fast" && input.tier !== "sota") {
-      desired = "low";
-    } else if (input.tier === "sota" || input.complexity === "complex") {
-      desired = input.configuredEffort ?? "high";
-    } else {
-      desired = "medium";
-    }
-  } else if (input.action === "fix") {
-    if (healAttempt >= 2 || reviewCycle >= 1 || input.tier === "sota") {
-      desired = "high";
-    } else {
-      desired = "medium";
-    }
+  if (input.action === "review") {
+    desired = input.tier === "sota" || input.complexity === "complex" ? (input.configuredEffort ?? "high") : "medium";
+  } else if (input.action === "heal") {
+    desired = healAttempt >= 2 || input.tier === "sota" ? "high" : "medium";
   } else {
-    // "design" | "implement"
     if (input.tier === "sota" || input.complexity === "complex") {
       desired = input.configuredEffort ?? "high";
     } else if (input.complexity === "simple") {
@@ -366,11 +304,10 @@ export function resolveCascadeTarget(input: {
   routing: RoutingConfig;
   harnesses: HarnessInfo[] | null;
   action: AgentAction;
-  tier: RequirementTier;
-  complexity: RequirementComplexity;
+  tier: TaskTier;
+  complexity: TaskComplexity;
   candidates: ModelTarget[];
   autoHealAttempt?: number;
-  reviewFixCycle?: number;
   reviewMode?: "static_fast" | "active_full";
   excludeReviewHarness?: HarnessId;
   hasExplicitOverride?: boolean;
@@ -383,26 +320,13 @@ export function resolveCascadeTarget(input: {
   }
 
   const healAttempt = input.autoHealAttempt ?? 0;
-  const reviewCycle = input.reviewFixCycle ?? 0;
-
-  // Quality guarantee: on 2nd auto-heal attempt, escalate automatically to sotaLead with high effort.
-  if (input.action === "fix" && healAttempt >= 2 && input.tier !== "sota") {
-    const sotaCandidates = resolveRouteCandidates(input.routing, input.harnesses, "fix", "sota");
-    const sotaHealthy = sotaCandidates.find((c) => !isModelCoolingDown(c.harness, c.model)) ?? sotaCandidates[0];
-    if (sotaHealthy) {
-      return { target: sotaHealthy, escalatedToSota: true, cascadedToFast: false };
-    }
-  }
-
-  // Never downgrade on fix retries or review-block remediation.
-  if (input.action === "fix" || healAttempt > 0 || reviewCycle > 0 || input.tier === "sota") {
+  if (input.action === "heal" || healAttempt > 0 || input.tier === "sota") {
     return { target: primary, escalatedToSota: false, cascadedToFast: false };
   }
 
   const eligibleForFast =
-    input.action === "ask" ||
-    (input.action === "implement" && input.complexity === "simple") ||
-    (input.action === "design" && input.complexity === "simple") ||
+    (input.action === "turn" && input.complexity === "simple") ||
+    (input.action === "plan" && input.complexity === "simple") ||
     (input.action === "review" && input.reviewMode === "static_fast");
 
   if (!eligibleForFast) {
@@ -510,7 +434,7 @@ export function resolveRouteCandidates(
   routing: RoutingConfig,
   harnesses: HarnessInfo[] | null,
   action: AgentAction,
-  tier: RequirementTier = "standard",
+  tier: TaskTier = "standard",
   override?: Partial<ModelTarget> | null,
 ): ModelTarget[] {
   const role = resolveRoleForAction(action, tier);
