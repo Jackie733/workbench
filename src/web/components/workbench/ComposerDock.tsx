@@ -130,6 +130,9 @@ function ApprovalCard({
           <Button size="xs" variant="outline" disabled={busy} onClick={() => void decide("allow_for_run")}>
             本轮同类放行
           </Button>
+          <Button size="xs" variant="outline" disabled={busy} onClick={() => void decide("allow_all_for_run")}>
+            本轮全部放行
+          </Button>
           <Button size="xs" variant="destructive" disabled={busy} onClick={() => void decide("deny")}>
             拒绝
           </Button>

@@ -1,5 +1,13 @@
 import type { ChildProcess } from "node:child_process";
-import type { AgentAction, DriverCapabilities, ElicitationResponsePayload, HarnessId, RunTokenUsage, SteerMode } from "../../core/types.ts";
+import type {
+  AgentAction,
+  DriverCapabilities,
+  ElicitationResponsePayload,
+  HarnessId,
+  RunTokenUsage,
+  SteerMode,
+  TaskPermissionMode,
+} from "../../core/types.ts";
 import type { ApprovalEvaluationResult, ApprovalRequestInput } from "../approval_broker.ts";
 import type { ElicitationRequestInput } from "../elicitation_broker.ts";
 import type { BuiltCommand } from "../harness_cmd.ts";
@@ -61,6 +69,12 @@ export interface DriverAttachOptions {
   readOnly: boolean;
   /** 运行权限档位；缺省按 readOnly 推导为 read_only / write。 */
   permissionPolicy?: RunPermissionPolicy;
+  /** 任务级用户权限模式：sandbox_auto | supervised | full_access。 */
+  permissionMode?: TaskPermissionMode;
+  /** 是否已由 Hub 外层 OS 沙箱（bwrap / seatbelt）隔离当前子进程。 */
+  osSandboxActive?: boolean;
+  /** 原生沙箱可额外允许写入的目录（例如任务计划目录）。 */
+  writableRoots?: string[];
   /** 已解析的目标模型能力信息，用于启动期与会话内模型 / 思考深度下发。 */
   targetModelInfo?: DiscoveredModel;
   structuredJsonEnabled: boolean;

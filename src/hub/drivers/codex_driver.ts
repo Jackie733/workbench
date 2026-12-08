@@ -54,6 +54,8 @@ function mapCodexAttachOptions(options: DriverAttachOptions): CodexAppServerOpti
     resumedSessionId: options.resumedSessionId,
     readOnly: options.readOnly,
     ...(options.permissionPolicy ? { permissionPolicy: options.permissionPolicy } : {}),
+    ...(options.permissionMode ? { permissionMode: options.permissionMode } : {}),
+    ...(options.writableRoots ? { writableRoots: options.writableRoots } : {}),
     onActivity: options.onActivity,
     onSessionId: options.onSessionId,
     onDelta: options.onDelta,

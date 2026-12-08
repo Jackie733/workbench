@@ -76,7 +76,6 @@ export {
   GIT_REMOTE_PROVIDERS,
   HARNESS_IDS,
   REASONING_EFFORTS,
-  EXECUTION_AUTONOMY_MODES,
   DEFAULT_PROJECT_ROUTING,
   DEFAULT_PROJECT_AUTOMATION,
 } from "./types/project.ts";
@@ -87,7 +86,6 @@ export type {
   GitRemoteProvider,
   HarnessId,
   ReasoningEffort,
-  ExecutionAutonomyMode,
   ModelTarget,
   RoutingConfig,
   ProjectAutomationConfig,

@@ -1161,7 +1161,7 @@ describe("Workbench v7 Browser E2E", () => {
       await page.waitForSelector('[role="menu"]');
       await page.evaluate(() => {
         const items = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]'));
-        const supervised = items.find((el) => el.textContent?.includes("每步确认"));
+        const supervised = items.find((el) => el.textContent?.includes("逐步确认"));
         supervised?.click();
       });
 

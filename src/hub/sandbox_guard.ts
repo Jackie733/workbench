@@ -45,9 +45,9 @@ export function buildLocalNoProxyEnv(baseEnv: NodeJS.ProcessEnv): Record<string,
 }
 
 /**
- * Layer 2 physical Git push guard: injects GIT_CONFIG_COUNT entries so any agent subprocess
- * (Headless CLI, ACP, or RPC) physically cannot `git push` to remote URLs, without touching
- * `.git/hooks` or interfering with local commits / diffs / fetches.
+ * Best-effort push URL rewriting for agent subprocesses.
+ * Explicit remote pushurl and command-line/environment overrides can bypass it.
+ * ApprovalBroker independently rejects push requests. Repository hooks are preserved.
  */
 export function buildAgentGitGuardEnv(baseEnv: NodeJS.ProcessEnv): Record<string, string> {
   const existingCount = Number.parseInt(baseEnv.GIT_CONFIG_COUNT ?? "0", 10);
@@ -157,6 +157,7 @@ export function isOsSandboxAvailable(): boolean {
 export function buildMacOsSeatbeltProfile(opts: {
   readOnly: boolean;
   allowedWriteRoots: string[];
+  readOnlyRoots?: string[];
 }): string {
   const home = resolveRealOrAbs(os.homedir());
   const tmpDir = resolveRealOrAbs(os.tmpdir());
@@ -189,6 +190,12 @@ export function buildMacOsSeatbeltProfile(opts: {
     '(deny file-write* (subpath "/"))',
     ...Array.from(writeRoots).map((p) => `(allow file-write* (subpath "${escapeSeatbeltString(p)}"))`),
   ];
+  for (const root of opts.readOnlyRoots ?? []) {
+    const exceptions = opts.allowedWriteRoots
+      .filter((p) => isSameOrSubpath(resolveRealOrAbs(p), resolveRealOrAbs(root)))
+      .map((p) => `(require-not (subpath "${escapeSeatbeltString(resolveRealOrAbs(p))}"))`);
+    lines.push(`(deny file-write* (require-all (subpath "${escapeSeatbeltString(resolveRealOrAbs(root))}") ${exceptions.join(" ")}))`);
+  }
   return lines.join("\n");
 }
 
@@ -204,6 +211,7 @@ export function buildLinuxBwrapArgs(
   opts: {
     readOnly: boolean;
     allowedWriteRoots: string[];
+    readOnlyRoots?: string[];
     homeDir?: string;
     tmpDir?: string;
   },
@@ -252,6 +260,16 @@ export function buildLinuxBwrapArgs(
     args.push("--bind-try", root, root);
   }
 
+  for (const root of opts.readOnlyRoots ?? []) {
+    const canonical = resolveRealOrAbs(root);
+    args.push("--ro-bind", canonical, canonical);
+    for (const writable of opts.allowedWriteRoots) {
+      if (isSameOrSubpath(resolveRealOrAbs(writable), canonical)) {
+        args.push("--bind-try", writable, writable);
+      }
+    }
+  }
+
   // Apply credential masks last so they cannot be shadowed by any writable bind mount.
   const maskedSet = new Set<string>();
   for (const target of sensitivePaths) {
@@ -282,6 +300,7 @@ export function wrapSpawnWithOsSandbox(
   opts: {
     readOnly: boolean;
     allowedWriteRoots: string[];
+    readOnlyRoots?: string[];
   },
 ): { spawn: DriverSpawn; wrapped: boolean } {
   if (isMacOsSandboxAvailable()) {

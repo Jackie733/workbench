@@ -18,10 +18,6 @@ export const REASONING_EFFORTS = ["minimal", "low", "medium", "high", "xhigh", "
 
 export type ReasoningEffort = (typeof REASONING_EFFORTS)[number];
 
-export const EXECUTION_AUTONOMY_MODES = ["sandbox_auto", "full_auto", "cautious"] as const;
-
-export type ExecutionAutonomyMode = (typeof EXECUTION_AUTONOMY_MODES)[number];
-
 export interface ModelTarget {
   harness: HarnessId;
   model: string;

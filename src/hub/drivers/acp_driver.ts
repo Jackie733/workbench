@@ -1,6 +1,12 @@
 import type { ChildProcess } from "node:child_process";
 import { StringDecoder } from "node:string_decoder";
-import type { ApprovalKind, ElicitationResponsePayload, ReasoningEffort, RunTokenUsage } from "../../core/types.ts";
+import type {
+  ApprovalKind,
+  ElicitationResponsePayload,
+  ReasoningEffort,
+  RunTokenUsage,
+  TaskPermissionMode,
+} from "../../core/types.ts";
 import { createReplySegmentTracker } from "../../core/reply_segments.ts";
 import { sanitizeOutput } from "../../core/validate.ts";
 import type { ApprovalEvaluationResult, ApprovalRequestInput } from "../approval_broker.ts";
@@ -37,6 +43,8 @@ export interface AcpSessionOptions {
   resumedSessionId?: string;
   readOnly?: boolean;
   permissionPolicy?: RunPermissionPolicy;
+  permissionMode?: TaskPermissionMode;
+  osSandboxActive?: boolean;
   modelInfo?: DiscoveredModel;
   onActivity?: () => void;
   onSessionId?: (sessionId: string) => void;
@@ -117,6 +125,23 @@ function toApprovalKind(permClass: ToolPermissionClass): ApprovalKind {
   if (permClass === "write") return "file_write";
   if (permClass === "execute") return "command";
   return "other";
+}
+
+/**
+ * 按任务权限模式选择 ACP 原生会话模式候选（按优先级），取 Agent 宣告中第一个可用值。
+ * qodercn: default / acceptEdits / auto / dontAsk / yolo；opencode: build / plan。
+ */
+export function resolveAcpNativeModeCandidates(
+  policy: RunPermissionPolicy,
+  permissionMode: TaskPermissionMode,
+  osSandboxActive: boolean,
+): string[] {
+  if (policy === "active_review") return osSandboxActive ? ["plan", "yolo", "dontAsk"] : ["plan", "dontAsk"];
+  if (policy === "read_only") return ["plan", "default"];
+  if (permissionMode === "full_access") return ["yolo", "build"];
+  if (permissionMode === "supervised") return ["default", "build"];
+  // sandbox_auto：系统沙箱已锁定写边界时沙箱内全放行；否则交给原生安全分类器。
+  return osSandboxActive ? ["yolo", "build"] : ["auto", "acceptEdits", "build"];
 }
 
 function isDeniedByPolicy(policy: RunPermissionPolicy, kind: ToolPermissionClass): boolean {
@@ -324,13 +349,7 @@ export function driveAcpProcess(
     const opts = Array.isArray(params.options) ? (params.options as Array<Record<string, unknown>>) : [];
 
     const selectAllowOption = (): Record<string, unknown> | undefined =>
-      opts.find((o) => o?.kind === "allow_once" && typeof o.optionId === "string") ??
-      opts.find(
-        (o) =>
-          typeof o?.optionId === "string" &&
-          o.kind !== "allow_always" &&
-          !String(o.kind ?? "").startsWith("reject"),
-      );
+      opts.find((o) => o?.kind === "allow_once" && typeof o.optionId === "string");
 
     if (options.onApprovalRequest) {
       const permClass = classifyPermission(rawKind, title);
@@ -853,6 +872,33 @@ export function driveAcpProcess(
         }
       }
 
+      const modeConfig = configOptions.find((c) => c?.id === "mode" || c?.category === "mode");
+      if (modeConfig && typeof modeConfig.id === "string") {
+        const availableModes = Array.isArray(modeConfig.options)
+          ? (modeConfig.options as Array<Record<string, unknown>>)
+              .map((o) => (typeof o?.value === "string" ? o.value : typeof o?.id === "string" ? o.id : ""))
+              .filter(Boolean)
+          : [];
+        const desiredMode = resolveAcpNativeModeCandidates(
+          policy,
+          options.permissionMode ?? "sandbox_auto",
+          options.osSandboxActive === true,
+        ).find((m) => availableModes.includes(m));
+        if (desiredMode && modeConfig.currentValue !== desiredMode) {
+          try {
+            await sendRequest("session/set_config_option", {
+              sessionId,
+              configId: modeConfig.id,
+              value: desiredMode,
+            });
+          } catch (err) {
+            options.onWarning?.(
+              `[workbench] ⚠️ ${profile.logName} 切换权限模式 ${desiredMode} 失败 (${err instanceof Error ? err.message : String(err)})\n`,
+            );
+          }
+        }
+      }
+
       if (targetEffort) {
         const effortConfig = configOptions.find((c) => {
           const id = typeof c?.id === "string" ? c.id.toLowerCase() : "";
@@ -1141,6 +1187,8 @@ function mapAcpAttachOptions(options: DriverAttachOptions): AcpSessionOptions {
     resumedSessionId: options.resumedSessionId,
     readOnly: options.readOnly,
     ...(options.permissionPolicy ? { permissionPolicy: options.permissionPolicy } : {}),
+    ...(options.permissionMode ? { permissionMode: options.permissionMode } : {}),
+    ...(options.osSandboxActive ? { osSandboxActive: true } : {}),
     ...(options.targetModelInfo ? { modelInfo: options.targetModelInfo } : {}),
     onActivity: options.onActivity,
     onSessionId: options.onSessionId,

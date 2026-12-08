@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { acquireCodeRootLock, type CodeRootLockLease } from "../core/code_lock.ts";
@@ -44,7 +44,6 @@ import {
   type AttachmentMeta,
   type DriverCapabilities,
   type ElicitationResponsePayload,
-  type ExecutionAutonomyMode,
   type HarnessId,
   type ModelTarget,
   type OutputLanguage,
@@ -63,6 +62,7 @@ import {
 } from "../core/types.ts";
 import { clipHeadTailUtf8, sanitizeOutput } from "../core/validate.ts";
 import { ApprovalBroker, type ResolveApprovalInput } from "./approval_broker.ts";
+import { buildAgentGitGuardEnv, wrapSpawnWithOsSandbox } from "./sandbox_guard.ts";
 import { discoverHarnesses } from "./discovery.ts";
 import { shouldFallbackToHeadless } from "./drivers/headless_driver.ts";
 import { DEFAULT_RUN_DRIVERS, RunDriverRegistry } from "./drivers/registry.ts";
@@ -161,10 +161,16 @@ function parseSlashCommand(rawText: string): {
   };
 }
 
-function mapPermissionToAutonomy(mode: TaskPermissionMode): ExecutionAutonomyMode {
-  if (mode === "full_access") return "full_auto";
-  if (mode === "supervised") return "cautious";
-  return "sandbox_auto";
+/** Protect shared and per-worktree Git metadata. Hub owns checkpoint commits. */
+function resolveGitCommonDirs(codeRoot: string): string[] {
+  try {
+    const out = execFileSync("git", ["-C", codeRoot, "rev-parse", "--path-format=absolute", "--git-common-dir", "--git-dir"], {
+      stdio: ["ignore", "pipe", "ignore"],
+    }).toString("utf8");
+    return Array.from(new Set(out.split(/\r?\n/).map((s) => s.trim()).filter(Boolean)));
+  } catch {
+    return [];
+  }
 }
 
 function killProcessGroup(child: ChildProcess | undefined): void {
@@ -808,8 +814,35 @@ export class HubExecutor {
     };
     const driverPlan = this.driverRegistry.resolve(resolveCtx);
     const driver = driverPlan.driver;
-    const spawnSpec = driverPlan.spawn;
-    const capabilities = driverPlan.capabilities;
+    const permissionMode: TaskPermissionMode = task.permissionMode ?? "sandbox_auto";
+    const taskDir = path.join(base, ".workbench", "tasks", opts.taskId);
+    const sandboxWriteRoots = isReadOnly
+      ? [taskDir]
+      : [codeRoot, taskDir];
+    // The outer sandbox also constrains native approval escalations and shared Git metadata.
+    // Native Review is strictly read-only with approvalPolicy=never.
+    // Plan needs a writable task directory, and write runs need Git metadata protection.
+    const nativeReadOnlyReview = driverPlan.capabilities.osSandbox === "native" && opts.action === "review";
+    const wantsHubSandbox = !nativeReadOnlyReview && (isReadOnly || permissionMode !== "full_access");
+    const sandboxed = wantsHubSandbox
+      ? wrapSpawnWithOsSandbox(driverPlan.spawn, {
+          readOnly: isReadOnly,
+          allowedWriteRoots: sandboxWriteRoots,
+          readOnlyRoots: [
+            ...(isReadOnly ? [codeRoot] : []),
+            ...resolveGitCommonDirs(codeRoot),
+          ],
+        })
+      : { spawn: driverPlan.spawn, wrapped: false };
+    if (wantsHubSandbox && !sandboxed.wrapped) {
+      lockLease.release();
+      throw new WorkbenchError("invalid_transition", "所需系统沙箱不可用，无法安全启动 Agent");
+    }
+    const spawnSpec = sandboxed.spawn;
+    const osSandboxActive = sandboxed.wrapped || driverPlan.capabilities.osSandbox === "native";
+    const capabilities: DriverCapabilities = sandboxed.wrapped
+      ? { ...driverPlan.capabilities, osSandbox: "hub_wrapped" }
+      : driverPlan.capabilities;
 
     const quotaInfo = resolveQuotaPool(target.harness, target.model);
     const modelSpec = resolveModelSpec(target.harness, target.model, harnesses);
@@ -882,6 +915,7 @@ export class HubExecutor {
       stdio: spawnSpec.stdioPipe ? ["pipe", "pipe", "pipe"] : ["ignore", "pipe", "pipe"],
       env: {
         ...process.env,
+        ...buildAgentGitGuardEnv(process.env),
         WORKBENCH_TASK_ID: opts.taskId,
         WORKBENCH_RUN_ID: runId,
         WORKBENCH_ROOT: base,
@@ -925,23 +959,16 @@ export class HubExecutor {
     let authoritativeTurnsCount: number | undefined;
     let spawnErrorMsg: string | undefined;
 
-    const autonomyMode = mapPermissionToAutonomy(task.permissionMode);
-    const allowedCheckCommands = [
-      ...(projectMeta.checks?.commands.map((c) => c.command) ?? []),
-      ...(projectMeta.worktree?.previewCommand ? [projectMeta.worktree.previewCommand] : []),
-    ];
-
     this.approvalBroker.registerRun({
       runId,
       root: base,
       codeRoot,
       taskId: opts.taskId,
       action: opts.action,
-      isDesignReview: false,
       permissionPolicy,
+      permissionMode,
       harness: target.harness,
-      allowedVerificationCommands: allowedCheckCommands,
-      autonomyMode,
+      osSandboxActive,
     });
     this.elicitationBroker.registerRun({
       runId,
@@ -979,6 +1006,9 @@ export class HubExecutor {
       resumedSessionId: canResume ? existingCursor?.sessionId : undefined,
       readOnly: isReadOnly,
       permissionPolicy,
+      permissionMode,
+      osSandboxActive,
+      writableRoots: [taskDir],
       structuredJsonEnabled: true,
       onActivity: () => {
         lastActivityAt = Date.now();
