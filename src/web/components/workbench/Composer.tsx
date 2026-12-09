@@ -4,7 +4,6 @@ import {
   Brain,
   ChevronDown,
   CornerDownRight,
-  Cpu,
   FileCode2,
   GitBranch,
   ListPlus,
@@ -31,6 +30,7 @@ import {
   getModelEffortCapability,
   resolveRememberedModelTarget,
 } from "../../lib/models.ts";
+import { resolveModelVendor } from "../../lib/modelVendor.ts";
 import { invalidateProjectTasks, useHubStateQuery, useProjectQuery, useTaskFilesQuery } from "../../queries.ts";
 import { EMPTY_DRAFT, useDraftStore } from "../../stores/draftStore.ts";
 import { useLastModelStore } from "../../stores/lastModelStore.ts";
@@ -44,6 +44,7 @@ import {
 } from "../ui/composer.tsx";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu.tsx";
 import { ModelPickerMenu } from "../ui/ModelPickerMenu.tsx";
+import { ModelVendorIcon } from "../ui/ModelVendorIcon.tsx";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover.tsx";
 import { ScrollArea } from "../ui/scroll-area.tsx";
 import { Spinner } from "../ui/spinner.tsx";
@@ -316,6 +317,13 @@ export function Composer({
   };
 
   const modelLabel = `${activeTarget.harness}/${activeTarget.model}`;
+  const activeModelVendor = resolveModelVendor({
+    harnessId: activeTarget.harness,
+    modelId: activeTarget.model,
+    provider: modelOptions.find(
+      (option) => option.harnessId === activeTarget.harness && option.modelId === activeTarget.model,
+    )?.provider,
+  });
   const fileMentionHint = taskId ? " · 输入 @ 引用文件" : "";
 
   return (
@@ -564,7 +572,7 @@ export function Composer({
                       data-testid="composer-model-btn"
                       className="max-w-[200px] text-muted-foreground"
                     >
-                      <Cpu className="size-3.5 shrink-0" />
+                      <ModelVendorIcon vendor={activeModelVendor} className="size-3.5" />
                       <span className="truncate">{modelLabel}</span>
                       <ChevronDown className="size-3 shrink-0 opacity-70" />
                     </Button>

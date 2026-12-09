@@ -2,8 +2,10 @@ import { useMemo, useRef, useState } from "react";
 import { ChevronsUpDown } from "lucide-react";
 import type { HarnessInfo } from "../../../hub/types.ts";
 import { collectRoutingModelOptions } from "../../lib/models.ts";
+import { resolveModelVendor } from "../../lib/modelVendor.ts";
 import { Button } from "./button.tsx";
 import { ModelPickerMenu } from "./ModelPickerMenu.tsx";
+import { ModelVendorIcon } from "./ModelVendorIcon.tsx";
 import { Popover, PopoverPopup, PopoverTrigger } from "./popover.tsx";
 
 /**
@@ -61,7 +63,10 @@ export function RoutingModelPicker({
                 aria-label={`${ariaLabel}：${selected?.label ?? value}`}
                 title={selected?.label ?? value}
               >
-                <span className="min-w-0 truncate font-mono text-xs">{selected?.label ?? value}</span>
+                <span className="flex min-w-0 flex-1 items-center gap-2">
+                  {selected && <ModelVendorIcon vendor={resolveModelVendor(selected)} className="size-3.5" />}
+                  <span className="min-w-0 truncate font-mono text-xs">{selected?.label ?? value}</span>
+                </span>
                 <ChevronsUpDown className="size-3.5 shrink-0 opacity-60" />
               </Button>
             }
