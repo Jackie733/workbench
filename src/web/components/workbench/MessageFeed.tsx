@@ -18,7 +18,7 @@ import { Alert, AlertDescription, AlertTitle } from "../ui/alert.tsx";
 import { Badge } from "../ui/badge.tsx";
 import { Button } from "../ui/button.tsx";
 import { Card, CardHeader, CardPanel } from "../ui/card.tsx";
-import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/empty.tsx";
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/empty.tsx";
 import { ScrollArea } from "../ui/scroll-area.tsx";
 import { Spinner } from "../ui/spinner.tsx";
 import { ExecutionSteps } from "./ExecutionSteps.tsx";
@@ -93,7 +93,6 @@ export function MessageFeed({
   activeRun,
   taskClosed = false,
   onAskFixFindings,
-  onQuickPrompt,
 }: {
   projectId: string | null;
   taskId: string | null;
@@ -101,7 +100,6 @@ export function MessageFeed({
   activeRun: LiveRunInfo | null;
   taskClosed?: boolean;
   onAskFixFindings: (findings: ReviewFinding[]) => Promise<void> | void;
-  onQuickPrompt?: (text: string) => void;
 }) {
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
@@ -231,27 +229,6 @@ export function MessageFeed({
               <code className="console-file-ref">Plan</code> 或输入 <code className="console-file-ref">/plan</code>。
             </EmptyDescription>
           </EmptyHeader>
-          {onQuickPrompt && (
-            <EmptyContent className="max-w-lg">
-              <div className="flex flex-wrap justify-center gap-2">
-                {[
-                  "帮我梳理当前仓库架构并给出优化建议",
-                  "/plan 设计一个新的并发缓存模块",
-                  "排查最近一次提交引入的测试失败并修复",
-                ].map((sample) => (
-                  <Button
-                    key={sample}
-                    type="button"
-                    size="xs"
-                    variant="outline"
-                    onClick={() => onQuickPrompt(sample)}
-                  >
-                    {sample}
-                  </Button>
-                ))}
-              </div>
-            </EmptyContent>
-          )}
         </Empty>
       </div>
     );

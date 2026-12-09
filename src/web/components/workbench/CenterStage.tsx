@@ -12,7 +12,6 @@ import type { ReviewFinding } from "../../../core/types.ts";
 import { api } from "../../api.ts";
 import { formatReviewFixPrompt } from "../../lib/reviewFixPrompt.ts";
 import { invalidateProjectTasks, useTaskDetailQuery } from "../../queries.ts";
-import { useDraftStore } from "../../stores/draftStore.ts";
 import { useStreamStore } from "../../stores/streamStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
 import { Badge } from "../ui/badge.tsx";
@@ -32,8 +31,6 @@ export function CenterStage() {
   const setRightPanelOpen = useUiStore((s) => s.setRightPanelOpen);
   const openRightPanelTab = useUiStore((s) => s.openRightPanelTab);
   const showToast = useUiStore((s) => s.showToast);
-
-  const patchDraft = useDraftStore((s) => s.patchDraft);
 
   const { data: taskData } = useTaskDetailQuery(activeProjectId, selectedTaskId, Boolean(selectedTaskId));
   const detail = taskData?.detail ?? null;
@@ -233,11 +230,6 @@ export function CenterStage() {
         activeRun={liveRun}
         taskClosed={detail?.state.status === "closed"}
         onAskFixFindings={handleAskFixFindings}
-        onQuickPrompt={(sample) => {
-          const draftKey = selectedTaskId ?? `__new__:${activeProjectId ?? "__local__"}`;
-          patchDraft(draftKey, { text: sample });
-          document.getElementById("wb-composer-input")?.focus();
-        }}
       />
 
       {/* Unified 3-Layer Minimal coss Composer */}
