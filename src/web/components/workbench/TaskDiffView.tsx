@@ -5,6 +5,7 @@ import { indexFilePatches, readPatchRows } from "../../lib/taskDiff.ts";
 import { Button } from "../ui/button.tsx";
 import { Input } from "../ui/input.tsx";
 import { Popover, PopoverPopup, PopoverTitle, PopoverTrigger } from "../ui/popover.tsx";
+import { ScrollArea } from "../ui/scroll-area.tsx";
 import { Spinner } from "../ui/spinner.tsx";
 
 const emptyFiles: ChangedFile[] = [];
@@ -190,9 +191,15 @@ export function TaskDiffView({ observation, stats, request, panelOpen, onMention
               </div>
             </div>
           )}
-          <div key={file?.path} className="task-diff-patch" tabIndex={0} data-testid="task-diff-patch" data-wrap={wrap}>
+          <ScrollArea
+            key={file?.path}
+            className="task-diff-patch"
+            data-wrap={wrap}
+            overscrollContain
+            viewportProps={{ "data-testid": "task-diff-patch" }}
+          >
             {typeof content === "string" || request.loading ? <div className="task-diff-message" role="status">{content}</div> : content}
-          </div>
+          </ScrollArea>
         </section>
       </div>
     </div>
