@@ -133,6 +133,7 @@ const ACTION_TIMEOUT_DEFAULTS: Record<AgentAction, { idleTimeoutMs: number; maxD
   review: { idleTimeoutMs: 4 * 60_000, maxDurationMs: 15 * 60_000 },
   turn: { idleTimeoutMs: 15 * 60_000, maxDurationMs: 2 * 60 * 60_000 },
   heal: { idleTimeoutMs: 15 * 60_000, maxDurationMs: 2 * 60 * 60_000 },
+  summarize: { idleTimeoutMs: 60_000, maxDurationMs: 60_000 },
 };
 
 /** Resolves sliding inactivity watchdog and protective wall-clock ceiling for a run. */
@@ -252,9 +253,9 @@ export function buildHarnessCommand(
   const isolateGlobal = ctx.isolateGlobalConfig !== false;
   const isolationFlags = buildHarnessIsolationArgs(target.harness, isolateGlobal);
   // The Hub contains Plan at process launch (including fallback); don't add native tool or sandbox restrictions.
-  const isReadOnly = ctx.action === "review";
+  const isReadOnly = ctx.action === "review" || ctx.action === "summarize";
   const effectiveSessionId =
-    ctx.nativeSessionId && (ctx.action !== "review" || ctx.allowResumeOnReview === true)
+    ctx.nativeSessionId && ctx.action !== "summarize" && (ctx.action !== "review" || ctx.allowResumeOnReview === true)
       ? ctx.nativeSessionId
       : undefined;
 

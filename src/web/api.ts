@@ -3,6 +3,7 @@ import type {
   AttachmentMeta,
   CascadeSyncItemResult,
   CommitInfo,
+  DeliverySuggestResponse,
   DiscoveredSkill,
   ElicitationResponsePayload,
   GitObservation,
@@ -226,7 +227,7 @@ export const api = {
       name?: string;
       privacyMode?: PrivacyMode;
       outputLanguage?: OutputLanguage | null;
-      routing?: RoutingConfig;
+      routing?: Partial<RoutingConfig>;
       automation?: Partial<ProjectAutomationConfig>;
       checks?: ProjectChecksConfig;
       github?: ProjectGitHubConfig | null;
@@ -362,6 +363,17 @@ export const api = {
     reqJson<{ log: string }>(
       projectUrl(`/api/tasks/${encodeURIComponent(taskId)}/checks/${encodeURIComponent(resultId)}/log`, projectId),
     ),
+  suggestDeliveryText: (
+    taskId: string,
+    input: { target?: ModelTarget; force?: boolean } = {},
+    projectId?: string | null,
+    signal?: AbortSignal,
+  ) =>
+    reqJson<DeliverySuggestResponse>(projectUrl(`/api/tasks/${encodeURIComponent(taskId)}/deliver/suggest`, projectId), {
+      method: "POST",
+      body: JSON.stringify(input),
+      signal,
+    }),
   mergeTask: (taskId: string, commitMessage?: string, projectId?: string | null) =>
     reqJson<{ delivery: TaskDeliveryState; cascadeResults: CascadeSyncItemResult[]; detail: TaskDetail }>(
       projectUrl(`/api/tasks/${encodeURIComponent(taskId)}/deliver/merge`, projectId),

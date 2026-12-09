@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { initProject } from "../../src/core/engine.ts";
+import { createTask, createTaskWorktree, initProject } from "../../src/core/engine.ts";
 import type { HarnessId } from "../../src/core/types.ts";
 import { HubExecutor } from "../../src/hub/executor.ts";
 import { RunDriverRegistry } from "../../src/hub/drivers/registry.ts";
@@ -294,5 +294,71 @@ describe("Workbench v7 Server Task API", () => {
     expect(invalid.status).toBe(422);
     expect((await invalid.json()).error.message).toContain("reviewer.fallbacks[0]");
     expect(savedRouting()).toEqual({ reviewer: fallback });
+  });
+
+  test("deliver/suggest returns deterministic fallback without a usable harness and rejects invalid targets", async () => {
+    const repoRoot = makeTempGitRepo();
+    await initProject(repoRoot, { name: "Suggest", automation: { autoCheck: false, autoHeal: false, autoReview: false } });
+    const task = await createTask(repoRoot, { title: "请帮我修改 v" });
+    const worktree = await createTaskWorktree(repoRoot, task.id);
+    const wtPath = worktree.path ?? path.join(repoRoot, ".workbench", "worktrees", task.id);
+    fs.writeFileSync(path.join(wtPath, "index.ts"), "export const v = 9;\n", "utf8");
+
+    const executor = new HubExecutor({ initialHarnesses: [], driverRegistry: new RunDriverRegistry([]) });
+    const server = await startWorkbenchServer({
+      root: repoRoot,
+      port: 0,
+      writeDiscovery: false,
+      hubMode: false,
+      executor,
+    });
+    handles.push(server);
+
+    const suggest = (body: object) =>
+      fetch(`${server.url}/api/tasks/${task.id}/deliver/suggest`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+
+    const res = await suggest({});
+    expect(res.status).toBe(200);
+    const data = (await res.json()) as { subject: string; body: string; prBody: string; source: string };
+    expect(data.source).toBe("fallback");
+    expect(data.subject).toBe("请帮我修改 v");
+    expect(data.body).toContain("index.ts");
+    expect(data.prBody).toContain("## 变更");
+
+    const invalid = await suggest({ target: { harness: "nope", model: "x" } });
+    expect(invalid.status).toBe(422);
+  });
+
+  test("local merge carries a multi-line commit message (subject + body)", async () => {
+    const repoRoot = makeTempGitRepo();
+    await initProject(repoRoot, { name: "MultiLine", automation: { autoCheck: false, autoHeal: false, autoReview: false } });
+    const executor = new HubExecutor({ initialHarnesses: [], driverRegistry: new RunDriverRegistry([]) });
+    const server = await startWorkbenchServer({
+      root: repoRoot,
+      port: 0,
+      writeDiscovery: false,
+      hubMode: false,
+      executor,
+    });
+    handles.push(server);
+
+    const task = await createTask(repoRoot, { title: "Multi line task" });
+    const worktree = await createTaskWorktree(repoRoot, task.id);
+    const wtPath = worktree.path ?? path.join(repoRoot, ".workbench", "worktrees", task.id);
+    fs.writeFileSync(path.join(wtPath, "index.ts"), "export const v = 11;\n", "utf8");
+
+    const res = await fetch(`${server.url}/api/tasks/${task.id}/deliver/merge`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ commitMessage: "feat(index): bump v\n\n- 修改 index.ts（+1/-1）" }),
+    });
+    expect(res.status).toBe(200);
+    const log = execFileSync("git", ["log", "-1", "--format=%B"], { cwd: repoRoot }).toString("utf8");
+    expect(log).toContain("feat(index): bump v");
+    expect(log).toContain("修改 index.ts");
   });
 });

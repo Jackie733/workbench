@@ -1,4 +1,4 @@
-export const AGENT_ACTIONS = ["turn", "plan", "heal", "review"] as const;
+export const AGENT_ACTIONS = ["turn", "plan", "heal", "review", "summarize"] as const;
 
 export type AgentAction = (typeof AGENT_ACTIONS)[number];
 
@@ -83,7 +83,8 @@ export type RunDispatchReason =
   | "auto_review"
   | "auto_fallback"
   | "session_affinity"
-  | "sota_escalate";
+  | "sota_escalate"
+  | "delivery_suggest";
 
 export type RunToolCategory =
   | "read"

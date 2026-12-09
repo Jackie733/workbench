@@ -3,7 +3,7 @@ import { effortLabel, getModelEffortCapability, parseRunnerKey } from "../../lib
 import { RoutingModelPicker } from "../ui/RoutingModelPicker.tsx";
 import { SimpleSelect } from "../ui/select.tsx";
 
-function EffortControl({
+export function EffortControl({
   harnesses,
   harness,
   model,
@@ -71,6 +71,61 @@ function EffortControl({
   );
 }
 
+/** Generic model + reasoning-effort picker shared by reviewer, summarizer, and delivery settings. */
+export function ModelTargetSettings({
+  value,
+  harnesses,
+  onChange,
+  selectTestId,
+  effortTestId,
+  ariaLabel,
+  effortTitle,
+  disabled = false,
+}: {
+  value: ModelTarget;
+  harnesses: HarnessInfo[];
+  onChange: (target: ModelTarget) => void;
+  selectTestId: string;
+  effortTestId: string;
+  ariaLabel: string;
+  effortTitle: string;
+  disabled?: boolean;
+}) {
+  return (
+    <div
+      className={`grid items-center gap-2 sm:grid-cols-[minmax(0,1fr)_152px] ${disabled ? "pointer-events-none opacity-60" : ""}`}
+      aria-disabled={disabled || undefined}
+    >
+      <RoutingModelPicker
+        testId={selectTestId}
+        harnesses={harnesses}
+        value={`${value.harness}::${value.model}`}
+        ariaLabel={ariaLabel}
+        onChange={(key) => {
+          const parsed = parseRunnerKey(key);
+          if (!parsed) return;
+          const cap = getModelEffortCapability(harnesses, parsed.harness, parsed.model);
+          const effort = value.reasoningEffort;
+          onChange({
+            harness: parsed.harness as HarnessId,
+            model: parsed.model,
+            ...(effort && cap.mode === "configurable" && cap.efforts.includes(effort) ? { reasoningEffort: effort } : {}),
+          });
+        }}
+      />
+      <EffortControl
+        harnesses={harnesses}
+        harness={value.harness}
+        model={value.model}
+        value={value.reasoningEffort}
+        onChange={(reasoningEffort) => onChange({ ...value, reasoningEffort })}
+        testId={effortTestId}
+        title={disabled ? undefined : effortTitle}
+      />
+    </div>
+  );
+}
+
 export function ReviewerModelSettings({
   reviewer,
   harnesses,
@@ -83,34 +138,15 @@ export function ReviewerModelSettings({
   return (
     <div className="space-y-2">
       <p className="text-xs text-muted-foreground">用于自动审查和 /review。对话模型在输入框中选择。</p>
-      <div className="grid items-center gap-2 sm:grid-cols-[minmax(0,1fr)_152px]">
-        <RoutingModelPicker
-          testId="route-select-reviewer"
-          harnesses={harnesses}
-          value={`${reviewer.harness}::${reviewer.model}`}
-          ariaLabel="Reviewer 模型"
-          onChange={(key) => {
-            const parsed = parseRunnerKey(key);
-            if (!parsed) return;
-            const cap = getModelEffortCapability(harnesses, parsed.harness, parsed.model);
-            const effort = reviewer.reasoningEffort;
-            onChange({
-              harness: parsed.harness as HarnessId,
-              model: parsed.model,
-              ...(effort && cap.mode === "configurable" && cap.efforts.includes(effort) ? { reasoningEffort: effort } : {}),
-            });
-          }}
-        />
-        <EffortControl
-          harnesses={harnesses}
-          harness={reviewer.harness}
-          model={reviewer.model}
-          value={reviewer.reasoningEffort}
-          onChange={(reasoningEffort) => onChange({ ...reviewer, reasoningEffort })}
-          testId="route-effort-reviewer"
-          title="Reviewer 思考深度"
-        />
-      </div>
+      <ModelTargetSettings
+        value={reviewer}
+        harnesses={harnesses}
+        onChange={onChange}
+        selectTestId="route-select-reviewer"
+        effortTestId="route-effort-reviewer"
+        ariaLabel="Reviewer 模型"
+        effortTitle="Reviewer 思考深度"
+      />
     </div>
   );
 }

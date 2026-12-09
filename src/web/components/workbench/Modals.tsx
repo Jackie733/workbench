@@ -39,7 +39,7 @@ import { ScrollArea } from "../ui/scroll-area.tsx";
 import { SimpleSelect } from "../ui/select.tsx";
 import { Spinner } from "../ui/spinner.tsx";
 import { Tabs, TabsList, TabsPanel, TabsTab } from "../ui/tabs.tsx";
-import { ReviewerModelSettings } from "./ReviewerModelSettings.tsx";
+import { ModelTargetSettings, ReviewerModelSettings } from "./ReviewerModelSettings.tsx";
 
 export function AddProjectModal() {
   const open = useUiStore((s) => s.addProjectOpen);
@@ -305,6 +305,7 @@ export function ProjectSettingsModal() {
   const project = projectData?.project ?? null;
 
   const [reviewer, setReviewer] = useState<ModelTarget>(DEFAULT_PROJECT_ROUTING.reviewer);
+  const [summarizer, setSummarizer] = useState<ModelTarget>(DEFAULT_PROJECT_ROUTING.reviewer);
   const [autoCheck, setAutoCheck] = useState(true);
   const [autoHeal, setAutoHeal] = useState(true);
   const [autoReview, setAutoReview] = useState(true);
@@ -321,6 +322,7 @@ export function ProjectSettingsModal() {
   useEffect(() => {
     if (!project) return;
     setReviewer(project.routing?.reviewer ?? DEFAULT_PROJECT_ROUTING.reviewer);
+    setSummarizer(project.routing?.summarizer ?? project.routing?.reviewer ?? DEFAULT_PROJECT_ROUTING.reviewer);
     const auto = project.automation ?? DEFAULT_PROJECT_AUTOMATION;
     setAutoCheck(auto.autoCheck);
     setAutoHeal(auto.autoHeal);
@@ -363,11 +365,23 @@ export function ProjectSettingsModal() {
         reviewer.harness !== initialReviewer.harness ||
         reviewer.model !== initialReviewer.model ||
         reviewer.reasoningEffort !== initialReviewer.reasoningEffort;
+      // When no summarizer is saved the picker initially displays the reviewer target;
+      // only an actual change from that displayed value counts as dirty. Submitting on
+      // mere absence would collapse legacy reviewer candidates on disk (see reviewer rule above).
+      const initialSummarizer = project.routing?.summarizer ?? initialReviewer;
+      const summarizerChanged =
+        summarizer.harness !== initialSummarizer.harness ||
+        summarizer.model !== initialSummarizer.model ||
+        summarizer.reasoningEffort !== initialSummarizer.reasoningEffort;
+      const routingPatch = {
+        ...(reviewerChanged ? { reviewer } : {}),
+        ...(summarizerChanged ? { summarizer } : {}),
+      };
       await api.updateProject(
         {
           privacyMode,
           outputLanguage: outputLanguage === "inherit" ? null : (outputLanguage as OutputLanguage),
-          ...(reviewerChanged ? { routing: { reviewer } } : {}),
+          ...(Object.keys(routingPatch).length > 0 ? { routing: routingPatch } : {}),
           automation: { autoCheck, autoHeal, autoReview },
           checks: { commands: checks.filter((c) => c.name.trim() && c.command.trim()) },
           worktree: {
@@ -463,6 +477,20 @@ export function ProjectSettingsModal() {
                   </div>
 
                   <ReviewerModelSettings reviewer={reviewer} harnesses={harnesses} onChange={setReviewer} />
+                </section>
+
+                <section className="space-y-2">
+                  <h4 className="font-semibold text-foreground">交付总结模型</h4>
+                  <p className="text-xs text-muted-foreground">用于合入主干 / 创建 PR 时基于最终 Diff 提炼提交文本。</p>
+                  <ModelTargetSettings
+                    value={summarizer}
+                    harnesses={harnesses}
+                    onChange={setSummarizer}
+                    selectTestId="route-select-summarizer"
+                    effortTestId="route-effort-summarizer"
+                    ariaLabel="交付总结模型"
+                    effortTitle="交付总结模型思考深度"
+                  />
                 </section>
 
                 <section className="space-y-2.5 rounded-xl border border-border/80 bg-muted/20 p-3.5">

@@ -14,6 +14,7 @@ export {
   getHeadCommitInfo,
   countCommitsBetween,
   listCommittedFilesBetween,
+  listRecentCommitSubjects,
 } from "./git/commits.ts";
 export {
   getGitRemoteUrl,

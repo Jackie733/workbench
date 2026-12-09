@@ -27,6 +27,8 @@ export interface ModelTarget {
 export interface RoutingConfig {
   /** Independent reviewer for automatic review and /review. */
   reviewer: ModelTarget;
+  /** Optional dedicated model for delivery commit/PR text summarization. Absent = recent conversation model. */
+  summarizer?: ModelTarget;
 }
 
 export const DEFAULT_PROJECT_ROUTING: RoutingConfig = {

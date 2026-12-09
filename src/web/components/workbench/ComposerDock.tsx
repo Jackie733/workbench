@@ -106,6 +106,7 @@ function ElicitationCard({
 export function ComposerDock({
   projectId,
   taskId,
+  activeRunAction = null,
   pendingElicitations,
   queuedTurns,
   attachments,
@@ -117,6 +118,10 @@ export function ComposerDock({
 }: {
   projectId: string | null;
   taskId: string | null;
+  /** Action of the currently running run, if any. Queued items can only be
+   * steered into conversational (turn/plan) runs; one-shot runs such as
+   * delivery summarize would silently drop the steered text. */
+  activeRunAction?: string | null;
   pendingElicitations: PendingElicitationItem[];
   queuedTurns: QueuedTurn[];
   attachments: AttachmentMeta[];
@@ -176,16 +181,18 @@ export function ComposerDock({
             >
               <span className="min-w-0 flex-1 truncate text-foreground/90">{q.text}</span>
               <div className="flex shrink-0 items-center gap-1">
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="ghost"
-                  title="立即插话（Steer）"
-                  onClick={() => void handleSteerQueued(q.id)}
-                >
-                  <CornerDownRight className="size-3" />
-                  <span>立即插话</span>
-                </Button>
+                {(!activeRunAction || activeRunAction === "turn" || activeRunAction === "plan") && (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    title="立即插话（Steer）"
+                    onClick={() => void handleSteerQueued(q.id)}
+                  >
+                    <CornerDownRight className="size-3" />
+                    <span>立即插话</span>
+                  </Button>
+                )}
                 <Button
                   type="button"
                   size="icon-xs"

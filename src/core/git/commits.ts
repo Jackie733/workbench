@@ -196,6 +196,24 @@ export async function getHeadCommitInfo(root: string): Promise<{
   };
 }
 
+/** Recent commit subjects on `ref` as delivery-title style samples (WIP checkpoints and merges filtered out). */
+export async function listRecentCommitSubjects(root: string, ref = "HEAD", limit = 20): Promise<string[]> {
+  const base = canonicalRoot(root);
+  if (!ref || ref.includes("..") || !GIT_REF_RE.test(ref)) return [];
+  const capped = Number.isFinite(limit) ? Math.min(50, Math.max(1, Math.floor(limit))) : 20;
+  try {
+    const res = await execGit(base, ["log", `-n${capped}`, "--format=%s", ref]);
+    if (res.code !== 0) return [];
+    return res.stdout
+      .toString("utf8")
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0 && !/^wip\(/i.test(line) && !/^merge\b/i.test(line));
+  } catch {
+    return [];
+  }
+}
+
 /** Counts commits reachable from headRef that are not in baseRef. */
 export async function countCommitsBetween(root: string, baseRef: string, headRef = "HEAD"): Promise<number> {
   const base = canonicalRoot(root);

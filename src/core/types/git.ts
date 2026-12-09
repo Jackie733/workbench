@@ -1,4 +1,4 @@
-import type { GitRemoteProvider } from "./project.ts";
+import type { GitRemoteProvider, ModelTarget } from "./project.ts";
 
 export interface BaselineSnapshot {
   head: string;
@@ -82,6 +82,24 @@ export interface TaskDeliveryState {
   targetBranch?: string;
   filesCount?: number;
   pr?: TaskPrLink | null;
+}
+
+export interface DeliverySuggestRequest {
+  /** Explicit model chosen in the delivery dialog; omit to use routing.summarizer, then the recent conversation model. */
+  target?: ModelTarget;
+  /** Skip the fingerprint+model cache and force a fresh model call (regenerate button). */
+  force?: boolean;
+}
+
+export interface DeliverySuggestResponse {
+  subject: string;
+  body: string;
+  prBody: string;
+  source: "model" | "fallback";
+  model?: string;
+  resolvedTarget?: ModelTarget;
+  fingerprint: string | null;
+  reason?: string;
 }
 
 export interface CascadeSyncItemResult {

@@ -17,6 +17,7 @@ import {
   type TaskMessage,
   type TaskMessageStepSummary,
   type TaskState,
+  type TaskDiffStats,
 } from "../core/types.ts";
 import { clipHeadTailUtf8, sanitizeOutput } from "../core/validate.ts";
 
@@ -386,6 +387,155 @@ export function parseReviewReportFromReply(input: {
     ...(input.reviewerSessionId ? { reviewerSessionId: input.reviewerSessionId } : {}),
     reviewedAt: Date.now(),
   };
+}
+
+export function buildDeliverySummaryPrompt(input: {
+  projectRoot: string;
+  codeRoot: string;
+  task: TaskState;
+  diffText: string;
+  changedFiles: string[];
+  diffStats?: TaskDiffStats;
+  baselineHead: string | null;
+  codeTreeHash: string | null;
+  recentCommitSubjects?: string[];
+  outputLanguage?: OutputLanguage;
+}): string {
+  const planContent = readTaskPlanMarkdown(input.projectRoot, input.task.id);
+  const clippedDiff = clipHeadTailUtf8(input.diffText || "(no diff)", 24_000, 12_000).text;
+  const sections: string[] = [
+    [
+      `You are drafting the final **delivery commit text** for Workbench task \`${input.task.id}\`.`,
+      `- Workspace: \`${input.codeRoot}\` (read-only: DO NOT modify repository files).`,
+      `- The Diff below is the sole source of truth: describe only changes actually present in it. Never claim changes that are not in the Diff.`,
+      `- The task title and conversation are weak background hints only. NEVER copy the first user message (it is the original request, often phrased as an instruction) as the subject.`,
+      `- ${languageDirective(input.outputLanguage)}`,
+    ].join("\n"),
+  ];
+
+  sections.push(`### Task Title (weak hint only, do not copy verbatim)\n${input.task.title}`);
+
+  const history = formatRecentHistory(input.task.messages, undefined, 6000);
+  if (history) sections.push(`### Background Conversation (weak hint)\n${history}`);
+  if (planContent?.trim()) {
+    sections.push(`### Task Plan\n${clipHeadTailUtf8(planContent.trim(), 4000, 1500).text}`);
+  }
+
+  const checks = input.task.latestChecks;
+  if (input.codeTreeHash && checks?.codeTreeHash === input.codeTreeHash) {
+    sections.push(
+      `### Checks on This Code Snapshot (name/pass-fail only; do not invent commands)\n${checks.results.map((r) => `- ${r.name}: ${r.passed ? "passed" : "failed"}`).join("\n")}`,
+    );
+  }
+  const review = input.task.latestReview;
+  if (input.codeTreeHash && review?.reviewedCodeTreeHash === input.codeTreeHash) {
+    sections.push(`### Review on This Code Snapshot\n- verdict: ${review.verdict}${review.summary ? ` — ${review.summary}` : ""}`);
+  }
+
+  const statsLine = input.diffStats
+    ? `\n\nDiff stats: ${input.diffStats.filesChanged} file(s), +${input.diffStats.additions}/-${input.diffStats.deletions}`
+    : "";
+  sections.push(
+    `### Changed Files (${input.changedFiles.length})${statsLine}\n${input.changedFiles.slice(0, 60).map((f) => `- \`${f}\``).join("\n") || "(none)"}`,
+  );
+
+  const samples = (input.recentCommitSubjects ?? []).filter((s) => s.trim()).slice(0, 20);
+  if (samples.length > 0) {
+    sections.push(
+      `### Recent Commit Subjects on the Target Branch (style samples)\n${samples.map((s) => `- ${s}`).join("\n")}\n\nIdentify the dominant style (e.g. Conventional Commits vs plain sentences). If the samples are mixed or too few, default to a concise Conventional Commits subject.`,
+    );
+  }
+
+  const baseline = input.baselineHead ? ` (relative to \`${input.baselineHead}\`)` : "";
+  sections.push(`### Worktree Diff${baseline}\n\`\`\`diff\n${clippedDiff}\n\`\`\``);
+  sections.push(
+    [
+      "### Output Format",
+      "Reply with ONLY a fenced `workbench-delivery` JSON block (no prose outside the fence):",
+      "```workbench-delivery",
+      JSON.stringify(
+        {
+          subject: "One-line commit subject describing the delivered result (not the original request)",
+          body: "- One bullet per notable change (max 8)\n- …",
+        },
+        null,
+        2,
+      ),
+      "```",
+    ].join("\n"),
+  );
+
+  return sections.join("\n\n");
+}
+
+function normalizeDeliverySubject(raw: string): string {
+  let subject = sanitizeOutput(raw.replace(/\s+/g, " "), 2000).text.trim();
+  subject = subject.replace(/^[-#>*\s]+/, "").trim();
+  subject = subject.replace(/[。.]+$/, "").trim();
+  const chars = Array.from(subject);
+  if (chars.length > 120) {
+    const cut = chars.slice(0, 120).join("");
+    const lastSpace = cut.lastIndexOf(" ");
+    subject = (lastSpace > 60 ? cut.slice(0, lastSpace) : cut).trim().replace(/[。.]+$/, "").trim();
+  }
+  return subject;
+}
+
+function normalizeDeliveryBody(raw: string, subject: string): string {
+  const seen = new Set<string>();
+  const lines: string[] = [];
+  for (const rawLine of raw.split(/\r?\n/)) {
+    const cleaned = sanitizeOutput(rawLine.replace(/^\s*[-*•]\s*/, "").trim(), 600).text.trim();
+    if (!cleaned || cleaned === subject) continue;
+    const key = cleaned.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    lines.push(`- ${cleaned}`);
+    if (lines.length >= 8) break;
+  }
+  return lines.join("\n");
+}
+
+export function parseDeliverySuggestionFromReply(input: {
+  replyText: string;
+  fallbackSubject?: string;
+}): { subject: string; body: string } | null {
+  const raw = input.replyText.trim();
+  if (!raw) return null;
+
+  const fenceRe = /```workbench-delivery\s*\n([\s\S]*?)```/i;
+  const fence = fenceRe.exec(raw)?.[1];
+  const candidates = [
+    ...(fence ? [fence.trim()] : []),
+    raw,
+    ...(() => {
+      const start = raw.indexOf("{");
+      const end = raw.lastIndexOf("}");
+      return start >= 0 && end > start ? [raw.slice(start, end + 1)] : [];
+    })(),
+  ];
+
+  for (const candidate of candidates) {
+    try {
+      const parsed = JSON.parse(candidate) as Record<string, unknown>;
+      if (!parsed || typeof parsed !== "object") continue;
+      const subject = typeof parsed.subject === "string" ? normalizeDeliverySubject(parsed.subject) : "";
+      const body = normalizeDeliveryBody(typeof parsed.body === "string" ? parsed.body : "", subject);
+      if (!subject && !body) continue;
+      return { subject: subject || normalizeDeliverySubject(input.fallbackSubject ?? ""), body };
+    } catch {
+      // Try the next candidate / plain-text fallback.
+    }
+  }
+
+  // Plain-text fallback: first non-empty line is the subject, the rest is the body.
+  const plain = raw.replace(/```[a-z-]*|```/gi, "").trim();
+  const lines = plain.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const first = lines[0];
+  if (!first) return null;
+  const subject = normalizeDeliverySubject(first);
+  if (!subject) return null;
+  return { subject, body: normalizeDeliveryBody(lines.slice(1).join("\n"), subject) };
 }
 
 export function summarizeTraceSteps(events: readonly RunTraceEvent[]): TaskMessageStepSummary | undefined {

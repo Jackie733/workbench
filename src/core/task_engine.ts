@@ -67,8 +67,11 @@ import {
 import {
   assertTaskId,
   deriveTitleFromPrompt,
+  isLegacyReviewerRouting,
+  isRecord,
   normalizeTitle,
   selectInstalledLegacyReviewer,
+  validateModelTarget,
 } from "./validate.ts";
 
 export interface RuntimeTaskSignals {
@@ -182,7 +185,55 @@ export async function updateProjectConfig(
     const selected = options.freshInstalledHarnesses && submittedRouting !== undefined
       ? selectInstalledLegacyReviewer(submittedRouting, options.freshInstalledHarnesses)
       : null;
-    const pendingRouting = submittedRouting === undefined ? savedRouting : submittedRouting;
+    // Field-level routing merge: a partial patch carrying only reviewer or only
+    // summarizer must never discard the other saved field (including across the
+    // legacy-reviewer migration write points below).
+    const savedSummarizer = current.routing?.summarizer;
+    const submittedSummarizer =
+      isRecord(submittedRouting) && submittedRouting.summarizer !== undefined
+        ? validateModelTarget(submittedRouting.summarizer, "project.routing.summarizer")
+        : undefined;
+    const effectiveSummarizer = submittedSummarizer ?? savedSummarizer;
+    let pendingRouting: unknown;
+    if (submittedRouting === undefined) {
+      pendingRouting = savedRouting;
+    } else if (selected) {
+      pendingRouting = {
+        reviewer: selected,
+        ...(effectiveSummarizer ? { summarizer: effectiveSummarizer } : {}),
+      };
+    } else if (isLegacyReviewerRouting(submittedRouting)) {
+      // Preserve the legacy object (fallbacks & all) raw; only inject a saved
+      // summarizer the submission did not carry.
+      pendingRouting =
+        submittedRouting.summarizer !== undefined || !savedSummarizer
+          ? submittedRouting
+          : { ...submittedRouting, summarizer: savedSummarizer };
+    } else if (isRecord(submittedRouting)) {
+      const submittedReviewer =
+        submittedRouting.reviewer !== undefined
+          ? validateModelTarget(submittedRouting.reviewer, "project.routing.reviewer")
+          : undefined;
+      if (!submittedReviewer && isLegacyReviewerRouting(savedRouting)) {
+        // The reviewer was not explicitly changed and the saved routing is still
+        // in legacy primary/fallbacks form: keep the raw saved reviewer object
+        // (fallbacks included) and only merge the summarizer. Rebuilding from
+        // the normalized read view (primary only) would permanently drop the
+        // fallback candidates a later migration may still need.
+        pendingRouting = {
+          ...savedRouting,
+          ...(effectiveSummarizer ? { summarizer: effectiveSummarizer } : {}),
+        };
+      } else {
+        pendingRouting = {
+          reviewer: submittedReviewer ?? current.routing?.reviewer ?? DEFAULT_PROJECT_ROUTING.reviewer,
+          ...(effectiveSummarizer ? { summarizer: effectiveSummarizer } : {}),
+        };
+      }
+    } else {
+      // Non-object submissions fall through untouched so metadata validation reports them.
+      pendingRouting = submittedRouting;
+    }
     const next = writeProjectMeta(base, {
       ...current,
       ...(patch.name !== undefined ? { name: normalizeTitle(patch.name) } : {}),
@@ -192,7 +243,7 @@ export async function updateProjectConfig(
         : patch.outputLanguage !== undefined
           ? { outputLanguage: patch.outputLanguage }
           : {}),
-      routing: selected ? { reviewer: selected } : pendingRouting,
+      routing: pendingRouting,
       ...(patch.automation !== undefined
         ? {
             automation: {
@@ -239,7 +290,16 @@ export async function migrateLegacyProjectReviewer(
     // Re-read under the lock: a newer explicit reviewer change must not be overwritten.
     const { project, routing } = readProjectMetaRecord(base);
     const selected = selectInstalledLegacyReviewer(routing, freshInstalledHarnesses);
-    if (selected) writeProjectMeta(base, { ...project, routing: { reviewer: selected }, updatedAt: Date.now() });
+    if (selected) {
+      writeProjectMeta(base, {
+        ...project,
+        routing: {
+          reviewer: selected,
+          ...(project.routing?.summarizer ? { summarizer: project.routing.summarizer } : {}),
+        },
+        updatedAt: Date.now(),
+      });
+    }
   });
 }
 
