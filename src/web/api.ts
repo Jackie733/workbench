@@ -106,6 +106,12 @@ export interface TaskDetailResponse {
   preview: SandboxPreviewInfo;
 }
 
+export interface DispatchTurnResult {
+  kind: string;
+  runId?: string;
+  queuedId?: string;
+}
+
 export interface TaskDiffResponse {
   taskId: string;
   codeRoot: string;
@@ -266,7 +272,7 @@ export const api = {
     },
     projectId?: string | null,
   ) =>
-    reqJson<{ detail: TaskDetail; dispatch: unknown }>(projectUrl("/api/tasks", projectId), {
+    reqJson<{ detail: TaskDetail; dispatch: DispatchTurnResult | null }>(projectUrl("/api/tasks", projectId), {
       method: "POST",
       body: JSON.stringify(input),
     }),
@@ -294,7 +300,7 @@ export const api = {
     },
     projectId?: string | null,
   ) =>
-    reqJson<{ result: { kind: string; runId?: string; queuedId?: string }; detail: TaskDetail }>(
+    reqJson<{ result: DispatchTurnResult; detail: TaskDetail }>(
       projectUrl(`/api/tasks/${encodeURIComponent(taskId)}/turns`, projectId),
       { method: "POST", body: JSON.stringify(input) },
     ),

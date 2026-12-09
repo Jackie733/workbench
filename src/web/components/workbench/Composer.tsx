@@ -31,10 +31,13 @@ import {
   resolveRememberedModelTarget,
 } from "../../lib/models.ts";
 import { resolveModelVendor } from "../../lib/modelVendor.ts";
+import { isPlanDispatchIntent } from "../../lib/planAutoOpen.ts";
 import { invalidateProjectTasks, useHubStateQuery, useProjectQuery, useTaskFilesQuery } from "../../queries.ts";
 import { getIncompatibleSlashCommand, serializePlanQuotes } from "../../lib/planQuotes.ts";
 import { EMPTY_DRAFT, useDraftStore, type ClearAfterSendSnapshot } from "../../stores/draftStore.ts";
 import { useLastModelStore } from "../../stores/lastModelStore.ts";
+import { usePlanAutoOpenStore } from "../../stores/planAutoOpenStore.ts";
+import { pipelinePhaseKey } from "../../stores/streamStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
 import { Button } from "../ui/button.tsx";
 import {
@@ -81,6 +84,7 @@ export function Composer({
   projectId,
   taskId,
   taskMode,
+  planMarkdown,
   taskRuns,
   taskClosed,
   activeRun,
@@ -91,6 +95,12 @@ export function Composer({
   projectId: string | null;
   taskId: string | null;
   taskMode: TaskInteractionMode;
+  /**
+   * Current plan.md, captured before dispatch as the next Plan run's baseline.
+   * `undefined` means the task detail has not loaded yet, so no reliable
+   * before-value exists.
+   */
+  planMarkdown: string | null | undefined;
   taskRuns: AgentRunRecord[];
   taskClosed: boolean;
   activeRun: LiveRunInfo | null;
@@ -111,6 +121,7 @@ export function Composer({
 
   const selectTask = useUiStore((s) => s.selectTask);
   const showToast = useUiStore((s) => s.showToast);
+  const registerPlanRun = usePlanAutoOpenStore((s) => s.registerPlanRun);
 
   const rememberedTarget = useLastModelStore((s) => s.targetsByProject[projectKey] ?? null);
   const rememberModel = useLastModelStore((s) => s.rememberModel);
@@ -223,6 +234,7 @@ export function Composer({
       return;
     }
     const text = serializePlanQuotes(userText, planQuotes);
+    const planIntent = isPlanDispatchIntent({ mode: effectiveMode, text });
     const clearSnapshot: ClearAfterSendSnapshot = {
       text: draft.text,
       attachmentIds: draft.attachments.map((a) => a.id),
@@ -253,6 +265,21 @@ export function Composer({
         // they follow the project's latest remembered model instead of this task's stale pick.
         patchDraft(draftKey, { runnerOverride: null });
         invalidateProjectTasks(projectId, res.detail.state.id);
+        const dispatched = res.dispatch;
+        if (
+          !opts.stayNewAfterCreate &&
+          planIntent &&
+          dispatched?.kind === "dispatched" &&
+          dispatched.runId
+        ) {
+          // Register before selectTask so the run is observable even if it
+          // finishes before the brand-new task's first detail response.
+          registerPlanRun({
+            taskKey: pipelinePhaseKey(projectId, res.detail.state.id),
+            runId: dispatched.runId,
+            baselinePlanMarkdown: null,
+          });
+        }
         if (opts.stayNewAfterCreate) {
           showToast(`已在后台启动：${res.detail.state.title}`, "success");
         } else {
@@ -260,6 +287,7 @@ export function Composer({
         }
       } else {
         const dispatchMode = opts.dispatch ?? (isBusy ? "queue" : "send");
+        const { taskSelectionVersion } = useUiStore.getState();
         const res = await api.dispatchTurn(
           taskId,
           {
@@ -275,6 +303,21 @@ export function Composer({
         );
         clearAfterSend(draftKey, clearSnapshot);
         invalidateProjectTasks(projectId, taskId);
+        const selection = useUiStore.getState();
+        if (
+          planIntent &&
+          // Returning to the task does not restore observation of this dispatch.
+          selection.taskSelectionVersion === taskSelectionVersion &&
+          selection.selectedTaskId === taskId &&
+          res.result.kind === "dispatched" &&
+          res.result.runId
+        ) {
+          registerPlanRun({
+            taskKey: pipelinePhaseKey(projectId, taskId),
+            runId: res.result.runId,
+            baselinePlanMarkdown: planMarkdown,
+          });
+        }
         if (res.result.kind === "queued") {
           showToast("已加入待发队列，本轮结束后自动执行", "info");
         } else if (res.result.kind === "steered") {

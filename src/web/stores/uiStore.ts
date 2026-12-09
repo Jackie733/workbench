@@ -22,6 +22,8 @@ interface UiState {
   activeProjectId: string | null;
   /** null means composing a brand new task on the blank canvas. */
   selectedTaskId: string | null;
+  /** Changes when navigation changes the selected task or its project. */
+  taskSelectionVersion: number;
   taskFilter: TaskListFilter;
   searchQuery: string;
   settingsOpen: boolean;
@@ -36,6 +38,8 @@ interface UiState {
   setRightPanelOpen: (open: boolean) => void;
   setRightPanelWidth: (width: number | null) => void;
   openRightPanelTab: (tab: RightPanelTab) => void;
+  /** Non-toggling open for automatic reveals (e.g. a freshly generated plan.md). */
+  showRightPanelTab: (tab: RightPanelTab) => void;
   setRightTab: (tab: RightPanelTab) => void;
   setActiveProjectId: (projectId: string | null) => void;
   selectTask: (taskId: string | null, projectId?: string | null) => void;
@@ -73,6 +77,7 @@ export const useUiStore = create<UiState>((set, get) => ({
   rightTab: "diff",
   activeProjectId: null,
   selectedTaskId: null,
+  taskSelectionVersion: 0,
   taskFilter: "open",
   searchQuery: "",
   settingsOpen: false,
@@ -105,15 +110,25 @@ export const useUiStore = create<UiState>((set, get) => ({
       set({ rightPanelOpen: true, rightTab: tab });
     }
   },
+  showRightPanelTab: (tab) => set({ rightPanelOpen: true, rightTab: tab }),
   setRightTab: (rightTab) => set({ rightTab }),
-  setActiveProjectId: (activeProjectId) => set({ activeProjectId }),
-  selectTask: (selectedTaskId, projectId) =>
+  setActiveProjectId: (activeProjectId) =>
     set((prev) => ({
-      selectedTaskId,
-      ...(projectId !== undefined ? { activeProjectId: projectId } : {}),
-      // Keep right panel closed on brand-new task canvas.
-      ...(selectedTaskId === null ? { rightPanelOpen: false } : {}),
+      activeProjectId,
+      taskSelectionVersion: prev.taskSelectionVersion + (activeProjectId !== prev.activeProjectId ? 1 : 0),
     })),
+  selectTask: (selectedTaskId, projectId) =>
+    set((prev) => {
+      const activeProjectId = projectId === undefined ? prev.activeProjectId : projectId;
+      const selectionChanged = selectedTaskId !== prev.selectedTaskId || activeProjectId !== prev.activeProjectId;
+      return {
+        selectedTaskId,
+        activeProjectId,
+        taskSelectionVersion: prev.taskSelectionVersion + (selectionChanged ? 1 : 0),
+        // Keep right panel closed on brand-new task canvas.
+        ...(selectedTaskId === null ? { rightPanelOpen: false } : {}),
+      };
+    }),
   setTaskFilter: (taskFilter) => set({ taskFilter }),
   setSearchQuery: (searchQuery) => set({ searchQuery }),
   setSettingsOpen: (settingsOpen, projectId) =>

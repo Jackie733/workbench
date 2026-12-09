@@ -10,8 +10,10 @@ import {
 } from "lucide-react";
 import type { ReviewFinding } from "../../../core/types.ts";
 import { api } from "../../api.ts";
+import { adoptPlanFallbackRun, evaluatePlanAutoOpen, type PendingPlanRun } from "../../lib/planAutoOpen.ts";
 import { formatReviewFixPrompt } from "../../lib/reviewFixPrompt.ts";
 import { invalidateProjectTasks, useTaskDetailQuery } from "../../queries.ts";
+import { usePlanAutoOpenStore } from "../../stores/planAutoOpenStore.ts";
 import { pipelinePhaseKey, useStreamStore } from "../../stores/streamStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
 import { Badge } from "../ui/badge.tsx";
@@ -70,6 +72,7 @@ export function CenterStage() {
   const setSidebarOpen = useUiStore((s) => s.setSidebarOpen);
   const setRightPanelOpen = useUiStore((s) => s.setRightPanelOpen);
   const openRightPanelTab = useUiStore((s) => s.openRightPanelTab);
+  const showRightPanelTab = useUiStore((s) => s.showRightPanelTab);
   const showToast = useUiStore((s) => s.showToast);
 
   const { data: taskData, dataUpdatedAt } = useTaskDetailQuery(activeProjectId, selectedTaskId, Boolean(selectedTaskId));
@@ -110,6 +113,99 @@ export function CenterStage() {
   }, [phaseKey, dataUpdatedAt, taskData?.activeRun?.id]);
 
   const taskElicitations = selectedTaskId ? pendingElicitations.filter((e) => e.taskId === selectedTaskId) : [];
+
+  // Auto-open the right panel once a Plan run finishes generating plan.md.
+  // The pending run's baseline is the document last seen while the task was
+  // idle; the panel opens only after the run is confirmed succeeded in a
+  // detail fetch from after its end, so mid-run writes never pop it open early.
+  const pendingPlanRunRef = useRef<PendingPlanRun | null>(null);
+  const planBaselineRef = useRef<{ taskKey: string; markdown: string | null } | null>(null);
+  const autoOpenedPlanRef = useRef<{ taskKey: string; markdown: string } | null>(null);
+  const registeredPlanRun = usePlanAutoOpenStore((s) =>
+    phaseKey ? (s.runsByTask[phaseKey] ?? null) : null,
+  );
+  const consumedPlanRunIds = usePlanAutoOpenStore((s) =>
+    phaseKey ? (s.consumedRunIdsByTask[phaseKey] ?? null) : null,
+  );
+  const takePlanRun = usePlanAutoOpenStore((s) => s.takePlanRun);
+  const markPlanRunConsumed = usePlanAutoOpenStore((s) => s.markPlanRunConsumed);
+  useEffect(() => {
+    // Navigating to another task (or the blank canvas) abandons the
+    // observation. Consume the run under its original task key so a dispatch
+    // response that only lands after navigating back cannot seed it again.
+    // The ref holds the already-adopted fallback runId, keeping the consumed
+    // entry aligned with the handshake fallback chain.
+    const abandoned = pendingPlanRunRef.current;
+    if (abandoned && abandoned.taskKey !== phaseKey) {
+      markPlanRunConsumed(abandoned.taskKey, abandoned.runId);
+      pendingPlanRunRef.current = null;
+    }
+    if (!phaseKey) return;
+    // Take the dispatch/create registration even before detail arrives: a run
+    // that finished ahead of the first detail response stays observable. A
+    // handshake fallback starts with a new runId, so resolve the pending and
+    // registered runs through the detail's `parentRunId` chain first, keeping
+    // the baseline from the original observation.
+    const registration = takePlanRun(phaseKey);
+    const taskRuns = detail?.state.runs ?? [];
+    const pending = adoptPlanFallbackRun(pendingPlanRunRef.current, taskRuns);
+    const registered = adoptPlanFallbackRun(registration, taskRuns);
+    const pendingRecord =
+      pending?.taskKey === phaseKey && detail
+        ? taskRuns.find((r) => r.id === pending.runId)
+        : undefined;
+    const recordFinished = Boolean(
+      pendingRecord &&
+      pendingRecord.status !== "running" &&
+      pendingRecord.endedAt !== null &&
+      dataUpdatedAt >= pendingRecord.endedAt,
+    );
+    const runningPlanRunId = liveRun?.action === "plan" ? liveRun.id : null;
+    const baseline = planBaselineRef.current;
+    const autoOpened = autoOpenedPlanRef.current;
+    const runFinished =
+      recordFinished || (pending ? endedRuns.some((e) => e.runId === pending.runId) : false);
+    const result = evaluatePlanAutoOpen({
+      pending,
+      taskKey: phaseKey,
+      runningPlanRunId,
+      registeredPlanRun: registered,
+      planMarkdown: detail?.planMarkdown ?? null,
+      preRunPlanMarkdown: baseline?.taskKey === phaseKey ? baseline.markdown : undefined,
+      alreadyOpenedPlanMarkdown: autoOpened?.taskKey === phaseKey ? autoOpened.markdown : null,
+      runFinished,
+      runStatus: recordFinished ? pendingRecord!.status : null,
+      consumedRunIds: new Set(consumedPlanRunIds ?? []),
+    });
+    pendingPlanRunRef.current = result.pending;
+    // Once a run is dropped from the observation (decided or superseded), a
+    // late dispatch response must not register it again.
+    if (pending && pending.taskKey === phaseKey && result.pending?.runId !== pending.runId) {
+      markPlanRunConsumed(phaseKey, pending.runId);
+    }
+    if (result.open && detail?.planMarkdown) {
+      autoOpenedPlanRef.current = { taskKey: phaseKey, markdown: detail.planMarkdown };
+      showRightPanelTab("plan");
+    }
+    // Idle sightings refresh the next run's baseline; frozen while a Plan run
+    // is pending (its own mid-run writes must not become the baseline).
+    if (!result.pending && !runningPlanRunId && detail) {
+      planBaselineRef.current = { taskKey: phaseKey, markdown: detail.planMarkdown };
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    phaseKey,
+    detail,
+    liveRun?.id,
+    liveRun?.action,
+    endedRuns,
+    dataUpdatedAt,
+    registeredPlanRun,
+    consumedPlanRunIds,
+    takePlanRun,
+    markPlanRunConsumed,
+    showRightPanelTab,
+  ]);
 
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState("");
@@ -326,6 +422,7 @@ export function CenterStage() {
               projectId={activeProjectId}
               taskId={selectedTaskId}
               taskMode={detail?.state.mode ?? "auto"}
+              planMarkdown={detail ? detail.planMarkdown : undefined}
               taskRuns={detail?.state.runs ?? []}
               taskClosed={detail?.state.status === "closed"}
               activeRun={liveRun}

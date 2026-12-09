@@ -17,6 +17,7 @@ import {
 } from "../../src/core/engine.ts";
 import { HubExecutor } from "../../src/hub/executor.ts";
 import { RunDriverRegistry } from "../../src/hub/drivers/registry.ts";
+import { isOsSandboxAvailable } from "../../src/hub/sandbox_guard.ts";
 import type { HarnessRunDriver } from "../../src/hub/drivers/types.ts";
 import { registerHubProject } from "../../src/hub/registry.ts";
 import type { HarnessInfo } from "../../src/hub/types.ts";
@@ -3560,6 +3561,824 @@ describe("Workbench v7 Browser E2E", () => {
       expect(pageErrors).toEqual([]);
     } finally {
       releaseRun();
+      await browser.close();
+    }
+  }, 60_000);
+
+  const runPlanAutoOpenTest = browserEnv && isOsSandboxAvailable() ? test : test.skip;
+  runPlanAutoOpenTest("auto-opens the right Plan panel after a Plan run generates plan.md", async () => {
+    const repoRoot = makeTempGitRepo();
+    await initProject(repoRoot, {
+      name: "PlanAutoOpen",
+      automation: { autoCheck: false, autoHeal: false, autoReview: false },
+    });
+
+    let releasePlanRun: () => void = () => {};
+    const planGate = new Promise<void>((resolve) => {
+      releasePlanRun = resolve;
+    });
+
+    const mockDriver: HarnessRunDriver = {
+      id: "headless_cli",
+      canHandle: () => true,
+      resolveSpawn: () => ({ command: "true", args: [], displayCommand: "mock", stdioPipe: false }),
+      capabilities: () => ({ steerMode: "native_mid_turn", tokenStreaming: true, nativeResume: true }),
+      attach: (_child, options) => {
+        const done = (async () => {
+          const planMatch = /plan document at `([^`]+)`/.exec(options.prompt);
+          if (!planMatch) {
+            options.onReplyText("未找到 plan.md 路径。");
+            return { exitCode: 1 };
+          }
+          const planPath = planMatch[1]!;
+          fs.mkdirSync(path.dirname(planPath), { recursive: true });
+          fs.writeFileSync(planPath, "# 自动打开的方案\n\nPLAN_AUTO_OPEN_MARKER\n", "utf8");
+          options.onTraceEvent({
+            type: "tool.start",
+            turnIndex: 1,
+            callId: "plan-write",
+            toolName: "write_file",
+            category: "write",
+            summary: "写入 plan.md",
+            filesTouched: ["plan.md"],
+          });
+          options.onTraceEvent({
+            type: "tool.end",
+            turnIndex: 1,
+            callId: "plan-write",
+            toolName: "write_file",
+            category: "write",
+            summary: "写入 plan.md",
+            filesTouched: ["plan.md"],
+          });
+          // Hold the run open after the write: the panel must not pop open mid-run.
+          await planGate;
+          options.onReplyText("技术方案已生成。");
+          return { exitCode: 0 };
+        })();
+        return {
+          driverId: "headless_cli",
+          capabilities: { steerMode: "native_mid_turn", tokenStreaming: true, nativeResume: true },
+          done,
+          cancel: () => {},
+          steer: async () => ({ accepted: true, mode: "native_mid_turn" as const }),
+          flush: () => {},
+          readReplyTail: () => "",
+        };
+      },
+    };
+
+    const executor = new HubExecutor({ initialHarnesses: [], driverRegistry: new RunDriverRegistry([mockDriver]) });
+    const server = await startWorkbenchServer({
+      root: repoRoot,
+      port: 0,
+      writeDiscovery: false,
+      hubMode: false,
+      executor,
+    });
+    handles.push(server);
+
+    const puppeteer = (await import(browserEnv!.puppeteerPath)).default;
+    const browser = await puppeteer.launch({
+      executablePath: browserEnv!.chromePath,
+      headless: browserEnv!.headless,
+      args: ["--no-sandbox", "--disable-setuid-sandbox"],
+    });
+    const pageErrors: string[] = [];
+    try {
+      const page: Page = await browser.newPage();
+      await page.setViewport({ width: 1440, height: 900 });
+      page.on("pageerror", (err) => { pageErrors.push(err instanceof Error ? err.message : String(err)); });
+
+      await page.goto(server.url, { waitUntil: "networkidle0" });
+      await page.waitForSelector('[data-testid="new-task-canvas"]');
+      // Right panel starts closed.
+      expect(await page.$eval("#wb-right-panel", (panel) => [panel.hasAttribute("inert"), panel.getBoundingClientRect().width]))
+        .toEqual([true, 0]);
+
+      // Compose a new task in Plan mode and send it.
+      await page.click('[data-testid="composer-mode-toggle"]');
+      await page.waitForFunction(
+        () => document.querySelector('[data-testid="composer-mode-toggle"]')?.textContent?.trim() === "Plan",
+      );
+      await page.type('[data-testid="composer-input"]', "分析需求并写技术方案");
+      await page.click('[data-testid="composer-send-btn"]');
+
+      // The mock writes plan.md mid-run; the header pill appears once the
+      // detail refresh lands, but the run has not finished generating yet.
+      await page.waitForSelector('[data-testid="header-plan-pill"]', { timeout: 10_000 });
+      expect(await page.$eval("#wb-right-panel", (panel) => panel.hasAttribute("inert"))).toBe(true);
+
+      // Let the Plan run finish: the right panel auto-opens on the Plan tab
+      // showing the generated document.
+      releasePlanRun();
+      await page.waitForFunction(
+        () => {
+          const panel = document.getElementById("wb-right-panel");
+          return Boolean(
+            panel &&
+            !panel.hasAttribute("inert") &&
+            panel.getAttribute("data-open") === "true" &&
+            (panel.textContent ?? "").includes("PLAN_AUTO_OPEN_MARKER"),
+          );
+        },
+        { timeout: 10_000 },
+      );
+      expect(await page.$('[data-testid="right-tab-plan"]')).not.toBeNull();
+
+      // Closing it manually afterwards stays closed (no reopen loop).
+      await page.$eval('[data-testid="toggle-right-panel-btn"]', (button) => {
+        (button as HTMLButtonElement).click();
+      });
+      await page.waitForFunction(
+        () => document.getElementById("wb-right-panel")?.hasAttribute("inert"),
+        { timeout: 5_000 },
+      );
+      await new Promise((resolve) => setTimeout(resolve, 800));
+      expect(await page.$eval("#wb-right-panel", (panel) => panel.hasAttribute("inert"))).toBe(true);
+      expect(pageErrors).toEqual([]);
+    } finally {
+      releasePlanRun();
+      await browser.close();
+    }
+  }, 60_000);
+
+  runPlanAutoOpenTest("auto-opens when a Plan run finishes before the first detail response", async () => {
+    const repoRoot = makeTempGitRepo();
+    await initProject(repoRoot, {
+      name: "PlanAutoOpenEarlyFinish",
+      automation: { autoCheck: false, autoHeal: false, autoReview: false },
+    });
+
+    let resolvePlanEnded: () => void = () => {};
+    const planEnded = new Promise<void>((resolve) => {
+      resolvePlanEnded = resolve;
+    });
+
+    const mockDriver: HarnessRunDriver = {
+      id: "headless_cli",
+      canHandle: () => true,
+      resolveSpawn: () => ({ command: "true", args: [], displayCommand: "mock", stdioPipe: false }),
+      capabilities: () => ({ steerMode: "native_mid_turn", tokenStreaming: true, nativeResume: true }),
+      attach: (_child, options) => {
+        const done = (async () => {
+          const planMatch = /plan document at `([^`]+)`/.exec(options.prompt);
+          if (!planMatch) {
+            options.onReplyText("未找到 plan.md 路径。");
+            return { exitCode: 1 };
+          }
+          const planPath = planMatch[1]!;
+          fs.mkdirSync(path.dirname(planPath), { recursive: true });
+          fs.writeFileSync(planPath, "# 首屏前完成的方案\n\nPLAN_EARLY_DETAIL_MARKER\n", "utf8");
+          options.onReplyText("技术方案已生成。");
+          return { exitCode: 0 };
+        })();
+        return {
+          driverId: "headless_cli",
+          capabilities: { steerMode: "native_mid_turn", tokenStreaming: true, nativeResume: true },
+          done,
+          cancel: () => {},
+          steer: async () => ({ accepted: true, mode: "native_mid_turn" as const }),
+          flush: () => {},
+          readReplyTail: () => "",
+        };
+      },
+    };
+
+    const executor = new HubExecutor({ initialHarnesses: [], driverRegistry: new RunDriverRegistry([mockDriver]) });
+    const unsubscribe = executor.subscribe((event) => {
+      const run = event.run as { action?: string } | undefined;
+      if (event.type === "run.ended" && run?.action === "plan") resolvePlanEnded();
+    });
+    const server = await startWorkbenchServer({
+      root: repoRoot,
+      port: 0,
+      writeDiscovery: false,
+      hubMode: false,
+      executor,
+    });
+    handles.push(server);
+
+    const puppeteer = (await import(browserEnv!.puppeteerPath)).default;
+    const browser = await puppeteer.launch({
+      executablePath: browserEnv!.chromePath,
+      headless: browserEnv!.headless,
+      args: ["--no-sandbox", "--disable-setuid-sandbox"],
+    });
+    const pageErrors: string[] = [];
+    let holdTaskDetails = true;
+    let heldDetailRequests = 0;
+    let releaseDetails: () => void = () => {};
+    const detailGate = new Promise<void>((resolve) => {
+      releaseDetails = () => {
+        holdTaskDetails = false;
+        resolve();
+      };
+    });
+    try {
+      const page: Page = await browser.newPage();
+      await page.setViewport({ width: 1440, height: 900 });
+      page.on("pageerror", (err) => { pageErrors.push(err instanceof Error ? err.message : String(err)); });
+      await page.setRequestInterception(true);
+      page.on("request", (request) => {
+        const url = new URL(request.url());
+        if (holdTaskDetails && request.method() === "GET" && /^\/api\/tasks\/task-[a-z0-9]{6,24}$/.test(url.pathname)) {
+          heldDetailRequests += 1;
+          void detailGate.then(() => request.continue()).catch(() => {});
+          return;
+        }
+        void request.continue().catch(() => {});
+      });
+
+      await page.goto(server.url, { waitUntil: "networkidle0" });
+      await page.waitForSelector('[data-testid="new-task-canvas"]');
+      expect(await page.$eval("#wb-right-panel", (panel) => panel.hasAttribute("inert"))).toBe(true);
+
+      // Compose a new Plan task; the mock writes plan.md and exits immediately.
+      await page.click('[data-testid="composer-mode-toggle"]');
+      await page.waitForFunction(
+        () => document.querySelector('[data-testid="composer-mode-toggle"]')?.textContent?.trim() === "Plan",
+      );
+      await page.type('[data-testid="composer-input"]', "分析需求并写技术方案");
+      await page.click('[data-testid="composer-send-btn"]');
+
+      // Wait for the Plan run itself to end before any task detail response is
+      // allowed through. This is the timing that previously lost the run.
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error("Plan run did not finish")), 10_000);
+        void planEnded.then(() => {
+          clearTimeout(timer);
+          resolve();
+        });
+      });
+      const detailDeadline = Date.now() + 10_000;
+      while (heldDetailRequests === 0) {
+        if (Date.now() > detailDeadline) throw new Error("The first task detail request never arrived");
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      expect(await page.$eval("#wb-right-panel", (panel) => panel.hasAttribute("inert"))).toBe(true);
+
+      // Release the delayed detail response: the already-finished Plan run must
+      // still auto-open the panel on its generated document.
+      releaseDetails();
+      await page.waitForFunction(
+        () => {
+          const panel = document.getElementById("wb-right-panel");
+          return Boolean(
+            panel &&
+            !panel.hasAttribute("inert") &&
+            (panel.textContent ?? "").includes("PLAN_EARLY_DETAIL_MARKER"),
+          );
+        },
+        { timeout: 10_000 },
+      );
+      expect(await page.$('[data-testid="right-tab-plan"]')).not.toBeNull();
+
+      // Browsing the completed task in a fresh session must stay closed: only
+      // dispatch-time registrations may auto-open, never a historical plan.md.
+      await page.$eval('[data-testid="toggle-right-panel-btn"]', (button) => {
+        (button as HTMLButtonElement).click();
+      });
+      await page.waitForFunction(
+        () => document.getElementById("wb-right-panel")?.hasAttribute("inert"),
+        { timeout: 5_000 },
+      );
+      await page.reload({ waitUntil: "networkidle0" });
+      await page.waitForSelector('[data-testid="new-task-canvas"]');
+      const taskId = fs
+        .readdirSync(path.join(repoRoot, ".workbench", "tasks"))
+        .find((name) => name.startsWith("task-"));
+      expect(taskId).toBeDefined();
+      await page.waitForSelector(`[data-testid="sidebar-task-${taskId}"]`, { timeout: 10_000 });
+      await page.click(`[data-testid="sidebar-task-${taskId}"]`);
+      await page.waitForSelector('[data-testid="header-plan-pill"]', { timeout: 10_000 });
+      await new Promise((resolve) => setTimeout(resolve, 800));
+      expect(await page.$eval("#wb-right-panel", (panel) => panel.hasAttribute("inert"))).toBe(true);
+      expect(pageErrors).toEqual([]);
+    } finally {
+      releaseDetails();
+      unsubscribe();
+      await browser.close();
+    }
+  }, 60_000);
+
+  runPlanAutoOpenTest("auto-opens when a handshake fallback Plan run finishes before the create response", async () => {
+    const repoRoot = makeTempGitRepo();
+    await initProject(repoRoot, {
+      name: "PlanAutoOpenFallback",
+      automation: { autoCheck: false, autoHeal: false, autoReview: false },
+    });
+
+    const endedPlanRuns: Array<{
+      id: string;
+      status: string;
+      parentRunId?: string;
+    }> = [];
+    let releasePlanRunsEnded: () => void = () => {};
+    const planRunsEnded = new Promise<void>((resolve) => {
+      releasePlanRunsEnded = resolve;
+    });
+
+    // The first attempt speaks the RPC transport but fails its handshake before
+    // dispatching a turn. The executor then starts a headless fallback run with
+    // a new runId that is only linked through `parentRunId`.
+    const handshakeFailureDriver: HarnessRunDriver = {
+      id: "acp",
+      canHandle: (ctx) => !ctx.disableRpcStdio,
+      resolveSpawn: () => ({ command: "true", args: [], displayCommand: "mock-rpc", stdioPipe: false }),
+      capabilities: () => ({ steerMode: "native_mid_turn", tokenStreaming: true, nativeResume: true }),
+      attach: () => {
+        const done = (async () => ({ exitCode: 1, handshakeFailed: true }))();
+        return {
+          driverId: "acp",
+          capabilities: { steerMode: "native_mid_turn", tokenStreaming: true, nativeResume: true },
+          done,
+          cancel: () => {},
+          steer: async () => ({ accepted: true, mode: "native_mid_turn" as const }),
+          flush: () => {},
+          readReplyTail: () => "",
+        };
+      },
+    };
+
+    const fallbackDriver: HarnessRunDriver = {
+      id: "headless_cli",
+      canHandle: () => true,
+      resolveSpawn: () => ({ command: "true", args: [], displayCommand: "mock-cli", stdioPipe: false }),
+      capabilities: () => ({ steerMode: "native_mid_turn", tokenStreaming: true, nativeResume: true }),
+      attach: (_child, options) => {
+        const done = (async () => {
+          const planMatch = /plan document at `([^`]+)`/.exec(options.prompt);
+          if (!planMatch) {
+            options.onReplyText("未找到 plan.md 路径。");
+            return { exitCode: 1 };
+          }
+          const planPath = planMatch[1]!;
+          fs.mkdirSync(path.dirname(planPath), { recursive: true });
+          fs.writeFileSync(planPath, "# 回退生成的方案\n\nPLAN_FALLBACK_MARKER\n", "utf8");
+          options.onReplyText("技术方案已生成。");
+          return { exitCode: 0 };
+        })();
+        return {
+          driverId: "headless_cli",
+          capabilities: { steerMode: "native_mid_turn", tokenStreaming: true, nativeResume: true },
+          done,
+          cancel: () => {},
+          steer: async () => ({ accepted: true, mode: "native_mid_turn" as const }),
+          flush: () => {},
+          readReplyTail: () => "",
+        };
+      },
+    };
+
+    const executor = new HubExecutor({
+      initialHarnesses: [],
+      driverRegistry: new RunDriverRegistry([handshakeFailureDriver, fallbackDriver]),
+    });
+    const unsubscribe = executor.subscribe((event) => {
+      if (event.type !== "run.ended") return;
+      const run = event.run as { id?: string; action?: string; status?: string; parentRunId?: string } | undefined;
+      if (!run || run.action !== "plan" || !run.id || !run.status) return;
+      endedPlanRuns.push({
+        id: run.id,
+        status: run.status,
+        ...(run.parentRunId ? { parentRunId: run.parentRunId } : {}),
+      });
+      if (endedPlanRuns.length >= 2) releasePlanRunsEnded();
+    });
+    const server = await startWorkbenchServer({
+      root: repoRoot,
+      port: 0,
+      writeDiscovery: false,
+      hubMode: false,
+      executor,
+    });
+    handles.push(server);
+
+    const puppeteer = (await import(browserEnv!.puppeteerPath)).default;
+    const browser = await puppeteer.launch({
+      executablePath: browserEnv!.chromePath,
+      headless: browserEnv!.headless,
+      args: ["--no-sandbox", "--disable-setuid-sandbox"],
+    });
+    const pageErrors: string[] = [];
+    try {
+      const page: Page = await browser.newPage();
+      await page.setViewport({ width: 1440, height: 900 });
+      page.on("pageerror", (err) => { pageErrors.push(err instanceof Error ? err.message : String(err)); });
+
+      // Hold the create response after the server has dispatched the task. Both
+      // runs finish while the UI still awaits the response and has not selected
+      // the task yet, so it can only learn about the fallback from task detail.
+      await page.evaluateOnNewDocument(() => {
+        const originalFetch = window.fetch.bind(window);
+        let holdingCreate = true;
+        let releaseCreate: (() => void) | null = null;
+        (window as unknown as { __wbReleaseCreate: () => void }).__wbReleaseCreate = () => {
+          holdingCreate = false;
+          releaseCreate?.();
+        };
+        window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+          const response = await originalFetch(input, init);
+          const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
+          const rawUrl = input instanceof Request ? input.url : input instanceof URL ? input.href : String(input);
+          if (holdingCreate && method === "POST" && new URL(rawUrl, window.location.href).pathname === "/api/tasks") {
+            await new Promise<void>((resolve) => {
+              releaseCreate = resolve;
+            });
+          }
+          return response;
+        }) as typeof fetch;
+      });
+
+      await page.goto(server.url, { waitUntil: "networkidle0" });
+      await page.waitForSelector('[data-testid="new-task-canvas"]');
+      expect(await page.$eval("#wb-right-panel", (panel) => panel.hasAttribute("inert"))).toBe(true);
+
+      await page.click('[data-testid="composer-mode-toggle"]');
+      await page.waitForFunction(
+        () => document.querySelector('[data-testid="composer-mode-toggle"]')?.textContent?.trim() === "Plan",
+      );
+      await page.type('[data-testid="composer-input"]', "分析需求并写技术方案");
+      await page.click('[data-testid="composer-send-btn"]');
+
+      // The original handshake failure and the successful fallback both end
+      // before the create response is released to the UI.
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error("Plan fallback runs did not finish")), 10_000);
+        void planRunsEnded.then(() => {
+          clearTimeout(timer);
+          resolve();
+        });
+      });
+      expect(endedPlanRuns.map((run) => run.status)).toEqual(["failed", "succeeded"]);
+      expect(endedPlanRuns[1]?.parentRunId).toBe(endedPlanRuns[0]?.id);
+      expect(await page.$eval("#wb-right-panel", (panel) => panel.hasAttribute("inert"))).toBe(true);
+
+      // Release the create response. The UI only registered the original runId,
+      // so it must follow `parentRunId` in the detail to see the successful run.
+      await page.evaluate(() => {
+        (window as unknown as { __wbReleaseCreate?: () => void }).__wbReleaseCreate?.();
+      });
+      await page.waitForFunction(
+        () => {
+          const panel = document.getElementById("wb-right-panel");
+          return Boolean(
+            panel &&
+            !panel.hasAttribute("inert") &&
+            (panel.textContent ?? "").includes("PLAN_FALLBACK_MARKER"),
+          );
+        },
+        { timeout: 10_000 },
+      );
+      expect(await page.$('[data-testid="right-tab-plan"]')).not.toBeNull();
+
+      const taskId = fs
+        .readdirSync(path.join(repoRoot, ".workbench", "tasks"))
+        .find((name) => name.startsWith("task-"));
+      expect(taskId).toBeDefined();
+      const runs = getTask(repoRoot, taskId!).state.runs;
+      expect(runs).toHaveLength(2);
+      expect(runs[0]).toMatchObject({ action: "plan", status: "failed" });
+      expect(runs[1]).toMatchObject({
+        action: "plan",
+        status: "succeeded",
+        parentRunId: runs[0]!.id,
+      });
+      expect(pageErrors).toEqual([]);
+    } finally {
+      unsubscribe();
+      await browser.close();
+    }
+  }, 60_000);
+
+  runPlanAutoOpenTest("keeps the Plan panel closed when a delayed dispatch response returns after the run was consumed", async () => {
+    const repoRoot = makeTempGitRepo();
+    await initProject(repoRoot, {
+      name: "PlanAutoOpenLateDispatch",
+      automation: { autoCheck: false, autoHeal: false, autoReview: false },
+    });
+    const task = await createTask(repoRoot, { title: "已有任务", mode: "plan" });
+
+    let releasePlanRun: () => void = () => {};
+    const planGate = new Promise<void>((resolve) => {
+      releasePlanRun = resolve;
+    });
+
+    const mockDriver: HarnessRunDriver = {
+      id: "headless_cli",
+      canHandle: () => true,
+      resolveSpawn: () => ({ command: "true", args: [], displayCommand: "mock", stdioPipe: false }),
+      capabilities: () => ({ steerMode: "native_mid_turn", tokenStreaming: true, nativeResume: true }),
+      attach: (_child, options) => {
+        const done = (async () => {
+          const planMatch = /plan document at `([^`]+)`/.exec(options.prompt);
+          if (!planMatch) {
+            options.onReplyText("未找到 plan.md 路径。");
+            return { exitCode: 1 };
+          }
+          const planPath = planMatch[1]!;
+          fs.mkdirSync(path.dirname(planPath), { recursive: true });
+          fs.writeFileSync(planPath, "# 延迟派发的方案\n\nPLAN_LATE_DISPATCH_MARKER\n", "utf8");
+          // Keep the run open until the UI has observed it, so the panel opens
+          // from the live run/detail path rather than the dispatch response.
+          await planGate;
+          options.onReplyText("技术方案已生成。");
+          return { exitCode: 0 };
+        })();
+        return {
+          driverId: "headless_cli",
+          capabilities: { steerMode: "native_mid_turn", tokenStreaming: true, nativeResume: true },
+          done,
+          cancel: () => {},
+          steer: async () => ({ accepted: true, mode: "native_mid_turn" as const }),
+          flush: () => {},
+          readReplyTail: () => "",
+        };
+      },
+    };
+
+    const executor = new HubExecutor({ initialHarnesses: [], driverRegistry: new RunDriverRegistry([mockDriver]) });
+    const server = await startWorkbenchServer({
+      root: repoRoot,
+      port: 0,
+      writeDiscovery: false,
+      hubMode: false,
+      executor,
+    });
+    handles.push(server);
+
+    const puppeteer = (await import(browserEnv!.puppeteerPath)).default;
+    const browser = await puppeteer.launch({
+      executablePath: browserEnv!.chromePath,
+      headless: browserEnv!.headless,
+      args: ["--no-sandbox", "--disable-setuid-sandbox"],
+    });
+    const pageErrors: string[] = [];
+    const page: Page = await browser.newPage();
+    try {
+      await page.setViewport({ width: 1440, height: 900 });
+      page.on("pageerror", (err) => { pageErrors.push(err instanceof Error ? err.message : String(err)); });
+
+      // Hold the dispatch response after the server has already started the
+      // run: live events and detail refreshes reach the UI first.
+      await page.evaluateOnNewDocument(() => {
+        const originalFetch = window.fetch.bind(window);
+        let holdingTurn = true;
+        let releaseTurn: (() => void) | null = null;
+        (window as unknown as { __wbReleaseTurn: () => void }).__wbReleaseTurn = () => {
+          holdingTurn = false;
+          releaseTurn?.();
+        };
+        window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+          const response = await originalFetch(input, init);
+          const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
+          const rawUrl = input instanceof Request ? input.url : input instanceof URL ? input.href : String(input);
+          const pathname = new URL(rawUrl, window.location.href).pathname;
+          if (holdingTurn && method === "POST" && /^\/api\/tasks\/[^/]+\/turns$/.test(pathname)) {
+            await new Promise<void>((resolve) => {
+              releaseTurn = () => resolve();
+            });
+          }
+          return response;
+        }) as typeof fetch;
+      });
+
+      await page.goto(server.url, { waitUntil: "networkidle0" });
+      await page.waitForSelector(`[data-testid="sidebar-task-${task.id}"]`, { timeout: 10_000 });
+      await page.click(`[data-testid="sidebar-task-${task.id}"]`);
+      await page.waitForSelector('[data-testid="header-diff-pill"]', { timeout: 10_000 });
+      expect(await page.$eval("#wb-right-panel", (panel) => panel.hasAttribute("inert"))).toBe(true);
+
+      await page.type('[data-testid="composer-input"]', "更新已有任务的技术方案");
+      await page.click('[data-testid="composer-send-btn"]');
+
+      // The run writes plan.md mid-run; the header pill appears, but the held
+      // run keeps the panel closed until it actually finishes.
+      await page.waitForSelector('[data-testid="header-plan-pill"]', { timeout: 10_000 });
+      expect(await page.$eval("#wb-right-panel", (panel) => panel.hasAttribute("inert"))).toBe(true);
+
+      releasePlanRun();
+      await page.waitForFunction(
+        () => {
+          const panel = document.getElementById("wb-right-panel");
+          return Boolean(
+            panel &&
+            !panel.hasAttribute("inert") &&
+            (panel.textContent ?? "").includes("PLAN_LATE_DISPATCH_MARKER"),
+          );
+        },
+        { timeout: 10_000 },
+      );
+      expect(await page.$('[data-testid="right-tab-plan"]')).not.toBeNull();
+
+      // The user closes the auto-opened panel before the dispatch response
+      // arrives. The late response must not revive this consumed run.
+      await page.$eval('[data-testid="toggle-right-panel-btn"]', (button) => {
+        (button as HTMLButtonElement).click();
+      });
+      await page.waitForFunction(
+        () => document.getElementById("wb-right-panel")?.hasAttribute("inert"),
+        { timeout: 5_000 },
+      );
+
+      await page.evaluate(() => {
+        (window as unknown as { __wbReleaseTurn?: () => void }).__wbReleaseTurn?.();
+      });
+      // The composer clears its draft only after the dispatch response resumes,
+      // which proves the late registration path has run.
+      await page.waitForFunction(
+        () => document.querySelector<HTMLTextAreaElement>('[data-testid="composer-input"]')?.value === "",
+        { timeout: 5_000 },
+      );
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      expect(await page.$eval("#wb-right-panel", (panel) => panel.hasAttribute("inert"))).toBe(true);
+      expect(pageErrors).toEqual([]);
+    } finally {
+      await page
+        .evaluate(() => {
+          (window as unknown as { __wbReleaseTurn?: () => void }).__wbReleaseTurn?.();
+        })
+        .catch(() => {});
+      releasePlanRun();
+      await browser.close();
+    }
+  }, 60_000);
+
+  runPlanAutoOpenTest.each(["after", "before"] as const)("keeps the Plan panel closed after a late dispatch response when navigating %s observing the run", async (navigate) => {
+    const repoRoot = makeTempGitRepo();
+    await initProject(repoRoot, {
+      name: "PlanAutoOpenAbandonedDispatch",
+      automation: { autoCheck: false, autoHeal: false, autoReview: false },
+    });
+    const planTask = await createTask(repoRoot, { title: "计划任务 A", mode: "plan" });
+    const otherTask = await createTask(repoRoot, { title: "其他任务 B" });
+
+    let releasePlanRun: () => void = () => {};
+    const planGate = new Promise<void>((resolve) => {
+      releasePlanRun = resolve;
+    });
+
+    const mockDriver: HarnessRunDriver = {
+      id: "headless_cli",
+      canHandle: () => true,
+      resolveSpawn: () => ({ command: "true", args: [], displayCommand: "mock", stdioPipe: false }),
+      capabilities: () => ({ steerMode: "native_mid_turn", tokenStreaming: true, nativeResume: true }),
+      attach: (_child, options) => {
+        const done = (async () => {
+          const planMatch = /plan document at `([^`]+)`/.exec(options.prompt);
+          if (!planMatch) {
+            options.onReplyText("未找到 plan.md 路径。");
+            return { exitCode: 1 };
+          }
+          const planPath = planMatch[1]!;
+          fs.mkdirSync(path.dirname(planPath), { recursive: true });
+          fs.writeFileSync(planPath, "# 后台完成的方案\n\nPLAN_ABANDONED_DISPATCH_MARKER\n", "utf8");
+          // Keep the run alive until the UI has switched away from its task,
+          // so the run finishes in the background with the observation gone.
+          await planGate;
+          options.onReplyText("技术方案已生成。");
+          return { exitCode: 0 };
+        })();
+        return {
+          driverId: "headless_cli",
+          capabilities: { steerMode: "native_mid_turn", tokenStreaming: true, nativeResume: true },
+          done,
+          cancel: () => {},
+          steer: async () => ({ accepted: true, mode: "native_mid_turn" as const }),
+          flush: () => {},
+          readReplyTail: () => "",
+        };
+      },
+    };
+
+    const executor = new HubExecutor({ initialHarnesses: [], driverRegistry: new RunDriverRegistry([mockDriver]) });
+    const server = await startWorkbenchServer({
+      root: repoRoot,
+      port: 0,
+      writeDiscovery: false,
+      hubMode: false,
+      executor,
+    });
+    handles.push(server);
+
+    const puppeteer = (await import(browserEnv!.puppeteerPath)).default;
+    const browser = await puppeteer.launch({
+      executablePath: browserEnv!.chromePath,
+      headless: browserEnv!.headless,
+      args: ["--no-sandbox", "--disable-setuid-sandbox"],
+    });
+    const pageErrors: string[] = [];
+    const page: Page = await browser.newPage();
+    try {
+      await page.setViewport({ width: 1440, height: 900 });
+      page.on("pageerror", (err) => { pageErrors.push(err instanceof Error ? err.message : String(err)); });
+
+      // Hold the dispatch response until after navigating away and back.
+      // To cover leaving before any run can be observed, also hold the request
+      // until task B is selected.
+      await page.evaluateOnNewDocument((holdRequest) => {
+        const controls = window as unknown as { __wbStartTurn?: () => void; __wbReleaseTurn: () => void };
+        const originalFetch = window.fetch.bind(window);
+        let holdingTurn = true;
+        let releaseTurn: (() => void) | null = null;
+        controls.__wbReleaseTurn = () => {
+          holdingTurn = false;
+          releaseTurn?.();
+        };
+        window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+          const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
+          const rawUrl = input instanceof Request ? input.url : input instanceof URL ? input.href : String(input);
+          const pathname = new URL(rawUrl, window.location.href).pathname;
+          const isTurn = method === "POST" && /^\/api\/tasks\/[^/]+\/turns$/.test(pathname);
+          if (isTurn && holdRequest) {
+            await new Promise<void>((resolve) => {
+              controls.__wbStartTurn = () => resolve();
+            });
+          }
+          const response = await originalFetch(input, init);
+          if (isTurn && holdingTurn) {
+            await new Promise<void>((resolve) => {
+              releaseTurn = () => resolve();
+            });
+          }
+          return response;
+        }) as typeof fetch;
+      }, navigate === "before");
+
+      await page.goto(server.url, { waitUntil: "networkidle0" });
+      await page.waitForSelector(`[data-testid="sidebar-task-${planTask.id}"]`, { timeout: 10_000 });
+      await page.waitForSelector(`[data-testid="sidebar-task-${otherTask.id}"]`, { timeout: 10_000 });
+      await page.click(`[data-testid="sidebar-task-${planTask.id}"]`);
+      await page.waitForSelector('[data-testid="header-diff-pill"]', { timeout: 10_000 });
+      expect(await page.$eval("#wb-right-panel", (panel) => panel.hasAttribute("inert"))).toBe(true);
+
+      await page.type('[data-testid="composer-input"]', "更新已有任务的技术方案");
+      await page.click('[data-testid="composer-send-btn"]');
+      if (navigate === "before") {
+        await page.waitForFunction(
+          () => typeof (window as unknown as { __wbStartTurn?: () => void }).__wbStartTurn === "function",
+          { timeout: 10_000 },
+        );
+        expect(await page.$('[data-testid="header-plan-pill"]')).toBeNull();
+      } else {
+        await page.waitForSelector('[data-testid="header-plan-pill"]', { timeout: 10_000 });
+      }
+      expect(await page.$eval("#wb-right-panel", (panel) => panel.hasAttribute("inert"))).toBe(true);
+
+      // Switch away while the Plan run is still gated. Task A finishes in the
+      // background; its abandoned observation must not open the panel later.
+      await page.click(`[data-testid="sidebar-task-${otherTask.id}"]`);
+      await page.waitForFunction(
+        (title) =>
+          [...document.querySelectorAll('[data-testid="wb-center-stage"] header button')].some(
+            (button) => button.textContent?.trim() === title,
+          ),
+        { timeout: 10_000 },
+        "其他任务 B",
+      );
+      if (navigate === "before") {
+        await page.evaluate(() => {
+          (window as unknown as { __wbStartTurn: () => void }).__wbStartTurn();
+        });
+      }
+      releasePlanRun();
+      await waitForRunCount(repoRoot, planTask.id, 1);
+      expect(getTask(repoRoot, planTask.id).state.runs.at(-1)?.status).toBe("succeeded");
+
+      // Return to task A before the held dispatch response is released.
+      await page.click(`[data-testid="sidebar-task-${planTask.id}"]`);
+      await page.waitForFunction(
+        (title) =>
+          [...document.querySelectorAll('[data-testid="wb-center-stage"] header button')].some(
+            (button) => button.textContent?.trim() === title,
+          ),
+        { timeout: 10_000 },
+        "计划任务 A",
+      );
+      await page.waitForSelector('[data-testid="header-plan-pill"]', { timeout: 10_000 });
+      expect(await page.$eval("#wb-right-panel", (panel) => panel.hasAttribute("inert"))).toBe(true);
+
+      await page.evaluate(() => {
+        (window as unknown as { __wbReleaseTurn?: () => void }).__wbReleaseTurn?.();
+      });
+      // Wait for the composer to process the delayed response.
+      await page.waitForFunction(
+        () => document.querySelector<HTMLTextAreaElement>('[data-testid="composer-input"]')?.value === "",
+        { timeout: 5_000 },
+      );
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      expect(await page.$eval("#wb-right-panel", (panel) => panel.hasAttribute("inert"))).toBe(true);
+      expect(await page.$eval('[data-testid="toggle-right-panel-btn"]', (button) => button.getAttribute("aria-expanded"))).toBe("false");
+      expect(pageErrors).toEqual([]);
+    } finally {
+      await page
+        .evaluate(() => {
+          (window as unknown as { __wbReleaseTurn?: () => void }).__wbReleaseTurn?.();
+        })
+        .catch(() => {});
+      releasePlanRun();
       await browser.close();
     }
   }, 60_000);
