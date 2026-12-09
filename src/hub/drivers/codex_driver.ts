@@ -51,9 +51,8 @@ function mapCodexAttachOptions(options: DriverAttachOptions): CodexAppServerOpti
     model: options.model,
     reasoningEffort: options.reasoningEffort,
     resumedSessionId: options.resumedSessionId,
-    readOnly: options.readOnly,
-    ...(options.permissionPolicy ? { permissionPolicy: options.permissionPolicy } : {}),
-    ...(options.writableRoots ? { writableRoots: options.writableRoots } : {}),
+    permissionPolicy: options.permissionPolicy,
+    externalSandboxActive: options.osSandboxActive === true && options.permissionPolicy !== "active_review",
     onActivity: options.onActivity,
     onSessionId: options.onSessionId,
     onDelta: options.onDelta,
@@ -63,6 +62,6 @@ function mapCodexAttachOptions(options: DriverAttachOptions): CodexAppServerOpti
     onReplyText: options.onReplyText,
     onDisplayText: options.onDisplayText,
     onWarning: options.onWarning,
-    ...(options.onApprovalRequest ? { onApprovalRequest: options.onApprovalRequest } : {}),
+    onApprovalRequest: options.onApprovalRequest,
   };
 }

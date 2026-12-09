@@ -23,9 +23,8 @@ export interface CodexAppServerOptions {
   model?: string;
   reasoningEffort?: string;
   resumedSessionId?: string;
-  readOnly?: boolean;
-  permissionPolicy?: RunPermissionPolicy;
-  writableRoots?: string[];
+  permissionPolicy: RunPermissionPolicy;
+  externalSandboxActive: boolean;
   onActivity?: () => void;
   onSessionId?: (sessionId: string) => void;
   onDelta?: (channel: "text" | "thinking", delta: string) => void;
@@ -35,7 +34,7 @@ export interface CodexAppServerOptions {
   onReplyText?: (text: string) => void;
   onDisplayText?: (text: string) => void;
   onWarning?: (line: string) => void;
-  onApprovalRequest?: RunApprovalHandler;
+  onApprovalRequest: RunApprovalHandler;
 }
 
 export interface CodexAppServerHandle {
@@ -56,21 +55,15 @@ const COMMAND_APPROVAL_METHODS = new Set([
 ]);
 const FILE_CHANGE_APPROVAL_METHODS = new Set(["item/fileChange/requestApproval", "applyPatchApproval"]);
 
-export type CodexNativeSandboxMode = "read-only" | "workspace-write" | "danger-full-access";
+export type CodexNativeSandboxMode = "read-only" | "danger-full-access";
 export type CodexNativeSandboxPolicy =
   | { type: "dangerFullAccess" }
   | { type: "readOnly"; networkAccess: boolean }
-  | {
-      type: "workspaceWrite";
-      writableRoots: string[];
-      networkAccess: boolean;
-      excludeTmpdirEnvVar: boolean;
-      excludeSlashTmp: boolean;
-    };
+  | { type: "externalSandbox"; networkAccess: "enabled" };
 
 export function resolveCodexNativePolicies(
   policy: RunPermissionPolicy,
-  extraWritableRoots: string[] = [],
+  externalSandboxActive = false,
 ): {
   sandbox: CodexNativeSandboxMode;
   approvalPolicy: "never";
@@ -83,29 +76,12 @@ export function resolveCodexNativePolicies(
       sandboxPolicy: { type: "readOnly", networkAccess: false },
     };
   }
-  if (policy === "read_only") {
-    return {
-      sandbox: "workspace-write",
-      approvalPolicy: "never",
-      sandboxPolicy: {
-        type: "workspaceWrite",
-        writableRoots: extraWritableRoots,
-        networkAccess: false,
-        excludeTmpdirEnvVar: true,
-        excludeSlashTmp: true,
-      },
-    };
-  }
   return {
     sandbox: "danger-full-access",
     approvalPolicy: "never",
-    sandboxPolicy: { type: "dangerFullAccess" },
+    // Thread start/resume only accepts legacy modes; turn/start can delegate to the Hub sandbox.
+    sandboxPolicy: externalSandboxActive ? { type: "externalSandbox", networkAccess: "enabled" } : { type: "dangerFullAccess" },
   };
-}
-
-function resolvePermissionPolicy(options: CodexAppServerOptions): RunPermissionPolicy {
-  if (options.permissionPolicy) return options.permissionPolicy;
-  return options.readOnly ? "read_only" : "write";
 }
 
 function extractCodexCommand(
@@ -124,54 +100,6 @@ function extractCodexCommand(
     }
   }
   return undefined;
-}
-
-function extractCodexFilePaths(
-  params: Record<string, unknown>,
-  startedItem?: Record<string, unknown>,
-): string[] {
-  const out: string[] = [];
-  const pushPath = (v: unknown) => {
-    if (typeof v === "string" && v.trim()) out.push(v.trim());
-  };
-  const collectChanges = (raw: unknown) => {
-    if (Array.isArray(raw)) {
-      for (const entry of raw) {
-        if (typeof entry === "string") pushPath(entry);
-        else if (entry && typeof entry === "object") {
-          const rec = entry as Record<string, unknown>;
-          pushPath(rec.path ?? rec.file ?? rec.filePath ?? rec.target);
-        }
-      }
-    } else if (raw && typeof raw === "object") {
-      for (const key of Object.keys(raw as Record<string, unknown>)) {
-        pushPath(key);
-      }
-    }
-  };
-  for (const src of [params, startedItem]) {
-    if (!src) continue;
-    pushPath(src.path);
-    pushPath(src.filePath);
-    pushPath(src.file);
-    collectChanges(src.changes);
-    collectChanges(src.fileChanges);
-    collectChanges(src.files);
-    collectChanges(src.paths);
-    for (const f of extractTouchedFiles("file_change", src).all) {
-      pushPath(f);
-    }
-  }
-  return Array.from(new Set(out));
-}
-
-function approvalDecision(
-  policy: RunPermissionPolicy,
-  isCommand: boolean,
-): "accept" | "decline" {
-  if (policy === "write") return "accept";
-  if (policy === "active_review") return isCommand ? "accept" : "decline";
-  return "decline";
 }
 
 function normalizeCodexTokenUsage(raw: Record<string, unknown>): RunTokenUsage | undefined {
@@ -229,7 +157,6 @@ export function driveCodexAppServerProcess(
   let turnDispatched = false;
   let turnActive = false;
   let turnCompleted = false;
-  const policy = resolvePermissionPolicy(options);
   let turnIndex = 0;
   let lineBuf = "";
   let latestUsage: RunTokenUsage | undefined;
@@ -284,36 +211,21 @@ export function driveCodexAppServerProcess(
   const handleServerRequest = async (id: unknown, method: string, params: Record<string, unknown>) => {
     if (COMMAND_APPROVAL_METHODS.has(method) || FILE_CHANGE_APPROVAL_METHODS.has(method)) {
       const isCommand = COMMAND_APPROVAL_METHODS.has(method);
-      if (options.onApprovalRequest) {
-        const itemId =
-          typeof params.itemId === "string"
-            ? params.itemId
-            : typeof params.callId === "string"
-              ? params.callId
-              : "";
-        const startedItem = itemId ? startedItemsById.get(itemId) : undefined;
-        const reqCwd =
-          typeof params.cwd === "string" && params.cwd.trim()
-            ? params.cwd.trim()
-            : typeof startedItem?.cwd === "string" && startedItem.cwd.trim()
-              ? startedItem.cwd.trim()
-              : undefined;
-        const allowed = isCommand
-          ? options.onApprovalRequest({ protocol: "codex", kind: "command", command: extractCodexCommand(params, startedItem) })
-          : options.onApprovalRequest({
-              protocol: "codex",
-              kind: "file_write",
-              ...(policy === "read_only" ? { paths: extractCodexFilePaths(params, startedItem), cwd: reqCwd } : {}),
-            });
-        if (closed || cancelled) return;
-        writeJsonLine({ jsonrpc: "2.0", id, result: { decision: allowed ? "accept" : "decline" } });
-        return;
-      }
-      writeJsonLine({
-        jsonrpc: "2.0",
-        id,
-        result: { decision: approvalDecision(policy, isCommand) },
-      });
+      const itemId =
+        typeof params.itemId === "string"
+          ? params.itemId
+          : typeof params.callId === "string"
+            ? params.callId
+            : "";
+      const allowed = isCommand
+        ? options.onApprovalRequest({
+            protocol: "codex",
+            kind: "command",
+            command: extractCodexCommand(params, startedItemsById.get(itemId)),
+          })
+        : options.onApprovalRequest({ protocol: "codex", kind: "file_write" });
+      if (closed || cancelled) return;
+      writeJsonLine({ jsonrpc: "2.0", id, result: { decision: allowed ? "accept" : "decline" } });
       return;
     }
     writeJsonLine({
@@ -791,7 +703,7 @@ export function driveCodexAppServerProcess(
         sandbox: sandboxMode,
         approvalPolicy,
         sandboxPolicy,
-      } = resolveCodexNativePolicies(policy, options.writableRoots);
+      } = resolveCodexNativePolicies(options.permissionPolicy, options.externalSandboxActive);
 
       let threadResult: Record<string, unknown> | null = null;
       if (options.resumedSessionId) {
@@ -832,7 +744,7 @@ export function driveCodexAppServerProcess(
       options.onSessionId?.(threadId);
 
       options.onDisplayText?.(
-        `⚡ Codex App-Server 引擎已就绪 (model: ${resolvedModel ?? "default"}, thread: ${threadId}, sandbox: ${sandboxMode}, approval: ${approvalPolicy})\n`,
+        `⚡ Codex App-Server 引擎已就绪 (model: ${resolvedModel ?? "default"}, thread: ${threadId}, sandbox: ${sandboxPolicy.type === "externalSandbox" ? "workbench" : sandboxMode}, approval: ${approvalPolicy})\n`,
       );
 
       turnDispatched = true;

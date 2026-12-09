@@ -251,7 +251,8 @@ export function buildHarnessCommand(
   const structuredJson = ctx.structuredJson !== false;
   const isolateGlobal = ctx.isolateGlobalConfig !== false;
   const isolationFlags = buildHarnessIsolationArgs(target.harness, isolateGlobal);
-  const isReadOnly = ctx.action === "plan" || ctx.action === "review";
+  // The Hub contains Plan at process launch (including fallback); don't add native tool or sandbox restrictions.
+  const isReadOnly = ctx.action === "review";
   const effectiveSessionId =
     ctx.nativeSessionId && (ctx.action !== "review" || ctx.allowResumeOnReview === true)
       ? ctx.nativeSessionId

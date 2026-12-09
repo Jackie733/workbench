@@ -19,6 +19,7 @@ import {
   recordTaskReview,
   recycleIdleCleanWorktrees,
   runTaskChecks,
+  taskDir,
   taskHandoffPath,
   taskRunsDir,
   updateTaskMeta,
@@ -510,7 +511,8 @@ export class HubExecutor {
     // 1. Handle running task: Steer vs Queue.
     if (isTaskRunning) {
       const wantsSteer = input.dispatch === "steer" && !command;
-      if (wantsSteer && activeHandle?.session?.steer && activeHandle.capabilities?.steerMode !== "none") {
+      const sameMode = activeHandle && (activeHandle.action === "plan") === (effectiveMode === "plan");
+      if (wantsSteer && sameMode && activeHandle?.session?.steer && activeHandle.capabilities?.steerMode !== "none") {
         const steerRes = await activeHandle.session.steer({
           text: input.text.trim(),
           steerId: `steer-${Date.now().toString(36)}`,
@@ -756,10 +758,10 @@ export class HubExecutor {
       promptText: prompt,
     });
 
-    const isReadOnly = opts.action === "plan" || opts.action === "review";
-    const permissionPolicy: RunPermissionPolicy =
-      opts.action === "review" ? "active_review" : opts.action === "plan" ? "read_only" : "write";
-    const lockMode = opts.action === "review" ? "read" : "write";
+    const isReview = opts.action === "review";
+    const isPlan = opts.action === "plan";
+    const permissionPolicy: RunPermissionPolicy = isReview ? "active_review" : "write";
+    const lockMode = isReview ? "read" : "write";
     const lockLease = acquireCodeRootLock(codeRoot, lockMode, { kind: `run:${opts.action}`, taskId: opts.taskId, runId });
 
     const built = buildHarnessCommand(target, {
@@ -784,26 +786,29 @@ export class HubExecutor {
     };
     const driverPlan = this.driverRegistry.resolve(resolveCtx);
     const driver = driverPlan.driver;
-    const taskDir = path.join(base, ".workbench", "tasks", opts.taskId);
-    // Only Plan and Review need containment. Codex Review has its own read-only sandbox.
-    const nativeReadOnlyReview = driverPlan.capabilities.osSandbox === "native" && opts.action === "review";
-    const wantsHubSandbox = isReadOnly && !nativeReadOnlyReview;
+    // Plan needs writable task data but read-only code, even when a driver can sandbox itself.
+    const nativeReadOnlyReview = isReview && driverPlan.capabilities.osSandbox === "native";
+    const wantsHubSandbox = isPlan || (isReview && !nativeReadOnlyReview);
     const sandboxed = wantsHubSandbox
       ? wrapSpawnWithOsSandbox(driverPlan.spawn, {
           readOnly: true,
-          allowedWriteRoots: [taskDir],
-          readOnlyRoots: [codeRoot, ...resolveGitCommonDirs(codeRoot)],
+          allowedWriteRoots: [taskDir(base, opts.taskId)],
+          readOnlyRoots: [...new Set([...(isPlan ? [base] : []), codeRoot, ...resolveGitCommonDirs(codeRoot)])],
         })
       : { spawn: driverPlan.spawn, wrapped: false };
     if (wantsHubSandbox && !sandboxed.wrapped) {
       lockLease.release();
-      throw new WorkbenchError("invalid_transition", "所需系统沙箱不可用，无法安全启动 Agent");
+      throw new WorkbenchError(
+        "invalid_transition",
+        isPlan ? "所需系统沙箱不可用，无法运行源码只读的 Plan" : "所需系统沙箱不可用，无法安全启动 Agent",
+      );
     }
     const spawnSpec = sandboxed.spawn;
-    const osSandboxActive = sandboxed.wrapped || driverPlan.capabilities.osSandbox === "native";
-    const capabilities: DriverCapabilities = sandboxed.wrapped
-      ? { ...driverPlan.capabilities, osSandbox: "hub_wrapped" }
-      : driverPlan.capabilities;
+    const osSandboxActive = nativeReadOnlyReview || sandboxed.wrapped;
+    const capabilities: DriverCapabilities = {
+      ...driverPlan.capabilities,
+      osSandbox: nativeReadOnlyReview ? "native" : sandboxed.wrapped ? "hub_wrapped" : "none",
+    };
 
     const quotaInfo = resolveQuotaPool(target.harness, target.model);
     const modelSpec = resolveModelSpec(target.harness, target.model, harnesses);
@@ -953,10 +958,8 @@ export class HubExecutor {
       reasoningEffort: target.reasoningEffort,
       targetModelInfo: targetHarnessInfo?.models.find((m) => m.id === target.model),
       resumedSessionId: canResume ? existingCursor?.sessionId : undefined,
-      readOnly: isReadOnly,
       permissionPolicy,
       osSandboxActive,
-      writableRoots: [taskDir],
       structuredJsonEnabled: true,
       onActivity: () => {
         lastActivityAt = Date.now();
@@ -989,7 +992,7 @@ export class HubExecutor {
       onWarning: (msg) => {
         appendLog(`\n[warning] ${msg}\n`);
       },
-      onApprovalRequest: createRunApprovalPolicy(permissionPolicy, codeRoot, taskDir, osSandboxActive),
+      onApprovalRequest: createRunApprovalPolicy(permissionPolicy, osSandboxActive),
       onElicitationRequest: async (req) => {
         return this.elicitationBroker.request(runId, req);
       },
@@ -1080,10 +1083,11 @@ export class HubExecutor {
           }
 
           // Check if code changed & create automatic WIP checkpoint for worktree write turns.
+          const isCodingRun = opts.action === "turn" || opts.action === "heal";
           let codeChanged = false;
           let wipCommitHash: string | undefined;
           let afterCodeTreeHash: string | null = codeTreeBefore;
-          if (!isReadOnly) {
+          if (isCodingRun) {
             const insp = await inspectTaskWorktree(base, opts.taskId, { syncIndex: true });
             afterCodeTreeHash = insp.codeTreeHash;
             codeChanged = Boolean(afterCodeTreeHash && afterCodeTreeHash !== codeTreeBefore);
@@ -1206,7 +1210,7 @@ export class HubExecutor {
           this.emit({ type: "task.updated", root: base, taskId: opts.taskId });
 
           // L1 background async post-run pipeline (only for successful code-changing turn/heal).
-          if (succeeded && (opts.action === "turn" || opts.action === "heal") && codeChanged) {
+          if (succeeded && isCodingRun && codeChanged) {
             const automation = projectMeta.automation ?? DEFAULT_PROJECT_AUTOMATION;
             const autoCheckCmds = (projectMeta.checks?.commands ?? []).filter((c) => c.runOnAutoCheck !== false);
             let checksPassed = true;

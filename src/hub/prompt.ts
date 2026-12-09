@@ -103,9 +103,9 @@ export function buildTurnPrompt(input: {
   if (input.mode === "plan") {
     sections.push(
       [
-        `You are working inside Workbench task \`${input.task.id}\` in **Plan (Read-Only) Mode**.`,
+        `You are working inside Workbench task \`${input.task.id}\` in **Plan Mode**.`,
         `- Working directory: \`${input.codeRoot}\``,
-        `- You MUST NOT modify repository source code or run destructive commands.`,
+        `- Project source and Git metadata are read-only. Do not modify source, run destructive commands, or run \`git push\`.`,
         `- Inspect the codebase as needed, align on requirements/architecture with the user, and write or update the optional plan document at \`${planFile}\` when producing a concrete plan.`,
         `- ${languageDirective(input.outputLanguage)}`,
       ].join("\n"),

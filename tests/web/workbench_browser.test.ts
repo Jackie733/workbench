@@ -204,7 +204,7 @@ describe("Workbench v7 Browser E2E", () => {
             summary: "编辑 hello.ts",
             filesTouched: ["hello.ts"],
           });
-          if (!options.onApprovalRequest?.({ protocol: "acp", kind: "file_write", paths: ["hello.ts"], cwd: options.cwd })) {
+          if (!options.onApprovalRequest({ protocol: "acp", kind: "file_write" })) {
             options.onReplyText("无法写入 hello.ts。");
             return { exitCode: 1 };
           }

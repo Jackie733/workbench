@@ -40,8 +40,7 @@ export interface AcpSessionOptions {
   model?: string;
   reasoningEffort?: ReasoningEffort;
   resumedSessionId?: string;
-  readOnly?: boolean;
-  permissionPolicy?: RunPermissionPolicy;
+  permissionPolicy: RunPermissionPolicy;
   osSandboxActive?: boolean;
   modelInfo?: DiscoveredModel;
   onActivity?: () => void;
@@ -53,7 +52,7 @@ export interface AcpSessionOptions {
   onReplyText?: (text: string) => void;
   onDisplayText?: (text: string) => void;
   onWarning?: (line: string) => void;
-  onApprovalRequest?: RunApprovalHandler;
+  onApprovalRequest: RunApprovalHandler;
   onElicitationRequest?: (req: ElicitationRequestInput) => Promise<ElicitationResponsePayload>;
 }
 
@@ -97,11 +96,6 @@ function classifyPermission(toolKind: string, title: string): ToolPermissionClas
   return "other";
 }
 
-function resolvePermissionPolicy(options: AcpSessionOptions): RunPermissionPolicy {
-  if (options.permissionPolicy) return options.permissionPolicy;
-  return options.readOnly ? "read_only" : "write";
-}
-
 function extractCommandFromRawInput(rawInput: unknown): string | undefined {
   if (!rawInput) return undefined;
   if (typeof rawInput === "string" && rawInput.trim()) return rawInput.trim();
@@ -134,14 +128,7 @@ export function resolveAcpNativeModeCandidates(
   osSandboxActive: boolean,
 ): string[] {
   if (policy === "active_review") return osSandboxActive ? ["plan", "yolo", "dontAsk"] : ["plan", "dontAsk"];
-  if (policy === "read_only") return ["plan", "default"];
   return ["yolo", "build"];
-}
-
-function isDeniedByPolicy(policy: RunPermissionPolicy, kind: ToolPermissionClass): boolean {
-  if (policy === "write") return false;
-  if (policy === "read_only") return kind === "write" || kind === "execute";
-  return kind === "write";
 }
 
 function extractAcpContentText(content: unknown): string {
@@ -255,7 +242,6 @@ export function driveAcpProcess(
   let roundUsage: RunTokenUsage | undefined;
   let accumulatedUsage: RunTokenUsage | undefined;
   let lastInterruptedReply = "";
-  const policy = resolvePermissionPolicy(options);
   const completedRoundReplies: string[] = [];
   const replyTracker = createReplySegmentTracker();
   const pendingSteers: Array<{ steerId: string; text: string }> = [];
@@ -342,69 +328,18 @@ export function driveAcpProcess(
       rawKind;
     const opts = Array.isArray(params.options) ? (params.options as Array<Record<string, unknown>>) : [];
 
-    const selectAllowOption = (): Record<string, unknown> | undefined =>
-      opts.find((o) => o?.kind === "allow_once" && typeof o.optionId === "string");
+    const kind = toApprovalKind(classifyPermission(rawKind, title));
+    const rawInput = toolCall.rawInput !== undefined ? toolCall.rawInput : cachedTool?.rawInput;
+    const command = kind === "command" ? extractCommandFromRawInput(rawInput) ?? cachedTool?.command : undefined;
+    const allowed = options.onApprovalRequest({ protocol: "acp", kind, command });
+    if (closed || cancelled) return;
 
-    if (options.onApprovalRequest) {
-      const kind = toApprovalKind(classifyPermission(rawKind, title));
-      const rawInput = toolCall.rawInput !== undefined ? toolCall.rawInput : cachedTool?.rawInput;
-      const command = kind === "command" ? extractCommandFromRawInput(rawInput) ?? cachedTool?.command : undefined;
-      const paths = policy === "read_only" && kind === "file_write"
-        ? [
-            ...extractTouchedFiles(title, rawInput).all,
-            ...extractLocations(toolCall.locations),
-            ...(cachedTool?.files ?? []),
-          ]
-        : undefined;
-      const allowed = options.onApprovalRequest({ protocol: "acp", kind, command, paths });
-
-      if (closed || cancelled) return;
-
-      if (allowed) {
-        const allowOpt = selectAllowOption();
-        if (allowOpt && typeof allowOpt.optionId === "string") {
-          writeJsonLine({
-            jsonrpc: "2.0",
-            id,
-            result: { outcome: { outcome: "selected", optionId: allowOpt.optionId } },
-          });
-        } else {
-          writeJsonLine({ jsonrpc: "2.0", id, result: { outcome: { outcome: "cancelled" } } });
-        }
-        return;
-      }
-
-      const rejectOpt = opts.find((o) => o?.kind === "reject_once" && typeof o.optionId === "string");
-      if (!cancelled && rejectOpt && typeof rejectOpt.optionId === "string") {
-        writeJsonLine({
-          jsonrpc: "2.0",
-          id,
-          result: { outcome: { outcome: "selected", optionId: rejectOpt.optionId } },
-        });
-      } else {
-        writeJsonLine({ jsonrpc: "2.0", id, result: { outcome: { outcome: "cancelled" } } });
-      }
-      return;
-    }
-
-    if (isDeniedByPolicy(policy, classifyPermission(rawKind, title))) {
-      writeJsonLine({ jsonrpc: "2.0", id, result: { outcome: { outcome: "cancelled" } } });
-      return;
-    }
-
-    const allowOpt =
-      selectAllowOption() ??
-      opts.find((o) => typeof o?.optionId === "string" && !String(o.kind ?? "").startsWith("reject"));
-
-    if (allowOpt && typeof allowOpt.optionId === "string") {
-      writeJsonLine({
-        jsonrpc: "2.0",
-        id,
-        result: { outcome: { outcome: "selected", optionId: allowOpt.optionId } },
-      });
-    } else {
-      writeJsonLine({ jsonrpc: "2.0", id, result: { outcome: { outcome: "cancelled" } } });
-    }
+    const optionKind = allowed ? "allow_once" : "reject_once";
+    const selected = opts.find((o) => o?.kind === optionKind && typeof o.optionId === "string");
+    const outcome = selected
+      ? { outcome: "selected", optionId: selected.optionId }
+      : { outcome: "cancelled" };
+    writeJsonLine({ jsonrpc: "2.0", id, result: { outcome } });
   };
 
   const handleElicitationRequest = async (id: unknown, params: Record<string, unknown>) => {
@@ -848,7 +783,7 @@ export function driveAcpProcess(
               .filter(Boolean)
           : [];
         const desiredMode = resolveAcpNativeModeCandidates(
-          policy,
+          options.permissionPolicy,
           options.osSandboxActive === true,
         ).find((m) => availableModes.includes(m));
         if (desiredMode && modeConfig.currentValue !== desiredMode) {
@@ -1151,8 +1086,7 @@ function mapAcpAttachOptions(options: DriverAttachOptions): AcpSessionOptions {
     model: options.model,
     reasoningEffort: options.reasoningEffort,
     resumedSessionId: options.resumedSessionId,
-    readOnly: options.readOnly,
-    ...(options.permissionPolicy ? { permissionPolicy: options.permissionPolicy } : {}),
+    permissionPolicy: options.permissionPolicy,
     ...(options.osSandboxActive ? { osSandboxActive: true } : {}),
     ...(options.targetModelInfo ? { modelInfo: options.targetModelInfo } : {}),
     onActivity: options.onActivity,
@@ -1164,7 +1098,7 @@ function mapAcpAttachOptions(options: DriverAttachOptions): AcpSessionOptions {
     onReplyText: options.onReplyText,
     onDisplayText: options.onDisplayText,
     onWarning: options.onWarning,
-    ...(options.onApprovalRequest ? { onApprovalRequest: options.onApprovalRequest } : {}),
+    onApprovalRequest: options.onApprovalRequest,
     ...(options.onElicitationRequest ? { onElicitationRequest: options.onElicitationRequest } : {}),
   };
 }

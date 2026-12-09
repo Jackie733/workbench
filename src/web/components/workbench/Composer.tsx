@@ -69,7 +69,7 @@ interface SlashEntry {
 }
 
 const CORE_SLASH_COMMANDS: SlashEntry[] = [
-  { kind: "command", id: "plan", label: "/plan", description: "只读规划模式，产出或更新 plan.md", insertText: "/plan " },
+  { kind: "command", id: "plan", label: "/plan", description: "源码只读，可以产出或更新 plan.md", insertText: "/plan " },
   { kind: "command", id: "review", label: "/review", description: "使用项目 Reviewer 审查当前 Worktree Diff", insertText: "/review" },
   { kind: "command", id: "check", label: "/check", description: "立即运行项目 Checks（零 LLM 消耗）", insertText: "/check" },
   { kind: "command", id: "compact", label: "/compact", description: "收敛压缩上下文并在新会话继续", insertText: "/compact" },
@@ -142,7 +142,11 @@ export function Composer({
 
   const effectiveMode: TaskInteractionMode = taskId ? taskMode : draft.mode;
   const isRunning = Boolean(activeRun && activeRun.status === "running");
-  const canSteer = Boolean(isRunning && activeRun?.capabilities?.steerMode && activeRun.capabilities.steerMode !== "none");
+  const canSteer = Boolean(
+    activeRun && isRunning
+    && activeRun.capabilities?.steerMode && activeRun.capabilities.steerMode !== "none"
+    && (activeRun.action === "plan") === (effectiveMode === "plan"),
+  );
 
   const { data: filesData } = useTaskFilesQuery(projectId, taskId, mentionQuery ?? "", mentionQuery !== null && Boolean(taskId));
   const mentionFiles = filesData?.files ?? [];
@@ -421,7 +425,7 @@ export function Composer({
                     ? `输入下一条指令（Enter 排队 · Cmd/Ctrl+Enter 立即插话）${fileMentionHint}...`
                     : `输入下一条指令（Enter 加入待发队列）${fileMentionHint}...`
                   : effectiveMode === "plan"
-                    ? `Plan 只读模式：讨论方案、梳理架构，回车继续（Shift+Tab 切回 Auto）${fileMentionHint}...`
+                    ? `Plan：源码只读，可写 plan.md（Shift+Tab 切回 Auto）${fileMentionHint}...`
                     : `描述需求、问题，或输入 /plan /review /check${fileMentionHint}...`
             }
             className="text-[14px] leading-relaxed"
@@ -537,7 +541,7 @@ export function Composer({
                 size="xs"
                 variant={effectiveMode === "plan" ? "secondary" : "ghost"}
                 data-testid="composer-mode-toggle"
-                title="切换 Auto / Plan 只读模式 (Shift+Tab)"
+                title="切换 Auto / Plan（Plan 源码只读，Shift+Tab）"
                 onClick={() => void handleModeChange(effectiveMode === "plan" ? "auto" : "plan")}
                 className={effectiveMode === "plan" ? "text-info-foreground" : "text-muted-foreground"}
               >

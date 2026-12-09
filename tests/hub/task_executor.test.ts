@@ -15,6 +15,7 @@ import {
 } from "../../src/core/engine.ts";
 import { HubExecutor } from "../../src/hub/executor.ts";
 import { RunDriverRegistry } from "../../src/hub/drivers/registry.ts";
+import { isOsSandboxAvailable } from "../../src/hub/sandbox_guard.ts";
 import type { HarnessRunDriver } from "../../src/hub/drivers/types.ts";
 import type { HarnessInfo, ReasoningEffort } from "../../src/hub/types.ts";
 
@@ -160,6 +161,104 @@ function makeArgCaptureDriver(capture: { args?: string[]; action?: string }): Ha
 }
 
 describe("Workbench v7 L1 HubExecutor", () => {
+  test("Plan refuses to launch when the required system sandbox is disabled", async () => {
+    const repoRoot = makeTempGitRepo();
+    await initProject(repoRoot);
+    const task = await createTask(repoRoot);
+    const executor = new HubExecutor({
+      initialHarnesses: [],
+      driverRegistry: new RunDriverRegistry([makeNoopMockDriver()]),
+    });
+    const previous = process.env.WORKBENCH_DISABLE_OS_SANDBOX;
+    process.env.WORKBENCH_DISABLE_OS_SANDBOX = "1";
+    try {
+      await expect(executor.dispatchTaskTurn(repoRoot, task.id, { text: "/plan inspect app" }))
+        .rejects.toThrow("所需系统沙箱不可用");
+      expect(getTask(repoRoot, task.id).state.runs).toEqual([]);
+    } finally {
+      if (previous === undefined) delete process.env.WORKBENCH_DISABLE_OS_SANDBOX;
+      else process.env.WORKBENCH_DISABLE_OS_SANDBOX = previous;
+    }
+  });
+
+  test.skipIf(!isOsSandboxAvailable()).each(["app-server", "CLI fallback"])(
+    "Codex Plan can read source and create or update plan.md but cannot modify source (%s)",
+    async (transport) => {
+      const repoRoot = makeTempGitRepo();
+      await initProject(repoRoot);
+      const task = await createTask(repoRoot);
+      const worktree = await createTaskWorktree(repoRoot, task.id);
+      const executable = path.join(path.dirname(repoRoot), "codex");
+      const planPath = path.join(repoRoot, ".workbench", "tasks", task.id, "plan.md");
+      const useFallback = transport === "CLI fallback";
+      fs.writeFileSync(executable, `#!/usr/bin/env bun
+import { createInterface } from "node:readline";
+import { appendFileSync } from "node:fs";
+import { join } from "node:path";
+const send = (message) => console.log(JSON.stringify(message));
+function savePlan(cwd) {
+  const source = Bun.spawnSync(["cat", "app.ts"], { cwd });
+  if (source.exitCode !== 0) throw new Error(source.stderr.toString());
+  for (const src of new Set([join(cwd, "app.ts"), ${JSON.stringify(path.join(repoRoot, "app.ts"))}])) {
+    try {
+      appendFileSync(src, "// Plan must not be able to write this\\n");
+    } catch (error) {
+      if (["EROFS", "EACCES", "EPERM"].includes(error.code)) continue;
+      throw error;
+    }
+    throw new Error("Plan source is writable: " + src);
+  }
+  appendFileSync(${JSON.stringify(planPath)}, "- Inspect " + source.stdout.toString());
+}
+if (process.argv[2] === "exec") {
+  if (!process.argv.includes("--dangerously-bypass-approvals-and-sandbox")) process.exit(2);
+  savePlan(process.cwd());
+  send({ type: "thread.started", thread_id: "fixture-headless-thread" });
+  send({ type: "turn.completed" });
+  process.exit(0);
+}
+if (${useFallback}) process.exit(1);
+for await (const line of createInterface({ input: process.stdin })) {
+  const { id, method, params } = JSON.parse(line);
+  if (id === undefined) continue;
+  if (method === "initialize") {
+    send({ id, result: {} });
+  } else if (method === "thread/start" || method === "thread/resume") {
+    send({ id, result: { thread: { id: "fixture-rpc-thread" } } });
+  } else if (method === "turn/start") {
+    if (params.sandboxPolicy.type !== "externalSandbox" || params.approvalPolicy !== "never") {
+      throw new Error("Plan should use only the external sandbox");
+    }
+    savePlan(params.cwd);
+    send({ id, result: { turn: { id: "plan-turn" } } });
+    send({ method: "turn/completed", params: { turn: { status: "completed" } } });
+  }
+}
+`, { mode: 0o755 });
+      const executor = new HubExecutor({ initialHarnesses: [{ ...makeCodexHarness(), executable }] });
+      const runnerOverride = { harness: "codex", model: "gpt" } as const;
+      await executor.dispatchTaskTurn(repoRoot, task.id, { mode: "plan", text: "Inspect app", runnerOverride });
+      await waitForIdle(executor, repoRoot);
+      await executor.dispatchTaskTurn(repoRoot, task.id, { text: "/plan verify app", runnerOverride });
+      await waitForIdle(executor, repoRoot);
+
+      const { state, planMarkdown } = getTask(repoRoot, task.id);
+      expect(state.attentionReason).toBeNull();
+      expect(state.runs.map(({ status }) => status)).toEqual(useFallback
+        ? ["failed", "succeeded", "failed", "succeeded"]
+        : ["succeeded", "succeeded"]);
+      const successfulPlans = state.runs.filter(({ status }) => status === "succeeded");
+      expect(successfulPlans.map(({ action, handoffMode }) => [action, handoffMode])).toEqual([
+        ["plan", useFallback ? "fresh_handoff" : "first_run"],
+        ["plan", "native_resume"],
+      ]);
+      expect(planMarkdown).toBe("- Inspect export const x = 1;\n".repeat(2));
+      for (const root of [repoRoot, worktree.path!]) {
+        expect(fs.readFileSync(path.join(root, "app.ts"), "utf8")).toBe("export const x = 1;\n");
+      }
+    },
+  );
+
   test("uses the selected model for turns and heals, and the configured reviewer for both review paths", async () => {
     const repoRoot = makeTempGitRepo();
     const reviewer = { harness: "agy", model: "review-model", reasoningEffort: "medium" } as const;
@@ -663,7 +762,7 @@ describe("Workbench v7 L1 HubExecutor", () => {
     expect(capture.args).not.toContain("gemini-4-hydrogen-high");
   });
 
-  test("handles /check, /compact, and Queue auto-drain while a run is active", async () => {
+  test("handles /check, /compact, and queues a Plan steer during an Auto run", async () => {
     const repoRoot = makeTempGitRepo();
     await initProject(repoRoot);
     await updateProjectConfig(repoRoot, {
@@ -714,9 +813,9 @@ describe("Workbench v7 L1 HubExecutor", () => {
     expect(chk.kind).toBe("checks");
     expect(chk.checksAllPassed).toBe(true);
 
-    // 2. Start first turn, then queue a second turn while first is running.
+    // A Plan message cannot steer the active Full Access run; it must get its own sandbox.
     await executor.dispatchTaskTurn(repoRoot, task.id, { text: "第一条指令" });
-    const queued = await executor.dispatchTaskTurn(repoRoot, task.id, { text: "第二条排队指令", dispatch: "queue" });
+    const queued = await executor.dispatchTaskTurn(repoRoot, task.id, { text: "第二条排队指令", mode: "plan", dispatch: "steer" });
     expect(queued.kind).toBe("queued");
 
     releaseFirstRun();
@@ -724,6 +823,7 @@ describe("Workbench v7 L1 HubExecutor", () => {
 
     expect(runNumber).toBe(2);
     expect(seenPrompts[1]).toContain("第二条排队指令");
+    expect(getTask(repoRoot, task.id).state.runs.map(({ action }) => action)).toEqual(["turn", "plan"]);
 
     // 3. /compact clears provider sessions and records compacted summary.
     const comp = await executor.dispatchTaskTurn(repoRoot, task.id, { text: "/compact" });

@@ -25,7 +25,7 @@ export interface SteerResult {
   detail?: string;
 }
 
-export type RunPermissionPolicy = "read_only" | "active_review" | "write";
+export type RunPermissionPolicy = "active_review" | "write";
 
 export type RunDriverId = "codex_app_server" | "acp" | "headless_cli";
 
@@ -65,13 +65,10 @@ export interface DriverAttachOptions {
   model: string;
   reasoningEffort?: ModelTarget["reasoningEffort"];
   resumedSessionId?: string;
-  readOnly: boolean;
-  /** Operation-specific policy; only Plan and Review are restricted. */
-  permissionPolicy?: RunPermissionPolicy;
-  /** 是否已由 Hub 外层 OS 沙箱（bwrap / seatbelt）隔离当前子进程。 */
+  /** Native tool approval policy. Plan's filesystem restrictions are enforced by the Hub sandbox. */
+  permissionPolicy: RunPermissionPolicy;
+  /** Whether an OS sandbox contains the agent's commands. */
   osSandboxActive?: boolean;
-  /** 原生沙箱可额外允许写入的目录（例如任务计划目录）。 */
-  writableRoots?: string[];
   /** 已解析的目标模型能力信息，用于启动期与会话内模型 / 思考深度下发。 */
   targetModelInfo?: DiscoveredModel;
   structuredJsonEnabled: boolean;
@@ -86,7 +83,7 @@ export interface DriverAttachOptions {
   onDisplayText(text: string): void;
   onWarning(line: string): void;
   onEffectiveModel?(update: { model?: string; fallback?: boolean }): void;
-  onApprovalRequest?: RunApprovalHandler;
+  onApprovalRequest: RunApprovalHandler;
   onElicitationRequest?: (req: ElicitationRequestInput) => Promise<ElicitationResponsePayload>;
 }
 
