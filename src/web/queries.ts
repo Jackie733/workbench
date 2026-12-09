@@ -1,7 +1,7 @@
 import { QueryClient, useQuery } from "@tanstack/react-query";
-import { api, type LiveRunInfo } from "./api.ts";
+import { api, type LiveRunInfo, type TaskDetailResponse } from "./api.ts";
 import { useStreamStore } from "./stores/streamStore.ts";
-import type { PendingElicitationItem, RunTraceEvent } from "../core/types.ts";
+import type { PendingElicitationItem, RunToolCategory, RunTraceEvent, TaskDiffStats, TaskSummary } from "../core/types.ts";
 
 export const queryClient = new QueryClient({
   defaultOptions: {
@@ -77,11 +77,109 @@ export function useTaskDetailQuery(projectId: string | null, taskId: string | nu
   });
 }
 
+/** Agent 连续写文件时，Diff 刷新最多每秒一次（trailing throttle 合并突发）。 */
+export const LIVE_DIFF_REFRESH_WINDOW_MS = 1_000;
+/** 运行期轮询兜底间隔：覆盖无结构化工具事件、分类外写入等未被事件驱动漏掉的情况。 */
+export const LIVE_DIFF_POLL_MS = 3_000;
+
+const READ_ONLY_TOOL_CATEGORIES: ReadonlySet<RunToolCategory> = new Set(["read", "search", "web"]);
+
+/** 工具结束事件是否可能改动了工作区代码（写类 / 命令类 / MCP / 子代理 / 未知工具）。 */
+export function traceEventMayHaveChangedCode(event: RunTraceEvent): boolean {
+  return event.type === "tool.end" && !READ_ONLY_TOOL_CATEGORIES.has(event.category);
+}
+
+export interface ThrottledScheduler {
+  schedule(key: string, fire: () => void): void;
+  dispose(): void;
+}
+
+/**
+ * Per-key trailing throttle: the first call fires on the next tick, bursts
+ * coalesce into one fire per window, and a trailing fire is always scheduled
+ * so the latest state is never dropped.
+ */
+export function createThrottledScheduler(windowMs: number): ThrottledScheduler {
+  const pending = new Map<string, { timer: ReturnType<typeof setTimeout>; fire: () => void }>();
+  const lastFiredAt = new Map<string, number>();
+  return {
+    schedule(key, fire) {
+      const existing = pending.get(key);
+      if (existing) {
+        existing.fire = fire;
+        return;
+      }
+      const elapsed = Date.now() - (lastFiredAt.get(key) ?? 0);
+      const entry: { timer: ReturnType<typeof setTimeout>; fire: () => void } = {
+        fire,
+        timer: setTimeout(() => {
+          pending.delete(key);
+          lastFiredAt.set(key, Date.now());
+          entry.fire();
+        }, Math.max(0, windowMs - elapsed)),
+      };
+      pending.set(key, entry);
+    },
+    dispose() {
+      for (const { timer } of pending.values()) clearTimeout(timer);
+      pending.clear();
+      lastFiredAt.clear();
+    },
+  };
+}
+
+function diffStatsEqual(a: TaskDiffStats, b: TaskDiffStats): boolean {
+  return a.additions === b.additions && a.deletions === b.deletions && a.filesChanged === b.filesChanged;
+}
+
+/**
+ * 把最新 Diff 的统计同步进顶栏与侧边栏依赖的缓存：顶栏 pill 读任务详情的
+ * `detail.diffStats`，侧边栏读任务列表。轮询兜底（Agent 未发送结构化工具
+ * 事件）只刷新 taskDiff 时不做同步，面板已更新而顶栏仍是旧行数。统计未
+ * 变化时不动缓存，避免每次轮询都触发无意义的重渲染。
+ */
+export function syncTaskDiffStatsCache(projectId: string | null, taskId: string, diffStats: TaskDiffStats): void {
+  const detailKey = qk.task(projectId, taskId);
+  const detailData = queryClient.getQueryData<TaskDetailResponse>(detailKey);
+  if (detailData && !diffStatsEqual(detailData.detail.diffStats, diffStats)) {
+    queryClient.setQueryData<TaskDetailResponse>(detailKey, {
+      ...detailData,
+      detail: { ...detailData.detail, diffStats: { ...diffStats } },
+    });
+  }
+  const projectKey = projectId ?? "__local__";
+  for (const [queryKey, data] of queryClient.getQueriesData<{ items: TaskSummary[] }>({ queryKey: ["tasks"] })) {
+    if (queryKey[1] !== projectKey) continue;
+    const items = data?.items;
+    if (!items?.some((item) => item.id === taskId && !diffStatsEqual(item.diffStats, diffStats))) continue;
+    queryClient.setQueryData<{ items: TaskSummary[] }>(queryKey, {
+      ...data,
+      items: items.map((item) => (item.id === taskId ? { ...item, diffStats: { ...diffStats } } : item)),
+    });
+  }
+}
+
 export function useTaskDiffQuery(projectId: string | null, taskId: string | null, enabled = true) {
+  const taskRunning = useStreamStore(
+    (s) => Boolean(taskId) && Object.values(s.activeRuns).some((run) => run.taskId === taskId),
+  );
   return useQuery({
     queryKey: qk.taskDiff(projectId, taskId),
     enabled: enabled && Boolean(taskId),
-    queryFn: () => api.getTaskDiff(taskId!, projectId),
+    // Diff derives from the live working tree; never serve it from cache, so
+    // reopening the panel (or returning to the window) always re-reads git.
+    staleTime: 0,
+    refetchOnWindowFocus: true,
+    // While an agent run is writing files, keep the open Diff panel fresh even
+    // if a harness emits no tool events (event-driven refresh handles the rest).
+    refetchInterval: enabled && taskRunning ? LIVE_DIFF_POLL_MS : false,
+    queryFn: async () => {
+      const data = await api.getTaskDiff(taskId!, projectId);
+      // 轮询与事件刷新共用此路径：拿到最新统计后同步到任务详情/列表缓存，
+      // 顶栏 pill 与侧边栏与 Diff 面板保持一致，不必等运行结束再刷新详情。
+      syncTaskDiffStatsCache(projectId, taskId!, data.diffStats);
+      return data;
+    },
   });
 }
 
@@ -113,10 +211,29 @@ export function invalidateProjectTasks(projectId: string | null, taskId?: string
   }
 }
 
+/**
+ * Live-refresh invalidations while an agent is mid-run: the task list/detail
+ * carry the diff stats shown in the header pill and sidebar, so they refresh
+ * together with the Diff panel itself (throttled by the caller).
+ */
+function invalidateLiveTaskDiff(projectId: string | null, taskId: string): void {
+  void queryClient.invalidateQueries({ queryKey: ["tasks"] });
+  if (projectId) {
+    void queryClient.invalidateQueries({ queryKey: qk.task(projectId, taskId) });
+    void queryClient.invalidateQueries({ queryKey: qk.taskDiff(projectId, taskId) });
+  } else {
+    void queryClient.invalidateQueries({
+      predicate: (query) =>
+        (query.queryKey[0] === "task" || query.queryKey[0] === "taskDiff") && query.queryKey[2] === taskId,
+    });
+  }
+}
+
 export function connectWorkbenchWs(): () => void {
   let ws: WebSocket | null = null;
   let closed = false;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  const diffRefresh = createThrottledScheduler(LIVE_DIFF_REFRESH_WINDOW_MS);
 
   const connect = () => {
     if (closed) return;
@@ -154,11 +271,22 @@ export function connectWorkbenchWs(): () => void {
             store.handleRunDelta(msg.runId, msg.kind, msg.text, at);
           }
           break;
-        case "run.trace":
+        case "run.trace": {
           if (typeof msg.runId === "string" && msg.event) {
-            store.handleRunTrace(msg.runId, msg.event as RunTraceEvent, at);
+            const event = msg.event as RunTraceEvent;
+            store.handleRunTrace(msg.runId, event, at);
+            // The agent just finished a mutating tool call: refresh the open
+            // Diff panel now instead of waiting for run.ended.
+            if (typeof msg.taskId === "string" && traceEventMayHaveChangedCode(event)) {
+              const projectId = (msg.projectId as string | undefined) ?? null;
+              const taskId = msg.taskId;
+              diffRefresh.schedule(`${projectId ?? "__local__"}/${taskId}`, () =>
+                invalidateLiveTaskDiff(projectId, taskId),
+              );
+            }
           }
           break;
+        }
         case "elicitation.pending":
           if (msg.item) store.handleElicitationPending(msg.item as PendingElicitationItem, at);
           void queryClient.invalidateQueries({ queryKey: ["tasks"] });
@@ -178,6 +306,10 @@ export function connectWorkbenchWs(): () => void {
           void queryClient.invalidateQueries({ queryKey: qk.hub });
           void queryClient.invalidateQueries({ queryKey: ["project"] });
           void queryClient.invalidateQueries({ queryKey: ["tasks"] });
+          // 索引 diffStats 的同步落盘同样以 project.updated/fs 广播；顶栏统计
+          // 读任务详情缓存，只失效列表会让详情停在旧值，故一并失效 task 查询
+          // （详情接口会实时重算统计，服务端无变化时不重复写索引，不会成环）。
+          void queryClient.invalidateQueries({ queryKey: ["task"] });
           break;
         case "web.reload":
           window.location.reload();
@@ -196,6 +328,7 @@ export function connectWorkbenchWs(): () => void {
   connect();
   return () => {
     closed = true;
+    diffRefresh.dispose();
     if (reconnectTimer) clearTimeout(reconnectTimer);
     ws?.close();
   };

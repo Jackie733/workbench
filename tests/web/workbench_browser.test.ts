@@ -1045,6 +1045,283 @@ describe("Workbench v7 Browser E2E", () => {
     }
   }, 30_000);
 
+  runTest("refreshes the open Diff panel live while an agent run keeps editing files", async () => {
+    const repoRoot = makeTempGitRepo();
+    await initProject(repoRoot, {
+      name: "LiveDiff",
+      automation: { autoCheck: false, autoHeal: false, autoReview: false },
+    });
+    const task = await createTask(repoRoot, { title: "Live diff task" });
+    const worktree = await createTaskWorktree(repoRoot, task.id);
+
+    let releaseSecondWrite: () => void = () => {};
+    let releaseFinish: () => void = () => {};
+    const secondWriteGate = new Promise<void>((resolve) => {
+      releaseSecondWrite = resolve;
+    });
+    const finishGate = new Promise<void>((resolve) => {
+      releaseFinish = resolve;
+    });
+
+    const mockDriver: HarnessRunDriver = {
+      id: "headless_cli",
+      canHandle: () => true,
+      resolveSpawn: () => ({ command: "true", args: [], displayCommand: "mock", stdioPipe: false }),
+      capabilities: () => ({ steerMode: "native_mid_turn", tokenStreaming: true, nativeResume: true }),
+      attach: (_child, options) => {
+        const done = (async () => {
+          const editOnce = (callId: string, marker: string): boolean => {
+            options.onTraceEvent({
+              type: "tool.start",
+              turnIndex: 1,
+              callId,
+              toolName: "edit_file",
+              category: "write",
+              summary: `编辑 hello.ts ${marker}`,
+              filesTouched: ["hello.ts"],
+            });
+            if (!options.onApprovalRequest({ protocol: "acp", kind: "file_write" })) return false;
+            fs.writeFileSync(path.join(options.cwd, "hello.ts"), `export const greeting = '${marker}';\n`, "utf8");
+            options.onTraceEvent({
+              type: "tool.end",
+              turnIndex: 1,
+              callId,
+              toolName: "edit_file",
+              category: "write",
+              summary: `编辑 hello.ts ${marker}`,
+              filesTouched: ["hello.ts"],
+            });
+            return true;
+          };
+          if (!editOnce("c1", "live-1")) return { exitCode: 1 };
+          await secondWriteGate;
+          if (!editOnce("c2", "live-2")) return { exitCode: 1 };
+          await finishGate;
+          options.onReplyText("已动态更新到 live-2。");
+          return { exitCode: 0 };
+        })();
+        return {
+          driverId: "headless_cli",
+          capabilities: { steerMode: "native_mid_turn", tokenStreaming: true, nativeResume: true },
+          done,
+          cancel: () => {},
+          steer: async () => ({ accepted: true, mode: "native_mid_turn" as const }),
+          flush: () => {},
+          readReplyTail: () => "",
+        };
+      },
+    };
+
+    const executor = new HubExecutor({ initialHarnesses: [], driverRegistry: new RunDriverRegistry([mockDriver]) });
+    const server = await startWorkbenchServer({
+      root: repoRoot,
+      port: 0,
+      writeDiscovery: false,
+      hubMode: false,
+      executor,
+    });
+    handles.push(server);
+
+    const puppeteer = (await import(browserEnv!.puppeteerPath)).default;
+    const browser = await puppeteer.launch({
+      executablePath: browserEnv!.chromePath,
+      headless: browserEnv!.headless,
+      args: ["--no-sandbox", "--disable-setuid-sandbox"],
+    });
+
+    const pageErrors: string[] = [];
+    try {
+      const page: Page = await browser.newPage();
+      await page.setViewport({ width: 1440, height: 900 });
+      page.on("pageerror", (err) => pageErrors.push(err instanceof Error ? err.message : String(err)));
+
+      await page.goto(server.url, { waitUntil: "networkidle0" });
+      await page.waitForSelector('[data-testid="wb-sidebar"]');
+      await page.click(`[data-testid="sidebar-task-${task.id}"]`);
+      await page.waitForSelector('[data-testid="header-diff-pill"]');
+
+      // Dispatch a turn through the same API path the composer uses; the mock
+      // driver writes live-1, then parks on the second-write gate mid-run.
+      const dispatch = await fetch(`${server.url}/api/tasks/${task.id}/turns`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: "把 greeting 动态更新到 live-2", mode: "auto", dispatch: "send" }),
+      });
+      expect(dispatch.ok).toBe(true);
+
+      const helloPath = path.join(worktree.path!, "hello.ts");
+      const writeDeadline = Date.now() + 8_000;
+      while (Date.now() < writeDeadline && !fs.readFileSync(helloPath, "utf8").includes("live-1")) {
+        await new Promise((resolve) => setTimeout(resolve, 40));
+      }
+      expect(fs.readFileSync(helloPath, "utf8")).toContain("live-1");
+
+      // Open the Diff panel mid-run and see the first edit.
+      await page.click('[data-testid="header-diff-pill"]');
+      await page.waitForFunction(
+        () => document.querySelector('[data-testid="task-diff-patch"]')?.textContent?.includes("live-1"),
+        { timeout: 10_000 },
+      );
+
+      // Second edit lands while the run is still gated (no reply, no run.ended):
+      // the open panel must refresh on its own, without clicking 刷新 Diff.
+      releaseSecondWrite();
+      await page.waitForFunction(
+        () => document.querySelector('[data-testid="task-diff-patch"]')?.textContent?.includes("live-2"),
+        { timeout: 10_000 },
+      );
+      expect(
+        await page.$eval('[data-testid="message-feed"]', (el: Element) => el.textContent ?? ""),
+      ).not.toContain("已动态更新到 live-2");
+
+      releaseFinish();
+      await waitForRunCount(repoRoot, task.id, 1);
+      expect(pageErrors).toEqual([]);
+    } finally {
+      releaseSecondWrite();
+      releaseFinish();
+      await browser.close();
+    }
+  }, 30_000);
+
+  runTest("refreshes the open Diff panel and header pill by polling when the agent edits without tool events", async () => {
+    const repoRoot = makeTempGitRepo();
+    await initProject(repoRoot, {
+      name: "SilentDiff",
+      automation: { autoCheck: false, autoHeal: false, autoReview: false },
+    });
+    const task = await createTask(repoRoot, { title: "Silent diff task" });
+    const worktree = await createTaskWorktree(repoRoot, task.id);
+
+    let releaseSecondWrite: () => void = () => {};
+    let releaseFinish: () => void = () => {};
+    const secondWriteGate = new Promise<void>((resolve) => {
+      releaseSecondWrite = resolve;
+    });
+    const finishGate = new Promise<void>((resolve) => {
+      releaseFinish = resolve;
+    });
+
+    // 完全静默的 driver：只写文件，不发送任何 tool.start/tool.end 等结构化
+    // 事件，事件驱动刷新无法触发，只能靠运行期轮询兜底。
+    const mockDriver: HarnessRunDriver = {
+      id: "headless_cli",
+      canHandle: () => true,
+      resolveSpawn: () => ({ command: "true", args: [], displayCommand: "mock", stdioPipe: false }),
+      capabilities: () => ({ steerMode: "native_mid_turn", tokenStreaming: true, nativeResume: true }),
+      attach: (_child, options) => {
+        const done = (async () => {
+          const helloPath = path.join(options.cwd, "hello.ts");
+          fs.writeFileSync(helloPath, "export const greeting = 'silent-1';\n", "utf8");
+          await secondWriteGate;
+          fs.writeFileSync(
+            helloPath,
+            [
+              "export const greeting = 'silent-2';",
+              "export const silentExtra1 = 1;",
+              "export const silentExtra2 = 2;",
+              "export const silentExtra3 = 3;",
+              "export const silentExtra4 = 4;",
+              "",
+            ].join("\n"),
+            "utf8",
+          );
+          await finishGate;
+          options.onReplyText("已静默更新到 silent-2。");
+          return { exitCode: 0 };
+        })();
+        return {
+          driverId: "headless_cli",
+          capabilities: { steerMode: "native_mid_turn", tokenStreaming: true, nativeResume: true },
+          done,
+          cancel: () => {},
+          steer: async () => ({ accepted: true, mode: "native_mid_turn" as const }),
+          flush: () => {},
+          readReplyTail: () => "",
+        };
+      },
+    };
+
+    const executor = new HubExecutor({ initialHarnesses: [], driverRegistry: new RunDriverRegistry([mockDriver]) });
+    const server = await startWorkbenchServer({
+      root: repoRoot,
+      port: 0,
+      writeDiscovery: false,
+      hubMode: false,
+      executor,
+    });
+    handles.push(server);
+
+    const puppeteer = (await import(browserEnv!.puppeteerPath)).default;
+    const browser = await puppeteer.launch({
+      executablePath: browserEnv!.chromePath,
+      headless: browserEnv!.headless,
+      args: ["--no-sandbox", "--disable-setuid-sandbox"],
+    });
+
+    const pageErrors: string[] = [];
+    try {
+      const page: Page = await browser.newPage();
+      await page.setViewport({ width: 1440, height: 900 });
+      page.on("pageerror", (err) => pageErrors.push(err instanceof Error ? err.message : String(err)));
+
+      await page.goto(server.url, { waitUntil: "networkidle0" });
+      await page.waitForSelector('[data-testid="wb-sidebar"]');
+      await page.click(`[data-testid="sidebar-task-${task.id}"]`);
+      await page.waitForSelector('[data-testid="header-diff-pill"]');
+      // 尚未 dispatch 时没有改动，顶栏只显示 Diff。
+      expect(await page.$eval('[data-testid="header-diff-pill"]', (el: Element) => el.textContent ?? "")).toContain("Diff");
+
+      const dispatch = await fetch(`${server.url}/api/tasks/${task.id}/turns`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: "把 greeting 静默更新到 silent-2", mode: "auto", dispatch: "send" }),
+      });
+      expect(dispatch.ok).toBe(true);
+
+      const helloPath = path.join(worktree.path!, "hello.ts");
+      const writeDeadline = Date.now() + 8_000;
+      while (Date.now() < writeDeadline && !fs.readFileSync(helloPath, "utf8").includes("silent-1")) {
+        await new Promise((resolve) => setTimeout(resolve, 40));
+      }
+      expect(fs.readFileSync(helloPath, "utf8")).toContain("silent-1");
+
+      // 打开 Diff 面板：面板内容与顶栏统计都应跟上第一次静默写入（+1 -1）。
+      await page.click('[data-testid="header-diff-pill"]');
+      await page.waitForFunction(
+        () => document.querySelector('[data-testid="task-diff-patch"]')?.textContent?.includes("silent-1"),
+        { timeout: 10_000 },
+      );
+      await page.waitForFunction(
+        () => (document.querySelector('[data-testid="header-diff-pill"]')?.textContent ?? "").includes("+1"),
+        { timeout: 10_000 },
+      );
+
+      // 第二次静默写入落在门控内、运行未结束、也无任何工具事件：
+      // 面板与顶栏只能靠运行期轮询同步更新到新统计（+5 -1）。
+      releaseSecondWrite();
+      await page.waitForFunction(
+        () =>
+          (document.querySelector('[data-testid="task-diff-patch"]')?.textContent ?? "").includes("silent-2") &&
+          (document.querySelector('[data-testid="header-diff-pill"]')?.textContent ?? "").includes("+5") &&
+          !(document.querySelector('[data-testid="header-diff-pill"]')?.textContent ?? "").includes("+1"),
+        { timeout: 10_000 },
+      );
+      expect(getTask(repoRoot, task.id).state.runs.at(-1)?.status).toBe("running");
+      expect(
+        await page.$eval('[data-testid="message-feed"]', (el: Element) => el.textContent ?? ""),
+      ).not.toContain("已静默更新到 silent-2");
+
+      releaseFinish();
+      await waitForRunCount(repoRoot, task.id, 1);
+      expect(pageErrors).toEqual([]);
+    } finally {
+      releaseSecondWrite();
+      releaseFinish();
+      await browser.close();
+    }
+  }, 30_000);
+
   runTest("keeps keyboard focus on the sidebar toggle button through collapse and re-expand", async () => {
     const repoRoot = makeTempGitRepo();
     const executor = new HubExecutor({ initialHarnesses: [] });
