@@ -241,8 +241,13 @@ export function connectWorkbenchWs(): () => void {
     ws = new WebSocket(`${proto}//${window.location.host}/ws`);
 
     ws.onopen = () => {
-      useStreamStore.getState().setWsConnected(true);
+      const store = useStreamStore.getState();
+      store.setWsConnected(true);
+      // Phase knowledge belongs to a single connection; after (re)connect the generic
+      // detail.isRunning fallback covers us until the next phase event arrives.
+      store.clearPipelinePhases();
       void queryClient.invalidateQueries({ queryKey: qk.hub });
+      void queryClient.invalidateQueries({ queryKey: ["task"] });
     };
 
     ws.onmessage = (evt) => {
@@ -262,10 +267,35 @@ export function connectWorkbenchWs(): () => void {
           break;
         case "run.ended":
           if (typeof msg.run === "object" && msg.run && "id" in msg.run) {
-            store.handleRunEnded(String((msg.run as { id: string }).id), at);
+            store.handleRunEnded(String((msg.run as { id: string }).id), at, {
+              projectId: (msg.projectId as string | undefined) ?? null,
+              taskId: typeof msg.taskId === "string" ? msg.taskId : undefined,
+            });
           }
           invalidateProjectTasks((msg.projectId as string | undefined) ?? null, msg.taskId as string | undefined);
           break;
+        case "pipeline.phase": {
+          if (typeof msg.taskId !== "string" || typeof msg.sourceRunId !== "string") break;
+          const phase =
+            msg.phase === "wip" || msg.phase === "checks" || msg.phase === "heal_prepare" || msg.phase === "review_prepare"
+              ? msg.phase
+              : null;
+          store.handlePipelinePhase({
+            projectId: (msg.projectId as string | undefined) ?? null,
+            taskId: msg.taskId,
+            sourceRunId: msg.sourceRunId,
+            phase,
+            startedAt: typeof msg.startedAt === "number" ? msg.startedAt : undefined,
+            checkName: typeof msg.checkName === "string" ? msg.checkName : undefined,
+            at,
+          });
+          // Per-check updates only touch the store; refreshing the detail on phase end
+          // picks up the released busy signal without a worktree inspection per check.
+          if (phase === null) {
+            invalidateProjectTasks((msg.projectId as string | undefined) ?? null, msg.taskId);
+          }
+          break;
+        }
         case "run.delta":
           if (typeof msg.runId === "string" && (msg.kind === "thinking" || msg.kind === "text") && typeof msg.text === "string") {
             store.handleRunDelta(msg.runId, msg.kind, msg.text, at);
@@ -318,7 +348,9 @@ export function connectWorkbenchWs(): () => void {
     };
 
     ws.onclose = () => {
-      useStreamStore.getState().setWsConnected(false);
+      const store = useStreamStore.getState();
+      store.setWsConnected(false);
+      store.clearPipelinePhases();
       if (!closed) {
         reconnectTimer = setTimeout(connect, 1500);
       }

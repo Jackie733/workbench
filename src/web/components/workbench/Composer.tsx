@@ -82,6 +82,7 @@ export function Composer({
   taskRuns,
   taskClosed,
   activeRun,
+  taskBusy = false,
   queuedTurns,
   pendingElicitations,
 }: {
@@ -91,6 +92,7 @@ export function Composer({
   taskRuns: AgentRunRecord[];
   taskClosed: boolean;
   activeRun: LiveRunInfo | null;
+  taskBusy?: boolean;
   queuedTurns: QueuedTurn[];
   pendingElicitations: PendingElicitationItem[];
 }) {
@@ -142,6 +144,7 @@ export function Composer({
 
   const effectiveMode: TaskInteractionMode = taskId ? taskMode : draft.mode;
   const isRunning = Boolean(activeRun && activeRun.status === "running");
+  const isBusy = isRunning || taskBusy;
   const canSteer = Boolean(
     activeRun && isRunning
     && activeRun.capabilities?.steerMode && activeRun.capabilities.steerMode !== "none"
@@ -233,7 +236,7 @@ export function Composer({
           selectTask(res.detail.state.id, projectId);
         }
       } else {
-        const dispatchMode = opts.dispatch ?? (isRunning ? "queue" : "send");
+        const dispatchMode = opts.dispatch ?? (isBusy ? "queue" : "send");
         const res = await api.dispatchTurn(
           taskId,
           {
@@ -396,7 +399,7 @@ export function Composer({
           onValueChange={onTextChange}
           disabled={taskClosed}
           submitOnEnter={false}
-          onSubmit={() => void submitMessage({ dispatch: isRunning ? "queue" : "send" })}
+          onSubmit={() => void submitMessage({ dispatch: isBusy ? "queue" : "send" })}
         >
           {/* Layer 1: Dynamic Dock (empty when idle) */}
           <ComposerDock
@@ -424,6 +427,8 @@ export function Composer({
                   ? canSteer
                     ? `输入下一条指令（Enter 排队 · Cmd/Ctrl+Enter 立即插话）${fileMentionHint}...`
                     : `输入下一条指令（Enter 加入待发队列）${fileMentionHint}...`
+                  : isBusy
+                    ? `后台处理中，输入下一条指令将加入待发队列${fileMentionHint}...`
                   : effectiveMode === "plan"
                     ? `Plan：源码只读，可写 plan.md（Shift+Tab 切回 Auto）${fileMentionHint}...`
                     : `描述需求、问题，或输入 /plan /review /check${fileMentionHint}...`
@@ -500,7 +505,7 @@ export function Composer({
                 const mod = e.metaKey || e.ctrlKey;
                 if (!taskId && mod && e.altKey) {
                   void submitMessage({ stayNewAfterCreate: true });
-                } else if (isRunning) {
+                } else if (isBusy) {
                   void submitMessage({ dispatch: mod && canSteer ? "steer" : "queue" });
                 } else {
                   void submitMessage({ dispatch: "send" });
@@ -669,7 +674,7 @@ export function Composer({
 
             {/* Right Action Group: Send / Stop / Steer+Queue */}
             <ComposerActionGroup align="end" className="gap-1.5">
-              {isRunning && draft.text.trim() ? (
+              {isBusy && draft.text.trim() ? (
                 <>
                   {canSteer && (
                     <Button

@@ -177,6 +177,12 @@ function execCheckCommand(
  * Executes configured project checks in the task's codeRoot and persists transparent
  * check results (never blocks delivery).
  */
+export interface TaskCheckStartInfo {
+  id: string;
+  name: string;
+  command: string;
+}
+
 export async function runTaskChecks(
   projectRoot: string,
   taskId: string,
@@ -184,6 +190,7 @@ export async function runTaskChecks(
     onlyAutoCheck?: boolean;
     checkIds?: string[];
     postSystemMessage?: boolean;
+    onCheckStart?: (info: TaskCheckStartInfo) => void;
   } = {},
 ): Promise<TaskChecksSnapshot> {
   const base = canonicalRoot(projectRoot);
@@ -206,6 +213,7 @@ export async function runTaskChecks(
   const codeTreeHash = gitSnap?.fingerprint ?? null;
 
   for (const cmd of selected) {
+    opts.onCheckStart?.({ id: cmd.id, name: cmd.name, command: cmd.command });
     const res = await execCheckCommand(codeRoot, cmd.command);
     const sanitized = sanitizeOutput(res.rawOutput, MAX_CHECK_LOG_BYTES).text;
     const resultId = `${snapId}-${cmd.id}`;

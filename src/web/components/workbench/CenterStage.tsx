@@ -12,7 +12,7 @@ import type { ReviewFinding } from "../../../core/types.ts";
 import { api } from "../../api.ts";
 import { formatReviewFixPrompt } from "../../lib/reviewFixPrompt.ts";
 import { invalidateProjectTasks, useTaskDetailQuery } from "../../queries.ts";
-import { useStreamStore } from "../../stores/streamStore.ts";
+import { pipelinePhaseKey, useStreamStore } from "../../stores/streamStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
 import { Badge } from "../ui/badge.tsx";
 import { Button } from "../ui/button.tsx";
@@ -32,15 +32,42 @@ export function CenterStage() {
   const openRightPanelTab = useUiStore((s) => s.openRightPanelTab);
   const showToast = useUiStore((s) => s.showToast);
 
-  const { data: taskData } = useTaskDetailQuery(activeProjectId, selectedTaskId, Boolean(selectedTaskId));
+  const { data: taskData, dataUpdatedAt } = useTaskDetailQuery(activeProjectId, selectedTaskId, Boolean(selectedTaskId));
   const detail = taskData?.detail ?? null;
 
   const activeRuns = useStreamStore((s) => s.activeRuns);
   const pendingElicitations = useStreamStore((s) => s.pendingElicitations);
+  const phasesByTask = useStreamStore((s) => s.phasesByTask);
+  const endedRunsByTask = useStreamStore((s) => s.endedRunsByTask);
+  const clearEndedRuns = useStreamStore((s) => s.clearEndedRuns);
 
-  const liveRun =
-    Object.values(activeRuns).find((r) => r.taskId === selectedTaskId && r.status === "running") ??
-    (taskData?.activeRun?.status === "running" ? taskData.activeRun : null);
+  const phaseKey = selectedTaskId ? pipelinePhaseKey(activeProjectId, selectedTaskId) : null;
+  const pipelinePhase = phaseKey ? (phasesByTask[phaseKey] ?? null) : null;
+  const endedRuns = phaseKey ? (endedRunsByTask[phaseKey] ?? []) : [];
+
+  const streamRun = Object.values(activeRuns).find(
+    (r) =>
+      r.taskId === selectedTaskId &&
+      r.status === "running" &&
+      (!r.projectId || !activeProjectId || r.projectId === activeProjectId),
+  );
+  const detailActiveRun = taskData?.activeRun;
+  const detailRun =
+    detailActiveRun?.status === "running" && !endedRuns.some((e) => e.runId === detailActiveRun.id)
+      ? detailActiveRun
+      : null;
+  const liveRun = streamRun ?? detailRun;
+  const backgroundBusy = !liveRun && Boolean(pipelinePhase || detail?.isRunning);
+
+  // Drop ended-run guards once a detail fetched after the run ended confirms it is gone.
+  useEffect(() => {
+    if (!phaseKey || !taskData || endedRuns.length === 0) return;
+    const confirmed = endedRuns
+      .filter((e) => dataUpdatedAt >= e.at && taskData.activeRun?.id !== e.runId)
+      .map((e) => e.runId);
+    if (confirmed.length > 0) clearEndedRuns(phaseKey, confirmed);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [phaseKey, dataUpdatedAt, taskData?.activeRun?.id]);
 
   const taskElicitations = selectedTaskId ? pendingElicitations.filter((e) => e.taskId === selectedTaskId) : [];
 
@@ -228,6 +255,8 @@ export function CenterStage() {
         taskId={selectedTaskId}
         messages={detail?.state.messages ?? []}
         activeRun={liveRun}
+        pipelinePhase={liveRun ? null : pipelinePhase}
+        backgroundBusy={backgroundBusy}
         taskClosed={detail?.state.status === "closed"}
         onAskFixFindings={handleAskFixFindings}
       />
@@ -240,6 +269,7 @@ export function CenterStage() {
         taskRuns={detail?.state.runs ?? []}
         taskClosed={detail?.state.status === "closed"}
         activeRun={liveRun}
+        taskBusy={Boolean(pipelinePhase || detail?.isRunning)}
         queuedTurns={detail?.state.queuedTurns ?? []}
         pendingElicitations={taskElicitations}
       />

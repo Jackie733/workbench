@@ -867,4 +867,399 @@ for await (const line of createInterface({ input: process.stdin })) {
     expect(afterCompact.state.compactedSummary).toContain("Compacted");
     expect(Object.keys(afterCompact.state.providerSessions)).toEqual([]);
   });
+
+  test("broadcasts pipeline phases before run.ended and hands off to the review run", async () => {
+    const repoRoot = makeTempGitRepo();
+    await initProject(repoRoot);
+    await updateProjectConfig(repoRoot, {
+      checks: {
+        commands: [
+          { id: "slow-one", name: "SlowOne", command: "sleep 0.3 && echo one", runOnAutoCheck: true },
+          { id: "slow-two", name: "SlowTwo", command: "sleep 0.3 && echo two", runOnAutoCheck: true },
+        ],
+      },
+      automation: { autoCheck: true, autoHeal: false, autoReview: true },
+    });
+
+    const capabilities = { steerMode: "native_mid_turn", tokenStreaming: true, nativeResume: true } as const;
+    const mockDriver: HarnessRunDriver = {
+      id: "headless_cli",
+      canHandle: () => true,
+      resolveSpawn: () => ({ command: "true", args: [], displayCommand: "mock", stdioPipe: false }),
+      capabilities: () => capabilities,
+      attach: (_child, options) => {
+        const isReview = options.permissionPolicy === "active_review";
+        const done = (async () => {
+          if (!isReview) {
+            fs.writeFileSync(path.join(options.cwd, "app.ts"), "export const x = 2;\n", "utf8");
+            options.onReplyText("已修改。");
+          } else {
+            options.onReplyText("审查完成。");
+          }
+          return { exitCode: 0 };
+        })();
+        return {
+          driverId: "headless_cli",
+          capabilities,
+          done,
+          cancel: () => {},
+          steer: async () => ({ accepted: true, mode: "native_mid_turn" as const }),
+          flush: () => {},
+          readReplyTail: () => "",
+        };
+      },
+    };
+
+    const events: Array<Record<string, unknown>> = [];
+    const executor = new HubExecutor({
+      initialHarnesses: [],
+      driverRegistry: new RunDriverRegistry([mockDriver]),
+      onBroadcast: (ev) => events.push(ev),
+    });
+    const task = await createTask(repoRoot, { title: "Pipeline phases" });
+    await createTaskWorktree(repoRoot, task.id);
+
+    await executor.dispatchTaskTurn(repoRoot, task.id, { text: "把 x 改成 2" });
+    await waitForIdle(executor, repoRoot, () => Boolean(getTask(repoRoot, task.id).state.latestReview));
+
+    const firstRun = (events.find((e) => e.type === "run.started")!.run as { id: string }).id;
+    const endedIdx = events.findIndex((e) => e.type === "run.ended");
+    const phaseIdx = (pred: (e: Record<string, unknown>) => boolean) => events.findIndex(pred);
+    const isPhase = (phase: string) => (e: Record<string, unknown>) =>
+      e.type === "pipeline.phase" && e.phase === phase && e.sourceRunId === firstRun;
+
+    // WIP and the checks phase are already announced before the main run.ended;
+    // the per-check name arrives when the first check command actually starts.
+    expect(phaseIdx(isPhase("wip"))).toBeGreaterThanOrEqual(0);
+    expect(phaseIdx(isPhase("wip"))).toBeLessThan(endedIdx);
+    expect(phaseIdx(isPhase("checks"))).toBeLessThan(endedIdx);
+    expect(phaseIdx((e) => isPhase("checks")(e) && e.checkName === "SlowOne")).toBeGreaterThan(endedIdx);
+    // Per-check names follow actual execution order.
+    const checkNames = events
+      .filter((e) => isPhase("checks")(e) && typeof e.checkName === "string")
+      .map((e) => e.checkName);
+    expect(checkNames).toEqual(["SlowOne", "SlowTwo"]);
+    // Review preparation is announced before the review run starts, and the phase is
+    // cleared only after the review run.started takes over.
+    const reviewPrepareIdx = phaseIdx(isPhase("review_prepare"));
+    const reviewStartedIdx = events.findIndex(
+      (e) => e.type === "run.started" && (e.run as { action?: string })?.action === "review",
+    );
+    const clearIdx = phaseIdx((e) => e.type === "pipeline.phase" && e.phase === null && e.sourceRunId === firstRun);
+    expect(reviewPrepareIdx).toBeGreaterThanOrEqual(0);
+    expect(reviewPrepareIdx).toBeLessThan(reviewStartedIdx);
+    expect(clearIdx).toBeGreaterThan(reviewStartedIdx);
+
+    expect(executor.getPipelinePhase(repoRoot, task.id)).toBeNull();
+    expect(executor.isTaskBusy(repoRoot, task.id)).toBe(false);
+    expect(executor.getRuntimeSignalsForRoot(repoRoot).get(task.id)).toBeUndefined();
+    expect(getTask(repoRoot, task.id).state.latestChecks?.allPassed).toBe(true);
+  });
+
+  test("keeps a checks phase visible while slow checks run and clears it afterwards (checks-only)", async () => {
+    const repoRoot = makeTempGitRepo();
+    await initProject(repoRoot);
+    await updateProjectConfig(repoRoot, {
+      checks: { commands: [{ id: "slow", name: "SlowOnly", command: "sleep 1.2 && echo ok", runOnAutoCheck: true }] },
+      automation: { autoCheck: true, autoHeal: false, autoReview: false },
+    });
+    const capabilities = { steerMode: "native_mid_turn", tokenStreaming: true, nativeResume: true } as const;
+    const mockDriver: HarnessRunDriver = {
+      id: "headless_cli",
+      canHandle: () => true,
+      resolveSpawn: () => ({ command: "true", args: [], displayCommand: "mock", stdioPipe: false }),
+      capabilities: () => capabilities,
+      attach: (_child, options) => ({
+        driverId: "headless_cli",
+        capabilities,
+        done: (async () => {
+          fs.writeFileSync(path.join(options.cwd, "app.ts"), "export const x = 5;\n", "utf8");
+          options.onReplyText("已修改。");
+          return { exitCode: 0 };
+        })(),
+        cancel: () => {},
+        steer: async () => ({ accepted: true, mode: "native_mid_turn" as const }),
+        flush: () => {},
+        readReplyTail: () => "",
+      }),
+    };
+    const events: Array<Record<string, unknown>> = [];
+    const executor = new HubExecutor({
+      initialHarnesses: [],
+      driverRegistry: new RunDriverRegistry([mockDriver]),
+      onBroadcast: (ev) => events.push(ev),
+    });
+    const task = await createTask(repoRoot, { title: "Checks only" });
+    await createTaskWorktree(repoRoot, task.id);
+
+    await executor.dispatchTaskTurn(repoRoot, task.id, { text: "修改" });
+    const deadline = Date.now() + 5000;
+    while (
+      Date.now() < deadline &&
+      !(
+        executor.getPipelinePhase(repoRoot, task.id)?.phase === "checks" &&
+        executor.getPipelinePhase(repoRoot, task.id)?.checkName === "SlowOnly"
+      )
+    ) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    const midPhase = executor.getPipelinePhase(repoRoot, task.id);
+    expect(midPhase?.phase).toBe("checks");
+    expect(midPhase?.checkName).toBe("SlowOnly");
+    expect(executor.isTaskBusy(repoRoot, task.id)).toBe(true);
+
+    await waitForIdle(executor, repoRoot, () => Boolean(getTask(repoRoot, task.id).state.latestChecks));
+    const firstRun = (events.find((e) => e.type === "run.started")!.run as { id: string }).id;
+    expect(
+      events.some((e) => e.type === "pipeline.phase" && e.phase === null && e.sourceRunId === firstRun),
+    ).toBe(true);
+    expect(executor.getPipelinePhase(repoRoot, task.id)).toBeNull();
+    expect(executor.isTaskBusy(repoRoot, task.id)).toBe(false);
+    expect(executor.getRuntimeSignalsForRoot(repoRoot).get(task.id)).toBeUndefined();
+  });
+
+  test("shows no checks or review phase when the run changed no code", async () => {
+    const repoRoot = makeTempGitRepo();
+    await initProject(repoRoot);
+    await updateProjectConfig(repoRoot, {
+      checks: { commands: [{ id: "ok", name: "Ok", command: "echo ok", runOnAutoCheck: true }] },
+      automation: { autoCheck: true, autoHeal: false, autoReview: true },
+    });
+    const events: Array<Record<string, unknown>> = [];
+    const executor = new HubExecutor({
+      initialHarnesses: [],
+      driverRegistry: new RunDriverRegistry([makeNoopMockDriver()]),
+      onBroadcast: (ev) => events.push(ev),
+    });
+    const task = await createTask(repoRoot, { title: "No change" });
+    await createTaskWorktree(repoRoot, task.id);
+
+    await executor.dispatchTaskTurn(repoRoot, task.id, { text: "只聊聊" });
+    await waitForIdle(executor, repoRoot);
+
+    const phases = events.filter((e) => e.type === "pipeline.phase").map((e) => e.phase);
+    expect(phases).not.toContain("checks");
+    expect(phases).not.toContain("review_prepare");
+    expect(executor.getPipelinePhase(repoRoot, task.id)).toBeNull();
+    expect(executor.isTaskBusy(repoRoot, task.id)).toBe(false);
+  });
+
+  test("clears the phase when review preparation throws", async () => {
+    const repoRoot = makeTempGitRepo();
+    await initProject(repoRoot);
+    await updateProjectConfig(repoRoot, {
+      checks: { commands: [] },
+      automation: { autoCheck: false, autoHeal: false, autoReview: true },
+    });
+    const capabilities = { steerMode: "native_mid_turn", tokenStreaming: true, nativeResume: true } as const;
+    const mockDriver: HarnessRunDriver = {
+      id: "headless_cli",
+      canHandle: () => true,
+      resolveSpawn: (ctx) => {
+        if (ctx.action === "review") throw new Error("review prepare boom");
+        return { command: "true", args: [], displayCommand: "mock", stdioPipe: false };
+      },
+      capabilities: () => capabilities,
+      attach: (_child, options) => ({
+        driverId: "headless_cli",
+        capabilities,
+        done: (async () => {
+          fs.writeFileSync(path.join(options.cwd, "app.ts"), "export const x = 9;\n", "utf8");
+          options.onReplyText("已修改。");
+          return { exitCode: 0 };
+        })(),
+        cancel: () => {},
+        steer: async () => ({ accepted: true, mode: "native_mid_turn" as const }),
+        flush: () => {},
+        readReplyTail: () => "",
+      }),
+    };
+    const events: Array<Record<string, unknown>> = [];
+    const executor = new HubExecutor({
+      initialHarnesses: [],
+      driverRegistry: new RunDriverRegistry([mockDriver]),
+      onBroadcast: (ev) => events.push(ev),
+    });
+    const task = await createTask(repoRoot, { title: "Review boom" });
+    await createTaskWorktree(repoRoot, task.id);
+
+    await executor.dispatchTaskTurn(repoRoot, task.id, { text: "修改" });
+    await waitForIdle(executor, repoRoot);
+
+    const firstRun = (events.find((e) => e.type === "run.started")!.run as { id: string }).id;
+    expect(events.some((e) => e.type === "pipeline.phase" && e.phase === "review_prepare" && e.sourceRunId === firstRun)).toBe(true);
+    expect(events.some((e) => e.type === "pipeline.phase" && e.phase === null && e.sourceRunId === firstRun)).toBe(true);
+    expect(executor.getPipelinePhase(repoRoot, task.id)).toBeNull();
+    expect(executor.isTaskBusy(repoRoot, task.id)).toBe(false);
+  });
+
+  test("keeps a heal_prepare phase visible during auto-heal preparation until the heal run starts", async () => {
+    const repoRoot = makeTempGitRepo();
+    await initProject(repoRoot);
+    await updateProjectConfig(repoRoot, {
+      checks: { commands: [{ id: "healed", name: "Healed", command: "grep -q healed app.ts", runOnAutoCheck: true }] },
+      automation: { autoCheck: true, autoHeal: true, autoReview: false },
+    });
+    // Legacy routing makes every startRunInternal re-probe harnesses (see
+    // migrateLegacyReviewerRouting), and the empty probe result keeps the legacy
+    // routing on disk. That gives this test an async seam to hold heal
+    // preparation open at a deterministic point before the heal run.started.
+    const projectFile = path.join(repoRoot, ".workbench", "project.json");
+    const projectMeta = JSON.parse(fs.readFileSync(projectFile, "utf8")) as Record<string, unknown>;
+    fs.writeFileSync(
+      projectFile,
+      JSON.stringify({
+        ...projectMeta,
+        routing: {
+          reviewer: {
+            primary: { harness: "agy", model: "gemini-4-argon" },
+            fallbacks: [{ harness: "codex", model: "codex-auto-review" }],
+          },
+        },
+      }),
+    );
+
+    const healProbeGate = Promise.withResolvers<void>();
+    const healProbeEntered = Promise.withResolvers<void>();
+    let holdNextProbe = false;
+    const capabilities = { steerMode: "native_mid_turn", tokenStreaming: true, nativeResume: true } as const;
+    let attachCount = 0;
+    const mockDriver: HarnessRunDriver = {
+      id: "headless_cli",
+      canHandle: () => true,
+      resolveSpawn: () => ({ command: "true", args: [], displayCommand: "mock", stdioPipe: false }),
+      capabilities: () => capabilities,
+      attach: (_child, options) => {
+        attachCount += 1;
+        const isHeal = attachCount > 1;
+        if (!isHeal) {
+          // The turn's own probe already happened; hold the next one (heal prep).
+          holdNextProbe = true;
+        }
+        return {
+          driverId: "headless_cli",
+          capabilities,
+          done: (async () => {
+            fs.writeFileSync(
+              path.join(options.cwd, "app.ts"),
+              isHeal ? "export const x = 'healed';\n" : "export const x = 2;\n",
+              "utf8",
+            );
+            options.onReplyText(isHeal ? "已修复。" : "已修改。");
+            return { exitCode: 0 };
+          })(),
+          cancel: () => {},
+          steer: async () => ({ accepted: true, mode: "native_mid_turn" as const }),
+          flush: () => {},
+          readReplyTail: () => "",
+        };
+      },
+    };
+    const events: Array<Record<string, unknown>> = [];
+    const executor = new HubExecutor({
+      harnessProbe: async () => {
+        if (holdNextProbe) {
+          holdNextProbe = false;
+          healProbeEntered.resolve();
+          await healProbeGate.promise;
+        }
+        return [];
+      },
+      driverRegistry: new RunDriverRegistry([mockDriver]),
+      onBroadcast: (ev) => events.push(ev),
+    });
+    const task = await createTask(repoRoot, { title: "Heal prepare" });
+    await createTaskWorktree(repoRoot, task.id);
+
+    await executor.dispatchTaskTurn(repoRoot, task.id, { text: "修改" });
+    await Promise.race([
+      healProbeEntered.promise,
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error("Timed out waiting for heal preparation")), 8000)),
+    ]);
+
+    // While heal preparation is held open there is no active run, yet the task
+    // must still report busy through the heal_prepare phase.
+    const firstRun = (events.find((e) => e.type === "run.started")!.run as { id: string }).id;
+    const midPhase = executor.getPipelinePhase(repoRoot, task.id);
+    expect(midPhase?.phase).toBe("heal_prepare");
+    expect(midPhase?.sourceRunId).toBe(firstRun);
+    expect(executor.isTaskBusy(repoRoot, task.id)).toBe(true);
+    expect(events.some((e) => e.type === "pipeline.phase" && e.phase === null && e.sourceRunId === firstRun)).toBe(false);
+
+    healProbeGate.resolve();
+    await waitForIdle(executor, repoRoot, () => Boolean(getTask(repoRoot, task.id).state.latestChecks?.allPassed));
+
+    const healPrepareIdx = events.findIndex(
+      (e) => e.type === "pipeline.phase" && e.phase === "heal_prepare" && e.sourceRunId === firstRun,
+    );
+    const healStartedIdx = events.findIndex(
+      (e) => e.type === "run.started" && (e.run as { action?: string })?.action === "heal",
+    );
+    const clearIdx = events.findIndex(
+      (e) => e.type === "pipeline.phase" && e.phase === null && e.sourceRunId === firstRun,
+    );
+    expect(healPrepareIdx).toBeGreaterThanOrEqual(0);
+    expect(healStartedIdx).toBeGreaterThan(healPrepareIdx);
+    // No null-clear for the source run may precede the heal run.started. The
+    // heal run's own wip phase supersedes heal_prepare, so the source run's
+    // finally cleanup may be a no-op without any clear event for it at all.
+    expect(clearIdx === -1 || clearIdx > healStartedIdx).toBe(true);
+    expect(getTask(repoRoot, task.id).state.runs.map((r) => r.action)).toEqual(["turn", "heal"]);
+    expect(executor.getPipelinePhase(repoRoot, task.id)).toBeNull();
+    expect(executor.isTaskBusy(repoRoot, task.id)).toBe(false);
+  });
+
+  test("emits no pipeline phase for a cancelled run", async () => {
+    const repoRoot = makeTempGitRepo();
+    await initProject(repoRoot, { automation: { autoCheck: false, autoHeal: false, autoReview: false } });
+    let releaseRun!: () => void;
+    let attached = false;
+    const capabilities = { steerMode: "native_mid_turn", tokenStreaming: true, nativeResume: true } as const;
+    const mockDriver: HarnessRunDriver = {
+      id: "headless_cli",
+      canHandle: () => true,
+      resolveSpawn: () => ({ command: "true", args: [], displayCommand: "mock", stdioPipe: false }),
+      capabilities: () => capabilities,
+      attach: (_child, options) => {
+        attached = true;
+        return {
+          driverId: "headless_cli",
+          capabilities,
+          done: (async () => {
+            await new Promise<void>((r) => {
+              releaseRun = r;
+            });
+            fs.writeFileSync(path.join(options.cwd, "app.ts"), "export const x = 7;\n", "utf8");
+            options.onReplyText("已修改。");
+            return { exitCode: 0 };
+          })(),
+          cancel: () => {},
+          steer: async () => ({ accepted: true, mode: "native_mid_turn" as const }),
+          flush: () => {},
+          readReplyTail: () => "",
+        };
+      },
+    };
+    const events: Array<Record<string, unknown>> = [];
+    const executor = new HubExecutor({
+      initialHarnesses: [],
+      driverRegistry: new RunDriverRegistry([mockDriver]),
+      onBroadcast: (ev) => events.push(ev),
+    });
+    const task = await createTask(repoRoot, { title: "Cancelled" });
+    await createTaskWorktree(repoRoot, task.id);
+
+    await executor.dispatchTaskTurn(repoRoot, task.id, { text: "修改" });
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline && !attached) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    expect(await executor.cancelTaskRun(repoRoot, task.id)).toBe(true);
+    releaseRun();
+    await waitForIdle(executor, repoRoot);
+
+    expect(events.filter((e) => e.type === "pipeline.phase")).toEqual([]);
+    expect(executor.getPipelinePhase(repoRoot, task.id)).toBeNull();
+    expect(executor.isTaskBusy(repoRoot, task.id)).toBe(false);
+  });
 });

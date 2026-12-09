@@ -13,7 +13,7 @@ import type {
   TaskMessage,
 } from "../../../core/types.ts";
 import { taskAttachmentUrl, type LiveRunInfo } from "../../api.ts";
-import { useStreamStore } from "../../stores/streamStore.ts";
+import { useStreamStore, type PipelinePhaseInfo } from "../../stores/streamStore.ts";
 import { Alert, AlertDescription, AlertTitle } from "../ui/alert.tsx";
 import { Badge } from "../ui/badge.tsx";
 import { Button } from "../ui/button.tsx";
@@ -86,11 +86,53 @@ function LiveRunStream({
   );
 }
 
+function BackgroundStatus({ label, startedAt }: { label: string; startedAt?: number }) {
+  const [elapsedSec, setElapsedSec] = useState(() =>
+    startedAt ? Math.max(0, Math.floor((Date.now() - startedAt) / 1000)) : null,
+  );
+
+  useEffect(() => {
+    if (!startedAt) {
+      setElapsedSec(null);
+      return;
+    }
+    const tick = () => setElapsedSec(Math.max(0, Math.floor((Date.now() - startedAt) / 1000)));
+    tick();
+    const timer = setInterval(tick, 1000);
+    return () => clearInterval(timer);
+  }, [startedAt]);
+
+  return (
+    <div data-testid="pipeline-phase-stream" className="min-w-0 py-3">
+      <div className="mb-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+        <Spinner className="size-3.5 text-info" />
+        <span className="font-medium text-foreground">{label}</span>
+        {elapsedSec !== null && <span className="tabular-nums">{elapsedSec}s</span>}
+      </div>
+    </div>
+  );
+}
+
+function pipelinePhaseLabel(phase: PipelinePhaseInfo): string {
+  switch (phase.phase) {
+    case "wip":
+      return "正在收尾…";
+    case "checks":
+      return phase.checkName ? `正在运行 Checks · ${phase.checkName}` : "正在运行 Checks…";
+    case "heal_prepare":
+      return "正在准备自动修复…";
+    case "review_prepare":
+      return "正在准备异构审查…";
+  }
+}
+
 export function MessageFeed({
   projectId,
   taskId,
   messages,
   activeRun,
+  pipelinePhase = null,
+  backgroundBusy = false,
   taskClosed = false,
   onAskFixFindings,
 }: {
@@ -98,6 +140,8 @@ export function MessageFeed({
   taskId: string | null;
   messages: TaskMessage[];
   activeRun: LiveRunInfo | null;
+  pipelinePhase?: PipelinePhaseInfo | null;
+  backgroundBusy?: boolean;
   taskClosed?: boolean;
   onAskFixFindings: (findings: ReviewFinding[]) => Promise<void> | void;
 }) {
@@ -190,7 +234,8 @@ export function MessageFeed({
     return null;
   }, [messages]);
   const isLiveRunning = Boolean(activeRun && activeRun.status === "running");
-  const hasFeed = Boolean(taskId) && (messages.length > 0 || Boolean(activeRun));
+  const hasFeed =
+    Boolean(taskId) && (messages.length > 0 || Boolean(activeRun) || Boolean(pipelinePhase) || backgroundBusy);
 
   // Jump to the newest content when the task changes: cached conversations reuse the same
   // viewport node, so scrollTop would otherwise carry over to the incoming task.
@@ -215,7 +260,7 @@ export function MessageFeed({
     };
   }, [hasFeed, handleViewportResize, handleJumpEnd]);
 
-  if (!taskId || (messages.length === 0 && !activeRun)) {
+  if (!taskId || (messages.length === 0 && !activeRun && !pipelinePhase && !backgroundBusy)) {
     return (
       <div className="flex flex-1 flex-col items-center justify-center" data-testid="new-task-canvas">
         <Empty className="max-w-lg py-10">
@@ -426,9 +471,13 @@ export function MessageFeed({
           );
         })}
 
-        {isLiveRunning && activeRun && (
+        {isLiveRunning && activeRun ? (
           <LiveRunStream projectId={projectId} taskId={taskId} run={activeRun} />
-        )}
+        ) : pipelinePhase ? (
+          <BackgroundStatus label={pipelinePhaseLabel(pipelinePhase)} startedAt={pipelinePhase.startedAt} />
+        ) : backgroundBusy ? (
+          <BackgroundStatus label="后台处理中…" />
+        ) : null}
         </div>
       </ScrollArea>
 

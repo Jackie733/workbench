@@ -9,6 +9,24 @@ export interface LiveDeltaState {
   updatedAt: number;
 }
 
+export type PipelinePhaseName = "wip" | "checks" | "heal_prepare" | "review_prepare";
+
+export interface PipelinePhaseInfo {
+  sourceRunId: string;
+  phase: PipelinePhaseName;
+  startedAt: number;
+  checkName?: string;
+}
+
+export interface EndedRunInfo {
+  runId: string;
+  at: number;
+}
+
+export function pipelinePhaseKey(projectId: string | null | undefined, taskId: string): string {
+  return `${projectId ?? "__local__"}::${taskId}`;
+}
+
 interface StreamStoreState {
   wsConnected: boolean;
   lastEventAt: number;
@@ -16,6 +34,8 @@ interface StreamStoreState {
   deltasByRun: Record<string, LiveDeltaState>;
   tracesByRun: Record<string, RunTraceEvent[]>;
   pendingElicitations: PendingElicitationItem[];
+  phasesByTask: Record<string, PipelinePhaseInfo>;
+  endedRunsByTask: Record<string, EndedRunInfo[]>;
 
   setWsConnected: (connected: boolean) => void;
   syncSnapshot: (input: {
@@ -24,7 +44,18 @@ interface StreamStoreState {
     snapshotAt?: number;
   }) => void;
   handleRunStarted: (run: LiveRunInfo, at: number) => void;
-  handleRunEnded: (runId: string, at: number) => void;
+  handleRunEnded: (runId: string, at: number, meta?: { projectId?: string | null; taskId?: string }) => void;
+  handlePipelinePhase: (input: {
+    projectId: string | null;
+    taskId: string;
+    sourceRunId: string;
+    phase: PipelinePhaseName | null;
+    startedAt?: number;
+    checkName?: string;
+    at: number;
+  }) => void;
+  clearPipelinePhases: () => void;
+  clearEndedRuns: (key: string, runIds: string[]) => void;
   handleRunDelta: (runId: string, kind: "thinking" | "text", text: string, at: number) => void;
   handleRunTrace: (runId: string, event: RunTraceEvent, at: number) => void;
   mergeRunTraces: (runId: string, events: RunTraceEvent[]) => void;
@@ -39,6 +70,8 @@ export const useStreamStore = create<StreamStoreState>((set) => ({
   deltasByRun: {},
   tracesByRun: {},
   pendingElicitations: [],
+  phasesByTask: {},
+  endedRunsByTask: {},
 
   setWsConnected: (wsConnected) => set({ wsConnected }),
 
@@ -56,25 +89,88 @@ export const useStreamStore = create<StreamStoreState>((set) => ({
     }),
 
   handleRunStarted: (run, at) =>
-    set((state) => ({
-      lastEventAt: Math.max(state.lastEventAt, at),
-      activeRuns: { ...state.activeRuns, [run.id]: run },
-      deltasByRun: { ...state.deltasByRun, [run.id]: { thinking: "", text: "", updatedAt: at } },
-      tracesByRun: { ...state.tracesByRun, [run.id]: [] },
-    })),
+    set((state) => {
+      const key = run.taskId ? pipelinePhaseKey(run.projectId ?? null, run.taskId) : null;
+      const nextEnded = { ...state.endedRunsByTask };
+      if (key && nextEnded[key]) {
+        const remaining = nextEnded[key].filter((e) => e.runId !== run.id);
+        if (remaining.length > 0) nextEnded[key] = remaining;
+        else delete nextEnded[key];
+      }
+      return {
+        lastEventAt: Math.max(state.lastEventAt, at),
+        activeRuns: { ...state.activeRuns, [run.id]: run },
+        deltasByRun: { ...state.deltasByRun, [run.id]: { thinking: "", text: "", updatedAt: at } },
+        tracesByRun: { ...state.tracesByRun, [run.id]: [] },
+        endedRunsByTask: nextEnded,
+      };
+    }),
 
-  handleRunEnded: (runId, at) =>
+  handleRunEnded: (runId, at, meta) =>
     set((state) => {
       const nextRuns = { ...state.activeRuns };
       delete nextRuns[runId];
       const nextDeltas = { ...state.deltasByRun };
       delete nextDeltas[runId];
+      let nextEnded = state.endedRunsByTask;
+      if (meta?.taskId) {
+        const key = pipelinePhaseKey(meta.projectId ?? null, meta.taskId);
+        const prev = state.endedRunsByTask[key] ?? [];
+        if (!prev.some((e) => e.runId === runId)) {
+          nextEnded = { ...state.endedRunsByTask, [key]: [...prev.slice(-7), { runId, at }] };
+        }
+      }
       return {
         lastEventAt: Math.max(state.lastEventAt, at),
         activeRuns: nextRuns,
         deltasByRun: nextDeltas,
         pendingElicitations: state.pendingElicitations.filter((e) => e.runId !== runId),
+        endedRunsByTask: nextEnded,
       };
+    }),
+
+  handlePipelinePhase: ({ projectId, taskId, sourceRunId, phase, startedAt, checkName, at }) =>
+    set((state) => {
+      const key = pipelinePhaseKey(projectId, taskId);
+      if (phase === null) {
+        const prev = state.phasesByTask[key];
+        if (!prev || prev.sourceRunId !== sourceRunId) return state;
+        const next = { ...state.phasesByTask };
+        delete next[key];
+        return { lastEventAt: Math.max(state.lastEventAt, at), phasesByTask: next };
+      }
+      const prev = state.phasesByTask[key];
+      const resolvedStartedAt =
+        prev && prev.sourceRunId === sourceRunId && prev.phase === phase
+          ? prev.startedAt
+          : typeof startedAt === "number"
+            ? startedAt
+            : at;
+      return {
+        lastEventAt: Math.max(state.lastEventAt, at),
+        phasesByTask: {
+          ...state.phasesByTask,
+          [key]: {
+            sourceRunId,
+            phase,
+            startedAt: resolvedStartedAt,
+            ...(checkName ? { checkName } : {}),
+          },
+        },
+      };
+    }),
+
+  clearPipelinePhases: () => set({ phasesByTask: {} }),
+
+  clearEndedRuns: (key, runIds) =>
+    set((state) => {
+      const prev = state.endedRunsByTask[key];
+      if (!prev) return state;
+      const remaining = prev.filter((e) => !runIds.includes(e.runId));
+      const next = { ...state.endedRunsByTask };
+      if (remaining.length > 0) next[key] = remaining;
+      else delete next[key];
+      return { endedRunsByTask: next };
     }),
 
   handleRunDelta: (runId, kind, text, at) =>

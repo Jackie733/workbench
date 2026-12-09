@@ -113,6 +113,15 @@ export interface LiveRunHandle {
   waitingElicitationCount: number;
 }
 
+export type PipelinePhaseName = "wip" | "checks" | "heal_prepare" | "review_prepare";
+
+export interface PipelinePhaseState {
+  sourceRunId: string;
+  phase: PipelinePhaseName;
+  startedAt: number;
+  checkName?: string;
+}
+
 export interface DispatchTurnInput {
   text: string;
   mode?: TaskInteractionMode;
@@ -200,6 +209,7 @@ export class HubExecutor {
   private readonly runs = new Map<string, LiveRunHandle>();
   private readonly activeRunByTask = new Map<string, string>();
   private readonly pipelineBusyTasks = new Set<string>();
+  private readonly pipelinePhases = new Map<string, PipelinePhaseState>();
   private readonly listeners = new Set<(event: Record<string, unknown>) => void>();
   private readonly driverRegistry: RunDriverRegistry;
   private readonly getHubPreferences: NonNullable<HubExecutorOptions["getHubPreferences"]>;
@@ -255,7 +265,58 @@ export class HubExecutor {
   }
 
   private taskKey(root: string, taskId: string): string {
-    return `${canonicalRoot(root)}::${taskId}`;
+    return `${this.canonicalOrSelf(root)}::${taskId}`;
+  }
+
+  private canonicalOrSelf(root: string): string {
+    try {
+      return canonicalRoot(root);
+    } catch {
+      return root;
+    }
+  }
+
+  private setPipelinePhase(
+    root: string,
+    taskId: string,
+    sourceRunId: string,
+    phase: PipelinePhaseName,
+    checkName?: string,
+  ): void {
+    const base = this.canonicalOrSelf(root);
+    const key = this.taskKey(base, taskId);
+    const prev = this.pipelinePhases.get(key);
+    const startedAt =
+      prev && prev.sourceRunId === sourceRunId && prev.phase === phase ? prev.startedAt : Date.now();
+    const state: PipelinePhaseState = {
+      sourceRunId,
+      phase,
+      startedAt,
+      ...(checkName ? { checkName } : {}),
+    };
+    this.pipelinePhases.set(key, state);
+    this.emit({
+      type: "pipeline.phase",
+      root: base,
+      taskId,
+      sourceRunId,
+      phase,
+      startedAt,
+      ...(checkName ? { checkName } : {}),
+    });
+  }
+
+  private clearPipelinePhase(root: string, taskId: string, sourceRunId: string): void {
+    const base = this.canonicalOrSelf(root);
+    const key = this.taskKey(base, taskId);
+    const prev = this.pipelinePhases.get(key);
+    if (!prev || prev.sourceRunId !== sourceRunId) return;
+    this.pipelinePhases.delete(key);
+    this.emit({ type: "pipeline.phase", root: base, taskId, sourceRunId, phase: null });
+  }
+
+  getPipelinePhase(root: string, taskId: string): PipelinePhaseState | null {
+    return this.pipelinePhases.get(this.taskKey(root, taskId)) ?? null;
   }
 
   startHarnessDiscovery(): void {
@@ -485,6 +546,12 @@ export class HubExecutor {
         handle.cancelled = true;
         this.elicitationBroker.clearRun(handle.runId);
         killProcessGroup(handle.child);
+      }
+    }
+    for (const [key, phase] of Array.from(this.pipelinePhases.entries())) {
+      const separator = key.lastIndexOf("::");
+      if (separator > 0) {
+        this.clearPipelinePhase(key.slice(0, separator), key.slice(separator + 2), phase.sourceRunId);
       }
     }
   }
@@ -1086,6 +1153,9 @@ export class HubExecutor {
           let codeChanged = false;
           let wipCommitHash: string | undefined;
           let afterCodeTreeHash: string | null = codeTreeBefore;
+          if (succeeded && isCodingRun) {
+            this.setPipelinePhase(base, opts.taskId, runId, "wip");
+          }
           if (isCodingRun) {
             const insp = await inspectTaskWorktree(base, opts.taskId, { syncIndex: true });
             afterCodeTreeHash = insp.codeTreeHash;
@@ -1096,6 +1166,20 @@ export class HubExecutor {
                 codeChanged = true;
                 wipCommitHash = wip.commitHash;
               }
+            }
+          }
+
+          // Establish the post-run phase before run.ended so the UI never falls back to idle
+          // between the main run card disappearing and Checks / review preparation starting.
+          if (succeeded && isCodingRun) {
+            const automation = projectMeta.automation ?? DEFAULT_PROJECT_AUTOMATION;
+            const autoCheckCmds = (projectMeta.checks?.commands ?? []).filter((c) => c.runOnAutoCheck !== false);
+            if (codeChanged && automation.autoCheck && autoCheckCmds.length > 0) {
+              this.setPipelinePhase(base, opts.taskId, runId, "checks");
+            } else if (codeChanged && automation.autoReview) {
+              this.setPipelinePhase(base, opts.taskId, runId, "review_prepare");
+            } else {
+              this.clearPipelinePhase(base, opts.taskId, runId);
             }
           }
 
@@ -1130,6 +1214,7 @@ export class HubExecutor {
               handshakeFailed: driverResult.handshakeFailed,
             })
           ) {
+            this.clearPipelinePhase(base, opts.taskId, runId);
             this.emit({ type: "run.ended", root: base, taskId: opts.taskId, run: finalRecord });
             await this.startRunInternal({
               ...opts,
@@ -1215,7 +1300,12 @@ export class HubExecutor {
             let checksPassed = true;
 
             if (automation.autoCheck && autoCheckCmds.length > 0) {
-              const snap = await runTaskChecks(base, opts.taskId, { onlyAutoCheck: true, postSystemMessage: true });
+              this.setPipelinePhase(base, opts.taskId, runId, "checks");
+              const snap = await runTaskChecks(base, opts.taskId, {
+                onlyAutoCheck: true,
+                postSystemMessage: true,
+                onCheckStart: (info) => this.setPipelinePhase(base, opts.taskId, runId, "checks", info.name),
+              });
               checksPassed = snap.allPassed;
               this.emit({ type: "task.updated", root: base, taskId: opts.taskId });
 
@@ -1223,6 +1313,13 @@ export class HubExecutor {
                 const isInfraFailure = snap.results.some((r) => !r.passed && (r.timedOut || r.exitCode === 127));
                 const nextHealAttempt = (opts.healAttempt ?? 0) + 1;
                 if (!isInfraFailure && automation.autoHeal && nextHealAttempt <= 2) {
+                  // Keep a busy phase through heal preparation (which awaits
+                  // startRunInternal) instead of clearing here: with a stale or
+                  // still-loading task detail the UI would otherwise fall back
+                  // to idle until the heal run.started lands. The finally block
+                  // below clears it only after that run.started, mirroring
+                  // review_prepare.
+                  this.setPipelinePhase(base, opts.taskId, runId, "heal_prepare");
                   await this.startRunInternal({
                     root: base,
                     taskId: opts.taskId,
@@ -1247,6 +1344,7 @@ export class HubExecutor {
             // When checks pass and autoReview is enabled, run the project reviewer ONCE and post to chat.
             // Per product decision: even on `block`, NEVER auto-fix — leave fix decision to the human!
             if (checksPassed && automation.autoReview) {
+              this.setPipelinePhase(base, opts.taskId, runId, "review_prepare");
               await this.startRunInternal({
                 root: base,
                 taskId: opts.taskId,
@@ -1267,6 +1365,10 @@ export class HubExecutor {
           }
         } finally {
           this.pipelineBusyTasks.delete(taskKey);
+          // Cleared after any successor run.started (review/heal/fallback/drained turn),
+          // so the successor card takes over before the phase label disappears.
+          this.clearPipelinePhase(base, opts.taskId, runId);
+          this.emit({ type: "task.updated", root: base, taskId: opts.taskId });
         }
       })
       .catch(async (err) => {
@@ -1279,6 +1381,8 @@ export class HubExecutor {
         if (this.activeRunByTask.get(activeKey) === runId) {
           this.activeRunByTask.delete(activeKey);
         }
+        this.pipelineBusyTasks.delete(activeKey);
+        this.clearPipelinePhase(base, opts.taskId, runId);
         handle.status = "failed";
         handle.endedAt = Date.now();
         const msg = err instanceof Error ? err.message : String(err);
