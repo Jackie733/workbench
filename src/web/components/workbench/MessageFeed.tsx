@@ -5,7 +5,6 @@ import {
   CheckCircle2,
   FileCode2,
   ShieldAlert,
-  Sparkles,
   XCircle,
 } from "lucide-react";
 import type {
@@ -18,7 +17,6 @@ import { Alert, AlertDescription, AlertTitle } from "../ui/alert.tsx";
 import { Badge } from "../ui/badge.tsx";
 import { Button } from "../ui/button.tsx";
 import { Card, CardHeader, CardPanel } from "../ui/card.tsx";
-import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/empty.tsx";
 import { ScrollArea } from "../ui/scroll-area.tsx";
 import { Spinner } from "../ui/spinner.tsx";
 import { ExecutionSteps } from "./ExecutionSteps.tsx";
@@ -260,23 +258,10 @@ export function MessageFeed({
     };
   }, [hasFeed, handleViewportResize, handleJumpEnd]);
 
+  // 无内容时只占住 feed 空间（新建的标题 + composer 居中由 CenterStage 负责）；
+  // 主要出现在任务详情加载的间隙，避免 composer 从中央跳到底部再跳回去。
   if (!taskId || (messages.length === 0 && !activeRun && !pipelinePhase && !backgroundBusy)) {
-    return (
-      <div className="flex flex-1 flex-col items-center justify-center" data-testid="new-task-canvas">
-        <Empty className="max-w-lg py-10">
-          <EmptyHeader>
-            <EmptyMedia variant="icon">
-              <Sparkles />
-            </EmptyMedia>
-            <EmptyTitle>开始一个新任务</EmptyTitle>
-            <EmptyDescription>
-              直接输入需求、问题或排查线索。默认自动创建独立 Worktree 沙箱并行执行；想先探讨方案可切换{" "}
-              <code className="console-file-ref">Plan</code> 或输入 <code className="console-file-ref">/plan</code>。
-            </EmptyDescription>
-          </EmptyHeader>
-        </Empty>
-      </div>
-    );
+    return <div className="min-h-0 flex-1" aria-hidden="true" />;
   }
 
   return (

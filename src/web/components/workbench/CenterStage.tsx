@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { Component, createRef, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   CheckCircle2,
   FileDiff,
@@ -19,6 +19,46 @@ import { Button } from "../ui/button.tsx";
 import { Input } from "../ui/input.tsx";
 import { Composer } from "./Composer.tsx";
 import { MessageFeed } from "./MessageFeed.tsx";
+
+// Read the old visual position before React mutates the layout, including any in-flight transform.
+class ComposerAnchor extends Component<{ centered: boolean; children: ReactNode }> {
+  private anchorRef = createRef<HTMLDivElement>();
+  private flipFrame: number | null = null;
+
+  getSnapshotBeforeUpdate(prevProps: Readonly<{ centered: boolean; children: ReactNode }>): number | null {
+    return prevProps.centered !== this.props.centered
+      ? this.anchorRef.current?.getBoundingClientRect().top ?? null
+      : null;
+  }
+
+  componentDidUpdate(_prevProps: unknown, _prevState: unknown, visualTop: number | null) {
+    const el = this.anchorRef.current;
+    if (!el || visualTop === null) return;
+    if (this.flipFrame !== null) {
+      cancelAnimationFrame(this.flipFrame);
+      this.flipFrame = null;
+    }
+    el.style.transition = "none";
+    el.style.transform = "";
+    const dy = visualTop - el.getBoundingClientRect().top;
+    if (Math.abs(dy) < 4 || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    el.style.transform = `translateY(${dy}px)`;
+    void el.offsetHeight;
+    this.flipFrame = window.requestAnimationFrame(() => {
+      this.flipFrame = null;
+      el.style.transition = "transform 320ms cubic-bezier(0.645, 0.045, 0.355, 1)";
+      el.style.transform = "";
+    });
+  }
+
+  componentWillUnmount() {
+    if (this.flipFrame !== null) cancelAnimationFrame(this.flipFrame);
+  }
+
+  render() {
+    return <div ref={this.anchorRef} data-testid="composer-anchor" className="will-change-transform">{this.props.children}</div>;
+  }
+}
 
 export function CenterStage() {
   const activeProjectId = useUiStore((s) => s.activeProjectId);
@@ -111,6 +151,13 @@ export function CenterStage() {
       showToast(err instanceof Error ? err.message : "发送修复指令失败", "error");
     }
   };
+
+  // 新建会话（尚未选中任务，或已有任务但还没有任何消息）时，标题 + composer 在舞台中央成组居中；
+  // 任务一旦有内容，composer 回到底部。任务详情加载中（detail 为空）不算新建，避免切任务时闪到中央。
+  const taskMessages = detail?.state.messages ?? [];
+  const isNewCanvas = !selectedTaskId
+    ? true
+    : Boolean(detail && taskMessages.length === 0 && !liveRun && !pipelinePhase && !backgroundBusy);
 
   const diffStats = detail?.diffStats ?? { additions: 0, deletions: 0, filesChanged: 0 };
   const hasDiff = diffStats.filesChanged > 0 || diffStats.additions > 0 || diffStats.deletions > 0;
@@ -249,30 +296,46 @@ export function CenterStage() {
         </div>
       </header>
 
-      {/* Main Conversational Document Feed */}
-      <MessageFeed
-        projectId={activeProjectId}
-        taskId={selectedTaskId}
-        messages={detail?.state.messages ?? []}
-        activeRun={liveRun}
-        pipelinePhase={liveRun ? null : pipelinePhase}
-        backgroundBusy={backgroundBusy}
-        taskClosed={detail?.state.status === "closed"}
-        onAskFixFindings={handleAskFixFindings}
-      />
+      {/* 舞台：有内容时 feed 占满、composer 贴底；新建时标题 + composer 靠 auto margin 成组居中。
+          composer 始终在同一 DOM 位置（不卸载），位置变化由 ComposerAnchor 的 FLIP 过渡衔接。 */}
+      <div className="flex min-h-0 flex-1 flex-col">
+        {!isNewCanvas && (
+          <MessageFeed
+            projectId={activeProjectId}
+            taskId={selectedTaskId}
+            messages={taskMessages}
+            activeRun={liveRun}
+            pipelinePhase={liveRun ? null : pipelinePhase}
+            backgroundBusy={backgroundBusy}
+            taskClosed={detail?.state.status === "closed"}
+            onAskFixFindings={handleAskFixFindings}
+          />
+        )}
 
-      {/* Unified 3-Layer Minimal coss Composer */}
-      <Composer
-        projectId={activeProjectId}
-        taskId={selectedTaskId}
-        taskMode={detail?.state.mode ?? "auto"}
-        taskRuns={detail?.state.runs ?? []}
-        taskClosed={detail?.state.status === "closed"}
-        activeRun={liveRun}
-        taskBusy={Boolean(pipelinePhase || detail?.isRunning)}
-        queuedTurns={detail?.state.queuedTurns ?? []}
-        pendingElicitations={taskElicitations}
-      />
+        <div className={isNewCanvas ? "my-auto shrink-0" : "shrink-0"}>
+          {isNewCanvas && (
+            <div data-testid="new-task-canvas" className="new-task-heading mb-5 px-4 text-center">
+              <h2 className="text-xl font-semibold text-foreground">开始一个新任务</h2>
+              <p className="mt-1.5 text-sm text-muted-foreground">描述需求即可开始</p>
+            </div>
+          )}
+
+          {/* Unified 3-Layer Minimal coss Composer */}
+          <ComposerAnchor centered={isNewCanvas}>
+            <Composer
+              projectId={activeProjectId}
+              taskId={selectedTaskId}
+              taskMode={detail?.state.mode ?? "auto"}
+              taskRuns={detail?.state.runs ?? []}
+              taskClosed={detail?.state.status === "closed"}
+              activeRun={liveRun}
+              taskBusy={Boolean(pipelinePhase || detail?.isRunning)}
+              queuedTurns={detail?.state.queuedTurns ?? []}
+              pendingElicitations={taskElicitations}
+            />
+          </ComposerAnchor>
+        </div>
+      </div>
     </main>
   );
 }

@@ -77,6 +77,58 @@ async function samplePanelMotion(page: Page, id: string, activate: () => Promise
   }
 }
 
+function waitForComposerSettled(page: Page) {
+  return page.waitForFunction(() => {
+    const anchor = document.querySelector('[data-testid="composer-anchor"]');
+    return anchor && getComputedStyle(anchor).transform === "none";
+  });
+}
+
+async function sampleComposerMotion(page: Page, activate: () => Promise<unknown>) {
+  await waitForComposerSettled(page);
+  const pending = await page.evaluateHandle(() => {
+    const anchor = document.querySelector<HTMLDivElement>('[data-testid="composer-anchor"]')!;
+    const result: { frame?: { before: number; start: number; middle: number; end: number; running: boolean; duration: number } } = {};
+    const before = anchor.getBoundingClientRect().top;
+    const onTransition = (event: TransitionEvent) => {
+      if (event.target !== anchor || event.propertyName !== "transform") return;
+      anchor.removeEventListener("transitionrun", onTransition);
+      const motion = anchor.getAnimations().find(
+        (animation) => animation instanceof CSSTransition && animation.transitionProperty === "transform",
+      );
+      if (!motion?.effect) return;
+      const running = motion.playState === "running";
+      const duration = Number(motion.effect.getTiming().duration);
+      // Seek the actual transition to verify intermediate geometry without relying on frame rate.
+      motion.pause();
+      motion.currentTime = 0;
+      const start = anchor.getBoundingClientRect().top;
+      motion.currentTime = duration / 2;
+      const middle = anchor.getBoundingClientRect().top;
+      motion.currentTime = duration;
+      const end = anchor.getBoundingClientRect().top;
+      result.frame = { before, start, middle, end, running, duration };
+      motion.finish();
+    };
+    anchor.addEventListener("transitionrun", onTransition);
+    return result;
+  });
+  try {
+    await activate();
+    await page.waitForFunction((sample) => sample.frame !== undefined, { timeout: 2000 }, pending);
+    const frame = await pending.evaluate(({ frame }) => frame!);
+    expect(frame.running).toBe(true);
+    expect(frame.duration).toBe(320);
+    expect(Math.abs(frame.start - frame.before)).toBeLessThan(4);
+    expect(Math.abs(frame.end - frame.start)).toBeGreaterThan(100);
+    expect(frame.middle).toBeGreaterThan(Math.min(frame.start, frame.end) + 20);
+    expect(frame.middle).toBeLessThan(Math.max(frame.start, frame.end) - 20);
+    return frame;
+  } finally {
+    await pending.dispose();
+  }
+}
+
 function waitForPanelWidth(page: Page, id: string, width: number) {
   return page.waitForFunction(
     (panelId, expected) => document.getElementById(panelId)?.getBoundingClientRect().width === expected,
@@ -266,6 +318,20 @@ describe("Workbench v7 Browser E2E", () => {
       await page.waitForSelector('[data-testid="wb-sidebar"]');
       await page.waitForSelector('[data-testid="new-task-canvas"]');
       await page.waitForSelector('[data-testid="composer-input"]');
+      // 新建会话：简化文案 + composer 在舞台中央（不是贴底）。
+      const canvasText = await page.$eval('[data-testid="new-task-canvas"]', (el: Element) => el.textContent ?? "");
+      expect(canvasText).toContain("开始一个新任务");
+      expect(canvasText).not.toContain("沙箱");
+      const composerCentered = await page.evaluate(() => {
+        const stage = document.querySelector('[data-testid="wb-center-stage"]');
+        const composer = document.querySelector('[data-testid="wb-composer"]');
+        if (!stage || !composer) return false;
+        const stageRect = stage.getBoundingClientRect();
+        const composerRect = composer.getBoundingClientRect();
+        const stageCenter = stageRect.top + 48 + (stageRect.height - 48) / 2;
+        return Math.abs(composerRect.top + composerRect.height / 2 - stageCenter) < 90;
+      });
+      expect(composerCentered).toBe(true);
       expect(await page.$('[data-testid="composer-perm-btn"]')).toBeNull();
       expect(await page.$eval("#wb-right-panel", (panel) => [panel.hasAttribute("inert"), panel.getBoundingClientRect().width]))
         .toEqual([true, 0]);
@@ -281,10 +347,20 @@ describe("Workbench v7 Browser E2E", () => {
 
       // 3. Send real conversational prompt -> creates task + worktree + executes mock driver
       await page.type('[data-testid="composer-input"]', "把 greeting 改成 v7");
-      await page.click('[data-testid="composer-send-btn"]');
+      const sendMotion = await sampleComposerMotion(page, () => page.click('[data-testid="composer-send-btn"]'));
+      expect(sendMotion.end).toBeGreaterThan(sendMotion.start);
 
       // Wait for assistant message to appear in borderless document feed
       await page.waitForSelector('[data-testid="message-feed"]', { timeout: 10_000 });
+      // 发送首条消息后 composer 已从中央平滑落到底部（FLIP 过渡结束后贴底）。
+      await page.waitForFunction(
+        () => {
+          const composer = document.querySelector('[data-testid="wb-composer"]');
+          if (!composer) return false;
+          return Math.abs(composer.getBoundingClientRect().bottom - window.innerHeight) < 30;
+        },
+        { timeout: 10_000 },
+      );
       await page.waitForFunction(
         () => (document.querySelector('[data-testid="message-feed"]')?.textContent ?? "").includes("升级为"),
         { timeout: 10_000 },
@@ -2754,7 +2830,8 @@ describe("Workbench v7 Browser E2E", () => {
       expect(spawnedTargets.at(-1)).toEqual({ harness: "agy", model: "gemini-4-neon", reasoningEffort: "xhigh" });
 
       // Back on a fresh blank canvas the remembered pick is still shown.
-      await page.click(`[data-testid="new-task-btn-${projectAId}"]`);
+      const newCanvasMotion = await sampleComposerMotion(page, () => page.click(`[data-testid="new-task-btn-${projectAId}"]`));
+      expect(newCanvasMotion.end).toBeLessThan(newCanvasMotion.start);
       await page.waitForSelector('[data-testid="new-task-canvas"]');
       await modelButtonShows("agy/gemini-4-neon");
       await effortButtonShows("xhigh");
@@ -2791,6 +2868,8 @@ describe("Workbench v7 Browser E2E", () => {
       await modelButtonShows("agy/gemini-4-neon");
       await effortButtonShows("xhigh");
 
+      await waitForComposerSettled(page);
+
       // Regression: a submitted blank-canvas pick must not shadow a later in-task switch.
       // Pick model A on the blank canvas and create a task with it.
       await page.click('[data-testid="composer-model-btn"]');
@@ -2805,6 +2884,8 @@ describe("Workbench v7 Browser E2E", () => {
       expect(spawnedTargets.at(-1)).toEqual({ harness: "agy", model: "gemini-4-neon", reasoningEffort: "xhigh" });
       await page.waitForFunction(() => !document.querySelector('[data-testid="new-task-canvas"]'), { timeout: 10_000 });
 
+      // Coordinate clicks must wait until the Composer has reached its destination.
+      await waitForComposerSettled(page);
       // Switch to model B inside that existing task; only its own draft and project memory change.
       await page.click('[data-testid="composer-model-btn"]');
       await page.waitForSelector('[data-testid="composer-model-search"]');
@@ -2826,7 +2907,7 @@ describe("Workbench v7 Browser E2E", () => {
       await effortButtonShows("medium");
 
       // A fresh blank canvas must follow the project's latest pick (B), not the submitted draft A.
-      await page.click(`[data-testid="new-task-btn-${projectAId}"]`);
+      await sampleComposerMotion(page, () => page.click(`[data-testid="new-task-btn-${projectAId}"]`));
       await page.waitForSelector('[data-testid="new-task-canvas"]');
       await modelButtonShows("codex/gpt-6.2-sol");
       await effortButtonShows("medium");

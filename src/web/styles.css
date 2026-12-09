@@ -1066,6 +1066,29 @@ body:has(.right-panel-resizer[data-dragging]) {
   }
 }
 
+/* 新建会话中央标题：进入时轻微上移淡入（ease-out）；composer 的居中↔贴底移动由 FLIP transform 过渡负责。 */
+.new-task-heading {
+  animation: new-task-heading-in 200ms cubic-bezier(0.23, 1, 0.32, 1) both;
+}
+
+@keyframes new-task-heading-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .new-task-heading {
+    animation: none;
+  }
+}
+
 .drawer-backdrop { display: none; }
 
 .drawer {
