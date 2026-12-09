@@ -61,7 +61,7 @@ import {
 import { clipHeadTailUtf8, sanitizeOutput } from "../core/validate.ts";
 import { createRunApprovalPolicy } from "./approval_policy.ts";
 import { buildAgentGitGuardEnv, wrapSpawnWithOsSandbox } from "./sandbox_guard.ts";
-import { discoverHarnesses } from "./discovery.ts";
+import { HarnessCatalog } from "./harness_catalog.ts";
 import { shouldFallbackToHeadless } from "./drivers/headless_driver.ts";
 import { DEFAULT_RUN_DRIVERS, RunDriverRegistry } from "./drivers/registry.ts";
 import type { RunDriverSession, RunPermissionPolicy } from "./drivers/types.ts";
@@ -202,9 +202,8 @@ export class HubExecutor {
   private readonly listeners = new Set<(event: Record<string, unknown>) => void>();
   private readonly driverRegistry: RunDriverRegistry;
   private readonly getHubPreferences: NonNullable<HubExecutorOptions["getHubPreferences"]>;
-  private readonly harnessProbe: () => Promise<HarnessInfo[]>;
+  private readonly harnessCatalog: HarnessCatalog;
   private readonly elicitationBroker: ElicitationBroker;
-  private harnessesCache: { at: number; items: HarnessInfo[] } | null = null;
   private dispatchSeqCounter = 0;
   private sweepTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -216,13 +215,11 @@ export class HubExecutor {
         const cfg = readHubConfig();
         return { outputLanguage: cfg.outputLanguage, observability: cfg.observability };
       });
-    // Prefer an explicit probe; otherwise reuse injected fixtures (tests) before scanning the host.
-    this.harnessProbe =
-      options.harnessProbe ??
-      (options.initialHarnesses ? async () => options.initialHarnesses! : discoverHarnesses);
-    if (options.initialHarnesses) {
-      this.harnessesCache = { at: Date.now(), items: options.initialHarnesses };
-    }
+    this.harnessCatalog = new HarnessCatalog({
+      initialHarnesses: options.initialHarnesses,
+      harnessProbe: options.harnessProbe,
+      onChange: () => this.emit({ type: "hub.updated", reason: "harnesses" }),
+    });
     if (options.onBroadcast) {
       this.listeners.add(options.onBroadcast);
     }
@@ -260,14 +257,20 @@ export class HubExecutor {
     return `${canonicalRoot(root)}::${taskId}`;
   }
 
-  async getHarnesses(forceRefresh = false): Promise<HarnessInfo[]> {
-    const now = Date.now();
-    if (!forceRefresh && this.harnessesCache && now - this.harnessesCache.at < 60_000) {
-      return this.harnessesCache.items;
-    }
-    const items = await this.harnessProbe();
-    this.harnessesCache = { at: Date.now(), items };
-    return items;
+  startHarnessDiscovery(): void {
+    this.harnessCatalog.start();
+  }
+
+  getHarnessesSnapshot(): HarnessInfo[] {
+    return this.harnessCatalog.snapshot();
+  }
+
+  refreshHarnesses(): Promise<HarnessInfo[]> {
+    return this.harnessCatalog.refresh();
+  }
+
+  getInstalledHarnessIds(): Promise<Set<HarnessId>> {
+    return this.harnessCatalog.installedIds();
   }
 
   private async migrateLegacyReviewerRouting(base: string): Promise<HarnessInfo[]> {
@@ -277,20 +280,15 @@ export class HubExecutor {
     } catch {
       // Normal project loading will report unreadable metadata.
     }
-    // Only re-probe for legacy projects; a cached CLI might have been uninstalled.
-    const harnesses = await this.getHarnesses(diskLegacy);
-    if (!diskLegacy) return harnesses;
+    if (!diskLegacy) return this.getHarnessesSnapshot();
 
-    const installedHarnesses = new Set<HarnessId>();
-    for (const harness of harnesses) {
-      if (harness.installed) installedHarnesses.add(harness.id);
-    }
+    const installedHarnesses = await this.getInstalledHarnessIds();
     try {
       await migrateLegacyProjectReviewer(base, installedHarnesses);
     } catch {
       // Best-effort migration: leave legacy routing in place and retry on the next run.
     }
-    return harnesses;
+    return this.getHarnessesSnapshot();
   }
 
   startBackgroundSweep(getRoots: () => string[]): void {
@@ -476,6 +474,7 @@ export class HubExecutor {
   }
 
   async shutdownAll(): Promise<void> {
+    this.harnessCatalog.stop();
     if (this.sweepTimer) {
       clearInterval(this.sweepTimer);
       this.sweepTimer = null;

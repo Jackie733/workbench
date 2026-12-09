@@ -184,7 +184,7 @@ export function createHubApiHandler(context: HubApiContext) {
 
     if (method === "GET" && pathname === "/api/hub/state") {
       const { cfg, projects } = buildHubProjectsSnapshot({ forceRefresh: url.searchParams.get("stats") === "1" });
-      const harnesses = await executor.getHarnesses(false);
+      const harnesses = executor.getHarnessesSnapshot();
       const telemetry = summarizeTelemetry();
       const activeId = hubMode ? (cfg.activeProjectId ?? projects[0]?.id ?? null) : null;
       const activeProj = activeId ? projects.find((p) => p.id === activeId) : undefined;
@@ -239,11 +239,10 @@ export function createHubApiHandler(context: HubApiContext) {
         activate: body.activate !== false,
       });
       if (!getProjectStatus(project.root).initialized) {
-        const harnesses = await executor.getHarnesses(false);
         await initProject(project.root, {
           name: project.name,
           privacyMode: initPrivacy,
-          routing: buildInitialProjectRouting(harnesses),
+          routing: buildInitialProjectRouting(executor.getHarnessesSnapshot()),
         });
       }
       ensureWatcherFor(project.root);
@@ -326,11 +325,11 @@ export function createHubApiHandler(context: HubApiContext) {
     }
 
     if (method === "GET" && pathname === "/api/hub/harnesses") {
-      return jsonResponse({ harnesses: await executor.getHarnesses(false) });
+      return jsonResponse({ harnesses: executor.getHarnessesSnapshot() });
     }
 
     if (method === "POST" && pathname === "/api/hub/harnesses/refresh") {
-      return jsonResponse({ harnesses: await executor.getHarnesses(true) });
+      return jsonResponse({ harnesses: await executor.refreshHarnesses() });
     }
 
     if (method === "POST" && pathname === "/api/hub/telemetry/clear-cooldown") {

@@ -63,6 +63,8 @@ wb open
 
 `init` 用于需要初始化的 Git 项目，已有业务项目无需重建。也可先在 Web 左栏添加项目。浏览器访问 `http://127.0.0.1:4318`；自定义端口时使用实际 URL。
 
+Hub 重启后，左栏项目列表无需等待 Agent CLI 枚举模型。模型选择器可先使用上次成功的目录；安装、升级 CLI 或切换登录账号后，如果缺少新模型，可在项目设置中手动刷新模型目录。目录未更新不会改变已明确选择的运行目标。
+
 `deploy:check` 不启动 Hub，不隐式使用 cwd、不初始化或修改项目。`--root` 必填；省略 `--url` 时读取当前 hubDir 的健康 daemon 记录。检查分别输出 HTTP/WS/MCP PASS/FAIL，任一失败退出非零：
 
 - `/api/health` 的 Hub 标识、健康和 PID；匹配本地记录 URL 时核验 PID。Hub root 是 HOME，不要求等于 MCP 项目 root。
