@@ -607,6 +607,41 @@ for await (const line of createInterface({ input: process.stdin })) {
     expect(JSON.parse(fs.readFileSync(projectFile, "utf8")).routing).toEqual({ reviewer: fallbackReviewer });
   });
 
+  test("dispatches the explicitly selected model while the initial catalog probe is pending", async () => {
+    const repoRoot = makeTempGitRepo();
+    await initProject(repoRoot, {
+      automation: { autoCheck: false, autoHeal: false, autoReview: false },
+      checks: { commands: [] },
+    });
+    const task = await createTask(repoRoot, { title: "Dispatch while discovery is pending" });
+    const started = Promise.withResolvers<void>();
+    const pending = Promise.withResolvers<HarnessInfo[]>();
+    const executor = new HubExecutor({
+      harnessProbe: () => {
+        started.resolve();
+        return pending.promise;
+      },
+      driverRegistry: new RunDriverRegistry([makeNoopMockDriver()]),
+    });
+    const selected = { harness: "agy", model: "new-model-not-in-catalog" } as const;
+    const refresh = executor.refreshHarnesses();
+    try {
+      await started.promise;
+      const dispatch = await executor.dispatchTaskTurn(repoRoot, task.id, {
+        text: "Run with the selected model",
+        runnerOverride: selected,
+      });
+      await waitForIdle(executor, repoRoot, () =>
+        getTask(repoRoot, task.id).state.runs.some((run) => run.id === dispatch.runId && run.status === "succeeded"),
+      );
+      expect(getTask(repoRoot, task.id).state.runs.at(-1)).toMatchObject(selected);
+    } finally {
+      pending.resolve([makeHydrogenHarness()]);
+      await refresh;
+      await executor.shutdownAll();
+    }
+  });
+
   test("resumes a historical AGY variant conversation at its implied thinking depth", async () => {
     const repoRoot = makeTempGitRepo();
     await initProject(repoRoot, {

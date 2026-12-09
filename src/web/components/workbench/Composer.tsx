@@ -167,12 +167,12 @@ export function Composer({
   const harnesses = hub?.harnesses ?? [];
   const modelOptions = useMemo(() => collectModelOptions(harnesses), [harnesses]);
 
-  const validRemembered = taskId ? null : resolveRememberedModelTarget(harnesses, rememberedTarget);
+  const rememberedRunner = taskId ? null : resolveRememberedModelTarget(harnesses, rememberedTarget);
   const activeTarget =
     draft.runnerOverride ??
     (taskId
       ? resolveConversationTarget(harnesses, taskRuns)
-      : validRemembered ?? resolveConversationTarget(harnesses, []));
+      : rememberedRunner ?? resolveConversationTarget(harnesses, []));
   const effortCap = getModelEffortCapability(harnesses, activeTarget.harness, activeTarget.model);
   const currentEffort = activeTarget.reasoningEffort;
 
@@ -217,7 +217,7 @@ export function Composer({
             mentions: draft.mentions,
             // Keep the dispatched target aligned with what the Composer shows: an explicit pick
             // or the project's remembered model, otherwise the backend falls back to the CLI default.
-            runnerOverride: draft.runnerOverride ?? validRemembered ?? undefined,
+            runnerOverride: draft.runnerOverride ?? rememberedRunner ?? undefined,
             skillName: draft.skillName ?? undefined,
           },
           projectId,

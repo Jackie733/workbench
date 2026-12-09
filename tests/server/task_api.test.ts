@@ -8,6 +8,8 @@ import type { HarnessId } from "../../src/core/types.ts";
 import { HubExecutor } from "../../src/hub/executor.ts";
 import { RunDriverRegistry } from "../../src/hub/drivers/registry.ts";
 import type { HarnessRunDriver } from "../../src/hub/drivers/types.ts";
+import { registerHubProject } from "../../src/hub/registry.ts";
+import type { HarnessInfo } from "../../src/hub/types.ts";
 import { startWorkbenchServer, type WorkbenchServerHandle } from "../../src/server/index.ts";
 
 const tempDirs: string[] = [];
@@ -46,6 +48,52 @@ afterEach(() => {
 });
 
 describe("Workbench v7 Server Task API", () => {
+  test("serves registered projects on the first request while startup harness discovery is pending", async () => {
+    const repoRoot = makeTempGitRepo();
+    const secondRoot = path.join(path.dirname(repoRoot), "second");
+    fs.mkdirSync(secondRoot);
+    const first = registerHubProject(repoRoot).project;
+    const second = registerHubProject(secondRoot).project;
+    const started = Promise.withResolvers<void>();
+    const pending = Promise.withResolvers<HarnessInfo[]>();
+    const executor = new HubExecutor({
+      harnessProbe: () => {
+        started.resolve();
+        return pending.promise;
+      },
+      driverRegistry: new RunDriverRegistry([]),
+    });
+
+    try {
+      const server = await startWorkbenchServer({
+        root: repoRoot,
+        port: 0,
+        writeDiscovery: false,
+        hubMode: true,
+        executor,
+      });
+      handles.push(server);
+      const signal = AbortSignal.timeout(2_000);
+      const startupTimeout = Promise.withResolvers<never>();
+      const onTimeout = () => startupTimeout.reject(new Error("Startup harness discovery did not start"));
+      signal.addEventListener("abort", onTimeout, { once: true });
+      await Promise.race([started.promise, startupTimeout.promise]).finally(() => {
+        signal.removeEventListener("abort", onTimeout);
+      });
+
+      const stateResponse = await fetch(`${server.url}/api/hub/state`, { signal });
+      expect(stateResponse.status).toBe(200);
+      const state = await stateResponse.json();
+      expect(state.projects.map((project: { id: string }) => project.id).sort()).toEqual([first.id, second.id].sort());
+
+      const harnessResponse = await fetch(`${server.url}/api/hub/harnesses`, { signal });
+      expect(harnessResponse.status).toBe(200);
+      expect(await harnessResponse.json()).toEqual({ harnesses: state.harnesses });
+    } finally {
+      pending.resolve([]);
+    }
+  });
+
   test("creates task with worktree, dispatches turn, serves diff, plan, files, and merges cleanly", async () => {
     const repoRoot = makeTempGitRepo();
     await initProject(repoRoot, {
@@ -235,7 +283,7 @@ describe("Workbench v7 Server Task API", () => {
 
     // Prewarm discovery while the primary CLI is available, then replace it with the fallback CLI.
     installed = "agy";
-    await executor.getHarnesses(true);
+    await executor.refreshHarnesses();
     installed = "codex";
     const resolved = await patchProject({ routing });
     expect(resolved.status).toBe(200);

@@ -99,24 +99,12 @@ export function getModelEffortCapability(
   return { mode: "configurable", efforts: [...REASONING_EFFORTS] };
 }
 
-/**
- * Validate a remembered Composer target against the currently discovered harnesses. AGY-style
- * effort variant ids are normalized back to their family model and the depth is clamped to the
- * model's current range. Returns null when the harness is uninstalled or the model is gone so the
- * caller can fall back to the CLI default.
- */
+/** Preserve the explicit choice even when the catalog has not seen it. */
 export function resolveRememberedModelTarget(
   harnesses: HarnessInfo[],
   target: ModelTarget | null | undefined,
 ): ModelTarget | null {
-  if (!target) return null;
-  // Harness discovery may still be loading; trust local memory until it resolves to avoid flicker.
-  if (harnesses.length === 0) return target;
-  const resolved = resolveTargetVariant(target, harnesses);
-  const harness = harnesses.find((item) => item.id === resolved.harness);
-  if (!harness?.installed) return null;
-  if (!harness.models.some((model) => model.id === resolved.model)) return null;
-  return resolved;
+  return target ? resolveTargetVariant(target, harnesses) : null;
 }
 
 export interface RunnerModelOption {

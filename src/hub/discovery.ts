@@ -1,13 +1,18 @@
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { atomicWriteJson, readJsonStrict } from "../core/fs.ts";
+import { atomicWriteJson, readJsonStrict, withNamedAdvisoryLock } from "../core/fs.ts";
 import { resolveHubDir } from "./registry.ts";
-import type { HarnessId, HarnessInfo } from "./types.ts";
-import { enrichCodexIndex, mergeModels, normalizeAgyModels, qoderSpecsFromIds, type RawModelSpec } from "./discovery/capabilities.ts";
+import { HARNESS_IDS, type HarnessId, type HarnessInfo } from "./types.ts";
+import {
+  enrichCodexIndex, mergeModels, normalizeAgyModels, qoderSpecsFromIds,
+  type CapabilityIndex, type RawModelSpec,
+} from "./discovery/capabilities.ts";
 import {
   AGY_DEFAULT_MODELS, OMP_EFFORTS, OPENCODE_DEFAULT_MODELS, QODER_DEFAULT_MODELS,
+  getLocalCatalogFingerprint,
   parseAgyCliOutput, parseCodexModels, parseOmpDefaultModel, readOmpSqliteCatalog,
 } from "./discovery/catalog.ts";
 
@@ -33,8 +38,14 @@ function defaultWhich(cmd: string): string | null {
     path.join(home, ".local/share/mise/installs/github-can1357-oh-my-pi/latest", cmd),
     path.join(home, ".local/bin", cmd),
   ];
-  for (const c of candidates) {
-    if (fs.existsSync(c)) return c;
+  for (const candidate of candidates) {
+    try {
+      if (!fs.statSync(candidate).isFile()) continue;
+      fs.accessSync(candidate, fs.constants.X_OK);
+      return candidate;
+    } catch {
+      // Try the next executable location.
+    }
   }
   return null;
 }
@@ -88,43 +99,107 @@ export function harnessesSnapshotPath(hubDir?: string): string {
   return path.join(hubDir ?? resolveHubDir(), "harnesses-snapshot.json");
 }
 
+const PROBE_ARGS = {
+  qodercn: ["--list-models"],
+  opencode: ["models"],
+  agy: ["models"],
+};
+type RemoteHarnessId = keyof typeof PROBE_ARGS;
+type Executables = Record<HarnessId, string | null>;
+
+const PENDING_NOTE = "模型目录为内置名单，CLI 枚举完成后自动刷新；未验证当前账号可用性";
+const STALE_NOTE = "本次 CLI 枚举未成功，已保留上次探测快照";
+const FAILED_NOTE = "模型目录来自内置名单（CLI 枚举失败），未验证当前账号可用性";
+const RETRY_COOLDOWN_MS = 30_000;
+
+interface ProbeStamp {
+  identity: string;
+  retryAt?: number;
+}
+
+interface CachedProbe extends ProbeStamp {
+  harness: HarnessInfo;
+}
+
+interface LocalCatalog {
+  harnesses: HarnessInfo[];
+  capIndex: CapabilityIndex;
+}
+
+type ProbeResult = Pick<HarnessInfo, "models" | "defaultModel">;
+
 interface HarnessesSnapshotFile {
   schemaVersion: 1;
   savedAt: number;
   harnesses: HarnessInfo[];
+  probes: Partial<Record<RemoteHarnessId, ProbeStamp>>;
 }
 
-function readHarnessesSnapshot(hubDir: string | null): Map<HarnessId, HarnessInfo> {
-  const map = new Map<HarnessId, HarnessInfo>();
-  if (!hubDir) return map;
+function isRemoteHarness(id: string): id is RemoteHarnessId {
+  return Object.hasOwn(PROBE_ARGS, id);
+}
+
+function readHarnessesSnapshot(filePath: string): Map<RemoteHarnessId, CachedProbe> {
+  const entries = new Map<RemoteHarnessId, CachedProbe>();
   try {
-    const filePath = harnessesSnapshotPath(hubDir);
-    if (!fs.existsSync(filePath)) return map;
     const raw = readJsonStrict<Partial<HarnessesSnapshotFile>>(filePath, 1024 * 1024);
-    if (!raw || !Array.isArray(raw.harnesses)) return map;
-    for (const h of raw.harnesses) {
-      if (h && isKnownHarnessId(h.id) && Array.isArray(h.models)) {
-        map.set(h.id, h);
-      }
+    if (raw?.schemaVersion !== 1 || !Array.isArray(raw.harnesses)) return entries;
+    for (const harness of raw.harnesses) {
+      if (!harness || !isRemoteHarness(harness.id) || !harness.installed ||
+          !Array.isArray(harness.models) || !Number.isFinite(harness.detectedAt)) continue;
+      const stamp = raw.probes?.[harness.id];
+      // Legacy snapshots cannot establish that the result belongs to this executable/account.
+      if (typeof stamp?.identity !== "string") continue;
+      const retryAt = typeof stamp.retryAt === "number" && Number.isFinite(stamp.retryAt) ? stamp.retryAt : undefined;
+      if (retryAt === undefined && !hasDetectedModels(harness)) continue;
+      entries.set(harness.id, { harness, identity: stamp.identity, retryAt });
     }
   } catch {
-    // Ignore unreadable or malformed snapshot.
+    // A missing, unreadable or malformed cache is a cold start.
   }
-  return map;
+  return entries;
 }
 
-function writeHarnessesSnapshot(hubDir: string | null, harnesses: HarnessInfo[]): void {
-  if (!hubDir) return;
+async function writeHarnessesSnapshot(
+  filePath: string,
+  id: RemoteHarnessId,
+  entry: CachedProbe,
+  isCurrent: () => boolean,
+): Promise<CachedProbe | undefined> {
   try {
-    fs.mkdirSync(hubDir, { recursive: true, mode: 0o700 });
-    atomicWriteJson(harnessesSnapshotPath(hubDir), {
-      schemaVersion: 1,
-      savedAt: Date.now(),
-      harnesses,
-    } satisfies HarnessesSnapshotFile);
+    return await withNamedAdvisoryLock(`${filePath}.lock`, () => {
+      if (!isCurrent()) return;
+      // Merge under the lock so an overlapping CLI refresh cannot wipe other providers' results.
+      const entries = readHarnessesSnapshot(filePath);
+      const previous = entries.get(id);
+      if (entry.retryAt !== undefined && previous?.identity === entry.identity &&
+          hasDetectedModels(previous.harness) &&
+          (!hasDetectedModels(entry.harness) || previous.harness.detectedAt > entry.harness.detectedAt)) {
+        entry = { ...entry, harness: markFailure(previous.harness) };
+      }
+      entries.set(id, entry);
+      const harnesses: HarnessInfo[] = [];
+      const probes: HarnessesSnapshotFile["probes"] = {};
+      for (const [id, { harness, ...stamp }] of entries) {
+        harnesses.push(harness);
+        probes[id] = stamp;
+      }
+      atomicWriteJson(filePath, { schemaVersion: 1, savedAt: Date.now(), harnesses, probes } satisfies HarnessesSnapshotFile, 0o600);
+      return entry;
+    }, { waitTimeoutMs: 250 });
   } catch {
-    // Best-effort cache write.
+    // Keep the in-memory result if durable storage is unavailable.
+    return isCurrent() ? entry : undefined;
   }
+}
+
+function hasDetectedModels(harness: HarnessInfo): boolean {
+  return harness.models.some((model) => model?.source === "detected");
+}
+
+function markFailure(harness: HarnessInfo): HarnessInfo {
+  const note = hasDetectedModels(harness) ? STALE_NOTE : FAILED_NOTE;
+  return harness.note === note ? harness : { ...harness, note };
 }
 
 function resolveSnapshotHubDir(deps: Pick<ProbeDependencies, "hubDir" | "homeDir" | "which" | "runCmd">): string | null {
@@ -133,311 +208,247 @@ function resolveSnapshotHubDir(deps: Pick<ProbeDependencies, "hubDir" | "homeDir
   return resolveHubDir();
 }
 
-function hasDetectedModels(h?: HarnessInfo | null): boolean {
-  return Boolean(h && h.models.length > 0 && h.models.some((m) => m.source === "detected"));
+function resolveExecutables(which: NonNullable<ProbeDependencies["which"]>): Executables {
+  return {
+    codex: which("codex"),
+    qodercn: which("qodercn"),
+    opencode: which("opencode"),
+    agy: which("agy"),
+    omp: which("omp"),
+  };
 }
 
-export function discoverHarnessesQuick(
-  deps: Pick<ProbeDependencies, "homeDir" | "which" | "hubDir"> = {},
-): HarnessInfo[] {
-  const homeDir = deps.homeDir ?? os.homedir();
-  const which = deps.which ?? defaultWhich;
-  const hubDir = resolveSnapshotHubDir(deps);
-  const snapshot = readHarnessesSnapshot(hubDir);
-  const now = Date.now();
+function fileIdentity(file: string): string {
+  try {
+    const stat = fs.statSync(file, { bigint: true });
+    return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+  } catch {
+    return "";
+  }
+}
 
-  const codexBin = which("codex");
-  const qoderBin = which("qodercn");
-  const opencodeBin = which("opencode");
-  const agyBin = which("agy");
-  const ompBin = which("omp");
+function executionIdentity(id: RemoteHarnessId, executable: string, home: string): string {
+  const env = process.env;
+  const configHome = env.XDG_CONFIG_HOME || path.join(home, ".config");
+  const dataHome = env.XDG_DATA_HOME || path.join(home, ".local/share");
+  const stateHome = env.XDG_STATE_HOME || path.join(home, ".local/state");
+  let realPath: string;
+  try {
+    realPath = fs.realpathSync(executable);
+  } catch {
+    realPath = executable;
+  }
+  const providerContext = id === "agy"
+    // AGY uses a different credential store for SSH sessions.
+    ? Boolean(env.SSH_CONNECTION || env.SSH_CLIENT)
+    : id === "qodercn"
+      ? fileIdentity(path.join(home, ".qoder-cn/settings.json"))
+      : fileIdentity(path.join(dataHome, "opencode/auth.json"));
+  return createHash("sha256").update(JSON.stringify([
+    id, executable, realPath, fileIdentity(realPath), process.geteuid?.(),
+    home, configHome, dataHome, stateHome, providerContext,
+  ])).digest("hex");
+}
 
+function readLocalHarnesses(homeDir: string, executables: Executables): LocalCatalog {
   const codexParsed = parseCodexModels(homeDir);
   const sqliteCatalog = readOmpSqliteCatalog(homeDir);
   const capIndex = sqliteCatalog.capabilityIndex;
   enrichCodexIndex(capIndex, codexParsed.models);
-
+  const now = Date.now();
   const ompDefault = parseOmpDefaultModel(homeDir) ?? "openai-codex/gpt-6.2-sol";
   const ompList: RawModelSpec[] = [
     { id: ompDefault, provider: ompDefault.split("/")[0] || "omp", supportedEfforts: OMP_EFFORTS },
     ...sqliteCatalog.ompModels,
   ];
 
-  const snapCodex = snapshot.get("codex");
-  const snapQoder = snapshot.get("qodercn");
-  const snapOpencode = snapshot.get("opencode");
-  const snapAgy = snapshot.get("agy");
-
-  const codexModels = codexParsed.fromCache
-    ? mergeModels(codexParsed.models, "detected", capIndex, "openai-codex")
-    : hasDetectedModels(snapCodex)
-      ? snapCodex!.models
-      : mergeModels(codexParsed.models, "builtin", capIndex, "openai-codex");
-
-  const qoderHasSnap = hasDetectedModels(snapQoder);
-  const qoderModels = qoderHasSnap
-    ? snapQoder!.models
-    : mergeModels(qoderSpecsFromIds(QODER_DEFAULT_MODELS), "builtin", capIndex, "qoder-cn");
-
-  const opencodeHasSnap = hasDetectedModels(snapOpencode);
-  const opencodeFallbackList: Array<string | RawModelSpec> = [...OPENCODE_DEFAULT_MODELS];
-  const opencodeModels = opencodeHasSnap
-    ? snapOpencode!.models
-    : mergeModels(opencodeFallbackList, "builtin", capIndex);
-
-  const agyHasSnap = hasDetectedModels(snapAgy);
-  const agyModels = agyHasSnap
-    ? snapAgy!.models
-    : mergeModels(normalizeAgyModels(AGY_DEFAULT_MODELS), "builtin", capIndex, "google-antigravity");
-
-  return [
+  const agyModels = mergeModels(normalizeAgyModels(AGY_DEFAULT_MODELS), "builtin", capIndex, "google-antigravity");
+  const harnesses: HarnessInfo[] = [
     {
       id: "codex",
       label: "Codex CLI",
       subscription: "ChatGPT Plus",
-      installed: Boolean(codexBin),
-      executable: codexBin,
-      models: codexModels,
-      defaultModel:
-        codexParsed.defaultModel ??
-        (codexParsed.fromCache ? codexParsed.models[0]?.id : snapCodex?.defaultModel ?? codexParsed.models[0]?.id) ??
-        null,
+      installed: Boolean(executables.codex),
+      executable: executables.codex,
+      models: mergeModels(codexParsed.models, codexParsed.fromCache ? "detected" : "builtin", capIndex, "openai-codex"),
+      defaultModel: codexParsed.defaultModel ?? codexParsed.models[0]?.id ?? null,
       detectedAt: now,
     },
     {
       id: "qodercn",
       label: "QoderCN",
       subscription: "QoderCN 订阅",
-      installed: Boolean(qoderBin),
-      executable: qoderBin,
-      models: qoderModels,
-      defaultModel: snapQoder?.defaultModel ?? "Qwen4-Max",
+      installed: Boolean(executables.qodercn),
+      executable: executables.qodercn,
+      models: mergeModels(qoderSpecsFromIds(QODER_DEFAULT_MODELS), "builtin", capIndex, "qoder-cn"),
+      defaultModel: "Qwen4-Max",
       detectedAt: now,
-      note: qoderHasSnap
-        ? "模型目录来自本地探测快照，后台将自动增量刷新"
-        : "模型目录为内置名单，CLI 枚举完成后自动刷新；未验证当前账号可用性",
+      note: PENDING_NOTE,
     },
     {
       id: "opencode",
       label: "OpenCode",
       subscription: "OpenCode Go / Free",
-      installed: Boolean(opencodeBin),
-      executable: opencodeBin,
-      models: opencodeModels,
-      defaultModel: snapOpencode?.defaultModel ?? OPENCODE_DEFAULT_MODELS[0] ?? null,
+      installed: Boolean(executables.opencode),
+      executable: executables.opencode,
+      models: mergeModels(OPENCODE_DEFAULT_MODELS, "builtin", capIndex),
+      defaultModel: OPENCODE_DEFAULT_MODELS[0] ?? null,
       detectedAt: now,
-      note: opencodeHasSnap
-        ? "模型目录来自本地探测快照，后台将自动增量刷新"
-        : "模型目录为内置名单，CLI 枚举完成后自动刷新；未验证当前账号可用性",
+      note: PENDING_NOTE,
     },
     {
       id: "agy",
       label: "Antigravity (agy)",
       subscription: "Google AI Pro / AGY",
-      installed: Boolean(agyBin),
-      executable: agyBin,
+      installed: Boolean(executables.agy),
+      executable: executables.agy,
       models: agyModels,
-      defaultModel:
-        agyModels.find((m) => m.id === "gemini-4-argon")?.id ??
-        agyModels.find((m) => m.id === "gemini-4-argon-medium")?.id ??
-        agyModels[0]?.id ??
-        null,
+      defaultModel: agyDefaultModel(agyModels),
       detectedAt: now,
-      note: agyHasSnap
-        ? "模型目录来自本地探测快照，后台将自动增量刷新"
-        : "模型目录为内置名单，CLI 枚举完成后自动刷新；未验证当前账号可用性",
+      note: PENDING_NOTE,
     },
     {
       id: "omp",
       label: "oh-my-pi (omp)",
       subscription: "OMP Multi-Provider",
-      installed: Boolean(ompBin),
-      executable: ompBin,
+      installed: Boolean(executables.omp),
+      executable: executables.omp,
       models: mergeModels(ompList, "detected", capIndex),
       defaultModel: ompDefault,
       detectedAt: now,
     },
   ];
+  return { harnesses, capIndex };
+}
+
+function agyDefaultModel(models: HarnessInfo["models"]): string | null {
+  return models.find((m) => m.id === "gemini-4-argon")?.id ??
+    models.find((m) => m.id === "gemini-4-argon-medium")?.id ??
+    models[0]?.id ?? null;
+}
+
+function parseProbeResult(id: RemoteHarnessId, stdout: string, capIndex: CapabilityIndex): ProbeResult | null {
+  if (id === "agy") {
+    const parsed = parseAgyCliOutput(stdout);
+    if (!parsed.length) return null;
+    const models = mergeModels(normalizeAgyModels(parsed), "detected", capIndex, "google-antigravity");
+    return { models, defaultModel: agyDefaultModel(models) };
+  }
+  const lines = stdout.split(/\r?\n/).map((line) => line.trim());
+  if (id === "qodercn") {
+    const ids = lines.filter((line) => line && line.toUpperCase() !== "MODEL");
+    if (!ids.length) return null;
+    return {
+      models: mergeModels(qoderSpecsFromIds(ids), "detected", capIndex, "qoder-cn"),
+      defaultModel: ids.includes("Qwen4-Max") ? "Qwen4-Max" : ids[0]!,
+    };
+  }
+  const ids = lines.filter((line) => line.includes("/") && !line.startsWith("ERROR"));
+  return ids.length ? { models: mergeModels(ids, "detected", capIndex), defaultModel: ids[0]! } : null;
+}
+
+export interface HarnessProbe {
+  id: RemoteHarnessId;
+  identity: string;
+  cached: CachedProbe | undefined;
+  run(signal?: AbortSignal): Promise<HarnessInfo | undefined>;
+}
+
+/** Shared local and remote discovery for the foreground CLI and the hub catalog. */
+export class HarnessDiscovery {
+  private readonly which: NonNullable<ProbeDependencies["which"]>;
+  private readonly snapshotPath: string | null;
+  private readonly cached: Map<RemoteHarnessId, CachedProbe>;
+  private local?: LocalCatalog & { key: string };
+
+  constructor(private readonly deps: ProbeDependencies = {}) {
+    this.which = deps.which ?? defaultWhich;
+    const hubDir = resolveSnapshotHubDir(deps);
+    this.snapshotPath = hubDir ? harnessesSnapshotPath(hubDir) : null;
+    this.cached = this.snapshotPath ? readHarnessesSnapshot(this.snapshotPath) : new Map();
+  }
+
+  installedIds(): Set<HarnessId> {
+    return new Set(HARNESS_IDS.filter((id) => this.which(id)));
+  }
+
+  observe(): { harnesses: HarnessInfo[]; probes: HarnessProbe[] } {
+    const home = this.deps.homeDir ?? os.homedir();
+    const executables = resolveExecutables(this.which);
+    const key = JSON.stringify([home, executables, getLocalCatalogFingerprint(home)]);
+    const { harnesses, capIndex } = this.local?.key === key
+      ? this.local
+      : (this.local = { ...readLocalHarnesses(home, executables), key });
+    const probes: HarnessProbe[] = [];
+    const current = harnesses.map((fallback) => {
+      const { id, executable } = fallback;
+      if (!executable || !isRemoteHarness(id)) return fallback;
+      const identity = executionIdentity(id, executable, home);
+      const previous = this.cached.get(id);
+      const cached = previous?.identity === identity ? previous : undefined;
+      probes.push({
+        id, identity, cached,
+        run: (signal) => this.probe(id, executable, identity, fallback, capIndex, signal),
+      });
+      return cached?.harness ?? fallback;
+    });
+    return { harnesses: current, probes };
+  }
+
+  private async probe(
+    id: RemoteHarnessId,
+    executable: string,
+    identity: string,
+    fallback: HarnessInfo,
+    capIndex: CapabilityIndex,
+    signal?: AbortSignal,
+  ): Promise<HarnessInfo | undefined> {
+    const isCurrent = () => !signal?.aborted && this.which(id) === executable &&
+      executionIdentity(id, executable, this.deps.homeDir ?? os.homedir()) === identity;
+    if (!isCurrent()) return;
+    const timeout = id === "agy" ? 8000 : 6000;
+    let result: ProbeResult | null = null;
+    try {
+      const { code, stdout } = await (this.deps.runCmd
+        ? this.deps.runCmd(executable, PROBE_ARGS[id], timeout)
+        : defaultRunCmd(executable, PROBE_ARGS[id], timeout, signal));
+      if (code === 0) result = parseProbeResult(id, stdout, capIndex);
+    } catch {
+      // A failed probe must not prevent another provider from publishing.
+    }
+    if (!isCurrent()) return;
+    const now = Date.now();
+    let entry: CachedProbe;
+    if (result) {
+      const { note: _note, ...local } = fallback;
+      entry = { identity, harness: { ...local, ...result, detectedAt: now } };
+    } else {
+      const previous = this.cached.get(id);
+      const base = previous?.identity === identity ? previous.harness : fallback;
+      entry = { identity, harness: markFailure(base), retryAt: now + RETRY_COOLDOWN_MS };
+    }
+    const saved = this.snapshotPath ? await writeHarnessesSnapshot(this.snapshotPath, id, entry, isCurrent) : entry;
+    if (!saved || signal?.aborted) return;
+    this.cached.set(id, saved);
+    return saved.harness;
+  }
+}
+
+export function discoverHarnessesQuick(
+  deps: Pick<ProbeDependencies, "homeDir" | "which" | "hubDir"> = {},
+): HarnessInfo[] {
+  return new HarnessDiscovery(deps).observe().harnesses;
 }
 
 export async function discoverHarnesses(deps: ProbeDependencies = {}): Promise<HarnessInfo[]> {
-  const homeDir = deps.homeDir ?? os.homedir();
-  const which = deps.which ?? defaultWhich;
-  const runCmd = deps.runCmd ?? ((cmd, args, timeoutMs) => defaultRunCmd(cmd, args, timeoutMs, deps.signal));
-  const hubDir = resolveSnapshotHubDir(deps);
-  const prevSnapshot = readHarnessesSnapshot(hubDir);
-  const now = Date.now();
-
-  const codexBin = which("codex");
-  const qoderBin = which("qodercn");
-  const opencodeBin = which("opencode");
-  const agyBin = which("agy");
-  const ompBin = which("omp");
-
-  const [qoderRes, opencodeRes, agyRes] = await Promise.all([
-    qoderBin ? runCmd(qoderBin, ["--list-models"]) : Promise.resolve({ code: 1, stdout: "" }),
-    opencodeBin ? runCmd(opencodeBin, ["models"]) : Promise.resolve({ code: 1, stdout: "" }),
-    agyBin ? runCmd(agyBin, ["models"], 8000) : Promise.resolve({ code: 1, stdout: "" }),
-  ]);
-
-  const codexParsed = parseCodexModels(homeDir);
-  const sqliteCatalog = readOmpSqliteCatalog(homeDir);
-  const capIndex = sqliteCatalog.capabilityIndex;
-  enrichCodexIndex(capIndex, codexParsed.models);
-
-  const prevCodex = prevSnapshot.get("codex");
-  const codexModels = codexParsed.fromCache
-    ? mergeModels(codexParsed.models, "detected", capIndex, "openai-codex")
-    : hasDetectedModels(prevCodex)
-      ? prevCodex!.models
-      : mergeModels(codexParsed.models, "builtin", capIndex, "openai-codex");
-
-  const qoderIds =
-    qoderRes.code === 0
-      ? qoderRes.stdout
-          .split(/\r?\n/)
-          .map((l) => l.trim())
-          .filter((l) => l.length > 0 && l.toUpperCase() !== "MODEL")
-      : QODER_DEFAULT_MODELS;
-  const qoderFromCli = qoderRes.code === 0 && qoderIds.length > 0;
-  const prevQoder = prevSnapshot.get("qodercn");
-  const qoderKeptSnapshot = !qoderFromCli && hasDetectedModels(prevQoder);
-  const qoderModels = qoderFromCli
-    ? mergeModels(qoderSpecsFromIds(qoderIds), "detected", capIndex, "qoder-cn")
-    : qoderKeptSnapshot
-      ? prevQoder!.models
-      : mergeModels(qoderSpecsFromIds(QODER_DEFAULT_MODELS), "builtin", capIndex, "qoder-cn");
-
-  const opencodeCliModels =
-    opencodeRes.code === 0
-      ? opencodeRes.stdout
-          .split(/\r?\n/)
-          .map((l) => l.trim())
-          .filter((l) => l.includes("/") && !l.startsWith("ERROR"))
-      : OPENCODE_DEFAULT_MODELS;
-  const opencodeFromCli = opencodeRes.code === 0 && opencodeCliModels.length > 0;
-  const prevOpencode = prevSnapshot.get("opencode");
-  const opencodeKeptSnapshot = !opencodeFromCli && hasDetectedModels(prevOpencode);
-  const opencodeModels = opencodeFromCli
-    ? mergeModels(opencodeCliModels, "detected", capIndex)
-    : opencodeKeptSnapshot
-      ? prevOpencode!.models
-      : mergeModels(OPENCODE_DEFAULT_MODELS, "builtin", capIndex);
-
-  const agyCliParsed = agyRes.code === 0 ? parseAgyCliOutput(agyRes.stdout) : [];
-  const agyFromCli = agyCliParsed.length > 0;
-  const prevAgy = prevSnapshot.get("agy");
-  const agyKeptSnapshot = !agyFromCli && hasDetectedModels(prevAgy);
-  const agyNormalized = normalizeAgyModels(agyFromCli ? agyCliParsed : AGY_DEFAULT_MODELS);
-  const agyModels = agyFromCli
-    ? mergeModels(agyNormalized, "detected", capIndex, "google-antigravity")
-    : agyKeptSnapshot
-      ? prevAgy!.models
-      : mergeModels(agyNormalized, "builtin", capIndex, "google-antigravity");
-
-  const ompDefault = parseOmpDefaultModel(homeDir) ?? "openai-codex/gpt-6.2-sol";
-  const ompCombined: RawModelSpec[] = [
-    { id: ompDefault, provider: ompDefault.split("/")[0] || "omp", supportedEfforts: OMP_EFFORTS },
-    ...sqliteCatalog.ompModels,
-  ];
-
-  const results: HarnessInfo[] = [
-    {
-      id: "codex",
-      label: "Codex CLI",
-      subscription: "ChatGPT Plus",
-      installed: Boolean(codexBin),
-      executable: codexBin,
-      models: codexModels,
-      defaultModel:
-        codexParsed.defaultModel ??
-        (codexParsed.fromCache ? codexParsed.models[0]?.id : prevCodex?.defaultModel ?? codexParsed.models[0]?.id) ??
-        null,
-      detectedAt: now,
-    },
-    {
-      id: "qodercn",
-      label: "QoderCN",
-      subscription: "QoderCN 订阅",
-      installed: Boolean(qoderBin),
-      executable: qoderBin,
-      models: qoderModels,
-      defaultModel: qoderFromCli
-        ? qoderIds.includes("Qwen4-Max")
-          ? "Qwen4-Max"
-          : (qoderIds[0] ?? null)
-        : qoderKeptSnapshot
-          ? (prevQoder!.defaultModel ?? "Qwen4-Max")
-          : "Qwen4-Max",
-      detectedAt: now,
-      ...(qoderFromCli
-        ? {}
-        : {
-            note: qoderKeptSnapshot
-              ? "本次 CLI 枚举未成功，已保留上次探测快照"
-              : "模型目录来自内置名单（CLI 枚举失败），未验证当前账号可用性",
-          }),
-    },
-    {
-      id: "opencode",
-      label: "OpenCode",
-      subscription: "OpenCode Go / Free",
-      installed: Boolean(opencodeBin),
-      executable: opencodeBin,
-      models: opencodeModels,
-      defaultModel: opencodeFromCli
-        ? (opencodeCliModels[0] ?? OPENCODE_DEFAULT_MODELS[0] ?? null)
-        : opencodeKeptSnapshot
-          ? (prevOpencode!.defaultModel ?? OPENCODE_DEFAULT_MODELS[0] ?? null)
-          : (OPENCODE_DEFAULT_MODELS[0] ?? null),
-      detectedAt: now,
-      ...(opencodeFromCli
-        ? {}
-        : {
-            note: opencodeKeptSnapshot
-              ? "本次 CLI 枚举未成功，已保留上次探测快照"
-              : "模型目录来自内置名单（CLI 枚举失败），未验证当前账号可用性",
-          }),
-    },
-    {
-      id: "agy",
-      label: "Antigravity (agy)",
-      subscription: "Google AI Pro / AGY",
-      installed: Boolean(agyBin),
-      executable: agyBin,
-      models: agyModels,
-      defaultModel:
-        agyModels.find((m) => m.id === "gemini-4-argon")?.id ??
-        agyModels.find((m) => m.id === "gemini-4-argon-medium")?.id ??
-        agyModels[0]?.id ??
-        null,
-      detectedAt: now,
-      ...(agyFromCli
-        ? {}
-        : {
-            note: agyKeptSnapshot
-              ? "本次 CLI 枚举未成功，已保留上次探测快照"
-              : "模型目录来自内置名单（CLI 枚举失败），未验证当前账号可用性",
-          }),
-    },
-    {
-      id: "omp",
-      label: "oh-my-pi (omp)",
-      subscription: "OMP Multi-Provider",
-      installed: Boolean(ompBin),
-      executable: ompBin,
-      models: mergeModels(ompCombined, "detected", capIndex),
-      defaultModel: ompDefault,
-      detectedAt: now,
-    },
-  ];
-
-  if (!deps.signal?.aborted) {
-    writeHarnessesSnapshot(hubDir, results);
-  }
-  return results;
+  const { harnesses, probes } = new HarnessDiscovery(deps).observe();
+  await Promise.all(probes.map(async (probe) => {
+    const harness = await probe.run(deps.signal);
+    if (harness) harnesses[harnesses.findIndex((current) => current.id === harness.id)] = harness;
+  }));
+  return harnesses;
 }
 
 export function isKnownHarnessId(id: string): id is HarnessId {
-  return id === "codex" || id === "qodercn" || id === "opencode" || id === "agy" || id === "omp";
+  return HARNESS_IDS.some((known) => known === id);
 }

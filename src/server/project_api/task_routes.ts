@@ -65,10 +65,9 @@ export async function handleTaskRoutes(
     }>(req);
 
     if (!isProjectInitialized(base)) {
-      const harnesses = await ctx.executor.getHarnesses(false);
       await initProject(base, {
         privacyMode: "local",
-        routing: buildInitialProjectRouting(harnesses),
+        routing: buildInitialProjectRouting(ctx.executor.getHarnessesSnapshot()),
       });
       ctx.ensureWatcherFor?.(base);
       ctx.broadcastUi({ type: "project.updated", root: base });

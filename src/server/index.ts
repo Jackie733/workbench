@@ -388,6 +388,8 @@ export async function startWorkbenchServer(options: {
     });
   }
 
+  executor.startHarnessDiscovery();
+
   return {
     port: actualPort,
     url: serverUrl,

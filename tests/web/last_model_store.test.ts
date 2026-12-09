@@ -159,9 +159,13 @@ describe("resolveRememberedModelTarget", () => {
     ).toEqual({ harness: "agy", model: "gemini-4-hydrogen", reasoningEffort: "high" });
   });
 
-  test("falls back to null when the harness or model is gone", () => {
-    expect(resolveRememberedModelTarget(harnesses, { harness: "codex", model: "gpt-6.2-sol" })).toBeNull();
-    expect(resolveRememberedModelTarget(harnesses, { harness: "agy", model: "ghost-model" })).toBeNull();
-    expect(resolveRememberedModelTarget(harnesses, { harness: "omp", model: "whatever" })).toBeNull();
+  test("keeps the explicit target when the catalog omits its model or harness", () => {
+    for (const target of [
+      { harness: "codex", model: "gpt-6.2-sol" },
+      { harness: "agy", model: "new-model" },
+      { harness: "omp", model: "custom-provider/model" },
+    ] as const) {
+      expect(resolveRememberedModelTarget(harnesses, target)).toEqual(target);
+    }
   });
 });

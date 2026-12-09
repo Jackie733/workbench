@@ -16,6 +16,8 @@ import {
 import { HubExecutor } from "../../src/hub/executor.ts";
 import { RunDriverRegistry } from "../../src/hub/drivers/registry.ts";
 import type { HarnessRunDriver } from "../../src/hub/drivers/types.ts";
+import { registerHubProject } from "../../src/hub/registry.ts";
+import type { HarnessInfo } from "../../src/hub/types.ts";
 import { startWorkbenchServer, type WorkbenchServerHandle } from "../../src/server/index.ts";
 import { resolveTestBrowser } from "./browser_env.ts";
 
@@ -1957,6 +1959,53 @@ describe("Workbench v7 Browser E2E", () => {
       await browser.close();
     }
   }, 30_000);
+
+  runTest("renders both projects before background model discovery finishes", async () => {
+    const workbench = makeTempGitRepo();
+    const reader = makeSiblingGitRepo(workbench, "reader");
+    await initProject(workbench, { name: "Workbench" });
+    await initProject(reader, { name: "Reader" });
+    registerHubProject(workbench);
+    registerHubProject(reader, { activate: false });
+
+    const started = Promise.withResolvers<void>();
+    const pending = Promise.withResolvers<HarnessInfo[]>();
+    const executor = new HubExecutor({
+      harnessProbe: () => {
+        started.resolve();
+        return pending.promise;
+      },
+    });
+    const server = await startWorkbenchServer({
+      root: workbench,
+      port: 0,
+      writeDiscovery: false,
+      hubMode: true,
+      executor,
+    });
+    handles.push(server);
+    try {
+      await started.promise;
+      const puppeteer = (await import(browserEnv!.puppeteerPath)).default;
+      const browser = await puppeteer.launch({
+        executablePath: browserEnv!.chromePath,
+        headless: browserEnv!.headless,
+        args: ["--no-sandbox", "--disable-setuid-sandbox"],
+      });
+      try {
+        const page = await browser.newPage();
+        await page.goto(server.url, { waitUntil: "domcontentloaded" });
+        await page.waitForFunction(() => {
+          const sidebar = document.getElementById("wb-sidebar")?.innerText.toLowerCase() ?? "";
+          return sidebar.includes("workbench") && sidebar.includes("reader");
+        }, { timeout: 5000 });
+      } finally {
+        await browser.close();
+      }
+    } finally {
+      pending.resolve([]);
+    }
+  }, 15_000);
 
   runTest("remembers the last explicitly chosen model per project for new tasks", async () => {
     const repoRoot = makeTempGitRepo();
