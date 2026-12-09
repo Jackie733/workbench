@@ -1680,10 +1680,12 @@ body:has(.right-panel-resizer[data-dragging]) {
 .console-msg-heading[data-level="4"] { font-size: 13.5px; }
 .console-msg-heading[data-level="5"],
 .console-msg-heading[data-level="6"] { font-size: 13px; color: var(--console-muted); }
-.console-msg-rich p { margin: 0; white-space: pre-wrap; }
+/* Keep normal whitespace in Markdown flow: pre-wrap exposes the whitespace nodes
+   between list items, pushing markers onto their own line and inflating gaps. */
+.console-msg-rich p { margin: 0; }
 .console-msg-list { margin: 0; padding-left: 20px; list-style: disc; }
 .console-msg-list.is-ordered { list-style: decimal; }
-.console-msg-rich li { margin: 2px 0; white-space: pre-wrap; }
+.console-msg-rich li { margin: 2px 0; }
 .console-msg-rich li > .console-msg-list { margin: 2px 0; }
 .console-msg-rich li.task-list-item { list-style: none; margin-left: -18px; }
 .console-msg-rich input[type="checkbox"] { margin-right: 6px; accent-color: var(--accent); vertical-align: -1px; }
