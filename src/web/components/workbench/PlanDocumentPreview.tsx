@@ -137,8 +137,11 @@ export function PlanDocumentPreview({
     let left = visualRect.right + 6;
     if (left + buttonSize > window.innerWidth - 8) left = visualRect.left - buttonSize - 6;
     left = clamp(left, 8, window.innerWidth - buttonSize - 8);
-    let top = visualRect.top - buttonSize - 6;
-    if (top < 8) top = visualRect.bottom + 6;
+    // Anchor vertically to the whole selection bounds, not the last line:
+    // using visualRect here placed the button on top of earlier selected
+    // lines for multi-line selections.
+    let top = rect.top - buttonSize - 6;
+    if (top < 8) top = rect.bottom + 6;
     top = clamp(top, 8, window.innerHeight - buttonSize - 8);
 
     const next: FloatingQuote = { text, left, top, identity: identityRef.current };
@@ -314,10 +317,14 @@ export function PlanDocumentPreview({
             className="group fixed z-[9999]"
             style={{ left: floating.left, top: floating.top }}
           >
+            {/* Solid primary surface instead of `secondary` (a ~4% alpha tint):
+                the floating button often overlaps paragraph text, and a
+                translucent background let glyphs and the selection highlight
+                show through, covering the icon's color. */}
             <Button
               type="button"
               size="icon-sm"
-              variant="secondary"
+              variant="default"
               data-testid="plan-quote-add-btn"
               aria-label="引用到 Composer"
               title="引用到 Composer"
@@ -326,7 +333,7 @@ export function PlanDocumentPreview({
               onMouseDown={(event) => event.preventDefault()}
               onClick={handleAdd}
             >
-              <Quote className="size-4" />
+              <Quote className="size-4 opacity-100" />
             </Button>
             <span
               aria-hidden="true"
