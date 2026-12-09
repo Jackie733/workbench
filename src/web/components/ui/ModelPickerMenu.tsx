@@ -6,6 +6,7 @@ import {
   splitFavoriteRunnerModelOptions,
   type RunnerModelOption,
 } from "../../lib/models.ts";
+import { resolveModelVendor } from "../../lib/modelVendor.ts";
 import { cn } from "../../lib/utils.ts";
 import { useModelFavoritesStore } from "../../stores/modelFavoritesStore.ts";
 import { Badge } from "./badge.tsx";
@@ -17,6 +18,7 @@ import {
   CommandItem,
   CommandList,
 } from "./command.tsx";
+import { ModelVendorIcon } from "./ModelVendorIcon.tsx";
 
 function tierTone(tier: string): string {
   if (tier === "sota") return "bg-blue-500/10 text-blue-600 dark:text-blue-400";
@@ -59,6 +61,7 @@ function ModelPickerRow({
           selected && "font-semibold text-[var(--accent)]",
         )}
       >
+        <ModelVendorIcon vendor={resolveModelVendor(option)} />
         <div className="min-w-0 flex-1">
           <div className="truncate font-mono text-xs">
             {showHarness ? `${option.harnessId} · ${option.modelId}` : option.modelId}

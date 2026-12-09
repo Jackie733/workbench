@@ -720,8 +720,20 @@ describe("Workbench v7 Browser E2E", () => {
       await page.waitForSelector('[data-testid="route-select-reviewer-search"]');
       await page.type('[data-testid="route-select-reviewer-search"]', "gpt-6.1-terra");
       await page.waitForSelector('[data-testid="route-select-reviewer-option-codex::gpt-6.1-terra"]');
+      expect(
+        await page.$eval(
+          '[data-testid="route-select-reviewer-option-codex::gpt-6.1-terra"]',
+          (element: Element) => element.querySelector("[data-vendor]")?.getAttribute("data-vendor"),
+        ),
+      ).toBe("openai");
       await page.click('[data-testid="route-select-reviewer-option-codex::gpt-6.1-terra"]');
       await page.waitForSelector('[data-testid="route-select-reviewer-search"]', { hidden: true, timeout: 5_000 });
+      expect(
+        await page.$eval(
+          '[data-testid="route-select-reviewer-trigger"]',
+          (element: Element) => element.querySelector("[data-vendor]")?.getAttribute("data-vendor"),
+        ),
+      ).toBe("openai");
       const [saved] = await Promise.all([
         page.waitForResponse(
           (res: HTTPResponse) => res.request().method() === "PATCH" && res.url().includes("/api/project"),
@@ -741,11 +753,23 @@ describe("Workbench v7 Browser E2E", () => {
       expect(await page.$('[data-testid="composer-model-shortcuts"]')).toBeNull();
       await page.type('[data-testid="composer-model-search"]', "gemini-4");
       await page.waitForSelector('[data-testid="composer-model-option-agy::gemini-4-neon"]');
+      expect(
+        await page.$eval(
+          '[data-testid="composer-model-option-agy::gemini-4-neon"]',
+          (element: Element) => element.querySelector("[data-vendor]")?.getAttribute("data-vendor"),
+        ),
+      ).toBe("google");
       await page.click('[data-testid="composer-model-option-agy::gemini-4-neon"]');
       await page.waitForFunction(
         () => document.querySelector('[data-testid="composer-model-btn"]')?.textContent?.includes("agy/gemini-4-neon"),
         { timeout: 5_000 },
       );
+      expect(
+        await page.$eval(
+          '[data-testid="composer-model-btn"]',
+          (element: Element) => element.querySelector("[data-vendor]")?.getAttribute("data-vendor"),
+        ),
+      ).toBe("google");
 
       expect(pageErrors).toEqual([]);
     } finally {
