@@ -38,6 +38,7 @@ import {
 import {
   MAX_CHECK_LOG_BYTES,
   type CascadeSyncItemResult,
+  type ChangedFile,
   type CommitInfo,
   type GitObservation,
   type GitRemoteProvider,
@@ -112,6 +113,47 @@ export async function getTaskDiff(projectRoot: string, taskId: string): Promise<
     suggestedCommitMessage,
     suggestedPrTitle: suggestedCommitMessage,
   };
+}
+
+export interface DeliveryVerificationSignal {
+  checks?: Array<{ name: string; passed: boolean }>;
+  review?: { verdict: string; summary?: string } | null;
+}
+
+/** Deterministic PR body: model output only feeds `## 变更`; verification is composed in code. */
+export function composePrBody(input: { body: string; verification?: DeliveryVerificationSignal }): string {
+  const sections: string[] = [`## 变更\n${input.body.trim() || "- 见 Diff"}`];
+  const lines: string[] = [];
+  for (const check of input.verification?.checks ?? []) {
+    lines.push(`- ${check.name}：${check.passed ? "通过" : "失败"}`);
+  }
+  if (input.verification?.review) {
+    const { verdict, summary } = input.verification.review;
+    lines.push(`- 代码审查：${verdict}${summary ? `（${summary}）` : ""}`);
+  }
+  if (lines.length > 0) sections.push(`## 验证\n${lines.join("\n")}`);
+  return sections.join("\n\n");
+}
+
+/** Deterministic delivery text used before any model call and whenever the model path fails. */
+export function buildFallbackDeliveryText(input: {
+  subject: string;
+  files: ChangedFile[];
+  diffStats: TaskDiffStats;
+  verification?: DeliveryVerificationSignal;
+}): { subject: string; body: string; prBody: string } {
+  const subject = input.subject.trim();
+  const body = input.files
+    .slice(0, 8)
+    .map((file) => {
+      const stats =
+        typeof file.additions === "number" || typeof file.deletions === "number"
+          ? `（+${file.additions ?? 0}/-${file.deletions ?? 0}）`
+          : "";
+      return `- \`${file.path}\`${stats}`;
+    })
+    .join("\n");
+  return { subject, body, prBody: composePrBody({ body, verification: input.verification }) };
 }
 
 function execCheckCommand(

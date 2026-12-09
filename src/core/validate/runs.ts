@@ -30,6 +30,7 @@ const RUN_DISPATCH_REASONS: readonly RunDispatchReason[] = [
   "auto_fallback",
   "session_affinity",
   "sota_escalate",
+  "delivery_suggest",
 ];
 
 export function isFiniteNonNeg(v: unknown): v is number {

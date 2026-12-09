@@ -577,6 +577,18 @@ describe("Workbench v7 Browser E2E", () => {
       await page.waitForSelector('[data-testid="deliver-merge-open-btn"]');
       await page.click('[data-testid="deliver-merge-open-btn"]');
       await page.waitForSelector('[data-testid="deliver-confirm-btn"]');
+      // Opening the dialog must not call the model: fields hold the deterministic
+      // fallback and generation stays behind the manual button.
+      await page.waitForSelector('[data-testid="delivery-generate-btn"]', { visible: true });
+      await page.waitForSelector('[data-testid="delivery-summarizer-select-trigger"]', { visible: true });
+      expect(await page.$eval('[data-testid="delivery-subject-input"]', (el) => (el as HTMLInputElement).value.length)).toBeGreaterThan(0);
+      expect(await page.$eval('[data-testid="delivery-body-input"]', (el) => (el as HTMLTextAreaElement).value)).toContain("hello.ts");
+      expect(await page.$eval('[data-testid="delivery-generate-btn"]', (el) => el.textContent)).toContain("生成提交文本");
+      await page.click('[data-testid="delivery-generate-btn"]');
+      await page.waitForFunction(
+        () => document.querySelector('[data-testid="delivery-generate-btn"]')?.textContent?.includes("重新生成"),
+        { timeout: 10_000 },
+      );
       await page.click('[data-testid="deliver-confirm-btn"]');
 
       // Verify code actually landed on main!
@@ -701,7 +713,8 @@ describe("Workbench v7 Browser E2E", () => {
       expect(await page.$('[data-testid="project-settings-modal"] [data-slot="tabs-list"]')).not.toBeNull();
       await page.waitForSelector('[data-testid="route-select-reviewer-trigger"]');
       await page.waitForSelector('[data-testid="route-effort-reviewer"]');
-      expect(await page.$$('[data-field="route-model-select"]')).toHaveLength(1);
+      // Reviewer + delivery summarizer pickers each render a hidden route-model select.
+      expect(await page.$$('[data-field="route-model-select"]')).toHaveLength(2);
 
       await page.click('[data-testid="route-select-reviewer-trigger"]');
       await page.waitForSelector('[data-testid="route-select-reviewer-search"]');

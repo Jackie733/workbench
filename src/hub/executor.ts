@@ -4,14 +4,17 @@ import * as path from "node:path";
 import { acquireCodeRootLock, type CodeRootLockLease } from "../core/code_lock.ts";
 import {
   appendTaskMessage,
+  buildFallbackDeliveryText,
   clearTaskProviderSessions,
   commitTaskWipCheckpoint,
+  composePrBody,
   dequeueTurn,
   enqueueTurn,
   ensureTaskWorktreeMounted,
   getTaskDiff,
   hasLegacyProjectReviewerRouting,
   inspectTaskWorktree,
+  listRecentCommitSubjects,
   makeRunId,
   migrateLegacyProjectReviewer,
   readProjectMeta,
@@ -43,6 +46,7 @@ import {
   type AgentAction,
   type AgentRunRecord,
   type AttachmentMeta,
+  type DeliverySuggestResponse,
   type DriverCapabilities,
   type ElicitationResponsePayload,
   type HarnessId,
@@ -70,9 +74,11 @@ import { ElicitationBroker } from "./elicitation_broker.ts";
 import { buildHarnessCommand } from "./harness_cmd.ts";
 import { computeRunCost, resolveModelSpec, resolveQuotaPool } from "./pricing.ts";
 import {
+  buildDeliverySummaryPrompt,
   buildHealPrompt,
   buildReviewPrompt,
   buildTurnPrompt,
+  parseDeliverySuggestionFromReply,
   parseReviewReportFromReply,
   summarizeTraceSteps,
 } from "./prompt.ts";
@@ -154,6 +160,29 @@ export interface HubExecutorOptions {
 
 const DEFAULT_IDLE_TIMEOUT_MS = 10 * 60_000;
 const IDLE_WORKTREE_SWEEP_MS = 15 * 60_000;
+const DELIVERY_SUMMARY_TIMEOUT_MS = 60_000;
+const DELIVERY_SUMMARY_CACHE_MAX = 64;
+
+interface SummaryCompletion {
+  succeeded: boolean;
+  replyText: string;
+  timedOut?: boolean;
+  reason?: string;
+}
+
+interface DeliverySuggestionCacheEntry {
+  fingerprint: string;
+  targetKey: string;
+  // Only the model-generated subject/body are cached. The PR body is always
+  // recomposed from the current verification signal so a cache hit can never
+  // return stale check/review conclusions for the same code fingerprint.
+  subject: string;
+  body: string;
+  source: DeliverySuggestResponse["source"];
+  model?: string;
+  resolvedTarget?: ModelTarget;
+  createdAt: number;
+}
 
 function parseSlashCommand(rawText: string): {
   command: SlashCommandKind | null;
@@ -208,6 +237,9 @@ function killProcessGroup(child: ChildProcess | undefined): void {
 export class HubExecutor {
   private readonly runs = new Map<string, LiveRunHandle>();
   private readonly activeRunByTask = new Map<string, string>();
+  // External run requests reserve the task through async startup until the
+  // registered active run (or its completion pipeline) owns the busy state.
+  private readonly pendingRunStarts = new Set<string>();
   private readonly pipelineBusyTasks = new Set<string>();
   private readonly pipelinePhases = new Map<string, PipelinePhaseState>();
   private readonly listeners = new Set<(event: Record<string, unknown>) => void>();
@@ -217,6 +249,9 @@ export class HubExecutor {
   private readonly elicitationBroker: ElicitationBroker;
   private dispatchSeqCounter = 0;
   private sweepTimer: ReturnType<typeof setInterval> | null = null;
+  private readonly summaryWaiters = new Map<string, (completion: SummaryCompletion) => void>();
+  private readonly summaryRunIds = new Map<string, string>();
+  private readonly deliverySuggestionCache = new Map<string, DeliverySuggestionCacheEntry>();
 
   constructor(options: HubExecutorOptions = {}) {
     this.driverRegistry = options.driverRegistry ?? new RunDriverRegistry(DEFAULT_RUN_DRIVERS);
@@ -365,11 +400,23 @@ export class HubExecutor {
     this.sweepTimer.unref();
   }
 
+  private resolveSummaryWaiter(token: string | undefined, completion: SummaryCompletion): void {
+    if (!token) return;
+    const resolve = this.summaryWaiters.get(token);
+    if (!resolve) return;
+    this.summaryWaiters.delete(token);
+    resolve(completion);
+  }
+
   isTaskBusy(root: string, taskId: string): boolean {
     const key = this.taskKey(root, taskId);
     const activeId = this.activeRunByTask.get(key);
     const active = activeId ? this.runs.get(activeId) : undefined;
-    return Boolean((active && active.status === "running") || this.pipelineBusyTasks.has(key));
+    return Boolean(
+      (active && active.status === "running") ||
+        this.pipelineBusyTasks.has(key) ||
+        this.pendingRunStarts.has(key),
+    );
   }
 
   getActiveTaskIdsForRoot(root: string): Set<string> {
@@ -382,6 +429,9 @@ export class HubExecutor {
     }
     const prefix = `${base}::`;
     for (const key of this.pipelineBusyTasks) {
+      if (key.startsWith(prefix)) ids.add(key.slice(prefix.length));
+    }
+    for (const key of this.pendingRunStarts) {
       if (key.startsWith(prefix)) ids.add(key.slice(prefix.length));
     }
     return ids;
@@ -402,6 +452,13 @@ export class HubExecutor {
     }
     const prefix = `${base}::`;
     for (const key of this.pipelineBusyTasks) {
+      if (!key.startsWith(prefix)) continue;
+      const tid = key.slice(prefix.length);
+      if (!map.has(tid)) {
+        map.set(tid, { isRunning: true, waitingElicitationCount: 0 });
+      }
+    }
+    for (const key of this.pendingRunStarts) {
       if (!key.startsWith(prefix)) continue;
       const tid = key.slice(prefix.length);
       if (!map.has(tid)) {
@@ -572,13 +629,20 @@ export class HubExecutor {
     const key = this.taskKey(base, taskId);
     const activeRunId = this.activeRunByTask.get(key);
     const activeHandle = activeRunId ? this.runs.get(activeRunId) : undefined;
-    const isTaskRunning = Boolean((activeHandle && activeHandle.status === "running") || this.pipelineBusyTasks.has(key));
+    const isTaskRunning = this.isTaskBusy(base, taskId);
 
     // 1. Handle running task: Steer vs Queue.
     if (isTaskRunning) {
       const wantsSteer = input.dispatch === "steer" && !command;
-      const sameMode = activeHandle && (activeHandle.action === "plan") === (effectiveMode === "plan");
-      if (wantsSteer && sameMode && activeHandle?.session?.steer && activeHandle.capabilities?.steerMode !== "none") {
+      // Only conversational runs (turn/plan) can accept a steer. One-shot or
+      // non-conversational runs (summarize/review/heal) must never receive one:
+      // their replies are not persisted as task messages, so a steered request
+      // would be silently lost instead of executing after the run settles.
+      const steerableAction =
+        activeHandle &&
+        (activeHandle.action === "turn" || activeHandle.action === "plan") &&
+        (activeHandle.action === "plan") === (effectiveMode === "plan");
+      if (wantsSteer && steerableAction && activeHandle?.session?.steer && activeHandle.capabilities?.steerMode !== "none") {
         const steerRes = await activeHandle.session.steer({
           text: input.text.trim(),
           steerId: `steer-${Date.now().toString(36)}`,
@@ -642,51 +706,257 @@ export class HubExecutor {
       return { kind: "compacted" };
     }
 
-    // 4. Explicit /review slash command
-    if (command === "review") {
-      await appendTaskMessage(base, taskId, {
-        role: "user",
-        text: input.text.trim(),
-        slashCommand: "review",
-      });
-      const runId = await this.startRunInternal({
-        root: base,
-        taskId,
-        action: "review",
-        dispatchReason: "slash_review",
-        userText: rest,
-      });
+    // Claim the same slot as summarizeDelivery before persisting the message.
+    this.pendingRunStarts.add(key);
+    let runId: string | undefined;
+    try {
+      // 4. Explicit /review slash command
+      if (command === "review") {
+        await appendTaskMessage(base, taskId, {
+          role: "user",
+          text: input.text.trim(),
+          slashCommand: "review",
+        });
+        runId = await this.startRunInternal({
+          root: base,
+          taskId,
+          action: "review",
+          dispatchReason: "slash_review",
+          userText: rest,
+        });
+      } else {
+        // 5. Normal conversational turn or /plan turn.
+        const { message: userMsg } = await appendTaskMessage(base, taskId, {
+          role: "user",
+          text: input.text.trim(),
+          mode: effectiveMode,
+          attachments: input.attachments,
+          mentions: input.mentions,
+          slashCommand: command ?? undefined,
+          skillName: input.skillName,
+        });
+        this.emit({ type: "task.updated", root: base, taskId });
+
+        runId = await this.startRunInternal({
+          root: base,
+          taskId,
+          action: effectiveMode === "plan" ? "plan" : "turn",
+          dispatchReason: command === "plan" ? "slash_plan" : "user",
+          userText: command === "plan" ? rest || "请分析当前需求并撰写或更新技术方案（plan.md）。" : input.text.trim(),
+          mode: effectiveMode,
+          attachments: input.attachments,
+          mentions: input.mentions,
+          skillName: input.skillName,
+          runnerOverride: input.runnerOverride,
+          userMessageId: userMsg.id,
+          healAttempt: 0,
+        });
+      }
       return { kind: "dispatched", runId };
+    } finally {
+      this.pendingRunStarts.delete(key);
+      if (!runId) {
+        await this.drainNextQueuedTurn(base, taskId).catch(() => {});
+      }
+    }
+  }
+
+  async summarizeDelivery(
+    root: string,
+    taskId: string,
+    opts: { target?: ModelTarget; force?: boolean; timeoutMs?: number } = {},
+  ): Promise<DeliverySuggestResponse> {
+    const base = canonicalRoot(root);
+    const diffRes = await getTaskDiff(base, taskId);
+    const fingerprint = diffRes.observation.fingerprint;
+    const state = readTaskState(base, taskId);
+    const verification = {
+      ...(fingerprint && state.latestChecks?.codeTreeHash === fingerprint
+        ? { checks: state.latestChecks.results.map((r) => ({ name: r.name, passed: r.passed })) }
+        : {}),
+      ...(fingerprint && state.latestReview?.reviewedCodeTreeHash === fingerprint
+        ? {
+            review: {
+              verdict: state.latestReview.verdict,
+              ...(state.latestReview.summary ? { summary: state.latestReview.summary } : {}),
+            },
+          }
+        : {}),
+    };
+    const fallback = buildFallbackDeliveryText({
+      subject: diffRes.suggestedCommitMessage,
+      files: diffRes.observation.files,
+      diffStats: diffRes.diffStats,
+      verification,
+    });
+    const fallbackResponse = (resolvedTarget?: ModelTarget, reason?: string): DeliverySuggestResponse => ({
+      subject: fallback.subject,
+      body: fallback.body,
+      prBody: fallback.prBody,
+      source: "fallback",
+      fingerprint,
+      ...(resolvedTarget ? { resolvedTarget } : {}),
+      ...(reason ? { reason } : {}),
+    });
+
+    // Model resolution chain: explicit target -> routing.summarizer -> recent conversation model.
+    const harnesses = this.getHarnessesSnapshot();
+    const projectMeta = readProjectMeta(base);
+    const requestedTarget =
+      opts.target ?? projectMeta.routing?.summarizer ?? resolveConversationTarget(harnesses, state.runs);
+    const resolvedTarget = resolveTargetVariant(requestedTarget, harnesses);
+    const targetKey = `${resolvedTarget.harness}::${resolvedTarget.model}::${resolvedTarget.reasoningEffort ?? ""}`;
+    const cacheKey = `${base}::${taskId}`;
+
+    if (!opts.force && fingerprint) {
+      const cached = this.deliverySuggestionCache.get(cacheKey);
+      if (cached && cached.fingerprint === fingerprint && cached.targetKey === targetKey) {
+        return {
+          subject: cached.subject,
+          body: cached.body,
+          // Rebuild prBody from this request's fresh verification signal.
+          prBody: composePrBody({ body: cached.body, verification }),
+          source: cached.source,
+          fingerprint,
+          ...(cached.model ? { model: cached.model } : {}),
+          ...(cached.resolvedTarget ?? resolvedTarget ? { resolvedTarget: cached.resolvedTarget ?? resolvedTarget } : {}),
+        };
+      }
     }
 
-    // 5. Normal conversational turn or /plan turn.
-    const { message: userMsg } = await appendTaskMessage(base, taskId, {
-      role: "user",
-      text: input.text.trim(),
-      mode: effectiveMode,
-      attachments: input.attachments,
-      mentions: input.mentions,
-      slashCommand: command ?? undefined,
-      skillName: input.skillName,
-    });
-    this.emit({ type: "task.updated", root: base, taskId });
+    // Share the startup slot with conversation runs before any startup awaits.
+    const taskKey = this.taskKey(base, taskId);
+    if (this.isTaskBusy(base, taskId)) {
+      return fallbackResponse(resolvedTarget, "task_busy");
+    }
+    this.pendingRunStarts.add(taskKey);
 
-    const runId = await this.startRunInternal({
-      root: base,
-      taskId,
-      action: effectiveMode === "plan" ? "plan" : "turn",
-      dispatchReason: command === "plan" ? "slash_plan" : "user",
-      userText: command === "plan" ? rest || "请分析当前需求并撰写或更新技术方案（plan.md）。" : input.text.trim(),
-      mode: effectiveMode,
-      attachments: input.attachments,
-      mentions: input.mentions,
-      skillName: input.skillName,
-      runnerOverride: input.runnerOverride,
-      userMessageId: userMsg.id,
-      healAttempt: 0,
+    const token = makeRunId();
+    let resolveWaiter!: (completion: SummaryCompletion) => void;
+    const completionPromise = new Promise<SummaryCompletion>((resolve) => {
+      resolveWaiter = resolve;
     });
+    this.summaryWaiters.set(token, resolveWaiter);
+    const summaryTimeout = new AbortController();
 
-    return { kind: "dispatched", runId };
+    let runId: string;
+    let summarizeStarted = false;
+    try {
+      const hasUsableHarness = harnesses.some((h) => h.installed && (h.defaultModel || h.models.length > 0));
+      const harnessUsable = harnesses.some(
+        (h) => h.id === resolvedTarget.harness && h.installed && (h.defaultModel || h.models.length > 0),
+      );
+      if (!hasUsableHarness || !harnessUsable) {
+        return fallbackResponse(resolvedTarget, "no_usable_harness");
+      }
+
+      try {
+        runId = await this.startRunInternal({
+          root: base,
+          taskId,
+          action: "summarize",
+          dispatchReason: "delivery_suggest",
+          userText: "",
+          runnerOverride: resolvedTarget,
+          summarizeToken: token,
+          summarySignal: summaryTimeout.signal,
+        });
+      } catch {
+        // Startup failed: drop any partially registered handle so it cannot
+        // linger as a stale active run, then fall back.
+        const failedRunId = this.summaryRunIds.get(token);
+        this.summaryWaiters.delete(token);
+        this.summaryRunIds.delete(token);
+        if (failedRunId) {
+          const failedHandle = this.runs.get(failedRunId);
+          if (failedHandle) {
+            killProcessGroup(failedHandle.child);
+            failedHandle.lockLease?.release();
+            this.runs.delete(failedRunId);
+          }
+          if (this.activeRunByTask.get(taskKey) === failedRunId) {
+            this.activeRunByTask.delete(taskKey);
+          }
+        }
+        return fallbackResponse(resolvedTarget, "run_start_failed");
+      }
+      summarizeStarted = true;
+      this.summaryRunIds.set(token, runId);
+    } finally {
+      this.pendingRunStarts.delete(taskKey);
+      if (!summarizeStarted) {
+        // No run ever started, so no completion callback will drain the
+        // queue. Turns queued while the reservation was held (e.g. a
+        // modification request dispatched during the async startup) would
+        // otherwise sit idle forever once the task recovers — resume queue
+        // consumption now that the reservation is released. The drain is
+        // best-effort: its own busy guard re-queues instead of racing a
+        // newer run, and a failed drain must not mask the fallback result.
+        await this.drainNextQueuedTurn(base, taskId).catch(() => {});
+      }
+    }
+
+    const timeoutMs = opts.timeoutMs ?? DELIVERY_SUMMARY_TIMEOUT_MS;
+    const timer = setTimeout(() => {
+      summaryTimeout.abort();
+      const currentRunId = this.summaryRunIds.get(token) ?? runId;
+      const handle = this.runs.get(currentRunId);
+      if (handle?.status === "running") killProcessGroup(handle.child);
+      this.resolveSummaryWaiter(token, { succeeded: false, replyText: "", timedOut: true, reason: "timeout" });
+    }, timeoutMs);
+    timer.unref?.();
+
+    let completion: SummaryCompletion;
+    try {
+      completion = await completionPromise;
+    } finally {
+      clearTimeout(timer);
+      this.summaryWaiters.delete(token);
+      this.summaryRunIds.delete(token);
+    }
+
+    if (!completion.succeeded) {
+      return fallbackResponse(resolvedTarget, completion.reason ?? "run_failed");
+    }
+
+    const parsed = parseDeliverySuggestionFromReply({
+      replyText: completion.replyText,
+      fallbackSubject: fallback.subject,
+    });
+    if (!parsed || !parsed.subject) {
+      return fallbackResponse(resolvedTarget, "unparseable_reply");
+    }
+
+    const suggestion: DeliverySuggestResponse = {
+      subject: parsed.subject,
+      body: parsed.body,
+      prBody: composePrBody({ body: parsed.body, verification }),
+      source: "model",
+      model: resolvedTarget.model,
+      resolvedTarget,
+      fingerprint,
+    };
+
+    if (fingerprint) {
+      this.deliverySuggestionCache.delete(cacheKey);
+      this.deliverySuggestionCache.set(cacheKey, {
+        fingerprint,
+        targetKey,
+        subject: suggestion.subject,
+        body: suggestion.body,
+        source: suggestion.source,
+        model: suggestion.model,
+        resolvedTarget: suggestion.resolvedTarget,
+        createdAt: Date.now(),
+      });
+      while (this.deliverySuggestionCache.size > DELIVERY_SUMMARY_CACHE_MAX) {
+        const oldest = this.deliverySuggestionCache.keys().next().value as string | undefined;
+        if (!oldest) break;
+        this.deliverySuggestionCache.delete(oldest);
+      }
+    }
+
+    return suggestion;
   }
 
   private async startRunInternal(opts: {
@@ -705,12 +975,15 @@ export class HubExecutor {
     disableRpcStdio?: boolean;
     forceFreshHandoff?: boolean;
     parentRunId?: string;
+    summarizeToken?: string;
+    summarySignal?: AbortSignal;
   }): Promise<string> {
     const base = canonicalRoot(opts.root);
     const harnesses = await this.migrateLegacyReviewerRouting(base);
     const projectMeta = readProjectMeta(base);
     const routing = projectMeta.routing ?? DEFAULT_PROJECT_ROUTING;
     const { codeRoot } = await ensureTaskWorktreeMounted(base, opts.taskId);
+    opts.summarySignal?.throwIfAborted();
     const task = readTaskState(base, opts.taskId);
 
     const requestedTarget = opts.runnerOverride ?? (
@@ -722,6 +995,7 @@ export class HubExecutor {
 
     const targetHarnessInfo = harnesses.find((h) => h.id === target.harness);
     const runId = makeRunId();
+    if (opts.summarizeToken) this.summaryRunIds.set(opts.summarizeToken, runId);
     const dispatchSeq = ++this.dispatchSeqCounter;
     const runsDir = taskRunsDir(base, opts.taskId);
     fs.mkdirSync(runsDir, { recursive: true });
@@ -737,7 +1011,9 @@ export class HubExecutor {
       : providerSessionBucketKeys(sessionScope, target, harnesses)
           .map((key) => task.providerSessions[key])
           .find((cursor) => Boolean(cursor));
-    const canResume = Boolean(existingCursor?.healthy && existingCursor.sessionId && opts.action !== "review");
+    const canResume = Boolean(
+      existingCursor?.healthy && existingCursor.sessionId && opts.action !== "review" && opts.action !== "summarize",
+    );
     const handoffMode: RunHandoffMode = canResume
       ? "native_resume"
       : task.runs.length === 0
@@ -753,7 +1029,27 @@ export class HubExecutor {
     // Build focused v7 prompt.
     let prompt = "";
     let codeTreeBefore: string | null = null;
-    if (opts.action === "review") {
+    if (opts.action === "summarize") {
+      const diffRes = await getTaskDiff(base, opts.taskId);
+      codeTreeBefore = diffRes.observation.fingerprint;
+      const recentCommitSubjects = await listRecentCommitSubjects(
+        codeRoot,
+        diffRes.baseBranch ?? "HEAD",
+        20,
+      ).catch(() => []);
+      prompt = buildDeliverySummaryPrompt({
+        projectRoot: base,
+        codeRoot,
+        task,
+        diffText: diffRes.observation.diff,
+        changedFiles: diffRes.observation.files.map((f) => f.path),
+        diffStats: diffRes.diffStats,
+        baselineHead: diffRes.observation.baselineHead,
+        codeTreeHash: codeTreeBefore,
+        recentCommitSubjects,
+        outputLanguage,
+      });
+    } else if (opts.action === "review") {
       const diffRes = await getTaskDiff(base, opts.taskId);
       codeTreeBefore = diffRes.observation.fingerprint;
       prompt = buildReviewPrompt({
@@ -798,8 +1094,13 @@ export class HubExecutor {
       });
     }
 
-    // Write bounded handoff snapshot for auditability.
-    atomicWriteFile(taskHandoffPath(base, opts.taskId), clipHeadTailUtf8(prompt, 4096, 4096).text);
+    opts.summarySignal?.throwIfAborted();
+
+    // Write bounded handoff snapshot for auditability. Summarize runs must not
+    // overwrite the task's real handoff snapshot (context snapshot still written).
+    if (opts.action !== "summarize") {
+      atomicWriteFile(taskHandoffPath(base, opts.taskId), clipHeadTailUtf8(prompt, 4096, 4096).text);
+    }
     atomicWriteJson(contextPath, {
       schemaVersion: 1,
       runId,
@@ -825,9 +1126,11 @@ export class HubExecutor {
     });
 
     const isReview = opts.action === "review";
+    const isSummarize = opts.action === "summarize";
+    const isReadOnlyAction = isReview || isSummarize;
     const isPlan = opts.action === "plan";
-    const permissionPolicy: RunPermissionPolicy = isReview ? "active_review" : "write";
-    const lockMode = isReview ? "read" : "write";
+    const permissionPolicy: RunPermissionPolicy = isReadOnlyAction ? "active_review" : "write";
+    const lockMode = isReadOnlyAction ? "read" : "write";
     const lockLease = acquireCodeRootLock(codeRoot, lockMode, { kind: `run:${opts.action}`, taskId: opts.taskId, runId });
 
     const built = buildHarnessCommand(target, {
@@ -853,8 +1156,8 @@ export class HubExecutor {
     const driverPlan = this.driverRegistry.resolve(resolveCtx);
     const driver = driverPlan.driver;
     // Plan needs writable task data but read-only code, even when a driver can sandbox itself.
-    const nativeReadOnlyReview = isReview && driverPlan.capabilities.osSandbox === "native";
-    const wantsHubSandbox = isPlan || (isReview && !nativeReadOnlyReview);
+    const nativeReadOnlyReview = isReadOnlyAction && driverPlan.capabilities.osSandbox === "native";
+    const wantsHubSandbox = isPlan || (isReadOnlyAction && !nativeReadOnlyReview);
     const sandboxed = wantsHubSandbox
       ? wrapSpawnWithOsSandbox(driverPlan.spawn, {
           readOnly: true,
@@ -904,6 +1207,16 @@ export class HubExecutor {
       ...(opts.parentRunId ? { parentRunId: opts.parentRunId } : {}),
     };
     await upsertTaskRun(base, opts.taskId, initialRunRecord);
+    if (opts.summarySignal?.aborted) {
+      lockLease.release();
+      await upsertTaskRun(base, opts.taskId, {
+        ...initialRunRecord,
+        status: "failed",
+        endedAt: Date.now(),
+        errorSummary: "运行超时",
+      });
+      opts.summarySignal.throwIfAborted();
+    }
 
     const handle: LiveRunHandle = {
       runId,
@@ -1066,14 +1379,15 @@ export class HubExecutor {
     handle.session = session;
 
     // Idle timeout watchdog (paused while waiting for a reply to an agent question).
-    let timedOut = false;
+    let idleTimedOut = false;
+    const isTimedOut = () => idleTimedOut || opts.summarySignal?.aborted === true;
     const watchdog = setInterval(() => {
       if (handle.waitingElicitationCount > 0) {
         lastActivityAt = Date.now();
         return;
       }
       if (Date.now() - lastActivityAt > DEFAULT_IDLE_TIMEOUT_MS) {
-        timedOut = true;
+        idleTimedOut = true;
         appendLog("\n[timeout] 运行长时间无输出，已自动终止\n");
         killProcessGroup(child);
       }
@@ -1091,6 +1405,7 @@ export class HubExecutor {
         const endedAt = Date.now();
         const durationMs = Math.max(0, endedAt - startedAt);
         const exitCode = driverResult.exitCode;
+        const timedOut = isTimedOut();
         const rateLimited = !handle.cancelled && detectRateLimitOrQuotaError(handle.rawLog, exitCode);
         const succeeded = !handle.cancelled && !timedOut && !spawnErrorMsg && exitCode === 0 && !rateLimited;
         const status: AgentRunRecord["status"] = handle.cancelled ? "cancelled" : succeeded ? "succeeded" : "failed";
@@ -1208,7 +1523,7 @@ export class HubExecutor {
               rpcStdio: driver.id !== "headless_cli",
               disableRpcStdio: opts.disableRpcStdio,
               cancelled: handle.cancelled,
-              timedOut,
+              timedOut: isTimedOut(),
               spawnErr: spawnErrorMsg,
               exitCode,
               handshakeFailed: driverResult.handshakeFailed,
@@ -1216,12 +1531,19 @@ export class HubExecutor {
           ) {
             this.clearPipelinePhase(base, opts.taskId, runId);
             this.emit({ type: "run.ended", root: base, taskId: opts.taskId, run: finalRecord });
-            await this.startRunInternal({
-              ...opts,
-              runnerOverride: target,
-              disableRpcStdio: true,
-              parentRunId: runId,
-            });
+            try {
+              await this.startRunInternal({
+                ...opts,
+                runnerOverride: target,
+                disableRpcStdio: true,
+                parentRunId: runId,
+              });
+            } catch (err) {
+              // The summary deadline can expire while preparing the successor.
+              if (!opts.summarySignal?.aborted || err !== opts.summarySignal.reason) throw err;
+              this.pipelineBusyTasks.delete(taskKey);
+              await this.drainNextQueuedTurn(base, opts.taskId);
+            }
             return;
           }
 
@@ -1231,9 +1553,17 @@ export class HubExecutor {
             (succeeded ? "已完成本轮处理。" : errorSummary || "执行失败。");
           const stepsSummary = summarizeTraceSteps(handle.traceEvents);
 
-          // Persist conversation reply message.
+          // Persist conversation reply message. Summarize runs are one-shot read-only
+          // extractions: they never append a task message (see cursor guard below).
           let latestMessageId: string | undefined;
-          if (opts.action === "review" && succeeded) {
+          if (opts.action === "summarize") {
+            this.resolveSummaryWaiter(opts.summarizeToken, {
+              succeeded,
+              replyText: finalReply,
+              ...(timedOut ? { timedOut: true, reason: "timeout" } : {}),
+              ...(!succeeded && errorSummary ? { reason: errorSummary } : {}),
+            });
+          } else if (opts.action === "review" && succeeded) {
             const insp = await inspectTaskWorktree(base, opts.taskId, { syncIndex: true });
             const report = parseReviewReportFromReply({
               replyText: finalReply,
@@ -1271,8 +1601,11 @@ export class HubExecutor {
             latestMessageId = message.id;
           }
 
-          // Persist WB-26 provider session cursor on success.
-          if (succeeded && capturedSessionId) {
+          // Persist WB-26 provider session cursor on success. Summarize runs must not
+          // move the provider cursor nor leave an attention warning on failure.
+          if (opts.action === "summarize") {
+            // Intentionally skipped: one-shot runs have no conversation to sync.
+          } else if (succeeded && capturedSessionId) {
             await updateTaskProviderSession(base, opts.taskId, bucketKey, {
               harness: target.harness,
               model: target.model,
@@ -1392,7 +1725,15 @@ export class HubExecutor {
           endedAt: handle.endedAt,
           errorSummary: msg,
         }).catch(() => {});
-        await updateTaskMeta(base, opts.taskId, { attentionReason: msg }).catch(() => {});
+        if (opts.action === "summarize") {
+          this.resolveSummaryWaiter(opts.summarizeToken, {
+            succeeded: false,
+            replyText: "",
+            reason: msg,
+          });
+        } else {
+          await updateTaskMeta(base, opts.taskId, { attentionReason: msg }).catch(() => {});
+        }
         this.emit({ type: "task.updated", root: base, taskId: opts.taskId });
       });
 
@@ -1400,6 +1741,11 @@ export class HubExecutor {
   }
 
   private async drainNextQueuedTurn(root: string, taskId: string): Promise<void> {
+    // Another run for this task is still starting or running (e.g. a
+    // summarize holding the read lock): leave the queued turn in place for
+    // that run's completion to drain. Dequeuing now would dispatch a write
+    // run that fails on the code-root lock and silently lose the request.
+    if (this.isTaskBusy(root, taskId)) return;
     const { turn } = await dequeueTurn(root, taskId);
     if (!turn) return;
     this.emit({ type: "task.updated", root, taskId });

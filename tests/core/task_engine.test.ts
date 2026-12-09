@@ -256,6 +256,83 @@ describe("Workbench v7 Core Task Engine & Worktree Lifecycle", () => {
     expect(JSON.parse(fs.readFileSync(projectFile, "utf8")).routing).toEqual({ reviewer: chosen });
   });
 
+  test("merges routing.summarizer/reviewer patches field-by-field without discarding the other", async () => {
+    const { repoRoot } = makeTempGitRepo();
+    const projectFile = path.join(repoRoot, ".workbench", "project.json");
+    const reviewer = { harness: "agy", model: "review-model", reasoningEffort: "high" } as const;
+    const summarizer = { harness: "codex", model: "summary-model", reasoningEffort: "low" } as const;
+    await initProject(repoRoot, { routing: { reviewer } });
+
+    // Patching only summarizer keeps the saved reviewer.
+    await updateProjectConfig(repoRoot, { routing: { summarizer } });
+    expect(JSON.parse(fs.readFileSync(projectFile, "utf8")).routing).toEqual({ reviewer, summarizer });
+    expect(readProjectMeta(repoRoot).routing).toEqual({ reviewer, summarizer });
+
+    // Patching only reviewer keeps the saved summarizer.
+    const nextReviewer = { harness: "opencode", model: "other-reviewer" } as const;
+    await updateProjectConfig(repoRoot, { routing: { reviewer: nextReviewer } });
+    expect(JSON.parse(fs.readFileSync(projectFile, "utf8")).routing).toEqual({ reviewer: nextReviewer, summarizer });
+  });
+
+  test("preserves routing.summarizer across legacy reviewer migration writes", async () => {
+    const { repoRoot } = makeTempGitRepo();
+    const project = await initProject(repoRoot);
+    const projectFile = path.join(repoRoot, ".workbench", "project.json");
+    const summarizer = { harness: "codex", model: "summary-model" } as const;
+    const legacyRouting = {
+      reviewer: {
+        primary: { harness: "agy", model: "gemini-4-argon" },
+        fallbacks: [{ harness: "codex", model: "codex-auto-review" }],
+      },
+      summarizer,
+    };
+    fs.writeFileSync(projectFile, JSON.stringify({ ...project, routing: legacyRouting }));
+
+    // Reads collapse the legacy reviewer but keep the summarizer.
+    expect(readProjectMeta(repoRoot).routing?.summarizer).toEqual(summarizer);
+
+    // The fresh-install migration path rewrites routing as a single reviewer and must keep summarizer.
+    const reviewer = { harness: "codex", model: "codex-auto-review" } as const;
+    await updateProjectConfig(
+      repoRoot,
+      { routing: legacyRouting },
+      { freshInstalledHarnesses: new Set(["codex"] as never) },
+    );
+    expect(JSON.parse(fs.readFileSync(projectFile, "utf8")).routing).toEqual({ reviewer, summarizer });
+  });
+
+  test("keeps the raw legacy reviewer (with fallbacks) when only summarizer is patched", async () => {
+    const { repoRoot } = makeTempGitRepo();
+    const project = await initProject(repoRoot);
+    const projectFile = path.join(repoRoot, ".workbench", "project.json");
+    const legacyReviewer = {
+      primary: { harness: "agy", model: "gemini-4-argon" },
+      fallbacks: [{ harness: "codex", model: "codex-auto-review" }],
+    } as const;
+    fs.writeFileSync(projectFile, JSON.stringify({ ...project, routing: { reviewer: legacyReviewer } }));
+
+    const summarizer = { harness: "codex", model: "summary-model", reasoningEffort: "low" } as const;
+    await updateProjectConfig(repoRoot, { routing: { summarizer } });
+
+    // The on-disk routing must keep the untouched legacy reviewer object intact
+    // (fallbacks included) and only gain the summarizer; rebuilding from the
+    // normalized read view would permanently delete the fallback candidates.
+    expect(JSON.parse(fs.readFileSync(projectFile, "utf8")).routing).toEqual({
+      reviewer: legacyReviewer,
+      summarizer,
+    });
+    // The read view still collapses legacy to its primary, now with summarizer.
+    expect(readProjectMeta(repoRoot).routing).toEqual({ reviewer: legacyReviewer.primary, summarizer });
+
+    // A second summarizer-only patch still preserves the legacy reviewer.
+    const nextSummarizer = { harness: "opencode", model: "summary-2" } as const;
+    await updateProjectConfig(repoRoot, { routing: { summarizer: nextSummarizer } });
+    expect(JSON.parse(fs.readFileSync(projectFile, "utf8")).routing).toEqual({
+      reviewer: legacyReviewer,
+      summarizer: nextSummarizer,
+    });
+  });
+
   test("selects the first installed legacy reviewer without treating the read default as a migration", () => {
     const primary = { harness: "agy", model: "gemini-4-argon" } as const;
     const fallbacks = [

@@ -108,6 +108,8 @@ export type {
   TaskPrLink,
   TaskDeliveryState,
   CascadeSyncItemResult,
+  DeliverySuggestRequest,
+  DeliverySuggestResponse,
 } from "./types/git.ts";
 
 export {

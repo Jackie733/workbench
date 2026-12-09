@@ -148,6 +148,9 @@ export function Composer({
   const canSteer = Boolean(
     activeRun && isRunning
     && activeRun.capabilities?.steerMode && activeRun.capabilities.steerMode !== "none"
+    // One-shot runs (e.g. delivery summarize) are read-only and never persist a
+    // reply, so steering them would silently lose the user's request; queue instead.
+    && (activeRun.action === "turn" || activeRun.action === "plan")
     && (activeRun.action === "plan") === (effectiveMode === "plan"),
   );
 
@@ -405,6 +408,7 @@ export function Composer({
           <ComposerDock
             projectId={projectId}
             taskId={taskId}
+            activeRunAction={isRunning ? activeRun?.action ?? null : null}
             pendingElicitations={pendingElicitations}
             queuedTurns={queuedTurns}
             attachments={draft.attachments}

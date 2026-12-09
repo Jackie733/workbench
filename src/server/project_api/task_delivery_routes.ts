@@ -18,6 +18,7 @@ import {
 import { WorkbenchError } from "../../core/errors.ts";
 import { readBoundedText } from "../../core/fs.ts";
 import { MAX_CHECK_LOG_BYTES } from "../../core/types.ts";
+import { validateModelTarget } from "../../core/validate.ts";
 import { jsonResponse, readBody, type ProjectApiContext } from "./shared.ts";
 
 export async function handleTaskDeliveryRoutes(
@@ -56,6 +57,18 @@ export async function handleTaskDeliveryRoutes(
       throw new WorkbenchError("not_found", "未找到该检查项的原始日志");
     }
     return jsonResponse({ log: readBoundedText(filePath, MAX_CHECK_LOG_BYTES) });
+  }
+
+  if (method === "POST" && sub === "deliver/suggest") {
+    const body = await readBody<{ target?: unknown; force?: boolean }>(req);
+    // An explicitly supplied target that fails validation is a client error (422 via corrupt_record),
+    // never silently downgraded to the fallback chain.
+    const target = body.target !== undefined ? validateModelTarget(body.target, "deliver.suggest.target") : undefined;
+    const res = await ctx.executor.summarizeDelivery(base, taskId, {
+      target,
+      force: body.force === true,
+    });
+    return jsonResponse(res);
   }
 
   if (method === "POST" && sub === "deliver/merge") {

@@ -84,8 +84,12 @@ export {
   type TaskWorktreeInspection,
 } from "./task_worktree.ts";
 
+export { listRecentCommitSubjects } from "./git/commits.ts";
+
 export {
   getTaskDiff,
+  buildFallbackDeliveryText,
+  composePrBody,
   runTaskChecks,
   mergeTaskToMain,
   createTaskPr,

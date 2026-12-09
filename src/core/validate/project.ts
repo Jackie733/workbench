@@ -190,11 +190,21 @@ export function validateProjectRoutingConfig(raw: unknown): RoutingConfig | unde
   if (raw === undefined) return undefined;
   if (!isRecord(raw)) throw new WorkbenchError("corrupt_record", "project.json routing 配置必须是对象");
   assertSafeExtensionKeys(raw, "project.routing");
+  // Optional summarizer is validated whenever present and preserved across legacy reviewer forms.
+  const summarizer =
+    raw.summarizer !== undefined
+      ? { summarizer: validateModelTarget(raw.summarizer, "project.routing.summarizer") }
+      : {};
   if (isLegacyReviewerRouting(raw)) {
     // The primary is the canonical read view, not a decision to drop the saved fallbacks.
-    return { reviewer: parseLegacyReviewer(raw.reviewer).primary };
+    return { reviewer: parseLegacyReviewer(raw.reviewer).primary, ...summarizer };
   }
-  return { reviewer: validateModelTarget(raw.reviewer, "project.routing.reviewer") };
+  // Partial patches are allowed here (reviewer/summarizer validated only when present);
+  // updateProjectConfig guarantees completeness after field-level merging.
+  return {
+    ...(raw.reviewer !== undefined ? { reviewer: validateModelTarget(raw.reviewer, "project.routing.reviewer") } : {}),
+    ...summarizer,
+  } as RoutingConfig;
 }
 
 export function validateProjectMetadata(raw: unknown): ProjectMetadata {
