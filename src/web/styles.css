@@ -782,6 +782,44 @@ body:has(.right-panel-resizer[data-dragging]) {
   padding: 1px 0 1px 9px;
   border-left: 1px solid color-mix(in srgb, var(--foreground) 9%, transparent);
 }
+/* 执行记录树状线条（回归 v6 timeline-rail）：单根竖线串联各运行节点，行间仅淡分隔线，不再逐条描框 */
+.run-tree {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  margin-left: 6px;
+  padding-left: 18px;
+  border-left: 1px solid var(--border);
+}
+.run-tree-item { position: relative; padding: 9px 0; border-top: 1px solid color-mix(in srgb, var(--border) 65%, transparent); }
+.run-tree-item:first-child { border-top: 0; padding-top: 5px; }
+.run-tree-dot {
+  position: absolute;
+  left: -22px;
+  top: 15px;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--background);
+  border: 1.5px solid var(--muted);
+  flex-shrink: 0;
+}
+.run-tree-item:first-child .run-tree-dot { top: 11px; }
+.run-tree-dot[data-status="succeeded"] { border-color: var(--success); background: var(--success); }
+.run-tree-dot[data-status="failed"] { border-color: var(--danger); background: var(--danger); }
+.run-tree-dot[data-status="running"] { border-color: var(--accent); background: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.run-tree-log {
+  margin: 8px 0 2px;
+  padding: 8px 10px;
+  border: 0;
+  border-left: 1px solid color-mix(in srgb, var(--foreground) 14%, transparent);
+  border-radius: 0 8px 8px 0;
+  background: color-mix(in srgb, var(--foreground) 3%, transparent);
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+}
 .sb-tree-req-group { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .sb-req-stage-inline { margin-top: 0; font-size: var(--fs-meta); color: var(--muted); }
 .sb-thread-list {

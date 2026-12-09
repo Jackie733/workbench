@@ -617,40 +617,49 @@ export function RightPanel() {
               {state.runs.length === 0 ? (
                 <div className="py-6 text-center text-xs text-muted-foreground">暂无运行记录</div>
               ) : (
-                [...state.runs].reverse().map((run) => (
-                  <Card key={run.id} className="rounded-xl">
-                    <CardPanel className="p-2.5 text-xs">
-                      <button
-                        type="button"
-                        onClick={() => void toggleRunLog(run.id)}
-                        className="flex w-full items-center justify-between gap-2 text-left"
-                      >
-                        <div className="flex min-w-0 items-center gap-2">
-                          <Badge
-                            size="sm"
-                            variant={
-                              run.status === "succeeded" ? "success" : run.status === "failed" ? "error" : "secondary"
-                            }
-                          >
-                            {run.action}
-                          </Badge>
-                          <span className="truncate font-mono text-[11px]">
-                            {run.harness}/{run.effectiveModel || run.model}
-                          </span>
-                        </div>
-                        <div className="flex shrink-0 items-center gap-2 text-[11px] text-muted-foreground tabular-nums">
-                          <span>{(run.durationMs / 1000).toFixed(1)}s</span>
-                          {run.usage?.totalTokens ? <span>{Math.round(run.usage.totalTokens / 1000)}k tok</span> : null}
-                        </div>
-                      </button>
-                      {openRunLogId === run.id && (
-                        <pre className="mt-2 max-h-60 overflow-auto rounded-lg border border-border/60 bg-muted/40 p-2 font-mono text-[11px] whitespace-pre-wrap">
-                          {runLogs[run.id] ?? "加载日志..."}
-                        </pre>
-                      )}
-                    </CardPanel>
-                  </Card>
-                ))
+                <div className="run-tree" data-testid="run-tree">
+                  {[...state.runs].reverse().map((run) => {
+                    const expanded = openRunLogId === run.id;
+                    return (
+                      <div key={run.id} className="run-tree-item text-xs" data-testid={`run-tree-row-${run.id}`}>
+                        <span className="run-tree-dot" data-status={run.status} aria-hidden="true" />
+                        <button
+                          type="button"
+                          aria-expanded={expanded}
+                          onClick={() => void toggleRunLog(run.id)}
+                          className="flex w-full items-center justify-between gap-2 text-left"
+                        >
+                          <div className="flex min-w-0 items-center gap-2">
+                            <Badge
+                              size="sm"
+                              variant={
+                                run.status === "succeeded" ? "success" : run.status === "failed" ? "error" : "secondary"
+                              }
+                            >
+                              {run.action}
+                            </Badge>
+                            <span className="truncate font-mono text-[11px]">
+                              {run.harness}/{run.effectiveModel || run.model}
+                            </span>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-2 text-[11px] text-muted-foreground tabular-nums">
+                            <span>{(run.durationMs / 1000).toFixed(1)}s</span>
+                            {run.usage?.totalTokens ? <span>{Math.round(run.usage.totalTokens / 1000)}k tok</span> : null}
+                            <ChevronDown
+                              className={`size-3.5 shrink-0 transition-transform ${expanded ? "rotate-180" : ""}`}
+                              aria-hidden="true"
+                            />
+                          </div>
+                        </button>
+                        {expanded && (
+                          <pre className="run-tree-log max-h-60 overflow-auto">
+                            {runLogs[run.id] ?? "加载日志..."}
+                          </pre>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
               )}
             </div>
           )}
