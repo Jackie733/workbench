@@ -5,6 +5,12 @@ import type {
   TaskFileMention,
   TaskInteractionMode,
 } from "../../core/types.ts";
+import { validatePlanQuote, type PlanQuoteValidation } from "../lib/planQuotes.ts";
+
+export interface PlanQuoteDraft {
+  id: string;
+  text: string;
+}
 
 export interface TaskComposerDraft {
   text: string;
@@ -14,6 +20,7 @@ export interface TaskComposerDraft {
   attachments: AttachmentMeta[];
   mentions: TaskFileMention[];
   skillName: string | null;
+  planQuotes: PlanQuoteDraft[];
 }
 
 export const EMPTY_DRAFT: TaskComposerDraft = {
@@ -24,7 +31,18 @@ export const EMPTY_DRAFT: TaskComposerDraft = {
   attachments: [],
   mentions: [],
   skillName: null,
+  planQuotes: [],
 };
+
+export interface ClearAfterSendSnapshot {
+  text: string;
+  attachmentIds: string[];
+  mentions: TaskFileMention[];
+  planQuoteIds: string[];
+  skillName: string | null;
+}
+
+export type AddPlanQuoteResult = PlanQuoteValidation | { ok: true; quote: PlanQuoteDraft };
 
 interface DraftStoreState {
   draftsByKey: Record<string, TaskComposerDraft>;
@@ -34,7 +52,15 @@ interface DraftStoreState {
   removeMention: (key: string, path: string) => void;
   addAttachments: (key: string, items: AttachmentMeta[]) => void;
   removeAttachment: (key: string, id: string) => void;
-  clearAfterSend: (key: string) => void;
+  addPlanQuote: (key: string, text: string) => AddPlanQuoteResult;
+  removePlanQuote: (key: string, id: string) => void;
+  clearAfterSend: (key: string, snapshot?: ClearAfterSendSnapshot) => void;
+}
+
+function newQuoteId(): string {
+  const cryptoObj = globalThis.crypto as Crypto | undefined;
+  if (cryptoObj && typeof cryptoObj.randomUUID === "function") return cryptoObj.randomUUID();
+  return `quote-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
 export const useDraftStore = create<DraftStoreState>((set, get) => ({
@@ -92,18 +118,67 @@ export const useDraftStore = create<DraftStoreState>((set, get) => ({
         },
       };
     }),
-  clearAfterSend: (key) =>
+  addPlanQuote: (key, text) => {
+    const prev = get().draftsByKey[key] ?? EMPTY_DRAFT;
+    const validation = validatePlanQuote(prev.planQuotes ?? [], text);
+    if (!validation.ok) return validation;
+    const quote: PlanQuoteDraft = { id: newQuoteId(), text: validation.text };
+    set((s) => {
+      const current = s.draftsByKey[key] ?? EMPTY_DRAFT;
+      // Re-validate against the latest state so a quote added concurrently is not silently lost.
+      const again = validatePlanQuote(current.planQuotes ?? [], validation.text);
+      if (!again.ok) return s;
+      return {
+        draftsByKey: {
+          ...s.draftsByKey,
+          [key]: { ...current, planQuotes: [...(current.planQuotes ?? []), quote] },
+        },
+      };
+    });
+    return { ok: true, quote };
+  },
+  removePlanQuote: (key, id) =>
     set((s) => {
       const prev = s.draftsByKey[key] ?? EMPTY_DRAFT;
       return {
         draftsByKey: {
           ...s.draftsByKey,
+          [key]: { ...prev, planQuotes: (prev.planQuotes ?? []).filter((q) => q.id !== id) },
+        },
+      };
+    }),
+  clearAfterSend: (key, snapshot) =>
+    set((s) => {
+      const prev = s.draftsByKey[key] ?? EMPTY_DRAFT;
+      if (!snapshot) {
+        return {
+          draftsByKey: {
+            ...s.draftsByKey,
+            [key]: {
+              ...prev,
+              text: "",
+              attachments: [],
+              mentions: [],
+              skillName: null,
+              planQuotes: [],
+            },
+          },
+        };
+      }
+      const sentAttachmentIds = new Set(snapshot.attachmentIds);
+      const sentMentionKeys = new Set(snapshot.mentions.map((m) => `${m.path}:${m.startLine ?? ""}`));
+      const sentQuoteIds = new Set(snapshot.planQuoteIds);
+      return {
+        draftsByKey: {
+          ...s.draftsByKey,
           [key]: {
             ...prev,
-            text: "",
-            attachments: [],
-            mentions: [],
-            skillName: null,
+            // Only clear the text that was actually sent; keep anything typed while in flight.
+            text: prev.text === snapshot.text ? "" : prev.text,
+            attachments: prev.attachments.filter((a) => !sentAttachmentIds.has(a.id)),
+            mentions: prev.mentions.filter((m) => !sentMentionKeys.has(`${m.path}:${m.startLine ?? ""}`)),
+            skillName: prev.skillName === snapshot.skillName ? null : prev.skillName,
+            planQuotes: (prev.planQuotes ?? []).filter((q) => !sentQuoteIds.has(q.id)),
           },
         },
       };

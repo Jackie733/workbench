@@ -32,7 +32,8 @@ import {
 } from "../../lib/models.ts";
 import { resolveModelVendor } from "../../lib/modelVendor.ts";
 import { invalidateProjectTasks, useHubStateQuery, useProjectQuery, useTaskFilesQuery } from "../../queries.ts";
-import { EMPTY_DRAFT, useDraftStore } from "../../stores/draftStore.ts";
+import { getIncompatibleSlashCommand, serializePlanQuotes } from "../../lib/planQuotes.ts";
+import { EMPTY_DRAFT, useDraftStore, type ClearAfterSendSnapshot } from "../../stores/draftStore.ts";
 import { useLastModelStore } from "../../stores/lastModelStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
 import { Button } from "../ui/button.tsx";
@@ -106,6 +107,7 @@ export function Composer({
   const addAttachments = useDraftStore((s) => s.addAttachments);
   const removeAttachment = useDraftStore((s) => s.removeAttachment);
   const clearAfterSend = useDraftStore((s) => s.clearAfterSend);
+  const removePlanQuote = useDraftStore((s) => s.removePlanQuote);
 
   const selectTask = useUiStore((s) => s.selectTask);
   const showToast = useUiStore((s) => s.showToast);
@@ -209,8 +211,25 @@ export function Composer({
   };
 
   const submitMessage = async (opts: { dispatch?: "send" | "steer" | "queue"; stayNewAfterCreate?: boolean } = {}) => {
-    const text = draft.text.trim();
-    if (!text || submitting || taskClosed) return;
+    const userText = draft.text.trim();
+    if (!userText || submitting || taskClosed) return;
+    const planQuotes = [...(draft.planQuotes ?? [])];
+    const incompatible = planQuotes.length > 0 ? getIncompatibleSlashCommand(userText) : null;
+    if (incompatible) {
+      showToast(
+        `/${incompatible} 不支持携带计划引用：计划引用请使用普通消息或 /plan，或先移除引用`,
+        "error",
+      );
+      return;
+    }
+    const text = serializePlanQuotes(userText, planQuotes);
+    const clearSnapshot: ClearAfterSendSnapshot = {
+      text: draft.text,
+      attachmentIds: draft.attachments.map((a) => a.id),
+      mentions: [...draft.mentions],
+      planQuoteIds: planQuotes.map((q) => q.id),
+      skillName: draft.skillName,
+    };
     setSubmitting(true);
     try {
       const stagedAttachmentIds = draft.attachments.map((a) => a.id);
@@ -229,7 +248,7 @@ export function Composer({
           },
           projectId,
         );
-        clearAfterSend(draftKey);
+        clearAfterSend(draftKey, clearSnapshot);
         // The blank-canvas draft is reused by later new tasks: drop its one-off override so
         // they follow the project's latest remembered model instead of this task's stale pick.
         patchDraft(draftKey, { runnerOverride: null });
@@ -254,7 +273,7 @@ export function Composer({
           },
           projectId,
         );
-        clearAfterSend(draftKey);
+        clearAfterSend(draftKey, clearSnapshot);
         invalidateProjectTasks(projectId, taskId);
         if (res.result.kind === "queued") {
           showToast("已加入待发队列，本轮结束后自动执行", "info");
@@ -422,9 +441,11 @@ export function Composer({
             attachments={draft.attachments}
             mentions={draft.mentions}
             skillName={draft.skillName}
+            planQuotes={draft.planQuotes ?? []}
             onRemoveAttachment={(id) => removeAttachment(draftKey, id)}
             onRemoveMention={(fp) => removeMention(draftKey, fp)}
             onClearSkill={() => patchDraft(draftKey, { skillName: null })}
+            onRemovePlanQuote={(id) => removePlanQuote(draftKey, id)}
           />
 
           {/* Layer 2: coss ScrollArea Auto-growing Textarea */}

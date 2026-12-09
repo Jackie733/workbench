@@ -47,7 +47,7 @@ import { Menu, MenuGroup, MenuGroupLabel, MenuItem, MenuPopup, MenuSeparator, Me
 import { ScrollArea } from "../ui/scroll-area.tsx";
 import { Tabs, TabsList, TabsTab } from "../ui/tabs.tsx";
 import { Textarea } from "../ui/textarea.tsx";
-import { MarkdownContent } from "./MarkdownContent.tsx";
+import { PlanDocumentPreview } from "./PlanDocumentPreview.tsx";
 import { ModelTargetSettings } from "./ReviewerModelSettings.tsx";
 import { TaskDiffView } from "./TaskDiffView.tsx";
 import { WorkbenchPanel } from "./WorkbenchPanel.tsx";
@@ -161,6 +161,7 @@ export function RightPanel() {
   const showToast = useUiStore((s) => s.showToast);
 
   const addMention = useDraftStore((s) => s.addMention);
+  const addPlanQuote = useDraftStore((s) => s.addPlanQuote);
 
   const enabled = rightPanelOpen && Boolean(selectedTaskId);
   const { data: projectData } = useProjectQuery(activeProjectId, enabled);
@@ -724,7 +725,19 @@ export function RightPanel() {
                   className="font-mono text-xs leading-relaxed"
                 />
               ) : (
-                <MarkdownContent content={detail.planMarkdown ?? ""} />
+                <PlanDocumentPreview
+                  content={detail.planMarkdown ?? ""}
+                  identity={`${activeProjectId}/${selectedTaskId}/${detail.planMarkdown ?? ""}`}
+                  disabled={isClosed}
+                  onAddQuote={(text) => {
+                    const res = addPlanQuote(selectedTaskId, text);
+                    if (!res.ok) {
+                      showToast(res.message, "error");
+                      return false;
+                    }
+                    return true;
+                  }}
+                />
               )}
             </div>
           )}

@@ -12,6 +12,7 @@ import {
   getTaskDiff,
   initProject,
   recordTaskReview,
+  saveTaskPlan,
   updateProjectConfig,
 } from "../../src/core/engine.ts";
 import { HubExecutor } from "../../src/hub/executor.ts";
@@ -181,6 +182,15 @@ async function waitForCompletedTaskRuns(repoRoot: string, count: number) {
     await new Promise((resolve) => setTimeout(resolve, 40));
   }
   throw new Error(`Timed out waiting for ${count} task(s) with completed runs`);
+}
+
+async function waitForCondition(check: () => boolean, timeout = 5_000) {
+  const deadline = Date.now() + timeout;
+  while (Date.now() < deadline) {
+    if (check()) return;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  throw new Error("Timed out waiting for condition");
 }
 
 afterEach(() => {
@@ -2969,6 +2979,587 @@ describe("Workbench v7 Browser E2E", () => {
       expect(spawnedTargets.at(-1)).toEqual({ harness: "codex", model: "gpt-6.2-sol", reasoningEffort: "medium" });
       expect(pageErrors).toEqual([]);
     } finally {
+      await browser.close();
+    }
+  }, 60_000);
+
+  runTest("keeps plan quoting available during streamed chat scrolling and dismisses it for plan scrolling", async () => {
+    const repoRoot = makeTempGitRepo();
+    await initProject(repoRoot, { automation: { autoCheck: false, autoHeal: false, autoReview: false } });
+    const task = await seedLongConversation(repoRoot, "Streaming plan quotes", "PLAN-STREAM-HISTORY");
+    const marker = "流式回复期间仍然可以引用 PLAN-STREAM-QUOTE";
+    const codeMarker = "PLAN_STREAM_CODE";
+    await saveTaskPlan(
+      repoRoot,
+      task.id,
+      `# 流式引用计划\n\n${marker}\n\n\`\`\`ts\nconst ${codeMarker} = "${"long-code-".repeat(50)}";\n\`\`\`\n\n` +
+        Array.from({ length: 40 }, (_, i) => `计划段落 ${i}，用于验证面板滚动。`).join("\n\n"),
+    );
+
+    const stream = Promise.withResolvers<(text: string) => void>();
+    const finish = Promise.withResolvers<void>();
+    const capabilities = { steerMode: "native_mid_turn", tokenStreaming: true, nativeResume: true } as const;
+    const mockDriver: HarnessRunDriver = {
+      id: "headless_cli",
+      canHandle: () => true,
+      resolveSpawn: () => ({ command: "true", args: [], displayCommand: "mock", stdioPipe: false }),
+      capabilities: () => capabilities,
+      attach: (_child, options) => {
+        stream.resolve((text) => options.onDelta("text", text));
+        return {
+          driverId: "headless_cli",
+          capabilities,
+          done: finish.promise.then(() => {
+            options.onReplyText("流式回复结束。");
+            return { exitCode: 0 };
+          }),
+          cancel: finish.resolve,
+          steer: async () => ({ accepted: true, mode: "native_mid_turn" }),
+          flush: () => {},
+          readReplyTail: () => "",
+        };
+      },
+    };
+    const server = await startWorkbenchServer({
+      root: repoRoot,
+      port: 0,
+      writeDiscovery: false,
+      hubMode: false,
+      executor: new HubExecutor({ initialHarnesses: [], driverRegistry: new RunDriverRegistry([mockDriver]) }),
+    });
+    handles.push(server);
+    const puppeteer = (await import(browserEnv!.puppeteerPath)).default;
+    const browser = await puppeteer.launch({
+      executablePath: browserEnv!.chromePath,
+      headless: browserEnv!.headless,
+      args: ["--no-sandbox", "--disable-setuid-sandbox"],
+    });
+    try {
+      const page: Page = await browser.newPage();
+      const pageErrors: string[] = [];
+      page.on("pageerror", (err: unknown) => pageErrors.push(err instanceof Error ? err.message : String(err)));
+      await page.setViewport({ width: 1600, height: 900 });
+      await page.goto(server.url, { waitUntil: "networkidle0" });
+      await page.click(`[data-testid="sidebar-task-${task.id}"]`);
+      await page.type('[data-testid="composer-input"]', "持续输出，期间我要引用计划");
+      await page.click('[data-testid="composer-send-btn"]');
+      await page.waitForSelector('[data-testid="live-run-stream"]');
+      const emit = await stream.promise;
+      emit("开始输出。\n\n");
+      await page.click('[data-testid="header-diff-pill"]');
+      await page.click('[data-testid="right-tab-plan"]');
+      const preview = '[data-testid="plan-document-preview"]';
+      const quoteButton = '[data-testid="plan-quote-add-btn"]';
+      const planViewport = '#wb-right-panel [data-slot="scroll-area-viewport"]';
+      const codeViewport = `${preview} .console-msg-code-scroll [data-slot="scroll-area-viewport"]`;
+      await page.waitForSelector(preview);
+      // Settle the panel transition before capturing fixed-position button coordinates.
+      await page.waitForFunction(() => document.getElementById("wb-right-panel")!.getAnimations().length === 0);
+      await waitForFeedBottom(page);
+
+      const selectText = async (text: string) => {
+        await page.evaluate(({ selector, text }) => {
+          const root = document.querySelector(selector)!;
+          const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+          let node: Node | null;
+          while ((node = walker.nextNode())) {
+            const offset = node.textContent!.indexOf(text);
+            if (offset < 0) continue;
+            const selection = window.getSelection()!;
+            selection.removeAllRanges();
+            selection.setBaseAndExtent(node, offset, node, offset + text.length);
+            return;
+          }
+          throw new Error(`Missing plan text: ${text}`);
+        }, { selector: preview, text });
+        await page.waitForSelector(quoteButton, { visible: true });
+      };
+      await selectText(marker);
+      const buttonBefore = await page.$eval(quoteButton, (el) => {
+        const rect = el.getBoundingClientRect();
+        return { x: rect.x, y: rect.y };
+      });
+      await page.$eval(FEED_VIEWPORT, (el) => {
+        const viewport = el as HTMLElement;
+        viewport.dataset.quoteTestScrolls = "0";
+        viewport.addEventListener("scroll", () => {
+          viewport.dataset.quoteTestScrolls = String(Number(viewport.dataset.quoteTestScrolls) + 1);
+        });
+      });
+
+      // Emit separate real deltas, waiting for layout and a real auto-scroll each time.
+      // The F-4 regression used to remove the quote button on the first feed scroll.
+      for (let i = 0; i < 3; i += 1) {
+        const previousTop = await readFeedScrollTop(page);
+        const tail = `PLAN-STREAM-CHUNK-${i}`;
+        emit("新增流式段落。\n\n".repeat(12) + tail + "\n\n");
+        await page.waitForFunction((text) =>
+          document.querySelector('[data-testid="live-run-stream"]')?.textContent?.includes(text), {}, tail);
+        await waitForFeedBottom(page);
+        await page.waitForFunction(({ selector, top, count }) => {
+          const el = document.querySelector<HTMLElement>(selector)!;
+          return el.scrollTop > top && Number(el.dataset.quoteTestScrolls) > count;
+        }, {}, { selector: FEED_VIEWPORT, top: previousTop, count: i });
+        expect(await page.evaluate(() => window.getSelection()?.toString())).toBe(marker);
+        const buttonAfter = await page.$eval(quoteButton, (el) => {
+          const rect = el.getBoundingClientRect();
+          return { x: rect.x, y: rect.y };
+        });
+        expect(buttonAfter).toEqual(buttonBefore);
+      }
+      await page.click(quoteButton);
+      await page.waitForFunction((text) =>
+        document.querySelector('[data-testid="plan-quote-card"]')?.textContent?.includes(text), {}, marker);
+      // The driver is still running: quoting succeeded without waiting for streaming to finish.
+      expect(await page.$('[data-testid="live-run-stream"]')).not.toBeNull();
+
+      // A nested code viewport really moves selected code, so it must dismiss the button.
+      await selectText(codeMarker);
+      await page.$eval(codeViewport, (el) => new Promise<void>((resolve) => {
+        el.addEventListener("scroll", () => resolve(), { once: true });
+        el.scrollLeft = 80;
+      }));
+      await page.waitForSelector(quoteButton, { hidden: true });
+
+      // The plan's ancestor viewport moves the whole selection and must also dismiss.
+      await selectText(marker);
+      await page.$eval(planViewport, (el) => new Promise<void>((resolve) => {
+        el.addEventListener("scroll", () => resolve(), { once: true });
+        el.scrollTop = 80;
+      }));
+      await page.waitForSelector(quoteButton, { hidden: true });
+      await page.$eval(planViewport, (el) => new Promise<void>((resolve) => {
+        el.addEventListener("scroll", () => resolve(), { once: true });
+        el.scrollTop = 0;
+      }));
+
+      // This app does not normally scroll the page; cover both browser root event targets.
+      for (const target of ["document", "window"]) {
+        await selectText(marker);
+        await page.evaluate((target) => {
+          (target === "document" ? document : window).dispatchEvent(new Event("scroll"));
+        }, target);
+        await page.waitForSelector(quoteButton, { hidden: true });
+      }
+      await selectText(marker);
+      await page.setViewport({ width: 1500, height: 900 });
+      await page.waitForSelector(quoteButton, { hidden: true });
+      expect(await page.$eval('[data-testid="plan-quote-card"]', (el) => el.textContent)).toContain(marker);
+      expect(pageErrors).toEqual([]);
+    } finally {
+      finish.resolve();
+      await browser.close();
+    }
+  }, 60_000);
+
+  runTest("quotes selected plan text into the composer and sends it with the user opinion", async () => {
+    const repoRoot = makeTempGitRepo();
+    await initProject(repoRoot, {
+      name: "PlanQuotes",
+      automation: { autoCheck: false, autoHeal: false, autoReview: false },
+    });
+    const task = await createTask(repoRoot, { title: "Plan quote task" });
+    const marker1 = "后台每 5 秒轮询一次任务状态 PLANQUOTEONE";
+    const marker2 = "失败时需要自动重试并记录日志 PLANQUOTETWO";
+    const markerOld = "旧计划中的约定 PLANQUOTEOLD";
+    const markerNew = "改用事件通知并补充失败恢复 PLANQUOTETHREE";
+    const markerKeyboard = "键盘扩展选区 PLANQUOTEKEY";
+    await saveTaskPlan(
+      repoRoot,
+      task.id,
+      `# 计划标题\n\n${marker1}，并发处理同一任务。\n\n${marker2}，避免重复执行。\n\n${markerOld}，仅作为引用快照。\n`,
+    );
+    await createTaskWorktree(repoRoot, task.id);
+
+    // The driver holds the turn open until the test adds one more quote from the old
+    // plan, then persists an updated plan so the preview refresh can be asserted.
+    let releaseRun: () => void = () => {};
+    const runReleased = new Promise<void>((resolve) => {
+      releaseRun = resolve;
+    });
+    const receivedPrompts: string[] = [];
+
+    const mockDriver: HarnessRunDriver = {
+      id: "headless_cli",
+      canHandle: () => true,
+      resolveSpawn: () => ({ command: "true", args: [], displayCommand: "mock", stdioPipe: false }),
+      capabilities: () => ({ steerMode: "native_mid_turn", tokenStreaming: true, nativeResume: true }),
+      attach: (_child, options) => {
+        receivedPrompts.push(options.prompt);
+        const done = (async () => {
+          await runReleased;
+          await saveTaskPlan(
+            repoRoot,
+            task.id,
+            `# 计划标题（已更新）\n\n${marker1}，并发处理同一任务。\n\n${markerNew}。\n\n${markerKeyboard}。\n`,
+          );
+          options.onReplyText("已按引用更新计划。");
+          return { exitCode: 0 };
+        })();
+        return {
+          driverId: "headless_cli",
+          capabilities: { steerMode: "native_mid_turn", tokenStreaming: true, nativeResume: true },
+          done,
+          cancel: () => {},
+          steer: async () => ({ accepted: true, mode: "native_mid_turn" as const }),
+          flush: () => {},
+          readReplyTail: () => "",
+        };
+      },
+    };
+    const executor = new HubExecutor({ initialHarnesses: [], driverRegistry: new RunDriverRegistry([mockDriver]) });
+    const server = await startWorkbenchServer({
+      root: repoRoot,
+      port: 0,
+      writeDiscovery: false,
+      hubMode: false,
+      executor,
+    });
+    handles.push(server);
+
+    const puppeteer = (await import(browserEnv!.puppeteerPath)).default;
+    const browser = await puppeteer.launch({
+      executablePath: browserEnv!.chromePath,
+      headless: browserEnv!.headless,
+      args: ["--no-sandbox", "--disable-setuid-sandbox"],
+    });
+    const pageErrors: string[] = [];
+    const dispatchBodies: Array<{ text?: string }> = [];
+    try {
+      const page: Page = await browser.newPage();
+      await page.setViewport({ width: 1600, height: 900 });
+      page.on("pageerror", (err: unknown) => pageErrors.push(err instanceof Error ? err.message : String(err)));
+      await page.setRequestInterception(true);
+      page.on("request", (request: HTTPRequest) => {
+        const url = new URL(request.url());
+        if (request.method() === "POST" && url.pathname === `/api/tasks/${task.id}/turns`) {
+          dispatchBodies.push(JSON.parse(request.postData() ?? "{}"));
+        }
+        void request.continue();
+      });
+
+      await page.goto(server.url, { waitUntil: "networkidle0" });
+      await page.click(`[data-testid="sidebar-task-${task.id}"]`);
+      await page.waitForSelector('[data-testid="header-diff-pill"]');
+      await page.click('[data-testid="header-diff-pill"]');
+      await page.click('[data-testid="right-tab-plan"]');
+      await page.waitForFunction(
+        (m: string) => (document.querySelector('[data-testid="plan-document-preview"]')?.textContent ?? "").includes(m),
+        { timeout: 10_000 },
+        marker1,
+      );
+      // Wait for the right panel opening animation to settle so drag coordinates stay valid.
+      await new Promise((resolve) => setTimeout(resolve, 900));
+
+      const quoteBtn = '[data-testid="plan-quote-add-btn"]';
+
+      // Reversed cross-line drag: press at the end of the second paragraph and release
+      // at the start of the first. The quote button must follow the release point (the
+      // top line), not the document end of the normalized range.
+      const reverseDrag = await page.evaluate(
+        ({ topMarker, bottomMarker }: { topMarker: string; bottomMarker: string }) => {
+          const preview = document.querySelector('[data-testid="plan-document-preview"]')!;
+          const rectFor = (marker: string) => {
+            const walker = document.createTreeWalker(preview, NodeFilter.SHOW_TEXT);
+            let node: Node | null;
+            while ((node = walker.nextNode())) {
+              const idx = node.textContent!.indexOf(marker);
+              if (idx >= 0) {
+                const range = document.createRange();
+                range.setStart(node, idx);
+                range.setEnd(node, idx + marker.length);
+                const rect = range.getBoundingClientRect();
+                return {
+                  left: rect.left,
+                  right: rect.right,
+                  top: rect.top,
+                  bottom: rect.bottom,
+                  height: rect.height,
+                };
+              }
+            }
+            throw new Error(`marker not found: ${marker}`);
+          };
+          const top = rectFor(topMarker);
+          const bottom = rectFor(bottomMarker);
+          return {
+            x1: bottom.right - 2,
+            y1: bottom.top + bottom.height / 2,
+            x2: top.left + 2,
+            y2: top.top + top.height / 2,
+            top,
+            bottom,
+          };
+        },
+        { topMarker: marker1, bottomMarker: marker2 },
+      );
+      await page.mouse.move(reverseDrag.x1, reverseDrag.y1);
+      await page.mouse.down();
+      await page.mouse.move(reverseDrag.x2, reverseDrag.y2, { steps: 12 });
+      await page.mouse.up();
+      await page.waitForSelector(quoteBtn, { visible: true, timeout: 5_000 });
+      // The drag started on the lower line, so the selection anchor is the range end.
+      expect(
+        await page.evaluate(() => {
+          const sel = window.getSelection()!;
+          const range = sel.getRangeAt(0);
+          return sel.anchorNode === range.endContainer && sel.anchorOffset === range.endOffset;
+        }),
+      ).toBe(true);
+      const reverseButton = await page.$eval(quoteBtn, (el: Element) => {
+        const rect = el.getBoundingClientRect();
+        return { top: rect.top, bottom: rect.bottom };
+      });
+      // F-3 regression: a bottom-up selection releases at the top line, so the button
+      // must be anchored to the first client rect, above that line. The pre-fix code
+      // used the last rect and floated the button between the two selected lines.
+      expect(reverseButton.bottom).toBeLessThanOrEqual(reverseDrag.top.top);
+      await page.keyboard.press("Escape");
+      await page.waitForFunction(
+        () => !document.querySelector('[data-testid="plan-quote-add-btn"]'),
+        { timeout: 5_000 },
+      );
+
+      // Real mouse drag over the first plan sentence.
+      const dragBox = await page.evaluate((marker: string) => {
+        const preview = document.querySelector('[data-testid="plan-document-preview"]')!;
+        const walker = document.createTreeWalker(preview, NodeFilter.SHOW_TEXT);
+        let node: Node | null;
+        while ((node = walker.nextNode())) {
+          const idx = node.textContent!.indexOf(marker);
+          if (idx >= 0) {
+            const range = document.createRange();
+            range.setStart(node, idx);
+            range.setEnd(node, idx + marker.length);
+            const rect = range.getBoundingClientRect();
+            return { x1: rect.left + 2, x2: rect.right - 2, y: rect.top + rect.height / 2 };
+          }
+        }
+        throw new Error("marker not found");
+      }, marker1);
+      await page.mouse.move(dragBox.x1, dragBox.y);
+      await page.mouse.down();
+      await page.mouse.move(dragBox.x2, dragBox.y, { steps: 12 });
+      await page.mouse.up();
+      await page.waitForSelector(quoteBtn, { visible: true, timeout: 5_000 });
+
+      // Pure icon button: no visible text label, accessible name only.
+      expect(await page.$eval(quoteBtn, (el: Element) => (el.textContent ?? "").trim())).toBe("");
+      expect(await page.$eval(quoteBtn, (el: Element) => el.getAttribute("aria-label"))).toBe("引用到 Composer");
+      await page.click(quoteBtn);
+      await page.waitForFunction(
+        (m: string) => (document.querySelector('[data-testid="plan-quotes"]')?.textContent ?? "").includes(m),
+        { timeout: 5_000 },
+        marker1,
+      );
+      await page.waitForFunction(() => document.activeElement?.id === "wb-composer-input");
+
+      // Second quote via a DOM Range selection.
+      await page.evaluate((marker: string) => {
+        const preview = document.querySelector('[data-testid="plan-document-preview"]')!;
+        const walker = document.createTreeWalker(preview, NodeFilter.SHOW_TEXT);
+        let node: Node | null;
+        while ((node = walker.nextNode())) {
+          const idx = node.textContent!.indexOf(marker);
+          if (idx >= 0) {
+            const range = document.createRange();
+            range.setStart(node, idx);
+            range.setEnd(node, idx + marker.length);
+            const sel = window.getSelection()!;
+            sel.removeAllRanges();
+            sel.addRange(range);
+            return;
+          }
+        }
+        throw new Error("marker2 not found");
+      }, marker2);
+      await page.waitForSelector(quoteBtn, { visible: true, timeout: 5_000 });
+      await page.click(quoteBtn);
+      await page.waitForFunction(
+        () => document.querySelectorAll('[data-testid="plan-quote-card"]').length === 2,
+        { timeout: 5_000 },
+      );
+
+      // Re-selecting the first sentence is a duplicate: toast, still two cards.
+      await page.evaluate((marker: string) => {
+        const preview = document.querySelector('[data-testid="plan-document-preview"]')!;
+        const walker = document.createTreeWalker(preview, NodeFilter.SHOW_TEXT);
+        let node: Node | null;
+        while ((node = walker.nextNode())) {
+          const idx = node.textContent!.indexOf(marker);
+          if (idx >= 0) {
+            const range = document.createRange();
+            range.setStart(node, idx);
+            range.setEnd(node, idx + marker.length);
+            const sel = window.getSelection()!;
+            sel.removeAllRanges();
+            sel.addRange(range);
+            return;
+          }
+        }
+        throw new Error("marker dup not found");
+      }, marker1);
+      await page.waitForSelector(quoteBtn, { visible: true, timeout: 5_000 });
+      await page.click(quoteBtn);
+      await page.waitForFunction(
+        () => (document.body.innerText ?? "").includes("该内容已添加"),
+        { timeout: 5_000 },
+      );
+      expect(await page.$$eval('[data-testid="plan-quote-card"]', (els) => els.length)).toBe(2);
+      await page.keyboard.press("Escape");
+
+      // Quotes alone cannot be sent, and /check with quotes is blocked with a hint.
+      await page.type('[data-testid="composer-input"]', "/check");
+      await page.click('[data-testid="composer-send-btn"]');
+      await page.waitForFunction(
+        () => (document.body.innerText ?? "").includes("先移除引用"),
+        { timeout: 5_000 },
+      );
+      expect(dispatchBodies).toHaveLength(0);
+      await page.click('[data-testid="composer-input"]');
+      await page.keyboard.down("Control");
+      await page.keyboard.press("KeyA");
+      await page.keyboard.up("Control");
+      await page.keyboard.press("Backspace");
+
+      await page.type('[data-testid="composer-input"]', "这里改用事件通知，并补充失败恢复");
+      await page.click('[data-testid="composer-send-btn"]');
+      await waitForCondition(() => receivedPrompts.length === 1);
+
+      // The controlled driver must receive the user's opinion plus both quote snapshots.
+      // The prompt also embeds the current plan, so scope quote assertions to the appended section.
+      const received = receivedPrompts[0] ?? "";
+      expect(received).toContain("这里改用事件通知，并补充失败恢复");
+      expect(received).toContain("### 引用的计划片段");
+      const quotesSection = received.slice(received.indexOf("### 引用的计划片段"));
+      expect(quotesSection).toContain(`> ${marker1}`);
+      expect(quotesSection).toContain(`> ${marker2}`);
+      expect(quotesSection).not.toContain(markerOld);
+      // Successful send clears the submitted quote cards while the turn is in flight.
+      await page.waitForFunction(() => !document.querySelector('[data-testid="plan-quotes"]'), { timeout: 5_000 });
+
+      // Keep one quote from the old plan alive while the agent finishes and rewrites plan.md.
+      await page.evaluate((marker: string) => {
+        const preview = document.querySelector('[data-testid="plan-document-preview"]')!;
+        const walker = document.createTreeWalker(preview, NodeFilter.SHOW_TEXT);
+        let node: Node | null;
+        while ((node = walker.nextNode())) {
+          const idx = node.textContent!.indexOf(marker);
+          if (idx >= 0) {
+            const range = document.createRange();
+            range.setStart(node, idx);
+            range.setEnd(node, idx + marker.length);
+            const sel = window.getSelection()!;
+            sel.removeAllRanges();
+            sel.addRange(range);
+            return;
+          }
+        }
+        throw new Error("old plan marker not found");
+      }, markerOld);
+      await page.waitForSelector(quoteBtn, { visible: true, timeout: 5_000 });
+      await page.click(quoteBtn);
+      await page.waitForFunction(
+        (m: string) => (document.querySelector('[data-testid="plan-quote-card"]')?.textContent ?? "").includes(m),
+        { timeout: 5_000 },
+        markerOld,
+      );
+
+      releaseRun();
+      await page.waitForFunction(
+        () => (document.querySelector('[data-testid="message-feed"]')?.textContent ?? "").includes("已按引用更新计划"),
+        { timeout: 10_000 },
+      );
+      // The updated plan is re-fetched and replaces the preview...
+      await page.waitForFunction(
+        (m: string) =>
+          (document.querySelector('[data-testid="plan-document-preview"]')?.textContent ?? "").includes(m),
+        { timeout: 10_000 },
+        markerNew,
+      );
+      expect(
+        await page.$eval('[data-testid="plan-document-preview"]', (el) => el.textContent ?? ""),
+      ).not.toContain(markerOld);
+      // ...but the quote is a snapshot taken from the old plan, so its card text is unchanged.
+      expect(await page.$eval('[data-testid="plan-quote-card"]', (el) => el.textContent ?? "")).toContain(markerOld);
+
+      // Keyboard selection: start from a caret at the marker and feed real Shift+Arrow
+      // keydowns while growing the range one character per step. Headless Chromium does
+      // not run the native selection command on non-editable content, so the range is
+      // applied explicitly; the key events still exercise the component's keyboard path.
+      await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+      await page.evaluate((marker: string) => {
+        const preview = document.querySelector('[data-testid="plan-document-preview"]')!;
+        const walker = document.createTreeWalker(preview, NodeFilter.SHOW_TEXT);
+        let node: Node | null;
+        while ((node = walker.nextNode())) {
+          const idx = node.textContent!.indexOf(marker);
+          if (idx >= 0) {
+            node.parentElement?.scrollIntoView({ block: "center" });
+            const range = document.createRange();
+            range.setStart(node, idx);
+            range.setEnd(node, idx);
+            const sel = window.getSelection()!;
+            sel.removeAllRanges();
+            sel.addRange(range);
+            return;
+          }
+        }
+        throw new Error("keyboard marker not found");
+      }, markerKeyboard);
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      await page.keyboard.down("Shift");
+      for (let i = 0; i < [...markerKeyboard].length; i += 1) {
+        await page.keyboard.press("ArrowRight");
+        await page.evaluate(
+          ({ marker, length }: { marker: string; length: number }) => {
+            const preview = document.querySelector('[data-testid="plan-document-preview"]')!;
+            const walker = document.createTreeWalker(preview, NodeFilter.SHOW_TEXT);
+            let node: Node | null;
+            while ((node = walker.nextNode())) {
+              const idx = node.textContent!.indexOf(marker);
+              if (idx >= 0) {
+                window.getSelection()!.setBaseAndExtent(node, idx, node, idx + length);
+                return;
+              }
+            }
+            throw new Error("keyboard marker not found while extending");
+          },
+          { marker: markerKeyboard, length: i + 1 },
+        );
+      }
+      await page.keyboard.up("Shift");
+      await page.waitForSelector(quoteBtn, { visible: true, timeout: 5_000 });
+      expect(await page.evaluate(() => window.getSelection()?.toString())).toBe(markerKeyboard);
+      expect(await page.evaluate(() => document.activeElement?.getAttribute("data-testid"))).not.toBe(
+        "plan-quote-add-btn",
+      );
+      await page.keyboard.press("Tab");
+      await page.waitForFunction(
+        () => document.activeElement?.getAttribute("data-testid") === "plan-quote-add-btn",
+        { timeout: 5_000 },
+      );
+      await page.keyboard.press("Enter");
+      await page.waitForFunction(
+        (m: string) =>
+          [...document.querySelectorAll('[data-testid="plan-quote-card"]')].some((el) =>
+            (el.textContent ?? "").includes(m),
+          ),
+        { timeout: 5_000 },
+        markerKeyboard,
+      );
+      // Keyboard-added quote contains the fully extended marker, not the first Shift+Arrow step.
+      expect(await page.$$eval('[data-testid="plan-quote-card"]', (els) => els.length)).toBe(2);
+
+      expect(dispatchBodies).toHaveLength(1);
+      const sent = dispatchBodies[0]!.text ?? "";
+      expect(sent.startsWith("这里改用事件通知，并补充失败恢复")).toBe(true);
+      expect(sent).toContain("### 引用的计划片段");
+      expect(sent).toContain(`> ${marker1}`);
+      expect(sent).toContain(`> ${marker2}`);
+      expect(pageErrors).toEqual([]);
+    } finally {
+      releaseRun();
       await browser.close();
     }
   }, 60_000);

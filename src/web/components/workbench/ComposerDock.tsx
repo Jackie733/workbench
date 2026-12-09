@@ -1,8 +1,10 @@
 import { useState } from "react";
 import {
+  ChevronDown,
   CornerDownRight,
   FileCode2,
   HelpCircle,
+  Quote,
   Sparkles,
   Trash2,
   X,
@@ -22,7 +24,63 @@ import { Button } from "../ui/button.tsx";
 import { ComposerHeader } from "../ui/composer.tsx";
 import { Input } from "../ui/input.tsx";
 import { Label } from "../ui/label.tsx";
+import type { PlanQuoteDraft } from "../../stores/draftStore.ts";
 import { AttachmentPreview } from "./AttachmentPreview.tsx";
+
+function PlanQuoteCard({
+  quote,
+  index,
+  expanded,
+  onToggle,
+  onRemove,
+}: {
+  quote: PlanQuoteDraft;
+  index: number;
+  expanded: boolean;
+  onToggle: () => void;
+  onRemove: () => void;
+}) {
+  return (
+    <div
+      data-testid="plan-quote-card"
+      className="rounded-lg border border-border/60 bg-muted/50 px-2.5 py-2 text-xs"
+    >
+      <div className="flex items-center gap-1.5">
+        <Quote className="size-3.5 shrink-0 text-muted-foreground" />
+        <button
+          type="button"
+          onClick={onToggle}
+          aria-expanded={expanded}
+          className="flex min-w-0 flex-1 items-center gap-1 text-left"
+          title={expanded ? "收起引用" : "展开引用"}
+        >
+          <span className="shrink-0 font-medium text-foreground/90">
+            plan.md · 引用 {index + 1}（选中时的文本）
+          </span>
+          <ChevronDown
+            className={`size-3.5 shrink-0 text-muted-foreground transition-transform ${expanded ? "rotate-180" : ""}`}
+            aria-hidden="true"
+          />
+        </button>
+        <Button
+          type="button"
+          size="icon-xs"
+          variant="ghost"
+          title="移除引用"
+          aria-label="移除引用"
+          onClick={onRemove}
+        >
+          <X className="size-3.5" />
+        </Button>
+      </div>
+      {expanded ? (
+        <pre className="mt-1.5 max-h-40 overflow-auto whitespace-pre-wrap break-words text-foreground/90">{quote.text}</pre>
+      ) : (
+        <div className="mt-1 line-clamp-3 whitespace-pre-wrap break-words text-foreground/80">{quote.text}</div>
+      )}
+    </div>
+  );
+}
 
 function ElicitationCard({
   item,
@@ -112,9 +170,11 @@ export function ComposerDock({
   attachments,
   mentions,
   skillName,
+  planQuotes = [],
   onRemoveAttachment,
   onRemoveMention,
   onClearSkill,
+  onRemovePlanQuote,
 }: {
   projectId: string | null;
   taskId: string | null;
@@ -127,18 +187,22 @@ export function ComposerDock({
   attachments: AttachmentMeta[];
   mentions: TaskFileMention[];
   skillName: string | null;
+  planQuotes?: PlanQuoteDraft[];
   onRemoveAttachment: (id: string) => void;
   onRemoveMention: (path: string) => void;
   onClearSkill: () => void;
+  onRemovePlanQuote?: (id: string) => void;
 }) {
   const showToast = useUiStore((s) => s.showToast);
+  const [expandedQuoteIds, setExpandedQuoteIds] = useState<ReadonlySet<string>>(new Set());
 
   const hasContent =
     pendingElicitations.length > 0 ||
     queuedTurns.length > 0 ||
     attachments.length > 0 ||
     mentions.length > 0 ||
-    Boolean(skillName);
+    Boolean(skillName) ||
+    planQuotes.length > 0;
 
   // Renders NOTHING when idle — zero visual clutter.
   if (!hasContent) return null;
@@ -204,6 +268,28 @@ export function ComposerDock({
                 </Button>
               </div>
             </div>
+          ))}
+        </div>
+      )}
+
+      {planQuotes.length > 0 && (
+        <div className="flex flex-col gap-1.5" data-testid="plan-quotes">
+          {planQuotes.map((quote, index) => (
+            <PlanQuoteCard
+              key={quote.id}
+              quote={quote}
+              index={index}
+              expanded={expandedQuoteIds.has(quote.id)}
+              onToggle={() =>
+                setExpandedQuoteIds((prev) => {
+                  const next = new Set(prev);
+                  if (next.has(quote.id)) next.delete(quote.id);
+                  else next.add(quote.id);
+                  return next;
+                })
+              }
+              onRemove={() => onRemovePlanQuote?.(quote.id)}
+            />
           ))}
         </div>
       )}
