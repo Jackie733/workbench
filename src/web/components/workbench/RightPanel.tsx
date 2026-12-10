@@ -17,8 +17,7 @@ import {
 } from "lucide-react";
 import { api } from "../../api.ts";
 import { resolveConversationTarget } from "../../../hub/routing.ts";
-import type { ModelTarget } from "../../../core/types.ts";
-import { invalidateProjectTasks, useHubStateQuery, useProjectQuery, useTaskDetailQuery, useTaskDiffQuery } from "../../queries.ts";
+import { invalidateProjectTasks, useHubStateQuery, useProjectQuery, useTaskDetailQuery } from "../../queries.ts";
 import { resolveRememberedModelTarget } from "../../lib/models.ts";
 import { useDraftStore } from "../../stores/draftStore.ts";
 import { useLastModelStore } from "../../stores/lastModelStore.ts";
@@ -39,11 +38,11 @@ import { ScrollArea } from "../ui/scroll-area.tsx";
 import { Tabs, TabsList, TabsTab } from "../ui/tabs.tsx";
 import { Textarea } from "../ui/textarea.tsx";
 import { ChecksTab } from "./ChecksTab.tsx";
-import { DeliveryDialog } from "./DeliveryDialog.tsx";
 import { PlanDocumentPreview } from "./PlanDocumentPreview.tsx";
 import { RunsTab } from "./RunsTab.tsx";
 import { TaskDiffView } from "./TaskDiffView.tsx";
 import { WorkbenchPanel } from "./WorkbenchPanel.tsx";
+import type { WorkspaceDeliveryController, WorkspaceDiffQueryState } from "./WorkbenchWorkspace.tsx";
 
 function resizeLimit(panel: HTMLElement): number {
   return Number.parseFloat(getComputedStyle(panel).maxWidth);
@@ -144,7 +143,13 @@ function RightPanelFrame({ open, children }: { open: boolean; children?: ReactNo
   );
 }
 
-export function RightPanel() {
+export function RightPanel({
+  delivery,
+  diffQuery,
+}: {
+  delivery: WorkspaceDeliveryController;
+  diffQuery: WorkspaceDiffQueryState;
+}) {
   const rightPanelOpen = useUiStore((s) => s.rightPanelOpen);
   const rightTab = useUiStore((s) => s.rightTab);
   const activeProjectId = useUiStore((s) => s.activeProjectId);
@@ -159,26 +164,14 @@ export function RightPanel() {
   const enabled = rightPanelOpen && Boolean(selectedTaskId);
   const projectKey = activeProjectId ?? "__local__";
   const rememberedReviewer = useLastModelStore((s) => s.reviewerTargetsByProject[projectKey] ?? null);
-  const rememberedSummarizer = useLastModelStore((s) => s.summarizerTargetsByProject[projectKey] ?? null);
   const rememberReviewerModel = useLastModelStore((s) => s.rememberReviewerModel);
-  const rememberSummarizerModel = useLastModelStore((s) => s.rememberSummarizerModel);
   const { data: projectData } = useProjectQuery(activeProjectId, enabled);
   const { data: taskData } = useTaskDetailQuery(activeProjectId, selectedTaskId, enabled);
-  const { data: diffData, isLoading: diffLoading, isFetching: diffFetching, isError: diffFailed, refetch: refetchDiff } =
-    useTaskDiffQuery(activeProjectId, selectedTaskId, enabled);
   const { data: hubData } = useHubStateQuery(enabled);
+  const { data: diffData, isLoading: diffLoading, isFetching: diffFetching, isError: diffFailed, refetch: refetchDiff } =
+    diffQuery;
 
   const [busyAction, setBusyAction] = useState<string | null>(null);
-  const [deliverySubject, setDeliverySubject] = useState("");
-  const [deliveryBody, setDeliveryBody] = useState("");
-  const [deliveryPrBody, setDeliveryPrBody] = useState("");
-  const [summarizerTarget, setSummarizerTarget] = useState<ModelTarget | null>(null);
-  const [suggesting, setSuggesting] = useState(false);
-  const [suggestDone, setSuggestDone] = useState(false);
-  const editedDeliveryFields = useRef<Set<"subject" | "body" | "prBody">>(new Set());
-  const suggestAbortRef = useRef<AbortController | null>(null);
-  const [showMergeForm, setShowMergeForm] = useState<"merge" | "pr" | null>(null);
-  const [releaseAfterPr, setReleaseAfterPr] = useState(false);
   const [editingPlan, setEditingPlan] = useState(false);
   const [planDraft, setPlanDraft] = useState("");
   const [rollbackTarget, setRollbackTarget] = useState<{ hash: string; shortHash: string } | null>(null);
@@ -203,6 +196,7 @@ export function RightPanel() {
   const branchLabel = `${state.worktree.branch || "主工作区"}${diffData?.baseBranch ? ` → ${diffData.baseBranch}` : ""}`;
   const failedChecks = state.latestChecks && !state.latestChecks.allPassed;
   const reviewWarning = state.latestReview?.verdict === "block" && !detail.reviewStale;
+  const deliveryBusy = busyAction !== null || delivery.isSubmitting;
 
   const runAction = async (key: string, fn: () => Promise<void>) => {
     setBusyAction(key);
@@ -213,57 +207,6 @@ export function RightPanel() {
     } finally {
       setBusyAction(null);
     }
-  };
-
-  const closeDeliveryForm = () => {
-    suggestAbortRef.current?.abort();
-    suggestAbortRef.current = null;
-    setSuggesting(false);
-    setShowMergeForm(null);
-  };
-
-  const openDeliveryForm = (mode: "merge" | "pr") => {
-    // Deterministic fallback only: opening the dialog never calls the model.
-    const subject = diffData?.suggestedCommitMessage || state.title;
-    const body = (diffData?.observation.files ?? [])
-      .slice(0, 8)
-      .map((file) =>
-        typeof file.additions === "number" || typeof file.deletions === "number"
-          ? `- \`${file.path}\`（+${file.additions ?? 0}/-${file.deletions ?? 0}）`
-          : `- \`${file.path}\``,
-      )
-      .join("\n");
-    const fingerprint = diffData?.observation.fingerprint ?? null;
-    const verificationLines: string[] = [];
-    if (fingerprint && state.latestChecks?.codeTreeHash === fingerprint) {
-      for (const check of state.latestChecks.results) {
-        verificationLines.push(`- ${check.name}：${check.passed ? "通过" : "失败"}`);
-      }
-    }
-    if (fingerprint && state.latestReview?.reviewedCodeTreeHash === fingerprint) {
-      verificationLines.push(
-        `- 代码审查：${state.latestReview.verdict}${state.latestReview.summary ? `（${state.latestReview.summary}）` : ""}`,
-      );
-    }
-    const prBody = `## 变更\n${body || "- 见 Diff"}${verificationLines.length ? `\n\n## 验证\n${verificationLines.join("\n")}` : ""}`;
-    setDeliverySubject(subject);
-    setDeliveryBody(body);
-    setDeliveryPrBody(prBody);
-    setSuggestDone(false);
-    editedDeliveryFields.current = new Set();
-    setSummarizerTarget(
-      resolveRememberedModelTarget(harnesses, rememberedSummarizer) ?? resolveConversationTarget(harnesses, state.runs),
-    );
-    setShowMergeForm(mode);
-  };
-
-  const markDeliveryFieldEdited = (field: "subject" | "body" | "prBody") => {
-    if (suggesting) editedDeliveryFields.current.add(field);
-  };
-
-  const handleSummarizerChange = (next: ModelTarget) => {
-    setSummarizerTarget(next);
-    rememberSummarizerModel(projectKey, next);
   };
 
   const handleRunReview = () =>
@@ -284,90 +227,6 @@ export function RightPanel() {
         "info",
       );
     });
-
-  const handleGenerateDeliveryText = async (force: boolean) => {
-    if (!summarizerTarget || suggesting) return;
-    suggestAbortRef.current?.abort();
-    const controller = new AbortController();
-    suggestAbortRef.current = controller;
-    editedDeliveryFields.current = new Set();
-    setSuggesting(true);
-    try {
-      const res = await api.suggestDeliveryText(
-        selectedTaskId,
-        { target: summarizerTarget, force },
-        activeProjectId,
-        controller.signal,
-      );
-      if (controller.signal.aborted) return;
-      const edited = editedDeliveryFields.current;
-      if (!edited.has("subject")) setDeliverySubject(res.subject);
-      if (!edited.has("body")) setDeliveryBody(res.body);
-      if (!edited.has("prBody")) setDeliveryPrBody(res.prBody);
-      if (res.resolvedTarget) setSummarizerTarget(res.resolvedTarget);
-      setSuggestDone(true);
-      showToast(
-        res.source === "model" ? "已基于最终 Diff 生成提交文本" : "模型不可用，已回填确定性模板",
-        res.source === "model" ? "success" : "info",
-      );
-    } catch (err) {
-      if (controller.signal.aborted || (err instanceof DOMException && err.name === "AbortError")) return;
-      showToast(err instanceof Error ? `生成提交文本失败：${err.message}` : "生成提交文本失败", "error");
-    } finally {
-      if (suggestAbortRef.current === controller) {
-        suggestAbortRef.current = null;
-        setSuggesting(false);
-      }
-    }
-  };
-
-  const composedCommitMessage = () => {
-    const subject = deliverySubject.trim() || diffData?.suggestedCommitMessage || state.title;
-    const body = deliveryBody.trim();
-    return body ? `${subject}\n\n${body}` : subject;
-  };
-
-  const resetDeliveryForm = () => {
-    setDeliverySubject("");
-    setDeliveryBody("");
-    setDeliveryPrBody("");
-    setSuggestDone(false);
-  };
-
-  const handleMerge = () =>
-    runAction("merge", async () => {
-      await api.mergeTask(selectedTaskId, composedCommitMessage(), activeProjectId);
-      setShowMergeForm(null);
-      resetDeliveryForm();
-      invalidateProjectTasks(activeProjectId, selectedTaskId);
-      showToast("已 Squash 合入本地主干并清理 Worktree", "success");
-    });
-
-  const handleCreatePr = () =>
-    runAction("pr", async () => {
-      const res = await api.createTaskPr(
-        selectedTaskId,
-        {
-          commitMessage: composedCommitMessage(),
-          prTitle: deliverySubject.trim() || diffData?.suggestedCommitMessage || state.title,
-          prBody: deliveryPrBody.trim() || undefined,
-          releaseLocalWorktree: releaseAfterPr,
-        },
-        activeProjectId,
-      );
-      setShowMergeForm(null);
-      resetDeliveryForm();
-      invalidateProjectTasks(activeProjectId, selectedTaskId);
-      showToast(`已创建 PR #${res.pr.number}`, "success");
-    });
-
-  const handleSyncPr = () =>
-    runAction("sync-pr", async () => {
-      const res = await api.syncTaskPr(selectedTaskId, activeProjectId);
-      invalidateProjectTasks(activeProjectId, selectedTaskId);
-      showToast(res.merged ? "PR 已合并，Worktree 已自动清理" : `PR 状态：${res.pr.state}`, "success");
-    });
-
   const handleRunChecks = () =>
     runAction("checks", async () => {
       const res = await api.runTaskChecks(selectedTaskId, { postSystemMessage: false }, activeProjectId);
@@ -456,14 +315,14 @@ export function RightPanel() {
                   </MenuGroupLabel>
                   {canDeliver && (
                     <>
-                      <MenuItem data-testid="deliver-merge-open-btn" disabled={!hasChanges || busyAction !== null}
-                        onClick={() => openDeliveryForm("merge")}>
+                      <MenuItem data-testid="deliver-merge-open-btn" disabled={!hasChanges || deliveryBusy}
+                        onClick={() => delivery.openForm("merge", deliveryTrigger.current)}>
                         <GitMerge className="size-3.5" /> 合入主干
                       </MenuItem>
                       {diffData?.remoteProvider && (
-                        <MenuItem data-testid="deliver-pr-open-btn" disabled={!hasChanges || busyAction !== null}
-                          onClick={() => openDeliveryForm("pr")}>
-                          <GitPullRequest className="size-3.5" /> {pr ? "更新 PR" : "创建 PR"}
+                        <MenuItem data-testid="deliver-pr-open-btn" disabled={!hasChanges || deliveryBusy}
+                          onClick={() => delivery.openForm("pr", deliveryTrigger.current)}>
+                          <GitPullRequest className="size-3.5" /> {delivery.view.isPrUpdate ? "更新 PR" : "创建 PR"}
                         </MenuItem>
                       )}
                     </>
@@ -473,7 +332,7 @@ export function RightPanel() {
                       <MenuItem render={<a href={pr.url} target="_blank" rel="noreferrer" />}>
                         <ExternalLink className="size-3.5" /> PR #{pr.number} · {pr.state}
                       </MenuItem>
-                      <MenuItem disabled={busyAction !== null} onClick={() => void handleSyncPr()}>
+                      <MenuItem disabled={deliveryBusy} onClick={() => delivery.syncPr(deliveryTrigger.current)}>
                         <RefreshCw className="size-3.5" /> 同步 PR 状态
                       </MenuItem>
                     </>
@@ -482,7 +341,7 @@ export function RightPanel() {
                 {canDeliver && (
                   <>
                     <MenuSeparator />
-                    <MenuItem disabled={busyAction !== null} onClick={() =>
+                    <MenuItem disabled={deliveryBusy} onClick={() =>
                       void runAction("sync-main", async () => {
                         const res = await api.syncWorktree(selectedTaskId, activeProjectId);
                         invalidateProjectTasks(activeProjectId, selectedTaskId);
@@ -507,7 +366,7 @@ export function RightPanel() {
                     <MenuSubTrigger><History className="size-3.5" /> WIP 检查点 ({checkpoints.length})</MenuSubTrigger>
                     <MenuSubPopup className="min-w-52 max-w-72">
                       {checkpoints.map((cp) => (
-                        <MenuItem key={cp.hash} disabled={busyAction !== null} title={cp.subject}
+                        <MenuItem key={cp.hash} disabled={deliveryBusy} title={cp.subject}
                           onClick={() => setRollbackTarget({ hash: cp.hash, shortHash: cp.shortHash })}>
                           <RotateCcw className="size-3.5 shrink-0" />
                           <span className="shrink-0 font-mono text-xs text-muted-foreground">{cp.shortHash}</span>
@@ -520,7 +379,7 @@ export function RightPanel() {
                 {canDeliver && (
                   <>
                     <MenuSeparator />
-                    <MenuItem variant="destructive" disabled={busyAction !== null} onClick={() =>
+                    <MenuItem variant="destructive" disabled={deliveryBusy} onClick={() =>
                       void runAction("cleanup-wt", async () => {
                         const res = await api.cleanupWorktree(selectedTaskId, false, activeProjectId);
                         if (!res.cleaned && res.hadUnsavedWork) {
@@ -640,38 +499,6 @@ export function RightPanel() {
           )}
         </ScrollArea>
       )}
-
-      <DeliveryDialog
-        mode={showMergeForm}
-        hasPr={Boolean(pr)}
-        triggerRef={deliveryTrigger}
-        subject={deliverySubject}
-        body={deliveryBody}
-        prBody={deliveryPrBody}
-        releaseAfterPr={releaseAfterPr}
-        summarizerTarget={summarizerTarget}
-        harnesses={harnesses}
-        busyAction={busyAction}
-        suggesting={suggesting}
-        suggestDone={suggestDone}
-        onClose={closeDeliveryForm}
-        onSubjectChange={(value) => {
-          markDeliveryFieldEdited("subject");
-          setDeliverySubject(value);
-        }}
-        onBodyChange={(value) => {
-          markDeliveryFieldEdited("body");
-          setDeliveryBody(value);
-        }}
-        onPrBodyChange={(value) => {
-          markDeliveryFieldEdited("prBody");
-          setDeliveryPrBody(value);
-        }}
-        onReleaseAfterPrChange={setReleaseAfterPr}
-        onSummarizerChange={handleSummarizerChange}
-        onGenerate={() => void handleGenerateDeliveryText(suggestDone)}
-        onSubmit={() => void (showMergeForm === "merge" ? handleMerge() : handleCreatePr())}
-      />
 
       {/* coss AlertDialog: WIP Checkpoint Rollback */}
       <AlertDialog open={Boolean(rollbackTarget)} onOpenChange={(next) => !next && setRollbackTarget(null)}>

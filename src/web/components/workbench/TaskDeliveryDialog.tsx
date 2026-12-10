@@ -1,0 +1,306 @@
+import { AlertTriangle, GitBranch, RefreshCw, Sparkles } from "lucide-react";
+import type { ModelTarget } from "../../../core/types.ts";
+import type { HarnessInfo } from "../../../hub/types.ts";
+import {
+  formatDeliveryReviewBadge,
+  formatRemoteProviderLabel,
+  type TaskDeliveryViewModel,
+} from "../../lib/taskDelivery.ts";
+import { Alert, AlertDescription } from "../ui/alert.tsx";
+import { Badge } from "../ui/badge.tsx";
+import { Button } from "../ui/button.tsx";
+import { Checkbox } from "../ui/checkbox.tsx";
+import {
+  Dialog,
+  DialogClose,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogPanel,
+  DialogPopup,
+  DialogTitle,
+} from "../ui/dialog.tsx";
+import { Input } from "../ui/input.tsx";
+import { Label } from "../ui/label.tsx";
+import { Textarea } from "../ui/textarea.tsx";
+import { ModelTargetSettings } from "./ReviewerModelSettings.tsx";
+
+export interface TaskDeliveryDialogProps {
+  mode: "merge" | "pr" | null;
+  view: TaskDeliveryViewModel;
+  subject: string;
+  body: string;
+  prBody: string;
+  releaseAfterPr: boolean;
+  summarizerTarget: ModelTarget | null;
+  harnesses: HarnessInfo[];
+  suggesting: boolean;
+  suggestDone: boolean;
+  submitting: boolean;
+  submitError: string | null;
+  diffFailed: boolean;
+  diffFetching: boolean;
+  hasDiffData: boolean;
+  onSubjectChange: (value: string) => void;
+  onBodyChange: (value: string) => void;
+  onPrBodyChange: (value: string) => void;
+  onReleaseAfterPrChange: (value: boolean) => void;
+  onSummarizerChange: (target: ModelTarget) => void;
+  onGenerateText: (force: boolean) => void;
+  onRetryDiff: () => void;
+  onSubmit: () => void;
+  onCancel: () => void;
+  resolveFinalFocus: () => boolean | HTMLElement | null;
+}
+
+export function TaskDeliveryDialog({
+  mode,
+  view,
+  subject,
+  body,
+  prBody,
+  releaseAfterPr,
+  summarizerTarget,
+  harnesses,
+  suggesting,
+  suggestDone,
+  submitting,
+  submitError,
+  diffFailed,
+  diffFetching,
+  hasDiffData,
+  onSubjectChange,
+  onBodyChange,
+  onPrBodyChange,
+  onReleaseAfterPrChange,
+  onSummarizerChange,
+  onGenerateText,
+  onRetryDiff,
+  onSubmit,
+  onCancel,
+  resolveFinalFocus,
+}: TaskDeliveryDialogProps) {
+  const isPrUpdate = mode === "pr" && view.isPrUpdate;
+  const reviewBadge = formatDeliveryReviewBadge(view.reviewStatus);
+
+  const signalNotices: Array<{ key: string; variant: "error" | "warning" | "secondary"; text: string }> = [];
+  if (reviewBadge.dialogNotice) {
+    signalNotices.push({
+      key: "review",
+      variant: reviewBadge.variant === "error" ? "error" : reviewBadge.variant === "warning" ? "warning" : "secondary",
+      text: reviewBadge.dialogNotice,
+    });
+  }
+  if (view.checksFailed) {
+    signalNotices.push({
+      key: "checks-failed",
+      variant: "error",
+      text: "Checks 存在失败项（不阻断交付）",
+    });
+  }
+  if (view.checksStale) {
+    signalNotices.push({
+      key: "checks-stale",
+      variant: "warning",
+      text: "上次检查后代码已有新变更，Checks 已过期（不阻断交付）",
+    });
+  }
+
+  const title = mode === "merge" ? "合入主干" : isPrUpdate ? "更新 PR" : "创建 PR";
+  const description =
+    mode === "merge"
+      ? "将把任务分支 Squash 合入目标主干并自动清理 Worktree。可手动基于最终 Diff 生成提交文本。"
+      : isPrUpdate
+        ? `将压缩提交、推送任务分支到远程仓库并更新现有 PR #${view.pr?.number ?? ""}。提交信息、PR 标题与 PR 正文相互分离。`
+        : "将压缩提交、推送任务分支到远程仓库并创建 PR。提交信息、PR 标题与 PR 正文相互分离。";
+  const confirmLabel =
+    mode === "merge"
+      ? "确认合入主干"
+      : isPrUpdate
+        ? "确认推送并更新 PR"
+        : "确认推送并创建 PR";
+
+  return (
+    <Dialog
+      open={mode !== null}
+      onOpenChange={(open) => {
+        if (!open && !submitting) onCancel();
+      }}
+    >
+      <DialogPopup
+        data-testid="delivery-dialog"
+        finalFocus={() => resolveFinalFocus()}
+        showCloseButton={!submitting}
+      >
+        <DialogHeader>
+          <DialogTitle>{title}</DialogTitle>
+          <DialogDescription>{description}</DialogDescription>
+        </DialogHeader>
+        <form
+          className="contents"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (!submitting && !suggesting) onSubmit();
+          }}
+        >
+          <DialogPanel className="space-y-3">
+            {(view.sourceBranch || view.targetBranch || (mode === "pr" && view.remoteRepo)) && (
+              <div
+                data-testid="delivery-context-summary"
+                className="flex flex-wrap items-center gap-x-2 gap-y-1.5 rounded-lg border border-border/70 bg-muted/40 px-3 py-2 text-xs text-muted-foreground"
+              >
+                <GitBranch className="size-3.5 shrink-0" aria-hidden="true" />
+                {view.sourceBranch && (
+                  <span className="font-mono text-foreground">{view.sourceBranch}</span>
+                )}
+                {view.sourceBranch && view.targetBranch && <span aria-hidden="true">→</span>}
+                {view.targetBranch && (
+                  <span className="font-mono text-foreground">{view.targetBranch}</span>
+                )}
+                {mode === "pr" && view.remoteRepo && (
+                  <Badge size="sm" variant="outline" className="font-mono">
+                    {formatRemoteProviderLabel(view.remoteProvider ?? view.pr?.provider)} · {view.remoteRepo}
+                  </Badge>
+                )}
+              </div>
+            )}
+
+            {diffFailed && !hasDiffData && (
+              <Alert variant="warning" className="text-xs" data-testid="delivery-dialog-diff-warning">
+                <AlertTriangle />
+                <AlertDescription className="flex items-center justify-between gap-2 text-foreground">
+                  <span>Diff 与远程详情加载失败，仍可直接编辑并确认交付。</span>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    disabled={diffFetching}
+                    loading={diffFetching}
+                    data-testid="delivery-dialog-retry-diff-btn"
+                    onClick={onRetryDiff}
+                  >
+                    <RefreshCw className="size-3" />
+                    <span>重试</span>
+                  </Button>
+                </AlertDescription>
+              </Alert>
+            )}
+
+            {signalNotices.length > 0 && (
+              <div className="flex flex-wrap gap-1.5" data-testid="delivery-dialog-signals">
+                {signalNotices.map((notice) => (
+                  <Badge key={notice.key} size="sm" variant={notice.variant}>
+                    {notice.text}
+                  </Badge>
+                ))}
+              </div>
+            )}
+
+            <div className="space-y-1.5">
+              <Label htmlFor="wb-delivery-message">标题</Label>
+              <Input
+                id="wb-delivery-message"
+                data-testid="delivery-subject-input"
+                disabled={submitting}
+                value={subject}
+                onChange={(event) => onSubjectChange(event.target.value)}
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="wb-delivery-body">提交信息正文</Label>
+              <Textarea
+                id="wb-delivery-body"
+                data-testid="delivery-body-input"
+                rows={4}
+                disabled={submitting}
+                value={body}
+                onChange={(event) => onBodyChange(event.target.value)}
+              />
+            </div>
+
+            {mode === "pr" && (
+              <div className="space-y-1.5">
+                <Label htmlFor="wb-delivery-pr-body">PR 正文</Label>
+                <Textarea
+                  id="wb-delivery-pr-body"
+                  data-testid="delivery-pr-body-input"
+                  rows={6}
+                  disabled={submitting}
+                  value={prBody}
+                  onChange={(event) => onPrBodyChange(event.target.value)}
+                />
+              </div>
+            )}
+
+            <div className="space-y-1.5">
+              <Label>交付总结模型</Label>
+              {summarizerTarget ? (
+                <ModelTargetSettings
+                  value={summarizerTarget}
+                  harnesses={harnesses}
+                  onChange={onSummarizerChange}
+                  selectTestId="delivery-summarizer-select"
+                  effortTestId="delivery-summarizer-effort"
+                  ariaLabel="交付总结模型"
+                  effortTitle="交付总结模型思考深度"
+                  disabled={suggesting || submitting}
+                />
+              ) : (
+                <p className="text-xs text-muted-foreground">正在加载模型列表…</p>
+              )}
+            </div>
+
+            {mode === "pr" && (
+              <label className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
+                <Checkbox
+                  data-testid="delivery-release-worktree-checkbox"
+                  disabled={submitting}
+                  checked={releaseAfterPr}
+                  onCheckedChange={(value) => onReleaseAfterPrChange(Boolean(value))}
+                />
+                <span>
+                  {isPrUpdate
+                    ? "推送更新 PR 后立即释放本地 Worktree 磁盘空间"
+                    : "推送创建 PR 后立即释放本地 Worktree 磁盘空间"}
+                </span>
+              </label>
+            )}
+
+            {submitError && (
+              <Alert variant="error" className="text-xs" data-testid="delivery-submit-error">
+                <AlertTriangle />
+                <AlertDescription className="text-foreground">{submitError}</AlertDescription>
+              </Alert>
+            )}
+          </DialogPanel>
+
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={!summarizerTarget || submitting}
+              loading={suggesting}
+              data-testid="delivery-generate-btn"
+              onClick={() => onGenerateText(suggestDone)}
+            >
+              <Sparkles className="size-3.5" />
+              <span>{suggestDone ? "重新生成" : "生成提交文本"}</span>
+            </Button>
+            <DialogClose render={<Button type="button" variant="ghost" disabled={submitting} />}>
+              取消
+            </DialogClose>
+            <Button
+              type="submit"
+              disabled={submitting || suggesting}
+              loading={submitting}
+              data-testid="deliver-confirm-btn"
+            >
+              {confirmLabel}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogPopup>
+    </Dialog>
+  );
+}

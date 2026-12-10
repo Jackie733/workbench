@@ -11,11 +11,10 @@ import { Input } from "./components/ui/input.tsx";
 import { Label } from "./components/ui/label.tsx";
 import { AnchoredToastProvider, ToastProvider } from "./components/ui/toast.tsx";
 import { TooltipProvider } from "./components/ui/tooltip.tsx";
-import { CenterStage } from "./components/workbench/CenterStage.tsx";
 import { GlobalSettingsModal } from "./components/workbench/GlobalSettingsModal.tsx";
 import { AddProjectModal, ProjectSettingsModal } from "./components/workbench/Modals.tsx";
-import { RightPanel } from "./components/workbench/RightPanel.tsx";
 import { Sidebar } from "./components/workbench/Sidebar.tsx";
+import { WorkbenchWorkspace } from "./components/workbench/WorkbenchWorkspace.tsx";
 import { connectWorkbenchWs, queryClient, useAuthQuery, useHubStateQuery } from "./queries.ts";
 import { useUiStore } from "./stores/uiStore.ts";
 
@@ -182,10 +181,7 @@ function WorkbenchShell() {
   return (
     <div className="relative flex h-dvh w-screen overflow-hidden bg-background text-foreground">
       <Sidebar />
-      <div className="workbench-workspace flex min-w-0 flex-1">
-        <CenterStage />
-        <RightPanel />
-      </div>
+      <WorkbenchWorkspace />
       <AddProjectModal />
       <GlobalSettingsModal />
       <ProjectSettingsModal />

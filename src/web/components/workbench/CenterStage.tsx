@@ -24,6 +24,8 @@ import { Composer } from "./Composer.tsx";
 import { TaskDetailErrorState, TaskDetailLoadingState } from "./LoadingStates.tsx";
 import { MessageFeed } from "./MessageFeed.tsx";
 import { QueryRefreshNotice } from "./QueryRefreshNotice.tsx";
+import { TaskDeliveryBar } from "./TaskDeliveryBar.tsx";
+import type { WorkspaceDeliveryController } from "./WorkbenchWorkspace.tsx";
 
 // Read the old visual position before React mutates the layout, including any in-flight transform.
 class ComposerAnchor extends Component<{ centered: boolean; children: ReactNode }> {
@@ -65,7 +67,7 @@ class ComposerAnchor extends Component<{ centered: boolean; children: ReactNode 
   }
 }
 
-export function CenterStage() {
+export function CenterStage({ delivery }: { delivery: WorkspaceDeliveryController }) {
   const activeProjectId = useUiStore((s) => s.activeProjectId);
   const selectedTaskId = useUiStore((s) => s.selectedTaskId);
   const sidebarOpen = useUiStore((s) => s.sidebarOpen);
@@ -405,6 +407,19 @@ export function CenterStage() {
           )}
         </div>
       </header>
+
+      {detail && (
+        <TaskDeliveryBar
+          view={delivery.view}
+          busyAction={delivery.busyAction}
+          diffFetching={delivery.diffFetching}
+          onOpenForm={delivery.openForm}
+          onSyncPr={delivery.syncPr}
+          onRetryDiff={delivery.retryDiff}
+          receiptRef={delivery.receiptRef}
+          prLinkRef={delivery.prLinkRef}
+        />
+      )}
 
       <QueryRefreshNotice projectId={activeProjectId} taskId={selectedTaskId} />
 

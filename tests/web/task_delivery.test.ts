@@ -1,0 +1,430 @@
+import { describe, expect, test } from "bun:test";
+import { SCHEMA_VERSION, type TaskDetail } from "../../src/core/types.ts";
+import type { TaskDiffResponse } from "../../src/web/api.ts";
+import { buildDeterministicDeliveryDraft, deriveTaskDeliveryView } from "../../src/web/lib/taskDelivery.ts";
+
+function makeDetail(overrides: Omit<Partial<TaskDetail>, "state"> & { state?: Partial<TaskDetail["state"]> } = {}): TaskDetail {
+  const baseState: TaskDetail["state"] = {
+    schemaVersion: SCHEMA_VERSION,
+    id: "task-abc12345",
+    title: "实现交付入口",
+    status: "open",
+    revision: 1,
+    mode: "auto",
+    tier: "standard",
+    worktree: {
+      enabled: true,
+      path: "/tmp/wt/task-abc12345",
+      branch: "wb/task-abc12345",
+      baseBranch: "main",
+      baseHead: "11111111",
+    },
+    messages: [],
+    queuedTurns: [],
+    runs: [],
+    providerSessions: {},
+    latestChecks: null,
+    latestReview: null,
+    delivery: null,
+    attachments: [],
+    attentionReason: null,
+    compactedSummary: null,
+    createdAt: 1000,
+    updatedAt: 2000,
+  };
+  const { state: stateOverrides, ...detailOverrides } = overrides;
+  return {
+    state: { ...baseState, ...stateOverrides },
+    derivedStatus: "ready_to_deliver",
+    planMarkdown: null,
+    diffStats: { additions: 12, deletions: 2, filesChanged: 1 },
+    checksStale: false,
+    reviewStale: false,
+    currentCodeTreeHash: "hash-v1",
+    isRunning: false,
+    waitingElicitationCount: 0,
+    ...detailOverrides,
+  };
+}
+
+function makeDiff(overrides: Partial<TaskDiffResponse> = {}): TaskDiffResponse {
+  return {
+    taskId: "task-abc12345",
+    codeRoot: "/tmp/wt/task-abc12345",
+    isWorktree: true,
+    branch: "wb/task-abc12345",
+    baseBranch: "main",
+    baseHead: "11111111",
+    observation: {
+      isGitRepo: true,
+      head: "22222222",
+      fingerprint: "hash-v1",
+      dirty: false,
+      files: [{ path: "src/app.ts", status: "M", staged: false, unstaged: false, additions: 12, deletions: 2 }],
+      filesScope: "baseline-relative",
+      diff: "+hello",
+      diffBytes: 6,
+      diffTruncated: false,
+      diffStatus: "captured",
+      diffReason: null,
+      binaryFiles: [],
+      omittedFiles: [],
+      baselineRequested: "11111111",
+      baselineHead: "11111111",
+      baselineAvailable: true,
+      commits: [],
+      capturedAt: 3000,
+    },
+    diffStats: { additions: 12, deletions: 2, filesChanged: 1 },
+    wipCheckpoints: [],
+    remoteProvider: "github",
+    remoteRepo: "acme/workbench",
+    suggestedCommitMessage: "实现交付入口",
+    suggestedPrTitle: "实现交付入口",
+    ...overrides,
+  };
+}
+
+describe("deriveTaskDeliveryView", () => {
+  test("marks review passed only when verdict is pass and fingerprint matches current code", () => {
+    const detail = makeDetail({
+      currentCodeTreeHash: "hash-v1",
+      state: {
+        latestReview: {
+          id: "rev-1",
+          reviewerHarness: "codex",
+          reviewerModel: "gpt",
+          verdict: "pass",
+          summary: "LGTM",
+          markdown: "LGTM",
+          reviewedCodeTreeHash: "hash-v1",
+          reviewedAt: 2500,
+        },
+      },
+    });
+    const view = deriveTaskDeliveryView({
+      detail,
+      detailUpdatedAt: 3000,
+      diffData: makeDiff(),
+      diffUpdatedAt: 3100,
+      diffFailed: false,
+      isRunning: false,
+      waitingForUser: false,
+    });
+    expect(view.barKind).toBe("ready");
+    expect(view.reviewStatus).toBe("passed");
+    expect(view.primaryAction).toBe("pr");
+    expect(view.canDeliverLocal).toBe(true);
+    expect(view.canCreateOrUpdatePr).toBe(true);
+    expect(view.shouldPrefetchDiff).toBe(true);
+  });
+
+  test("withdraws review passed when newer diff fingerprint diverges", () => {
+    const detail = makeDetail({
+      currentCodeTreeHash: "hash-v1",
+      reviewStale: false,
+      state: {
+        latestReview: {
+          id: "rev-1",
+          reviewerHarness: "codex",
+          reviewerModel: "gpt",
+          verdict: "pass",
+          summary: "LGTM",
+          markdown: "LGTM",
+          reviewedCodeTreeHash: "hash-v1",
+          reviewedAt: 2500,
+        },
+      },
+    });
+    const diff = makeDiff();
+    diff.observation.fingerprint = "hash-v2";
+    const view = deriveTaskDeliveryView({
+      detail,
+      detailUpdatedAt: 3000,
+      diffData: diff,
+      diffUpdatedAt: 3500,
+      diffFailed: false,
+      isRunning: false,
+      waitingForUser: false,
+    });
+    expect(view.reviewStatus).toBe("stale");
+    expect(view.currentCodeTreeHash).toBe("hash-v2");
+  });
+
+  test("treats missing fingerprint as unverified rather than passed", () => {
+    const detail = makeDetail({
+      currentCodeTreeHash: null,
+      state: {
+        latestReview: {
+          id: "rev-1",
+          reviewerHarness: "codex",
+          reviewerModel: "gpt",
+          verdict: "pass",
+          summary: "LGTM",
+          markdown: "LGTM",
+          reviewedCodeTreeHash: "hash-v1",
+          reviewedAt: 2500,
+        },
+      },
+    });
+    const view = deriveTaskDeliveryView({
+      detail,
+      detailUpdatedAt: 3000,
+      diffData: undefined,
+      diffUpdatedAt: 0,
+      diffFailed: false,
+      isRunning: false,
+      waitingForUser: false,
+    });
+    expect(view.reviewStatus).toBe("unverified");
+    expect(view.primaryAction).toBe("merge");
+    expect(view.canCreateOrUpdatePr).toBe(false);
+  });
+
+  test("does not mark unreviewed ready_to_deliver task as passed and keeps checks signals", () => {
+    const detail = makeDetail({
+      derivedStatus: "ready_to_deliver",
+      checksStale: true,
+      state: {
+        latestReview: null,
+        latestChecks: {
+          id: "chk-1",
+          ranAt: 2400,
+          codeTreeHash: "hash-v0",
+          allPassed: false,
+          results: [],
+        },
+      },
+    });
+    const view = deriveTaskDeliveryView({
+      detail,
+      detailUpdatedAt: 3000,
+      diffData: makeDiff({ remoteProvider: null, remoteRepo: null }),
+      diffUpdatedAt: 3100,
+      diffFailed: false,
+      isRunning: false,
+      waitingForUser: false,
+    });
+    expect(view.barKind).toBe("ready");
+    expect(view.reviewStatus).toBe("none");
+    expect(view.checksFailed).toBe(true);
+    expect(view.checksStale).toBe(true);
+    expect(view.primaryAction).toBe("merge");
+  });
+
+  test("hides bar when busy without delivery, and pauses actions while keeping PR visible when PR exists", () => {
+    const runningWithoutPr = deriveTaskDeliveryView({
+      detail: makeDetail({ isRunning: true }),
+      detailUpdatedAt: 3000,
+      diffData: undefined,
+      diffUpdatedAt: 0,
+      diffFailed: false,
+      isRunning: true,
+      waitingForUser: false,
+    });
+    expect(runningWithoutPr.visible).toBe(false);
+    expect(runningWithoutPr.shouldPrefetchDiff).toBe(false);
+
+    const runningWithPr = deriveTaskDeliveryView({
+      detail: makeDetail({
+        isRunning: true,
+        state: {
+          delivery: {
+            deliveredAt: 2800,
+            mode: "pr",
+            pr: {
+              provider: "github",
+              repo: "acme/workbench",
+              number: 42,
+              url: "https://github.com/acme/workbench/pull/42",
+              title: "PR 42",
+              headBranch: "wb/task-abc12345",
+              baseBranch: "main",
+              state: "open",
+              lastSyncedAt: 2800,
+            },
+          },
+        },
+      }),
+      detailUpdatedAt: 3000,
+      diffData: makeDiff(),
+      diffUpdatedAt: 3100,
+      diffFailed: false,
+      isRunning: true,
+      waitingForUser: false,
+    });
+    expect(runningWithPr.barKind).toBe("paused");
+    expect(runningWithPr.visible).toBe(true);
+    expect(runningWithPr.busyReason).toBe("running");
+    expect(runningWithPr.shouldPrefetchDiff).toBe(false);
+  });
+
+  test("handles open PR with active vs released worktree, closed PR, merged PR, local merge, and manual close", () => {
+    const openPrReleased = deriveTaskDeliveryView({
+      detail: makeDetail({
+        diffStats: { additions: 0, deletions: 0, filesChanged: 0 },
+        state: {
+          worktree: { enabled: true, path: null, branch: null, baseBranch: "main", baseHead: null },
+          delivery: {
+            deliveredAt: 2800,
+            mode: "pr",
+            pr: {
+              provider: "github",
+              repo: "acme/workbench",
+              number: 7,
+              url: "https://github.com/acme/workbench/pull/7",
+              title: "PR 7",
+              headBranch: "wb/task-abc12345",
+              baseBranch: "main",
+              state: "open",
+              lastSyncedAt: 2800,
+            },
+          },
+        },
+      }),
+      detailUpdatedAt: 3000,
+      diffData: undefined,
+      diffUpdatedAt: 0,
+      diffFailed: false,
+      isRunning: false,
+      waitingForUser: false,
+    });
+    expect(openPrReleased.barKind).toBe("pr_open");
+    expect(openPrReleased.canCreateOrUpdatePr).toBe(false);
+    expect(openPrReleased.shouldPrefetchDiff).toBe(false);
+    expect(openPrReleased.primaryAction).toBe("view_pr");
+
+    const closedPrWithChanges = deriveTaskDeliveryView({
+      detail: makeDetail({
+        state: {
+          delivery: {
+            deliveredAt: 2800,
+            mode: "pr",
+            pr: {
+              provider: "github",
+              repo: "acme/workbench",
+              number: 8,
+              url: "https://github.com/acme/workbench/pull/8",
+              title: "PR 8",
+              headBranch: "wb/task-abc12345",
+              baseBranch: "main",
+              state: "closed",
+              lastSyncedAt: 2800,
+            },
+          },
+        },
+      }),
+      detailUpdatedAt: 3000,
+      diffData: makeDiff(),
+      diffUpdatedAt: 3100,
+      diffFailed: false,
+      isRunning: false,
+      waitingForUser: false,
+    });
+    expect(closedPrWithChanges.barKind).toBe("pr_closed");
+    expect(closedPrWithChanges.isPrUpdate).toBe(false);
+    expect(closedPrWithChanges.canCreateOrUpdatePr).toBe(true);
+    expect(closedPrWithChanges.canDeliverLocal).toBe(true);
+
+    const localMerged = deriveTaskDeliveryView({
+      detail: makeDetail({
+        state: {
+          status: "closed",
+          worktree: { enabled: true, path: null, branch: null, baseBranch: "main", baseHead: null },
+          delivery: {
+            deliveredAt: 3000,
+            mode: "local_merge",
+            commitHash: "abcdef123456",
+            shortHash: "abcdef12",
+            targetBranch: "main",
+          },
+        },
+      }),
+      detailUpdatedAt: 3000,
+      diffData: undefined,
+      diffUpdatedAt: 0,
+      diffFailed: false,
+      isRunning: false,
+      waitingForUser: false,
+    });
+    expect(localMerged.barKind).toBe("delivered_local");
+    expect(localMerged.visible).toBe(true);
+    expect(localMerged.shouldPrefetchDiff).toBe(false);
+
+    const manuallyClosed = deriveTaskDeliveryView({
+      detail: makeDetail({
+        state: { status: "closed", delivery: null },
+      }),
+      detailUpdatedAt: 3000,
+      diffData: undefined,
+      diffUpdatedAt: 0,
+      diffFailed: false,
+      isRunning: false,
+      waitingForUser: false,
+    });
+    expect(manuallyClosed.barKind).toBe("hidden");
+    expect(manuallyClosed.visible).toBe(false);
+  });
+
+  test("keeps local delivery available and exposes retry flag when diff query fails", () => {
+    const view = deriveTaskDeliveryView({
+      detail: makeDetail(),
+      detailUpdatedAt: 3000,
+      diffData: undefined,
+      diffUpdatedAt: 0,
+      diffFailed: true,
+      isRunning: false,
+      waitingForUser: false,
+    });
+    expect(view.barKind).toBe("ready");
+    expect(view.canDeliverLocal).toBe(true);
+    expect(view.canCreateOrUpdatePr).toBe(false);
+    expect(view.remoteLoadFailed).toBe(true);
+    expect(view.primaryAction).toBe("merge");
+  });
+
+  test("builds deterministic delivery draft with matching verification signals", () => {
+    const draft = buildDeterministicDeliveryDraft({
+      title: "实现交付入口",
+      suggestedCommitMessage: "feat: task delivery bar",
+      files: [{ path: "src/web/app.tsx", status: "M", staged: false, unstaged: false, additions: 10, deletions: 1 }],
+      fingerprint: "hash-v1",
+      latestChecks: {
+        id: "chk-1",
+        ranAt: 2000,
+        codeTreeHash: "hash-v1",
+        allPassed: true,
+        results: [
+          {
+            id: "r1",
+            checkId: "c1",
+            name: "typecheck",
+            command: "bun run typecheck",
+            passed: true,
+            exitCode: 0,
+            timedOut: false,
+            durationMs: 100,
+            outputPreview: "",
+            logPath: "checks/r1.log",
+            ranAt: 2000,
+          },
+        ],
+      },
+      latestReview: {
+        id: "rev-1",
+        reviewerHarness: "codex",
+        reviewerModel: "gpt",
+        verdict: "pass",
+        summary: "ok",
+        markdown: "ok",
+        reviewedCodeTreeHash: "hash-v1",
+        reviewedAt: 2100,
+      },
+    });
+    expect(draft.subject).toBe("feat: task delivery bar");
+    expect(draft.body).toContain("src/web/app.tsx");
+    expect(draft.prBody).toContain("## 变更");
+    expect(draft.prBody).toContain("typecheck：通过");
+    expect(draft.prBody).toContain("代码审查：pass（ok）");
+  });
+});
