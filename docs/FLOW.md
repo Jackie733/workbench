@@ -11,7 +11,7 @@ flowchart TD
   U["Composer 发消息 / 斜杠命令"] --> R{"统一 Turn 分发"}
   R -->|"/check"| CK["执行项目 Checks（零 LLM）"]
   R -->|"/compact"| CP["收敛上下文并重置原生会话游标"]
-  R -->|"/review"| RV["异构 Reviewer 独立审查 → 结果插入对话流"]
+  R -->|"/review"| RV["按所选模型独立审查 → 结果插入对话流"]
   R -->|"普通消息 / /plan / Skill"| WT["确保 Worktree 已挂载（已回收则无缝重建）"]
   WT --> LEAD["按 Composer 选择的模型执行（支持 Steer / Queue / WB-26 交接）"]
   LEAD --> DIFF{"本轮是否修改代码？"}
@@ -19,21 +19,19 @@ flowchart TD
   DIFF -->|"是"| WIP["Worktree 自动提交 WIP 检查点"]
   WIP --> AC{"autoCheck 且有检查命令？"}
   AC -->|"是"| RUNCK["自动运行 Checks"]
-  AC -->|"否"| AR
-  RUNCK -->|"通过"| AR{"autoReview？"}
+  AC -->|"否"| Q
+  RUNCK -->|"通过"| Q
   RUNCK -->|"断言/编译失败 & autoHeal ≤ 2"| HEAL["主程自动修复（第 2 轮新会话破局）"]
   HEAL --> WIP
   RUNCK -->|"环境异常或自愈耗尽"| ATT["左栏亮红点提醒人类"]
-  AR -->|"是"| RV
-  AR -->|"否"| Q
   RV -->|"pass / concern / block（均不自动修）"| Q
   Q -->|"有"| R
-  Q -->|"无"| IDLE["空闲待命：人类看 Diff 一键合入或提 PR"]
+  Q -->|"无"| IDLE["空闲待命：人类手动触发审查、看 Diff 一键合入或提 PR"]
 ```
 
 ### 关键规则
 - **探讨与写码自然衔接（方案 A）**：默认 `Auto` 模式直接顺着对话意图执行；按 `Shift+Tab` 切 `Plan` 或用 `/plan` 在源码只读的环境下产出可选的 `plan.md`。
-- **异构 Review 绝不自动互殴**：当 `autoReview` 或 `/review` 返回 `block` / `concern` 时，直接以结构化卡片发进对话流并在左栏亮提醒，**由人类决定是否点击「让主程修复」或直接合并**。
+- **手动按需审查、绝不自动互殴**：产码与 Checks 完成后默认交还给人，由用户通过 `/review` 或右侧栏手动选择模型触发审查；审查返回 `block` / `concern` 时直接以结构化卡片发进对话流并在左栏亮提醒，**由人类决定是否点击「让主程修复」或直接合并**。
 - **复审范围**：每轮保留原始需求和近期澄清，重新核对上一轮发现；已同步的主干改动不计入任务 Diff。通过的 Checks 只说明已覆盖的场景通过，不替代对回归的验证。
 - **Steer 与 Queue**：任务运行中再输入消息，默认 `Enter` 进入持久化待发队列（本轮及后台闭环结束后自动依次执行），`Cmd/Ctrl+Enter`（支持双向协议时）立即实时插话引导。
 - **运行中切换 Plan / Auto**：新消息排队，按新模式启动，不插入权限不同的现有运行。

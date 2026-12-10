@@ -15,6 +15,7 @@ import {
   saveTaskPlan,
   updateProjectConfig,
 } from "../../src/core/engine.ts";
+import { withProjectWriteLock } from "../../src/core/fs.ts";
 import { HubExecutor } from "../../src/hub/executor.ts";
 import { RunDriverRegistry } from "../../src/hub/drivers/registry.ts";
 import { isOsSandboxAvailable } from "../../src/hub/sandbox_guard.ts";
@@ -251,7 +252,7 @@ describe("Workbench v7 Browser E2E", () => {
     const repoRoot = makeTempGitRepo();
     await initProject(repoRoot, {
       name: "V7Demo",
-      automation: { autoCheck: false, autoHeal: false, autoReview: false },
+      automation: { autoCheck: false, autoHeal: false },
     });
 
     const mockDriver: HarnessRunDriver = {
@@ -718,33 +719,14 @@ describe("Workbench v7 Browser E2E", () => {
         { timeout: 10_000 },
       );
 
-      // Save a single Reviewer model in project settings.
+      // Project settings no longer expose reviewer/summarizer model routing pickers.
       await page.click('[data-testid="sidebar-settings-btn"]');
       await page.waitForSelector('[data-testid="project-settings-modal"]');
       expect(await page.$('[data-testid="project-settings-modal"] [data-slot="tabs-list"]')).not.toBeNull();
-      await page.waitForSelector('[data-testid="route-select-reviewer-trigger"]');
-      await page.waitForSelector('[data-testid="route-effort-reviewer"]');
-      // Reviewer + delivery summarizer pickers each render a hidden route-model select.
-      expect(await page.$$('[data-field="route-model-select"]')).toHaveLength(2);
+      expect(await page.$('[data-testid="route-select-reviewer-trigger"]')).toBeNull();
+      expect(await page.$('[data-testid="route-select-summarizer-trigger"]')).toBeNull();
+      expect(await page.$$('[data-field="route-model-select"]')).toHaveLength(0);
 
-      await page.click('[data-testid="route-select-reviewer-trigger"]');
-      await page.waitForSelector('[data-testid="route-select-reviewer-search"]');
-      await page.type('[data-testid="route-select-reviewer-search"]', "gpt-6.1-terra");
-      await page.waitForSelector('[data-testid="route-select-reviewer-option-codex::gpt-6.1-terra"]');
-      expect(
-        await page.$eval(
-          '[data-testid="route-select-reviewer-option-codex::gpt-6.1-terra"]',
-          (element: Element) => element.querySelector("[data-vendor]")?.getAttribute("data-vendor"),
-        ),
-      ).toBe("openai");
-      await page.click('[data-testid="route-select-reviewer-option-codex::gpt-6.1-terra"]');
-      await page.waitForSelector('[data-testid="route-select-reviewer-search"]', { hidden: true, timeout: 5_000 });
-      expect(
-        await page.$eval(
-          '[data-testid="route-select-reviewer-trigger"]',
-          (element: Element) => element.querySelector("[data-vendor]")?.getAttribute("data-vendor"),
-        ),
-      ).toBe("openai");
       const [saved] = await Promise.all([
         page.waitForResponse(
           (res: HTTPResponse) => res.request().method() === "PATCH" && res.url().includes("/api/project"),
@@ -754,11 +736,11 @@ describe("Workbench v7 Browser E2E", () => {
       ]);
       expect(saved.status(), await saved.text()).toBe(200);
       await page.waitForSelector('[data-testid="project-settings-modal"]', { hidden: true });
-      expect(JSON.parse(fs.readFileSync(path.join(repoRoot, ".workbench/project.json"), "utf8")).routing).toEqual({
-        reviewer: { harness: "codex", model: "gpt-6.1-terra" },
-      });
+      const savedDisk = JSON.parse(fs.readFileSync(path.join(repoRoot, ".workbench/project.json"), "utf8"));
+      expect(savedDisk.routing).toBeUndefined();
+      expect(savedDisk.automation).toEqual({ autoCheck: true, autoHeal: true });
 
-      // The Composer lists concrete models independently of the Reviewer setting.
+      // The Composer lists concrete models directly.
       await page.click('[data-testid="composer-model-btn"]');
       await page.waitForSelector('[data-testid="composer-model-search"]');
       expect(await page.$('[data-testid="composer-model-shortcuts"]')).toBeNull();
@@ -788,21 +770,30 @@ describe("Workbench v7 Browser E2E", () => {
     }
   }, 30_000);
 
-  runTest("keeps legacy reviewer candidates when only Checks are saved before the first run", async () => {
+  runTest("strips legacy routing on settings save and executes manual review from RightPanel and /review with selected models", async () => {
     const repoRoot = makeTempGitRepo();
     const project = await initProject(repoRoot, {
-      automation: { autoCheck: false, autoHeal: false, autoReview: false },
+      automation: { autoCheck: false, autoHeal: false },
       checks: { commands: [] },
     });
     const projectFile = path.join(repoRoot, ".workbench", "project.json");
-    const fallbackReviewer = { harness: "codex", model: "codex-auto-review" } as const;
-    const legacyRouting = {
-      reviewer: {
-        primary: { harness: "agy", model: "gemini-4-argon" },
-        fallbacks: [fallbackReviewer],
-      },
-    };
-    fs.writeFileSync(projectFile, JSON.stringify({ ...project, routing: legacyRouting }));
+    fs.writeFileSync(
+      projectFile,
+      JSON.stringify({
+        ...project,
+        routing: {
+          reviewer: {
+            primary: { harness: "agy", model: "gemini-4-argon" },
+            fallbacks: [{ harness: "codex", model: "codex-auto-review" }],
+          },
+          summarizer: { harness: "codex", model: "gpt-6.1-terra" },
+        },
+        automation: { autoCheck: false, autoHeal: false, autoReview: true },
+      }),
+    );
+
+    const created = await createTask(repoRoot, { title: "Manual review task" });
+    await createTaskWorktree(repoRoot, created.id);
 
     const mockDriver: HarnessRunDriver = {
       id: "headless_cli",
@@ -837,23 +828,26 @@ describe("Workbench v7 Browser E2E", () => {
       initialHarnesses: [
         {
           id: "agy",
-          label: "AGY",
-          subscription: "none",
-          installed: false,
-          executable: null,
-          models: [],
-          defaultModel: null,
+          label: "Antigravity",
+          subscription: "CLI",
+          installed: true,
+          executable: "agy",
+          defaultModel: "gemini-4-neon",
           detectedAt: Date.now(),
+          models: [{ id: "gemini-4-neon", label: "Gemini 4 Neon", tier: "sota", source: "detected" }],
         },
         {
           id: "codex",
           label: "Codex",
-          subscription: "none",
+          subscription: "CLI",
           installed: true,
           executable: "codex",
           defaultModel: "gpt-6.2-sol",
           detectedAt: Date.now(),
-          models: [{ id: "gpt-6.2-sol", label: "GPT-6.2-Sol", tier: "sota", source: "detected" }],
+          models: [
+            { id: "gpt-6.2-sol", label: "GPT-6.2-Sol", tier: "sota", source: "detected" },
+            { id: "gpt-6.1-terra", label: "GPT-6.1 Terra", tier: "balanced", source: "detected" },
+          ],
         },
       ],
       driverRegistry: new RunDriverRegistry([mockDriver]),
@@ -903,10 +897,9 @@ describe("Workbench v7 Browser E2E", () => {
         { timeout: 10_000 },
       );
 
-      // Open settings and change only a Checks command before saving.
+      // Open settings, add a Checks command, and save: legacy routing & autoReview are stripped cleanly.
       await page.click('[data-testid="sidebar-settings-btn"]');
       await page.waitForSelector('[data-testid="project-settings-modal"]');
-      await page.waitForSelector('[data-testid="route-select-reviewer-trigger"]');
       await page.evaluate(() => {
         const checksTab = [...document.querySelectorAll<HTMLElement>('[data-slot="tabs-tab"]')].find((tab) =>
           tab.textContent?.includes("Checks"),
@@ -942,27 +935,66 @@ describe("Workbench v7 Browser E2E", () => {
 
       const afterSave = JSON.parse(fs.readFileSync(projectFile, "utf8"));
       expect(afterSave.checks.commands.some((c: { command: string }) => c.command === "echo ok")).toBe(true);
-      // Saving an unrelated setting must not collapse the legacy candidate list.
-      expect(afterSave.routing).toEqual(legacyRouting);
+      expect(afterSave.routing).toBeUndefined();
+      expect(afterSave.automation).toEqual({ autoCheck: false, autoHeal: false });
+
+      // Select task, open RightPanel Checks tab, pick codex/gpt-6.1-terra, and trigger manual review.
+      await page.waitForSelector(`[data-testid="sidebar-task-${created.id}"]`);
+      await page.click(`[data-testid="sidebar-task-${created.id}"]`);
+      await page.waitForSelector('[data-testid="composer-input"]');
+      await page.waitForSelector("#wb-right-panel-toggle");
+      await page.click("#wb-right-panel-toggle");
+      await page.waitForSelector('[data-testid="right-tab-checks"]');
+      await page.click('[data-testid="right-tab-checks"]');
+      await page.waitForSelector('[data-testid="manual-review-select-trigger"]');
+
+      await page.click('[data-testid="manual-review-select-trigger"]');
+      await page.waitForSelector('[data-testid="manual-review-select-search"]');
+      await page.type('[data-testid="manual-review-select-search"]', "gpt-6.1-terra");
+      await page.waitForSelector('[data-testid="manual-review-select-option-codex::gpt-6.1-terra"]');
+      await page.click('[data-testid="manual-review-select-option-codex::gpt-6.1-terra"]');
+      await page.waitForSelector('[data-testid="manual-review-select-search"]', { hidden: true, timeout: 5_000 });
+
+      await page.click('[data-testid="manual-review-btn"]');
+      await waitForRunCount(repoRoot, created.id, 1);
+      expect(getTask(repoRoot, created.id).state.runs.at(-1)).toMatchObject({
+        action: "review",
+        harness: "codex",
+        model: "gpt-6.1-terra",
+      });
+      // Choosing a review model saves only to browser localStorage, never to project.json.
+      expect(JSON.parse(fs.readFileSync(projectFile, "utf8")).routing).toBeUndefined();
+
+      // Now select agy/gemini-4-neon in Composer and run /review: it uses Composer's selected model.
+      await page.click('[data-testid="composer-model-btn"]');
+      await page.waitForSelector('[data-testid="composer-model-search"]');
+      await page.type('[data-testid="composer-model-search"]', "gemini-4-neon");
+      await page.waitForSelector('[data-testid="composer-model-option-agy::gemini-4-neon"]');
+      await page.click('[data-testid="composer-model-option-agy::gemini-4-neon"]');
+      await page.waitForFunction(
+        () => document.querySelector('[data-testid="composer-model-btn"]')?.textContent?.includes("agy/gemini-4-neon"),
+        { timeout: 5_000 },
+      );
+      await page.type('[data-testid="composer-input"]', "/review");
+      await page.click('[data-testid="composer-send-btn"]');
+      await waitForRunCount(repoRoot, created.id, 2);
+      expect(getTask(repoRoot, created.id).state.runs.at(-1)).toMatchObject({
+        action: "review",
+        harness: "agy",
+        model: "gemini-4-neon",
+      });
+
       expect(pageErrors).toEqual([]);
     } finally {
       await browser.close();
     }
-
-    // The preserved list migrates to the installed fallback on the next review run.
-    const created = await createTask(repoRoot, { title: "Legacy reviewer task" });
-    await createTaskWorktree(repoRoot, created.id);
-    await executor.dispatchTaskTurn(repoRoot, created.id, { text: "/review" });
-    await waitForRunCount(repoRoot, created.id, 1);
-    expect(getTask(repoRoot, created.id).state.runs.at(-1)).toMatchObject({ action: "review", ...fallbackReviewer });
-    expect(JSON.parse(fs.readFileSync(projectFile, "utf8")).routing).toEqual({ reviewer: fallbackReviewer });
   }, 30_000);
 
   runTest("dispatches to the latest run's model while task detail is still loading", async () => {
     const repoRoot = makeTempGitRepo();
     await initProject(repoRoot, {
       name: "V7LazyDetail",
-      automation: { autoCheck: false, autoHeal: false, autoReview: false },
+      automation: { autoCheck: false, autoHeal: false },
       checks: { commands: [] },
     });
     const created = await createTask(repoRoot, { title: "Lazy detail task" });
@@ -1174,7 +1206,7 @@ describe("Workbench v7 Browser E2E", () => {
     const repoRoot = makeTempGitRepo();
     await initProject(repoRoot, {
       name: "LiveDiff",
-      automation: { autoCheck: false, autoHeal: false, autoReview: false },
+      automation: { autoCheck: false, autoHeal: false },
     });
     const task = await createTask(repoRoot, { title: "Live diff task" });
     const worktree = await createTaskWorktree(repoRoot, task.id);
@@ -1313,7 +1345,7 @@ describe("Workbench v7 Browser E2E", () => {
     const repoRoot = makeTempGitRepo();
     await initProject(repoRoot, {
       name: "SilentDiff",
-      automation: { autoCheck: false, autoHeal: false, autoReview: false },
+      automation: { autoCheck: false, autoHeal: false },
     });
     const task = await createTask(repoRoot, { title: "Silent diff task" });
     const worktree = await createTaskWorktree(repoRoot, task.id);
@@ -1515,7 +1547,7 @@ describe("Workbench v7 Browser E2E", () => {
     const repoRoot = makeTempGitRepo();
     await initProject(repoRoot, {
       name: "StepsAndElicitationDemo",
-      automation: { autoCheck: false, autoHeal: false, autoReview: false },
+      automation: { autoCheck: false, autoHeal: false },
     });
 
     const command = "grep -n sidebar src/web/stores/uiStore.ts";
@@ -1703,7 +1735,7 @@ describe("Workbench v7 Browser E2E", () => {
     const repoRoot = makeTempGitRepo();
     await initProject(repoRoot, {
       name: "V7ReviewBatchDemo",
-      automation: { autoCheck: false, autoHeal: false, autoReview: false },
+      automation: { autoCheck: false, autoHeal: false },
     });
 
     const created = await createTask(repoRoot, { title: "Review Batch Task" });
@@ -1882,7 +1914,7 @@ describe("Workbench v7 Browser E2E", () => {
 
   runTest("scrolls composer slash and mention menus to keep the active item visible", async () => {
     const repoRoot = makeTempGitRepo();
-    await initProject(repoRoot, { automation: { autoCheck: false, autoHeal: false, autoReview: false } });
+    await initProject(repoRoot, { automation: { autoCheck: false, autoHeal: false } });
     for (let i = 0; i < 14; i++) {
       const name = `demo-skill-${String(i).padStart(2, "0")}`;
       const dir = path.join(repoRoot, ".workbench", "skills", name);
@@ -2036,7 +2068,7 @@ describe("Workbench v7 Browser E2E", () => {
 
   runTest("lets a small wheel scroll pause following while the reply grows", async () => {
     const repoRoot = makeTempGitRepo();
-    await initProject(repoRoot, { automation: { autoCheck: false, autoHeal: false, autoReview: false } });
+    await initProject(repoRoot, { automation: { autoCheck: false, autoHeal: false } });
     const task = await seedLongConversation(repoRoot, "Streaming task", "STREAM-MARKER");
     const stream = Promise.withResolvers<(text: string) => void>();
     const finish = Promise.withResolvers<void>();
@@ -2130,43 +2162,34 @@ describe("Workbench v7 Browser E2E", () => {
     }
   }, 30_000);
 
-  runTest("keeps background status visible from main run exit through checks until the review card takes over", async () => {
+  runTest("keeps background status visible from main run exit through slow checks and settles without auto-review", async () => {
     const repoRoot = makeTempGitRepo();
     await initProject(repoRoot);
     await updateProjectConfig(repoRoot, {
       checks: { commands: [{ id: "slow", name: "SlowCheck", command: "sleep 2 && echo ok", runOnAutoCheck: true }] },
-      automation: { autoCheck: true, autoHeal: false, autoReview: true },
+      automation: { autoCheck: true, autoHeal: false },
     });
     const task = await seedLongConversation(repoRoot, "Pipeline visibility", "PIPE-MARKER");
     await createTaskWorktree(repoRoot, task.id);
-    const finishReview = Promise.withResolvers<void>();
     const capabilities = { steerMode: "native_mid_turn", tokenStreaming: true, nativeResume: true } as const;
     const mockDriver: HarnessRunDriver = {
       id: "headless_cli",
       canHandle: () => true,
       resolveSpawn: () => ({ command: "true", args: [], displayCommand: "mock", stdioPipe: false }),
       capabilities: () => capabilities,
-      attach: (_child, options) => {
-        const isReview = options.permissionPolicy === "active_review";
-        return {
-          driverId: "headless_cli",
-          capabilities,
-          done: (async () => {
-            if (isReview) {
-              await finishReview.promise;
-              options.onReplyText("审查完成。");
-            } else {
-              fs.writeFileSync(path.join(options.cwd, "hello.ts"), "export const greeting = 'v7';\n", "utf8");
-              options.onReplyText("已更新。");
-            }
-            return { exitCode: 0 };
-          })(),
-          cancel: finishReview.resolve,
-          steer: async () => ({ accepted: true, mode: "native_mid_turn" as const }),
-          flush: () => {},
-          readReplyTail: () => "",
-        };
-      },
+      attach: (_child, options) => ({
+        driverId: "headless_cli",
+        capabilities,
+        done: (async () => {
+          fs.writeFileSync(path.join(options.cwd, "hello.ts"), "export const greeting = 'v7';\n", "utf8");
+          options.onReplyText("已更新。");
+          return { exitCode: 0 };
+        })(),
+        cancel: () => {},
+        steer: async () => ({ accepted: true, mode: "native_mid_turn" as const }),
+        flush: () => {},
+        readReplyTail: () => "",
+      }),
     };
     const server = await startWorkbenchServer({
       root: repoRoot,
@@ -2210,28 +2233,19 @@ describe("Workbench v7 Browser E2E", () => {
       );
       expect(placeholder).toContain("待发队列");
 
-      // The review run card takes over and the phase banner is cleared.
-      await page.waitForFunction(
-        () => document.querySelector('[data-testid="live-run-stream"]')?.textContent?.includes("异构审查中"),
-        { timeout: 15_000 },
-      );
-      await page.waitForFunction(() => !document.querySelector('[data-testid="pipeline-phase-stream"]'), {
-        timeout: 5000,
-      });
-
-      finishReview.resolve();
-      await page.waitForSelector('[data-testid="live-run-stream"]', { hidden: true });
+      // Once checks complete, the phase banner clears and no automatic review starts.
       await page.waitForFunction(
         () =>
           (document.querySelector('[data-testid="message-feed"]')?.textContent ?? "").includes("项目 Checks"),
-        { timeout: 10_000 },
+        { timeout: 15_000 },
       );
       await page.waitForFunction(() => !document.querySelector('[data-testid="pipeline-phase-stream"]'), {
         timeout: 10_000,
       });
+      expect(await page.$('[data-testid="live-run-stream"]')).toBeNull();
+      expect(getTask(repoRoot, task.id).state.latestReview).toBeNull();
       expect(pageErrors).toEqual([]);
     } finally {
-      finishReview.resolve();
       await browser.close();
     }
   }, 30_000);
@@ -2241,33 +2255,15 @@ describe("Workbench v7 Browser E2E", () => {
     await initProject(repoRoot);
     await updateProjectConfig(repoRoot, {
       checks: { commands: [{ id: "healed", name: "HealedCheck", command: "grep -q healed hello.ts", runOnAutoCheck: true }] },
-      automation: { autoCheck: true, autoHeal: true, autoReview: false },
+      automation: { autoCheck: true, autoHeal: true },
     });
-    // Legacy routing makes every startRunInternal re-probe harnesses, and the
-    // empty probe result keeps it on disk. That gives this test an async seam
-    // to hold heal preparation open before the heal run.started, mirroring the
-    // hub-level heal_prepare test.
-    const projectFile = path.join(repoRoot, ".workbench", "project.json");
-    const projectMeta = JSON.parse(fs.readFileSync(projectFile, "utf8")) as Record<string, unknown>;
-    fs.writeFileSync(
-      projectFile,
-      JSON.stringify({
-        ...projectMeta,
-        routing: {
-          reviewer: {
-            primary: { harness: "agy", model: "gemini-4-argon" },
-            fallbacks: [{ harness: "codex", model: "codex-auto-review" }],
-          },
-        },
-      }),
-    );
     const task = await seedLongConversation(repoRoot, "Heal preparation visibility", "HEAL-MARKER");
     await createTaskWorktree(repoRoot, task.id);
 
     const healProbeGate = Promise.withResolvers<void>();
     const healProbeEntered = Promise.withResolvers<void>();
     const finishHeal = Promise.withResolvers<void>();
-    let holdNextProbe = false;
+    let holdLockPromise: Promise<void> | undefined;
     let attachCount = 0;
     const capabilities = { steerMode: "native_mid_turn", tokenStreaming: true, nativeResume: true } as const;
     const mockDriver: HarnessRunDriver = {
@@ -2278,10 +2274,6 @@ describe("Workbench v7 Browser E2E", () => {
       attach: (_child, options) => {
         attachCount += 1;
         const isHeal = attachCount > 1;
-        if (!isHeal) {
-          // The turn's own probe already happened; hold the next one (heal prep).
-          holdNextProbe = true;
-        }
         return {
           driverId: "headless_cli",
           capabilities,
@@ -2304,15 +2296,16 @@ describe("Workbench v7 Browser E2E", () => {
       },
     };
     const executor = new HubExecutor({
-      harnessProbe: async () => {
-        if (holdNextProbe) {
-          holdNextProbe = false;
-          healProbeEntered.resolve();
-          await healProbeGate.promise;
-        }
-        return [];
-      },
+      initialHarnesses: [],
       driverRegistry: new RunDriverRegistry([mockDriver]),
+      onBroadcast: (ev) => {
+        if (ev.type === "pipeline.phase" && ev.phase === "heal_prepare" && !holdLockPromise) {
+          holdLockPromise = withProjectWriteLock(repoRoot, async () => {
+            healProbeEntered.resolve();
+            await healProbeGate.promise;
+          });
+        }
+      },
     });
     const server = await startWorkbenchServer({
       root: repoRoot,
@@ -2700,13 +2693,13 @@ describe("Workbench v7 Browser E2E", () => {
     const repoRoot = makeTempGitRepo();
     await initProject(repoRoot, {
       name: "Alpha",
-      automation: { autoCheck: false, autoHeal: false, autoReview: false },
+      automation: { autoCheck: false, autoHeal: false },
       checks: { commands: [] },
     });
     const repoRootB = makeSiblingGitRepo(repoRoot, "repo-b");
     await initProject(repoRootB, {
       name: "Beta",
-      automation: { autoCheck: false, autoHeal: false, autoReview: false },
+      automation: { autoCheck: false, autoHeal: false },
       checks: { commands: [] },
     });
 
@@ -2986,7 +2979,7 @@ describe("Workbench v7 Browser E2E", () => {
 
   runTest("keeps plan quoting available during streamed chat scrolling and dismisses it for plan scrolling", async () => {
     const repoRoot = makeTempGitRepo();
-    await initProject(repoRoot, { automation: { autoCheck: false, autoHeal: false, autoReview: false } });
+    await initProject(repoRoot, { automation: { autoCheck: false, autoHeal: false } });
     const task = await seedLongConversation(repoRoot, "Streaming plan quotes", "PLAN-STREAM-HISTORY");
     const marker = "流式回复期间仍然可以引用 PLAN-STREAM-QUOTE";
     const codeMarker = "PLAN_STREAM_CODE";
@@ -3157,7 +3150,7 @@ describe("Workbench v7 Browser E2E", () => {
     const repoRoot = makeTempGitRepo();
     await initProject(repoRoot, {
       name: "PlanQuotes",
-      automation: { autoCheck: false, autoHeal: false, autoReview: false },
+      automation: { autoCheck: false, autoHeal: false },
     });
     const task = await createTask(repoRoot, { title: "Plan quote task" });
     const marker1 = "后台每 5 秒轮询一次任务状态 PLANQUOTEONE";
@@ -3570,7 +3563,7 @@ describe("Workbench v7 Browser E2E", () => {
     const repoRoot = makeTempGitRepo();
     await initProject(repoRoot, {
       name: "PlanAutoOpen",
-      automation: { autoCheck: false, autoHeal: false, autoReview: false },
+      automation: { autoCheck: false, autoHeal: false },
     });
 
     let releasePlanRun: () => void = () => {};
@@ -3707,7 +3700,7 @@ describe("Workbench v7 Browser E2E", () => {
     const repoRoot = makeTempGitRepo();
     await initProject(repoRoot, {
       name: "PlanAutoOpenEarlyFinish",
-      automation: { autoCheck: false, autoHeal: false, autoReview: false },
+      automation: { autoCheck: false, autoHeal: false },
     });
 
     let resolvePlanEnded: () => void = () => {};
@@ -3867,7 +3860,7 @@ describe("Workbench v7 Browser E2E", () => {
     const repoRoot = makeTempGitRepo();
     await initProject(repoRoot, {
       name: "PlanAutoOpenFallback",
-      automation: { autoCheck: false, autoHeal: false, autoReview: false },
+      automation: { autoCheck: false, autoHeal: false },
     });
 
     const endedPlanRuns: Array<{
@@ -4057,7 +4050,7 @@ describe("Workbench v7 Browser E2E", () => {
     const repoRoot = makeTempGitRepo();
     await initProject(repoRoot, {
       name: "PlanAutoOpenLateDispatch",
-      automation: { autoCheck: false, autoHeal: false, autoReview: false },
+      automation: { autoCheck: false, autoHeal: false },
     });
     const task = await createTask(repoRoot, { title: "已有任务", mode: "plan" });
 
@@ -4210,7 +4203,7 @@ describe("Workbench v7 Browser E2E", () => {
     const repoRoot = makeTempGitRepo();
     await initProject(repoRoot, {
       name: "PlanAutoOpenAbandonedDispatch",
-      automation: { autoCheck: false, autoHeal: false, autoReview: false },
+      automation: { autoCheck: false, autoHeal: false },
     });
     const planTask = await createTask(repoRoot, { title: "计划任务 A", mode: "plan" });
     const otherTask = await createTask(repoRoot, { title: "其他任务 B" });

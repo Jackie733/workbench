@@ -17,9 +17,8 @@ import {
   updateHubProject,
   updateHubProjectMeta,
 } from "../hub/registry.ts";
-import { buildInitialProjectRouting } from "../hub/routing.ts";
 import { clearModelCooldown, summarizeTelemetry } from "../hub/telemetry.ts";
-import { type HubConfig, type RoutingConfig } from "../hub/types.ts";
+import { type HubConfig } from "../hub/types.ts";
 import { buildLocalProjectSnapshot, jsonResponse, readBody, type LocalProjectSnapshot } from "./project_api.ts";
 
 export const findProjectId = (cfg: HubConfig, root: string): string | undefined =>
@@ -103,7 +102,6 @@ export function createHubApiHandler(context: HubApiContext) {
         openCount: snap.openCount,
         attentionCount: snap.attentionCount,
         runningCount: localRunCounts.get(entry.root) ?? 0,
-        routing: snap.routing,
       };
     });
   };
@@ -187,27 +185,16 @@ export function createHubApiHandler(context: HubApiContext) {
       const harnesses = executor.getHarnessesSnapshot();
       const telemetry = summarizeTelemetry();
       const activeId = hubMode ? (cfg.activeProjectId ?? projects[0]?.id ?? null) : null;
-      const activeProj = activeId ? projects.find((p) => p.id === activeId) : undefined;
       const activeRuns = executor.listActiveRuns().map((run) => ({
         ...run,
         projectId: findProjectId(cfg, run.root),
       }));
-      let activeRouting: RoutingConfig | null = null;
-      if (hubMode) {
-        activeRouting = activeProj?.routing ?? null;
-      } else {
-        const localStatus = getProjectStatus(defaultRoot);
-        if (localStatus.initialized && localStatus.project?.routing) {
-          activeRouting = localStatus.project.routing;
-        }
-      }
 
       return jsonResponse({
         hubMode,
         activeProjectId: activeId,
         projects: hubMode ? projects : [],
         harnesses,
-        routing: activeRouting,
         outputLanguage: cfg.outputLanguage ?? DEFAULT_OUTPUT_LANGUAGE,
         activeRuns,
         pendingElicitations: executor.listPendingElicitations().map((item) => ({
@@ -242,7 +229,6 @@ export function createHubApiHandler(context: HubApiContext) {
         await initProject(project.root, {
           name: project.name,
           privacyMode: initPrivacy,
-          routing: buildInitialProjectRouting(executor.getHarnessesSnapshot()),
         });
       }
       ensureWatcherFor(project.root);

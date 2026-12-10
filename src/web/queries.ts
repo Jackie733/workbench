@@ -277,7 +277,7 @@ export function connectWorkbenchWs(): () => void {
         case "pipeline.phase": {
           if (typeof msg.taskId !== "string" || typeof msg.sourceRunId !== "string") break;
           const phase =
-            msg.phase === "wip" || msg.phase === "checks" || msg.phase === "heal_prepare" || msg.phase === "review_prepare"
+            msg.phase === "wip" || msg.phase === "checks" || msg.phase === "heal_prepare"
               ? msg.phase
               : null;
           store.handlePipelinePhase({

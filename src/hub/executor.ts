@@ -12,11 +12,9 @@ import {
   enqueueTurn,
   ensureTaskWorktreeMounted,
   getTaskDiff,
-  hasLegacyProjectReviewerRouting,
   inspectTaskWorktree,
   listRecentCommitSubjects,
   makeRunId,
-  migrateLegacyProjectReviewer,
   readProjectMeta,
   readTaskState,
   recordTaskReview,
@@ -41,7 +39,6 @@ import {
 import { resolveEffectiveOutputLanguage } from "../core/language.ts";
 import {
   DEFAULT_PROJECT_AUTOMATION,
-  DEFAULT_PROJECT_ROUTING,
   MAX_RUN_LOG_BYTES,
   type AgentAction,
   type AgentRunRecord,
@@ -119,7 +116,7 @@ export interface LiveRunHandle {
   waitingElicitationCount: number;
 }
 
-export type PipelinePhaseName = "wip" | "checks" | "heal_prepare" | "review_prepare";
+export type PipelinePhaseName = "wip" | "checks" | "heal_prepare";
 
 export interface PipelinePhaseState {
   sourceRunId: string;
@@ -368,24 +365,6 @@ export class HubExecutor {
 
   getInstalledHarnessIds(): Promise<Set<HarnessId>> {
     return this.harnessCatalog.installedIds();
-  }
-
-  private async migrateLegacyReviewerRouting(base: string): Promise<HarnessInfo[]> {
-    let diskLegacy = false;
-    try {
-      diskLegacy = hasLegacyProjectReviewerRouting(base);
-    } catch {
-      // Normal project loading will report unreadable metadata.
-    }
-    if (!diskLegacy) return this.getHarnessesSnapshot();
-
-    const installedHarnesses = await this.getInstalledHarnessIds();
-    try {
-      await migrateLegacyProjectReviewer(base, installedHarnesses);
-    } catch {
-      // Best-effort migration: leave legacy routing in place and retry on the next run.
-    }
-    return this.getHarnessesSnapshot();
   }
 
   startBackgroundSweep(getRoots: () => string[]): void {
@@ -710,7 +689,7 @@ export class HubExecutor {
     this.pendingRunStarts.add(key);
     let runId: string | undefined;
     try {
-      // 4. Explicit /review slash command
+      // 4. Explicit /review slash command (uses the caller's selected model when provided)
       if (command === "review") {
         await appendTaskMessage(base, taskId, {
           role: "user",
@@ -723,6 +702,7 @@ export class HubExecutor {
           action: "review",
           dispatchReason: "slash_review",
           userText: rest,
+          runnerOverride: input.runnerOverride,
         });
       } else {
         // 5. Normal conversational turn or /plan turn.
@@ -799,11 +779,9 @@ export class HubExecutor {
       ...(reason ? { reason } : {}),
     });
 
-    // Model resolution chain: explicit target -> routing.summarizer -> recent conversation model.
+    // Model resolution chain: explicit target -> recent conversation model.
     const harnesses = this.getHarnessesSnapshot();
-    const projectMeta = readProjectMeta(base);
-    const requestedTarget =
-      opts.target ?? projectMeta.routing?.summarizer ?? resolveConversationTarget(harnesses, state.runs);
+    const requestedTarget = opts.target ?? resolveConversationTarget(harnesses, state.runs);
     const resolvedTarget = resolveTargetVariant(requestedTarget, harnesses);
     const targetKey = `${resolvedTarget.harness}::${resolvedTarget.model}::${resolvedTarget.reasoningEffort ?? ""}`;
     const cacheKey = `${base}::${taskId}`;
@@ -979,16 +957,13 @@ export class HubExecutor {
     summarySignal?: AbortSignal;
   }): Promise<string> {
     const base = canonicalRoot(opts.root);
-    const harnesses = await this.migrateLegacyReviewerRouting(base);
+    const harnesses = this.getHarnessesSnapshot();
     const projectMeta = readProjectMeta(base);
-    const routing = projectMeta.routing ?? DEFAULT_PROJECT_ROUTING;
     const { codeRoot } = await ensureTaskWorktreeMounted(base, opts.taskId);
     opts.summarySignal?.throwIfAborted();
     const task = readTaskState(base, opts.taskId);
 
-    const requestedTarget = opts.runnerOverride ?? (
-      opts.action === "review" ? routing.reviewer : resolveConversationTarget(harnesses, task.runs)
-    );
+    const requestedTarget = opts.runnerOverride ?? resolveConversationTarget(harnesses, task.runs);
     // Normalize AGY effort-variant ids and clamp unsupported depths for every route (reviewer,
     // resumed conversation, or explicit override) so the recorded target matches the launched one.
     const target = resolveTargetVariant(requestedTarget, harnesses);
@@ -1485,14 +1460,12 @@ export class HubExecutor {
           }
 
           // Establish the post-run phase before run.ended so the UI never falls back to idle
-          // between the main run card disappearing and Checks / review preparation starting.
+          // between the main run card disappearing and Checks starting.
           if (succeeded && isCodingRun) {
             const automation = projectMeta.automation ?? DEFAULT_PROJECT_AUTOMATION;
             const autoCheckCmds = (projectMeta.checks?.commands ?? []).filter((c) => c.runOnAutoCheck !== false);
             if (codeChanged && automation.autoCheck && autoCheckCmds.length > 0) {
               this.setPipelinePhase(base, opts.taskId, runId, "checks");
-            } else if (codeChanged && automation.autoReview) {
-              this.setPipelinePhase(base, opts.taskId, runId, "review_prepare");
             } else {
               this.clearPipelinePhase(base, opts.taskId, runId);
             }
@@ -1630,7 +1603,6 @@ export class HubExecutor {
           if (succeeded && isCodingRun && codeChanged) {
             const automation = projectMeta.automation ?? DEFAULT_PROJECT_AUTOMATION;
             const autoCheckCmds = (projectMeta.checks?.commands ?? []).filter((c) => c.runOnAutoCheck !== false);
-            let checksPassed = true;
 
             if (automation.autoCheck && autoCheckCmds.length > 0) {
               this.setPipelinePhase(base, opts.taskId, runId, "checks");
@@ -1639,10 +1611,9 @@ export class HubExecutor {
                 postSystemMessage: true,
                 onCheckStart: (info) => this.setPipelinePhase(base, opts.taskId, runId, "checks", info.name),
               });
-              checksPassed = snap.allPassed;
               this.emit({ type: "task.updated", root: base, taskId: opts.taskId });
 
-              if (!checksPassed) {
+              if (!snap.allPassed) {
                 const isInfraFailure = snap.results.some((r) => !r.passed && (r.timedOut || r.exitCode === 127));
                 const nextHealAttempt = (opts.healAttempt ?? 0) + 1;
                 if (!isInfraFailure && automation.autoHeal && nextHealAttempt <= 2) {
@@ -1650,8 +1621,7 @@ export class HubExecutor {
                   // startRunInternal) instead of clearing here: with a stale or
                   // still-loading task detail the UI would otherwise fall back
                   // to idle until the heal run.started lands. The finally block
-                  // below clears it only after that run.started, mirroring
-                  // review_prepare.
+                  // below clears it only after that run.started.
                   this.setPipelinePhase(base, opts.taskId, runId, "heal_prepare");
                   await this.startRunInternal({
                     root: base,
@@ -1672,21 +1642,6 @@ export class HubExecutor {
                 });
                 this.emit({ type: "task.updated", root: base, taskId: opts.taskId });
               }
-            }
-
-            // When checks pass and autoReview is enabled, run the project reviewer ONCE and post to chat.
-            // Per product decision: even on `block`, NEVER auto-fix — leave fix decision to the human!
-            if (checksPassed && automation.autoReview) {
-              this.setPipelinePhase(base, opts.taskId, runId, "review_prepare");
-              await this.startRunInternal({
-                root: base,
-                taskId: opts.taskId,
-                action: "review",
-                dispatchReason: "auto_review",
-                userText: "",
-                parentRunId: runId,
-              });
-              return;
             }
           }
 

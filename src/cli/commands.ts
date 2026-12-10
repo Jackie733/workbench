@@ -1,9 +1,7 @@
 import { WorkbenchError } from "../core/errors.ts";
 import { initProject, listTasks } from "../core/engine.ts";
 import { normalizeOutputLanguage } from "../core/language.ts";
-import { discoverHarnesses } from "../hub/discovery.ts";
 import { isAutoRegistrableProjectRoot, registerHubProject } from "../hub/registry.ts";
-import { buildInitialProjectRouting } from "../hub/routing.ts";
 import { ensureAuthCredentials, isLoopbackBind, resetAuthPassword } from "../server/auth.ts";
 import { startWorkbenchServer } from "../server/index.ts";
 import { resolveForegroundServePort, type ParsedArgs } from "./args.ts";
@@ -35,12 +33,10 @@ export async function executeCliCommand(
       const privacy = flags.get("privacy") === "tracked" ? "tracked" : "local";
       const outputLanguage =
         typeof flags.get("lang") === "string" ? normalizeOutputLanguage(flags.get("lang") as string) : undefined;
-      const harnesses = await discoverHarnesses();
       const project = await initProject(root, {
         name,
         privacyMode: privacy,
         outputLanguage,
-        routing: buildInitialProjectRouting(harnesses),
       });
       if (asJson) printJson({ project });
       else process.stdout.write(`已初始化 Workbench v7 项目：${project.name} (${root})\n`);

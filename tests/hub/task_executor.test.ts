@@ -8,11 +8,11 @@ import {
   createTaskWorktree,
   getTask,
   initProject,
-  readProjectMeta,
   updateProjectConfig,
   updateTaskProviderSession,
   upsertTaskRun,
 } from "../../src/core/engine.ts";
+import { withProjectWriteLock } from "../../src/core/fs.ts";
 import { HubExecutor } from "../../src/hub/executor.ts";
 import { RunDriverRegistry } from "../../src/hub/drivers/registry.ts";
 import { isOsSandboxAvailable } from "../../src/hub/sandbox_guard.ts";
@@ -259,14 +259,14 @@ for await (const line of createInterface({ input: process.stdin })) {
     },
   );
 
-  test("uses the selected model for turns and heals, and the configured reviewer for both review paths", async () => {
+  test("runs auto-heal without auto-review after checks pass, and uses the selected model for manual /review", async () => {
     const repoRoot = makeTempGitRepo();
     const reviewer = { harness: "agy", model: "review-model", reasoningEffort: "medium" } as const;
     const conversationModel = { harness: "codex", model: "chosen-model", reasoningEffort: "high" } as const;
-    await initProject(repoRoot, { routing: { reviewer } });
+    await initProject(repoRoot);
     await updateProjectConfig(repoRoot, {
       checks: { commands: [{ id: "check", name: "Check x", command: "grep -q 'x = 3' app.ts", runOnAutoCheck: true }] },
-      automation: { autoCheck: true, autoHeal: true, autoReview: true },
+      automation: { autoCheck: true, autoHeal: true },
     });
 
     let codingRuns = 0;
@@ -320,179 +320,48 @@ for await (const line of createInterface({ input: process.stdin })) {
       runnerOverride: conversationModel,
     });
     expect(res.kind).toBe("dispatched");
-    await waitForIdle(executor, repoRoot, () => Boolean(getTask(repoRoot, task.id).state.latestReview));
+    await waitForIdle(executor, repoRoot, () => Boolean(getTask(repoRoot, task.id).state.latestChecks?.allPassed));
 
-    // The failed check triggers one heal. A review block leaves the decision to the user.
-    const detail = getTask(repoRoot, task.id);
-    expect(detail.state.runs.map(({ action, harness, model, reasoningEffort }) => ({
+    // The failed check triggers one heal, then hands control back to the user without auto-review.
+    const afterHeal = getTask(repoRoot, task.id);
+    expect(afterHeal.state.runs.map(({ action, harness, model, reasoningEffort }) => ({
       action, harness, model, reasoningEffort,
     }))).toEqual([
       { action: "turn", ...conversationModel },
       { action: "heal", ...conversationModel },
-      { action: "review", ...reviewer },
     ]);
-    expect(detail.state.latestChecks?.allPassed).toBe(true);
-    expect(detail.state.latestReview?.verdict).toBe("block");
-    expect(detail.derivedStatus).toBe("review_concern");
-    expect(detail.state.messages.some((m) => m.role === "assistant" && m.text.includes("更新为"))).toBe(true);
-    expect(detail.state.messages.some((m) => m.role === "reviewer" && m.reviewReport?.verdict === "block")).toBe(true);
+    expect(afterHeal.state.latestChecks?.allPassed).toBe(true);
+    expect(afterHeal.state.latestReview).toBeNull();
+    expect(afterHeal.state.messages.some((m) => m.role === "assistant" && m.text.includes("更新为"))).toBe(true);
 
+    // Manual /review with an explicit model uses that exact selected model and never auto-fixes on block.
     await executor.dispatchTaskTurn(repoRoot, task.id, {
       text: "/review",
-      runnerOverride: conversationModel,
+      runnerOverride: reviewer,
     });
-    await waitForIdle(executor, repoRoot);
-    expect(getTask(repoRoot, task.id).state.runs.at(-1)).toMatchObject({ action: "review", ...reviewer });
+    await waitForIdle(executor, repoRoot, () => Boolean(getTask(repoRoot, task.id).state.latestReview));
+    const afterReview = getTask(repoRoot, task.id);
+    expect(afterReview.state.runs.at(-1)).toMatchObject({ action: "review", ...reviewer });
+    expect(afterReview.state.latestReview?.verdict).toBe("block");
+    expect(afterReview.derivedStatus).toBe("review_concern");
+    expect(afterReview.state.messages.some((m) => m.role === "reviewer" && m.reviewReport?.verdict === "block")).toBe(true);
 
+    // Manual /review without runnerOverride falls back to the recent conversation model.
+    await executor.dispatchTaskTurn(repoRoot, task.id, { text: "/review" });
+    await waitForIdle(executor, repoRoot);
+    expect(getTask(repoRoot, task.id).state.runs.at(-1)).toMatchObject({ action: "review", ...conversationModel });
+
+    // Following normal turn continues with the conversation model (not the reviewer model).
     await executor.dispatchTaskTurn(repoRoot, task.id, { text: "继续" });
     await waitForIdle(executor, repoRoot);
     expect(getTask(repoRoot, task.id).state.runs.at(-1)).toMatchObject({ action: "turn", ...conversationModel });
   });
 
-  test("migrates a legacy reviewer rule to an installed CLI before running review", async () => {
-    const repoRoot = makeTempGitRepo();
-    const project = await initProject(repoRoot);
-    const projectFile = path.join(repoRoot, ".workbench", "project.json");
-    const fallbackReviewer = { harness: "codex", model: "codex-auto-review" } as const;
-    fs.writeFileSync(projectFile, JSON.stringify({
-      ...project,
-      routing: {
-        reviewer: {
-          primary: { harness: "agy", model: "gemini-4-argon" },
-          fallbacks: [fallbackReviewer],
-        },
-      },
-    }));
-
-    const harnesses: HarnessInfo[] = [
-      { id: "agy", label: "AGY", subscription: "none", installed: false, executable: null, models: [], defaultModel: null, detectedAt: Date.now() },
-      { id: "codex", label: "Codex", subscription: "none", installed: true, executable: "codex", models: [], defaultModel: "gpt", detectedAt: Date.now() },
-    ];
-    const mockDriver: HarnessRunDriver = {
-      id: "headless_cli",
-      canHandle: () => true,
-      resolveSpawn: () => ({ command: "true", args: [], displayCommand: "mock", stdioPipe: false }),
-      capabilities: () => ({ steerMode: "native_mid_turn", tokenStreaming: true, nativeResume: true }),
-      attach: (_child, options) => {
-        const done = (async () => {
-          options.onReplyText("审查完成。");
-          return { exitCode: 0 };
-        })();
-        return {
-          driverId: "headless_cli",
-          capabilities: { steerMode: "native_mid_turn", tokenStreaming: true, nativeResume: true },
-          done,
-          cancel: () => {},
-          steer: async () => ({ accepted: true, mode: "native_mid_turn" as const }),
-          flush: () => {},
-          readReplyTail: () => "",
-        };
-      },
-    };
-
-    const executor = new HubExecutor({ initialHarnesses: harnesses, driverRegistry: new RunDriverRegistry([mockDriver]) });
-    const task = await createTask(repoRoot, { title: "Legacy reviewer" });
-    await createTaskWorktree(repoRoot, task.id);
-
-    await executor.dispatchTaskTurn(repoRoot, task.id, { text: "/review" });
-    await waitForIdle(executor, repoRoot, () => Boolean(getTask(repoRoot, task.id).state.latestReview));
-
-    expect(getTask(repoRoot, task.id).state.runs.at(-1)).toMatchObject({ action: "review", ...fallbackReviewer });
-    expect(readProjectMeta(repoRoot).routing).toEqual({ reviewer: fallbackReviewer });
-    expect(JSON.parse(fs.readFileSync(projectFile, "utf8")).routing).toEqual({ reviewer: fallbackReviewer });
-  });
-
-  test("keeps legacy reviewer candidates when the project is renamed before the first run", async () => {
-    const repoRoot = makeTempGitRepo();
-    const project = await initProject(repoRoot);
-    const projectFile = path.join(repoRoot, ".workbench", "project.json");
-    const fallbackReviewer = { harness: "codex", model: "codex-auto-review" } as const;
-    const legacyRouting = {
-      reviewer: {
-        primary: { harness: "agy", model: "gemini-4-argon" },
-        fallbacks: [fallbackReviewer],
-      },
-    };
-    fs.writeFileSync(projectFile, JSON.stringify({ ...project, routing: legacyRouting }));
-
-    // Rename happens before any harness discovery or review run.
-    await updateProjectConfig(repoRoot, { name: "Renamed project" });
-    expect(JSON.parse(fs.readFileSync(projectFile, "utf8")).routing).toEqual(legacyRouting);
-
-    const harnesses: HarnessInfo[] = [
-      { id: "agy", label: "AGY", subscription: "none", installed: false, executable: null, models: [], defaultModel: null, detectedAt: Date.now() },
-      { id: "codex", label: "Codex", subscription: "none", installed: true, executable: "codex", models: [], defaultModel: "gpt", detectedAt: Date.now() },
-    ];
-    const executor = new HubExecutor({ initialHarnesses: harnesses, driverRegistry: new RunDriverRegistry([makeNoopMockDriver()]) });
-    const task = await createTask(repoRoot, { title: "Renamed reviewer" });
-    await createTaskWorktree(repoRoot, task.id);
-
-    await executor.dispatchTaskTurn(repoRoot, task.id, { text: "/review" });
-    await waitForIdle(executor, repoRoot, () => Boolean(getTask(repoRoot, task.id).state.latestReview));
-
-    expect(getTask(repoRoot, task.id).state.runs.at(-1)).toMatchObject({ action: "review", ...fallbackReviewer });
-    expect(JSON.parse(fs.readFileSync(projectFile, "utf8")).routing).toEqual({ reviewer: fallbackReviewer });
-  });
-
-  test("keeps the legacy reviewer list when only unrelated CLIs are installed and migrates once a candidate appears", async () => {
-    const repoRoot = makeTempGitRepo();
-    const project = await initProject(repoRoot);
-    const projectFile = path.join(repoRoot, ".workbench", "project.json");
-    const fallbackReviewer = { harness: "codex", model: "codex-auto-review" } as const;
-    const legacyRouting = {
-      reviewer: {
-        primary: { harness: "agy", model: "gemini-4-argon" },
-        fallbacks: [fallbackReviewer],
-      },
-    };
-    fs.writeFileSync(projectFile, JSON.stringify({ ...project, routing: legacyRouting }));
-
-    const task = await createTask(repoRoot, { title: "Deferred reviewer" });
-    await createTaskWorktree(repoRoot, task.id);
-
-    // First run: only an unrelated CLI (opencode) is installed.
-    let harnesses: HarnessInfo[] = [
-      { id: "agy", label: "AGY", subscription: "none", installed: false, executable: null, models: [], defaultModel: null, detectedAt: Date.now() },
-      { id: "codex", label: "Codex", subscription: "none", installed: false, executable: null, models: [], defaultModel: null, detectedAt: Date.now() },
-      { id: "opencode", label: "OpenCode", subscription: "none", installed: true, executable: "opencode", models: [], defaultModel: null, detectedAt: Date.now() },
-    ];
-    const executor = new HubExecutor({
-      harnessProbe: async () => harnesses,
-      driverRegistry: new RunDriverRegistry([makeNoopMockDriver()]),
-    });
-    await executor.dispatchTaskTurn(repoRoot, task.id, { text: "/review" });
-    await waitForIdle(executor, repoRoot, () => Boolean(getTask(repoRoot, task.id).state.latestReview));
-
-    // None of the candidates are installed, so the list survives and runtime falls back to primary.
-    expect(JSON.parse(fs.readFileSync(projectFile, "utf8")).routing).toEqual(legacyRouting);
-    expect(getTask(repoRoot, task.id).state.runs.at(-1)).toMatchObject({
-      action: "review",
-      harness: "agy",
-      model: "gemini-4-argon",
-    });
-
-    // The old candidate CLI (codex) is installed later; the next run migrates to the fallback.
-    harnesses = [
-      { id: "agy", label: "AGY", subscription: "none", installed: false, executable: null, models: [], defaultModel: null, detectedAt: Date.now() },
-      { id: "codex", label: "Codex", subscription: "none", installed: true, executable: "codex", models: [], defaultModel: "gpt", detectedAt: Date.now() },
-    ];
-    await executor.dispatchTaskTurn(repoRoot, task.id, { text: "/review" });
-    await waitForIdle(
-      executor,
-      repoRoot,
-      () => getTask(repoRoot, task.id).state.runs.filter((r) => r.action === "review").length >= 2,
-    );
-
-    expect(getTask(repoRoot, task.id).state.runs.at(-1)).toMatchObject({ action: "review", ...fallbackReviewer });
-    expect(JSON.parse(fs.readFileSync(projectFile, "utf8")).routing).toEqual({ reviewer: fallbackReviewer });
-  });
-
-  test("resolves a legacy AGY reviewer variant to its configured thinking depth", async () => {
+  test("resolves an AGY variant id on manual /review to its configured thinking depth", async () => {
     const repoRoot = makeTempGitRepo();
     const configuredReviewer = { harness: "agy", model: "gemini-4-hydrogen-low" } as const;
     await initProject(repoRoot, {
-      routing: { reviewer: configuredReviewer },
-      automation: { autoCheck: false, autoHeal: false, autoReview: false },
+      automation: { autoCheck: false, autoHeal: false },
       checks: { commands: [] },
     });
 
@@ -553,64 +422,28 @@ for await (const line of createInterface({ input: process.stdin })) {
     const task = await createTask(repoRoot, { title: "Variant reviewer" });
     await createTaskWorktree(repoRoot, task.id);
 
-    await executor.dispatchTaskTurn(repoRoot, task.id, { text: "/review" });
+    await executor.dispatchTaskTurn(repoRoot, task.id, {
+      text: "/review",
+      runnerOverride: configuredReviewer,
+    });
     await waitForIdle(executor, repoRoot, () => Boolean(getTask(repoRoot, task.id).state.latestReview));
 
-    // The run records the family model plus the effort implied by the configured variant id.
+    // The run records the family model plus the effort implied by the selected variant id.
     expect(getTask(repoRoot, task.id).state.runs.at(-1)).toMatchObject({
       action: "review",
       harness: "agy",
       model: "gemini-4-hydrogen",
       reasoningEffort: "low",
     });
-    // The actual CLI command launches the configured variant, not the family default (high).
+    // The actual CLI command launches the selected variant, not the family default (high).
     expect(reviewArgs).toContain("gemini-4-hydrogen-low");
     expect(reviewArgs).not.toContain("gemini-4-hydrogen-high");
-  });
-
-  test("re-probes installed CLIs before migrating a legacy reviewer so an uninstalled primary is skipped", async () => {
-    const repoRoot = makeTempGitRepo();
-    const project = await initProject(repoRoot);
-    const projectFile = path.join(repoRoot, ".workbench", "project.json");
-    const fallbackReviewer = { harness: "codex", model: "codex-auto-review" } as const;
-    fs.writeFileSync(projectFile, JSON.stringify({
-      ...project,
-      routing: {
-        reviewer: {
-          primary: { harness: "agy", model: "gemini-4-argon" },
-          fallbacks: [fallbackReviewer],
-        },
-      },
-    }));
-
-    // The cache still believes the primary AGY is installed; a fresh probe sees it uninstalled.
-    const cachedHarnesses: HarnessInfo[] = [makeHydrogenHarness(), makeCodexHarness()];
-    const freshHarnesses: HarnessInfo[] = [makeHydrogenHarness({ installed: false }), makeCodexHarness()];
-    let probes = 0;
-    const executor = new HubExecutor({
-      initialHarnesses: cachedHarnesses,
-      harnessProbe: async () => {
-        probes += 1;
-        return freshHarnesses;
-      },
-      driverRegistry: new RunDriverRegistry([makeNoopMockDriver()]),
-    });
-    const task = await createTask(repoRoot, { title: "Stale reviewer cache" });
-    await createTaskWorktree(repoRoot, task.id);
-
-    await executor.dispatchTaskTurn(repoRoot, task.id, { text: "/review" });
-    await waitForIdle(executor, repoRoot, () => Boolean(getTask(repoRoot, task.id).state.latestReview));
-
-    expect(probes).toBeGreaterThan(0);
-    expect(getTask(repoRoot, task.id).state.runs.at(-1)).toMatchObject({ action: "review", ...fallbackReviewer });
-    expect(readProjectMeta(repoRoot).routing).toEqual({ reviewer: fallbackReviewer });
-    expect(JSON.parse(fs.readFileSync(projectFile, "utf8")).routing).toEqual({ reviewer: fallbackReviewer });
   });
 
   test("dispatches the explicitly selected model while the initial catalog probe is pending", async () => {
     const repoRoot = makeTempGitRepo();
     await initProject(repoRoot, {
-      automation: { autoCheck: false, autoHeal: false, autoReview: false },
+      automation: { autoCheck: false, autoHeal: false },
       checks: { commands: [] },
     });
     const task = await createTask(repoRoot, { title: "Dispatch while discovery is pending" });
@@ -645,7 +478,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   test("resumes a historical AGY variant conversation at its implied thinking depth", async () => {
     const repoRoot = makeTempGitRepo();
     await initProject(repoRoot, {
-      automation: { autoCheck: false, autoHeal: false, autoReview: false },
+      automation: { autoCheck: false, autoHeal: false },
       checks: { commands: [] },
     });
 
@@ -706,7 +539,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   test("resumes an AGY conversation keyed by the default effort variant when no depth is configured", async () => {
     const repoRoot = makeTempGitRepo();
     await initProject(repoRoot, {
-      automation: { autoCheck: false, autoHeal: false, autoReview: false },
+      automation: { autoCheck: false, autoHeal: false },
       checks: { commands: [] },
     });
 
@@ -762,7 +595,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     expect(capture.args).toContain("gemini-4-hydrogen-high");
   });
 
-  test("clamps a legacy reviewer depth to the current AGY variant range", async () => {
+  test("clamps a manual /review depth to the current AGY variant range", async () => {
     const repoRoot = makeTempGitRepo();
     const configuredReviewer = {
       harness: "agy",
@@ -770,8 +603,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       reasoningEffort: "minimal",
     } as const;
     await initProject(repoRoot, {
-      routing: { reviewer: configuredReviewer },
-      automation: { autoCheck: false, autoHeal: false, autoReview: false },
+      automation: { autoCheck: false, autoHeal: false },
       checks: { commands: [] },
     });
 
@@ -784,7 +616,10 @@ for await (const line of createInterface({ input: process.stdin })) {
     const task = await createTask(repoRoot, { title: "Clamped reviewer depth" });
     await createTaskWorktree(repoRoot, task.id);
 
-    await executor.dispatchTaskTurn(repoRoot, task.id, { text: "/review" });
+    await executor.dispatchTaskTurn(repoRoot, task.id, {
+      text: "/review",
+      runnerOverride: configuredReviewer,
+    });
     await waitForIdle(executor, repoRoot, () => Boolean(getTask(repoRoot, task.id).state.latestReview));
 
     expect(getTask(repoRoot, task.id).state.runs.at(-1)).toMatchObject({
@@ -802,7 +637,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     await initProject(repoRoot);
     await updateProjectConfig(repoRoot, {
       checks: { commands: [{ id: "ok", name: "Smoke", command: "echo hi", runOnAutoCheck: true }] },
-      automation: { autoCheck: false, autoHeal: false, autoReview: false },
+      automation: { autoCheck: false, autoHeal: false },
     });
 
     let releaseFirstRun!: () => void;
@@ -868,7 +703,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     expect(Object.keys(afterCompact.state.providerSessions)).toEqual([]);
   });
 
-  test("broadcasts pipeline phases before run.ended and hands off to the review run", async () => {
+  test("broadcasts pipeline phases before run.ended and finishes cleanly after checks pass (no auto-review)", async () => {
     const repoRoot = makeTempGitRepo();
     await initProject(repoRoot);
     await updateProjectConfig(repoRoot, {
@@ -878,7 +713,7 @@ for await (const line of createInterface({ input: process.stdin })) {
           { id: "slow-two", name: "SlowTwo", command: "sleep 0.3 && echo two", runOnAutoCheck: true },
         ],
       },
-      automation: { autoCheck: true, autoHeal: false, autoReview: true },
+      automation: { autoCheck: true, autoHeal: false },
     });
 
     const capabilities = { steerMode: "native_mid_turn", tokenStreaming: true, nativeResume: true } as const;
@@ -888,14 +723,9 @@ for await (const line of createInterface({ input: process.stdin })) {
       resolveSpawn: () => ({ command: "true", args: [], displayCommand: "mock", stdioPipe: false }),
       capabilities: () => capabilities,
       attach: (_child, options) => {
-        const isReview = options.permissionPolicy === "active_review";
         const done = (async () => {
-          if (!isReview) {
-            fs.writeFileSync(path.join(options.cwd, "app.ts"), "export const x = 2;\n", "utf8");
-            options.onReplyText("已修改。");
-          } else {
-            options.onReplyText("审查完成。");
-          }
+          fs.writeFileSync(path.join(options.cwd, "app.ts"), "export const x = 2;\n", "utf8");
+          options.onReplyText("已修改。");
           return { exitCode: 0 };
         })();
         return {
@@ -920,7 +750,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     await createTaskWorktree(repoRoot, task.id);
 
     await executor.dispatchTaskTurn(repoRoot, task.id, { text: "把 x 改成 2" });
-    await waitForIdle(executor, repoRoot, () => Boolean(getTask(repoRoot, task.id).state.latestReview));
+    await waitForIdle(executor, repoRoot, () => Boolean(getTask(repoRoot, task.id).state.latestChecks));
 
     const firstRun = (events.find((e) => e.type === "run.started")!.run as { id: string }).id;
     const endedIdx = events.findIndex((e) => e.type === "run.ended");
@@ -939,21 +769,15 @@ for await (const line of createInterface({ input: process.stdin })) {
       .filter((e) => isPhase("checks")(e) && typeof e.checkName === "string")
       .map((e) => e.checkName);
     expect(checkNames).toEqual(["SlowOne", "SlowTwo"]);
-    // Review preparation is announced before the review run starts, and the phase is
-    // cleared only after the review run.started takes over.
-    const reviewPrepareIdx = phaseIdx(isPhase("review_prepare"));
-    const reviewStartedIdx = events.findIndex(
-      (e) => e.type === "run.started" && (e.run as { action?: string })?.action === "review",
-    );
-    const clearIdx = phaseIdx((e) => e.type === "pipeline.phase" && e.phase === null && e.sourceRunId === firstRun);
-    expect(reviewPrepareIdx).toBeGreaterThanOrEqual(0);
-    expect(reviewPrepareIdx).toBeLessThan(reviewStartedIdx);
-    expect(clearIdx).toBeGreaterThan(reviewStartedIdx);
+    // No automatic review run is launched after checks pass.
+    expect(events.some((e) => e.type === "run.started" && (e.run as { action?: string })?.action === "review")).toBe(false);
+    expect(events.some((e) => e.type === "pipeline.phase" && e.phase === null && e.sourceRunId === firstRun)).toBe(true);
 
     expect(executor.getPipelinePhase(repoRoot, task.id)).toBeNull();
     expect(executor.isTaskBusy(repoRoot, task.id)).toBe(false);
     expect(executor.getRuntimeSignalsForRoot(repoRoot).get(task.id)).toBeUndefined();
     expect(getTask(repoRoot, task.id).state.latestChecks?.allPassed).toBe(true);
+    expect(getTask(repoRoot, task.id).state.latestReview).toBeNull();
   });
 
   test("keeps a checks phase visible while slow checks run and clears it afterwards (checks-only)", async () => {
@@ -961,7 +785,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     await initProject(repoRoot);
     await updateProjectConfig(repoRoot, {
       checks: { commands: [{ id: "slow", name: "SlowOnly", command: "sleep 1.2 && echo ok", runOnAutoCheck: true }] },
-      automation: { autoCheck: true, autoHeal: false, autoReview: false },
+      automation: { autoCheck: true, autoHeal: false },
     });
     const capabilities = { steerMode: "native_mid_turn", tokenStreaming: true, nativeResume: true } as const;
     const mockDriver: HarnessRunDriver = {
@@ -1018,12 +842,12 @@ for await (const line of createInterface({ input: process.stdin })) {
     expect(executor.getRuntimeSignalsForRoot(repoRoot).get(task.id)).toBeUndefined();
   });
 
-  test("shows no checks or review phase when the run changed no code", async () => {
+  test("shows no checks phase when the run changed no code", async () => {
     const repoRoot = makeTempGitRepo();
     await initProject(repoRoot);
     await updateProjectConfig(repoRoot, {
       checks: { commands: [{ id: "ok", name: "Ok", command: "echo ok", runOnAutoCheck: true }] },
-      automation: { autoCheck: true, autoHeal: false, autoReview: true },
+      automation: { autoCheck: true, autoHeal: false },
     });
     const events: Array<Record<string, unknown>> = [];
     const executor = new HubExecutor({
@@ -1039,24 +863,23 @@ for await (const line of createInterface({ input: process.stdin })) {
 
     const phases = events.filter((e) => e.type === "pipeline.phase").map((e) => e.phase);
     expect(phases).not.toContain("checks");
-    expect(phases).not.toContain("review_prepare");
     expect(executor.getPipelinePhase(repoRoot, task.id)).toBeNull();
     expect(executor.isTaskBusy(repoRoot, task.id)).toBe(false);
   });
 
-  test("clears the phase when review preparation throws", async () => {
+  test("clears the phase when heal preparation throws", async () => {
     const repoRoot = makeTempGitRepo();
     await initProject(repoRoot);
     await updateProjectConfig(repoRoot, {
-      checks: { commands: [] },
-      automation: { autoCheck: false, autoHeal: false, autoReview: true },
+      checks: { commands: [{ id: "fail", name: "Fail", command: "exit 1", runOnAutoCheck: true }] },
+      automation: { autoCheck: true, autoHeal: true },
     });
     const capabilities = { steerMode: "native_mid_turn", tokenStreaming: true, nativeResume: true } as const;
     const mockDriver: HarnessRunDriver = {
       id: "headless_cli",
       canHandle: () => true,
       resolveSpawn: (ctx) => {
-        if (ctx.action === "review") throw new Error("review prepare boom");
+        if (ctx.action === "heal") throw new Error("heal prepare boom");
         return { command: "true", args: [], displayCommand: "mock", stdioPipe: false };
       },
       capabilities: () => capabilities,
@@ -1080,14 +903,14 @@ for await (const line of createInterface({ input: process.stdin })) {
       driverRegistry: new RunDriverRegistry([mockDriver]),
       onBroadcast: (ev) => events.push(ev),
     });
-    const task = await createTask(repoRoot, { title: "Review boom" });
+    const task = await createTask(repoRoot, { title: "Heal boom" });
     await createTaskWorktree(repoRoot, task.id);
 
     await executor.dispatchTaskTurn(repoRoot, task.id, { text: "修改" });
     await waitForIdle(executor, repoRoot);
 
     const firstRun = (events.find((e) => e.type === "run.started")!.run as { id: string }).id;
-    expect(events.some((e) => e.type === "pipeline.phase" && e.phase === "review_prepare" && e.sourceRunId === firstRun)).toBe(true);
+    expect(events.some((e) => e.type === "pipeline.phase" && e.phase === "heal_prepare" && e.sourceRunId === firstRun)).toBe(true);
     expect(events.some((e) => e.type === "pipeline.phase" && e.phase === null && e.sourceRunId === firstRun)).toBe(true);
     expect(executor.getPipelinePhase(repoRoot, task.id)).toBeNull();
     expect(executor.isTaskBusy(repoRoot, task.id)).toBe(false);
@@ -1098,30 +921,12 @@ for await (const line of createInterface({ input: process.stdin })) {
     await initProject(repoRoot);
     await updateProjectConfig(repoRoot, {
       checks: { commands: [{ id: "healed", name: "Healed", command: "grep -q healed app.ts", runOnAutoCheck: true }] },
-      automation: { autoCheck: true, autoHeal: true, autoReview: false },
+      automation: { autoCheck: true, autoHeal: true },
     });
-    // Legacy routing makes every startRunInternal re-probe harnesses (see
-    // migrateLegacyReviewerRouting), and the empty probe result keeps the legacy
-    // routing on disk. That gives this test an async seam to hold heal
-    // preparation open at a deterministic point before the heal run.started.
-    const projectFile = path.join(repoRoot, ".workbench", "project.json");
-    const projectMeta = JSON.parse(fs.readFileSync(projectFile, "utf8")) as Record<string, unknown>;
-    fs.writeFileSync(
-      projectFile,
-      JSON.stringify({
-        ...projectMeta,
-        routing: {
-          reviewer: {
-            primary: { harness: "agy", model: "gemini-4-argon" },
-            fallbacks: [{ harness: "codex", model: "codex-auto-review" }],
-          },
-        },
-      }),
-    );
 
-    const healProbeGate = Promise.withResolvers<void>();
-    const healProbeEntered = Promise.withResolvers<void>();
-    let holdNextProbe = false;
+    const healLockGate = Promise.withResolvers<void>();
+    const healPrepareEntered = Promise.withResolvers<void>();
+    let holdLockPromise: Promise<void> | undefined;
     const capabilities = { steerMode: "native_mid_turn", tokenStreaming: true, nativeResume: true } as const;
     let attachCount = 0;
     const mockDriver: HarnessRunDriver = {
@@ -1132,10 +937,6 @@ for await (const line of createInterface({ input: process.stdin })) {
       attach: (_child, options) => {
         attachCount += 1;
         const isHeal = attachCount > 1;
-        if (!isHeal) {
-          // The turn's own probe already happened; hold the next one (heal prep).
-          holdNextProbe = true;
-        }
         return {
           driverId: "headless_cli",
           capabilities,
@@ -1157,23 +958,26 @@ for await (const line of createInterface({ input: process.stdin })) {
     };
     const events: Array<Record<string, unknown>> = [];
     const executor = new HubExecutor({
-      harnessProbe: async () => {
-        if (holdNextProbe) {
-          holdNextProbe = false;
-          healProbeEntered.resolve();
-          await healProbeGate.promise;
-        }
-        return [];
-      },
+      initialHarnesses: [],
       driverRegistry: new RunDriverRegistry([mockDriver]),
-      onBroadcast: (ev) => events.push(ev),
+      onBroadcast: (ev) => {
+        events.push(ev);
+        if (ev.type === "pipeline.phase" && ev.phase === "heal_prepare" && !holdLockPromise) {
+          // Hold the project write lock synchronously as heal_prepare is broadcast so the
+          // heal run pauses inside upsertTaskRun before emitting run.started.
+          holdLockPromise = withProjectWriteLock(repoRoot, async () => {
+            healPrepareEntered.resolve();
+            await healLockGate.promise;
+          });
+        }
+      },
     });
     const task = await createTask(repoRoot, { title: "Heal prepare" });
     await createTaskWorktree(repoRoot, task.id);
 
     await executor.dispatchTaskTurn(repoRoot, task.id, { text: "修改" });
     await Promise.race([
-      healProbeEntered.promise,
+      healPrepareEntered.promise,
       new Promise<never>((_, reject) => setTimeout(() => reject(new Error("Timed out waiting for heal preparation")), 8000)),
     ]);
 
@@ -1186,7 +990,8 @@ for await (const line of createInterface({ input: process.stdin })) {
     expect(executor.isTaskBusy(repoRoot, task.id)).toBe(true);
     expect(events.some((e) => e.type === "pipeline.phase" && e.phase === null && e.sourceRunId === firstRun)).toBe(false);
 
-    healProbeGate.resolve();
+    healLockGate.resolve();
+    await holdLockPromise;
     await waitForIdle(executor, repoRoot, () => Boolean(getTask(repoRoot, task.id).state.latestChecks?.allPassed));
 
     const healPrepareIdx = events.findIndex(
@@ -1211,7 +1016,7 @@ for await (const line of createInterface({ input: process.stdin })) {
 
   test("emits no pipeline phase for a cancelled run", async () => {
     const repoRoot = makeTempGitRepo();
-    await initProject(repoRoot, { automation: { autoCheck: false, autoHeal: false, autoReview: false } });
+    await initProject(repoRoot, { automation: { autoCheck: false, autoHeal: false } });
     let releaseRun!: () => void;
     let attached = false;
     const capabilities = { steerMode: "native_mid_turn", tokenStreaming: true, nativeResume: true } as const;

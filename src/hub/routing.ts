@@ -1,11 +1,9 @@
 import {
-  DEFAULT_PROJECT_ROUTING,
   HARNESS_IDS,
   REASONING_EFFORTS,
   type AgentRunRecord,
   type ModelTarget,
   type ReasoningEffort,
-  type RoutingConfig,
 } from "../core/types.ts";
 import type { DiscoveredModel, HarnessInfo } from "./types.ts";
 
@@ -41,19 +39,6 @@ export function clampEffortToModel(
     }
   }
   return best;
-}
-
-export function buildInitialProjectRouting(harnesses: HarnessInfo[]): RoutingConfig {
-  const installed = harnesses.filter((harness) => harness.installed && (harness.defaultModel || harness.models.length));
-  for (const harness of installed) {
-    const model = harness.models.find((model) => model.tier === "review" && !model.isLegacy);
-    if (model) return { reviewer: { harness: harness.id, model: model.id } };
-  }
-  // Prefer a different CLI from the initial conversation default when possible.
-  const reviewerHarness = installed[1] ?? installed[0];
-  return reviewerHarness
-    ? { reviewer: resolveConversationTarget([reviewerHarness]) }
-    : DEFAULT_PROJECT_ROUTING;
 }
 
 /**

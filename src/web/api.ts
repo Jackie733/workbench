@@ -18,7 +18,6 @@ import type {
   ProjectGiteeConfig,
   ProjectMetadata,
   ProjectWorktreeConfig,
-  RoutingConfig,
   RunTraceEvent,
   TaskChecksSnapshot,
   TaskDeliveryState,
@@ -43,7 +42,6 @@ export interface HubProjectSummary {
   openCount: number;
   attentionCount: number;
   runningCount: number;
-  routing: RoutingConfig | null;
 }
 
 export interface LiveRunInfo {
@@ -75,7 +73,6 @@ export interface HubStateResponse {
   activeProjectId: string | null;
   projects: HubProjectSummary[];
   harnesses: HarnessInfo[];
-  routing: RoutingConfig | null;
   outputLanguage: OutputLanguage;
   activeRuns: LiveRunInfo[];
   pendingElicitations: PendingElicitationItem[];
@@ -233,7 +230,6 @@ export const api = {
       name?: string;
       privacyMode?: PrivacyMode;
       outputLanguage?: OutputLanguage | null;
-      routing?: Partial<RoutingConfig>;
       automation?: Partial<ProjectAutomationConfig>;
       checks?: ProjectChecksConfig;
       github?: ProjectGitHubConfig | null;

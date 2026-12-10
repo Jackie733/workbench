@@ -14,6 +14,7 @@ import {
   Play,
   RefreshCw,
   RotateCcw,
+  ShieldCheck,
   Sparkles,
   Square,
   Trash2,
@@ -23,8 +24,10 @@ import {
 import { api } from "../../api.ts";
 import { resolveConversationTarget } from "../../../hub/routing.ts";
 import type { ModelTarget } from "../../../core/types.ts";
-import { invalidateProjectTasks, qk, queryClient, useHubStateQuery, useProjectQuery, useTaskDetailQuery, useTaskDiffQuery } from "../../queries.ts";
+import { invalidateProjectTasks, useHubStateQuery, useProjectQuery, useTaskDetailQuery, useTaskDiffQuery } from "../../queries.ts";
+import { resolveRememberedModelTarget } from "../../lib/models.ts";
 import { useDraftStore } from "../../stores/draftStore.ts";
+import { useLastModelStore } from "../../stores/lastModelStore.ts";
 import { RIGHT_PANEL_MIN_WIDTH, useUiStore, type RightPanelTab } from "../../stores/uiStore.ts";
 import { Alert, AlertDescription } from "../ui/alert.tsx";
 import {
@@ -164,6 +167,11 @@ export function RightPanel() {
   const addPlanQuote = useDraftStore((s) => s.addPlanQuote);
 
   const enabled = rightPanelOpen && Boolean(selectedTaskId);
+  const projectKey = activeProjectId ?? "__local__";
+  const rememberedReviewer = useLastModelStore((s) => s.reviewerTargetsByProject[projectKey] ?? null);
+  const rememberedSummarizer = useLastModelStore((s) => s.summarizerTargetsByProject[projectKey] ?? null);
+  const rememberReviewerModel = useLastModelStore((s) => s.rememberReviewerModel);
+  const rememberSummarizerModel = useLastModelStore((s) => s.rememberSummarizerModel);
   const { data: projectData } = useProjectQuery(activeProjectId, enabled);
   const { data: taskData } = useTaskDetailQuery(activeProjectId, selectedTaskId, enabled);
   const { data: diffData, isLoading: diffLoading, isFetching: diffFetching, isError: diffFailed, refetch: refetchDiff } =
@@ -193,8 +201,12 @@ export function RightPanel() {
 
   if (!selectedTaskId || !taskData) return <RightPanelFrame open={false} />;
 
-  const { detail, preview } = taskData;
+  const { detail, preview, activeRun } = taskData;
   const state = detail.state;
+  const harnesses = hubData?.harnesses ?? [];
+  const reviewerTarget = hubData
+    ? resolveRememberedModelTarget(harnesses, rememberedReviewer) ?? resolveConversationTarget(harnesses, state.runs)
+    : null;
   const hasPlan = detail.planMarkdown !== null;
   const effectiveTab: RightPanelTab = rightTab === "plan" && !hasPlan && !editingPlan ? "diff" : rightTab;
   const hasChanges = (diffData?.diffStats.filesChanged ?? detail.diffStats.filesChanged) > 0;
@@ -253,9 +265,8 @@ export function RightPanel() {
     setDeliveryPrBody(prBody);
     setSuggestDone(false);
     editedDeliveryFields.current = new Set();
-    const harnesses = hubData?.harnesses ?? [];
     setSummarizerTarget(
-      projectData?.project?.routing?.summarizer ?? resolveConversationTarget(harnesses, state.runs),
+      resolveRememberedModelTarget(harnesses, rememberedSummarizer) ?? resolveConversationTarget(harnesses, state.runs),
     );
     setShowMergeForm(mode);
   };
@@ -266,15 +277,27 @@ export function RightPanel() {
 
   const handleSummarizerChange = (next: ModelTarget) => {
     setSummarizerTarget(next);
-    // Persist immediately (same semantics as the project-settings reviewer picker);
-    // the generate request also carries the explicit target, so a save failure never blocks it.
-    void api
-      .updateProject({ routing: { summarizer: next } }, activeProjectId)
-      .then(() => queryClient.invalidateQueries({ queryKey: qk.project(activeProjectId) }))
-      .catch((err) =>
-        showToast(err instanceof Error ? `保存交付总结模型失败：${err.message}` : "保存交付总结模型失败", "error"),
-      );
+    rememberSummarizerModel(projectKey, next);
   };
+
+  const handleRunReview = () =>
+    runAction("review", async () => {
+      if (!reviewerTarget) return;
+      const res = await api.dispatchTurn(
+        selectedTaskId,
+        {
+          text: "/review",
+          runnerOverride: reviewerTarget,
+          dispatch: activeRun?.status === "running" ? "queue" : "send",
+        },
+        activeProjectId,
+      );
+      invalidateProjectTasks(activeProjectId, selectedTaskId);
+      showToast(
+        res.result.kind === "queued" ? "已加入队列，当前运行结束后执行代码审查" : "已开始代码审查",
+        "info",
+      );
+    });
 
   const handleGenerateDeliveryText = async (force: boolean) => {
     if (!summarizerTarget || suggesting) return;
@@ -626,6 +649,69 @@ export function RightPanel() {
                   暂无检查记录。可在「项目设置 → Checks 命令」配置 <code>typecheck</code> / <code>test</code> 命令。
                 </div>
               )}
+
+              {/* Manual Code Review */}
+              <Card className="rounded-xl" data-testid="manual-review-card">
+                <CardPanel className="space-y-3 p-3.5 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                      <span className="font-semibold text-foreground">代码审查（手动触发）</span>
+                      {state.latestReview && (
+                        <Badge
+                          size="sm"
+                          variant={
+                            state.latestReview.verdict === "pass"
+                              ? "success"
+                              : state.latestReview.verdict === "concern"
+                                ? "warning"
+                                : "error"
+                          }
+                        >
+                          {state.latestReview.verdict === "pass"
+                            ? "通过"
+                            : state.latestReview.verdict === "concern"
+                              ? "存在关注点"
+                              : "建议修复"}
+                        </Badge>
+                      )}
+                      {state.latestReview && detail.reviewStale && (
+                        <Badge size="sm" variant="secondary">已过期</Badge>
+                      )}
+                    </div>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      data-testid="manual-review-btn"
+                      disabled={isClosed || !reviewerTarget || busyAction !== null}
+                      loading={busyAction === "review"}
+                      onClick={() => void handleRunReview()}
+                    >
+                      <ShieldCheck className="size-3" />
+                      <span>执行审查</span>
+                    </Button>
+                  </div>
+                  {reviewerTarget ? (
+                    <ModelTargetSettings
+                      value={reviewerTarget}
+                      harnesses={harnesses}
+                      onChange={(next) => rememberReviewerModel(projectKey, next)}
+                      selectTestId="manual-review-select"
+                      effortTestId="manual-review-effort"
+                      ariaLabel="审查模型"
+                      effortTitle="审查模型思考深度"
+                      disabled={isClosed || busyAction === "review"}
+                    />
+                  ) : (
+                    <p className="text-xs text-muted-foreground">正在加载模型列表…</p>
+                  )}
+                  {state.latestReview?.summary && (
+                    <p className="line-clamp-2 text-[11px] text-muted-foreground">
+                      最近审查：{state.latestReview.summary}
+                    </p>
+                  )}
+                </CardPanel>
+              </Card>
 
               {/* Sandbox Preview */}
               <Card className="rounded-xl">

@@ -11,11 +11,9 @@ import {
 } from "lucide-react";
 import {
   DEFAULT_PROJECT_AUTOMATION,
-  DEFAULT_PROJECT_ROUTING,
   type OutputLanguage,
   type PrivacyMode,
   type ProjectCheckCommand,
-  type ModelTarget,
 } from "../../../core/types.ts";
 import { api, type BrowseDirResponse } from "../../api.ts";
 import { queryClient, qk, useHubStateQuery, useProjectQuery } from "../../queries.ts";
@@ -39,7 +37,6 @@ import { ScrollArea } from "../ui/scroll-area.tsx";
 import { SimpleSelect } from "../ui/select.tsx";
 import { Spinner } from "../ui/spinner.tsx";
 import { Tabs, TabsList, TabsPanel, TabsTab } from "../ui/tabs.tsx";
-import { ModelTargetSettings, ReviewerModelSettings } from "./ReviewerModelSettings.tsx";
 
 export function AddProjectModal() {
   const open = useUiStore((s) => s.addProjectOpen);
@@ -304,11 +301,8 @@ export function ProjectSettingsModal() {
   const { data: projectData, isLoading: projectLoading, refetch: refetchProject } = useProjectQuery(targetProjectId, open);
   const project = projectData?.project ?? null;
 
-  const [reviewer, setReviewer] = useState<ModelTarget>(DEFAULT_PROJECT_ROUTING.reviewer);
-  const [summarizer, setSummarizer] = useState<ModelTarget>(DEFAULT_PROJECT_ROUTING.reviewer);
   const [autoCheck, setAutoCheck] = useState(true);
   const [autoHeal, setAutoHeal] = useState(true);
-  const [autoReview, setAutoReview] = useState(true);
   const [checks, setChecks] = useState<ProjectCheckCommand[]>([]);
   const [setupScript, setSetupScript] = useState("");
   const [previewCommand, setPreviewCommand] = useState("");
@@ -321,12 +315,9 @@ export function ProjectSettingsModal() {
 
   useEffect(() => {
     if (!project) return;
-    setReviewer(project.routing?.reviewer ?? DEFAULT_PROJECT_ROUTING.reviewer);
-    setSummarizer(project.routing?.summarizer ?? project.routing?.reviewer ?? DEFAULT_PROJECT_ROUTING.reviewer);
     const auto = project.automation ?? DEFAULT_PROJECT_AUTOMATION;
     setAutoCheck(auto.autoCheck);
     setAutoHeal(auto.autoHeal);
-    setAutoReview(auto.autoReview);
     setChecks(project.checks?.commands ?? []);
     setSetupScript(project.worktree?.setupScript ?? "");
     setPreviewCommand(project.worktree?.previewCommand ?? "");
@@ -358,31 +349,11 @@ export function ProjectSettingsModal() {
     if (!project) return;
     setSaving(true);
     try {
-      // Only submit routing when the Reviewer target actually changed. Re-submitting the
-      // collapsed default would look like an explicit replacement and drop legacy candidates.
-      const initialReviewer = project.routing?.reviewer ?? DEFAULT_PROJECT_ROUTING.reviewer;
-      const reviewerChanged =
-        reviewer.harness !== initialReviewer.harness ||
-        reviewer.model !== initialReviewer.model ||
-        reviewer.reasoningEffort !== initialReviewer.reasoningEffort;
-      // When no summarizer is saved the picker initially displays the reviewer target;
-      // only an actual change from that displayed value counts as dirty. Submitting on
-      // mere absence would collapse legacy reviewer candidates on disk (see reviewer rule above).
-      const initialSummarizer = project.routing?.summarizer ?? initialReviewer;
-      const summarizerChanged =
-        summarizer.harness !== initialSummarizer.harness ||
-        summarizer.model !== initialSummarizer.model ||
-        summarizer.reasoningEffort !== initialSummarizer.reasoningEffort;
-      const routingPatch = {
-        ...(reviewerChanged ? { reviewer } : {}),
-        ...(summarizerChanged ? { summarizer } : {}),
-      };
       await api.updateProject(
         {
           privacyMode,
           outputLanguage: outputLanguage === "inherit" ? null : (outputLanguage as OutputLanguage),
-          ...(Object.keys(routingPatch).length > 0 ? { routing: routingPatch } : {}),
-          automation: { autoCheck, autoHeal, autoReview },
+          automation: { autoCheck, autoHeal },
           checks: { commands: checks.filter((c) => c.name.trim() && c.command.trim()) },
           worktree: {
             setupScript: setupScript.trim() || undefined,
@@ -409,7 +380,7 @@ export function ProjectSettingsModal() {
         <DialogHeader>
           <DialogTitle>项目设置 · {displayName}</DialogTitle>
           <DialogDescription>
-            配置 Reviewer 模型、后台自动化、Checks 与 Worktree。
+            配置后台自动化、Checks 与 Worktree。
           </DialogDescription>
         </DialogHeader>
 
@@ -434,18 +405,18 @@ export function ProjectSettingsModal() {
               </Button>
             </div>
           ) : (
-            <Tabs defaultValue="routing" className="gap-4">
+            <Tabs defaultValue="automation" className="gap-4">
               <TabsList size="sm">
-                <TabsTab value="routing">模型与自动化</TabsTab>
+                <TabsTab value="automation">自动化与 CLI</TabsTab>
                 <TabsTab value="checks">Checks 命令</TabsTab>
                 <TabsTab value="worktree">Worktree 与通用</TabsTab>
               </TabsList>
 
-              <TabsPanel value="routing" className="space-y-4 text-xs">
-                <section className="space-y-3">
+              <TabsPanel value="automation" className="space-y-4 text-xs">
+                <section className="space-y-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <h4 className="font-semibold text-foreground">Reviewer 模型</h4>
+                      <h4 className="font-semibold text-foreground">本机 CLI 模型</h4>
                       {harnesses.map((h) => (
                         <Badge key={h.id} size="sm" variant={h.installed ? "success" : "secondary"}>
                           {h.id}
@@ -475,22 +446,9 @@ export function ProjectSettingsModal() {
                       <span>重新探测 CLI</span>
                     </Button>
                   </div>
-
-                  <ReviewerModelSettings reviewer={reviewer} harnesses={harnesses} onChange={setReviewer} />
-                </section>
-
-                <section className="space-y-2">
-                  <h4 className="font-semibold text-foreground">交付总结模型</h4>
-                  <p className="text-xs text-muted-foreground">用于合入主干 / 创建 PR 时基于最终 Diff 提炼提交文本。</p>
-                  <ModelTargetSettings
-                    value={summarizer}
-                    harnesses={harnesses}
-                    onChange={setSummarizer}
-                    selectTestId="route-select-summarizer"
-                    effortTestId="route-effort-summarizer"
-                    ariaLabel="交付总结模型"
-                    effortTitle="交付总结模型思考深度"
-                  />
+                  <p className="text-xs text-muted-foreground">
+                    对话、手动代码审查与交付总结均按执行时所选模型运行，无需在项目级单独配置路由。
+                  </p>
                 </section>
 
                 <section className="space-y-2.5 rounded-xl border border-border/80 bg-muted/20 p-3.5">
@@ -502,12 +460,6 @@ export function ProjectSettingsModal() {
                   <label className="flex cursor-pointer items-center gap-2.5">
                     <Checkbox checked={autoHeal} onCheckedChange={(v) => setAutoHeal(Boolean(v))} />
                     <span className="text-foreground/90">Checks 失败时自动修复（上限 2 轮，第 2 轮新会话破局）</span>
-                  </label>
-                  <label className="flex cursor-pointer items-center gap-2.5">
-                    <Checkbox checked={autoReview} onCheckedChange={(v) => setAutoReview(Boolean(v))} />
-                    <span className="text-foreground/90">
-                      Checks 通过后自动触发 Reviewer 盲审并回插对话（block 由人决定是否修复）
-                    </span>
                   </label>
                 </section>
               </TabsPanel>

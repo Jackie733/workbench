@@ -5,6 +5,8 @@ import {
   createLastModelStore,
   LAST_MODEL_KEY_PREFIX,
   normalizeLastModelTarget,
+  REVIEWER_MODEL_KEY_PREFIX,
+  SUMMARIZER_MODEL_KEY_PREFIX,
 } from "../../src/web/stores/lastModelStore.ts";
 
 class FakeStorage {
@@ -97,6 +99,38 @@ describe("lastModelStore", () => {
     });
     expect(normalizeLastModelTarget({ harness: "agy", model: "gemini-4-neon", reasoningEffort: "insane" })).toBeNull();
     expect(normalizeLastModelTarget("junk")).toBeNull();
+  });
+
+  test("remembers reviewer and summarizer targets independently per project", () => {
+    const storage = new FakeStorage();
+    const store = createLastModelStore(storage);
+    store.getState().rememberModel("proj-a", { harness: "codex", model: "gpt-6.2-sol" });
+    store.getState().rememberReviewerModel("proj-a", { harness: "agy", model: "gemini-4-neon", reasoningEffort: "high" });
+    store.getState().rememberSummarizerModel("proj-a", { harness: "codex", model: "gpt-6.1-terra", reasoningEffort: "low" });
+
+    expect(JSON.parse(storage.getItem(`${REVIEWER_MODEL_KEY_PREFIX}proj-a`)!)).toEqual({
+      harness: "agy",
+      model: "gemini-4-neon",
+      reasoningEffort: "high",
+    });
+    expect(JSON.parse(storage.getItem(`${SUMMARIZER_MODEL_KEY_PREFIX}proj-a`)!)).toEqual({
+      harness: "codex",
+      model: "gpt-6.1-terra",
+      reasoningEffort: "low",
+    });
+
+    const restored = createLastModelStore(storage);
+    expect(restored.getState().targetsByProject["proj-a"]).toEqual({ harness: "codex", model: "gpt-6.2-sol" });
+    expect(restored.getState().reviewerTargetsByProject["proj-a"]).toEqual({
+      harness: "agy",
+      model: "gemini-4-neon",
+      reasoningEffort: "high",
+    });
+    expect(restored.getState().summarizerTargetsByProject["proj-a"]).toEqual({
+      harness: "codex",
+      model: "gpt-6.1-terra",
+      reasoningEffort: "low",
+    });
   });
 });
 

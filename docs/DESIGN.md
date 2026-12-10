@@ -8,14 +8,14 @@
 
 **定位**：本地优先、常驻运行、Agent 无关的**对话驱动异步多 Worktree 指挥台（Conversational Async Worktree Control Plane）**。
 
-开发者通过统一会话入口指挥多个本地 Git 项目与多份 AI CLI 订阅算力（Codex、QoderCN、OpenCode、AGY、OMP），每个任务默认在独立 Git Worktree 沙箱中并行执行，后台自动完成 WIP 检查点、透明 Checks 自愈与异构盲审，人类随时查看 Diff 一键交付。
+开发者通过统一会话入口指挥多个本地 Git 项目与多份 AI CLI 订阅算力（Codex、QoderCN、OpenCode、AGY、OMP），每个任务默认在独立 Git Worktree 沙箱中并行执行，后台自动完成 WIP 检查点与透明 Checks 自愈，人类按需手动触发代码审查、随时查看 Diff 一键交付。
 
 ### 核心设计原则
 1. **L1 对话即执行（方案 A）**：消除重型工单状态机与顶部固定阶段按钮栏。默认 `Auto` 模式下由自然对话决定讨论还是写码；切换 `Plan` 或输入 `/plan` 可在源码只读的环境下调研和产出可选的 `plan.md`。
 2. **一等实体极简统一**：每个项目下只有 `Task`（1 Task = 1 独立 Worktree + 1 条统一主对话流 + 可选 `plan.md` + 最新 Checks/Review 事实）。
 3. **透明 Checks 信号替代硬门禁**：项目 Checks 与异构 Review 只提供清晰客观的绿/红/过期事实，绝不阻断开发者自主合并代码。
 4. **指令三层解耦**：V1 统一提供 4 个跨引擎核心指令（`/plan` `/review` `/check` `/compact`）+ 仓库通用 `SKILL.md` 扫描注入；高频能力（思考强度、权限策略、Steer/Queue）由 Driver 适配层翻译，绝不硬编码各家私有指令。
-5. **模型选择**：Composer 直接选择对话模型。已有任务默认沿用最近一次对话或规划的模型；新任务默认沿用该项目 Composer 上次显式选择的模型（含思考深度，仅保存在浏览器 localStorage），记忆失效时回退到已安装 CLI 的默认模型。自动修复沿用触发它的模型。自动审查和 `/review` 使用项目配置的单个 Reviewer。限流记录为运行失败，用户可以切换模型重试。切换模型时沿用 WB-26 会话交接。
+5. **模型选择**：Composer 直接选择对话模型。已有任务默认沿用最近一次对话或规划的模型；新任务默认沿用该项目 Composer 上次显式选择的模型（含思考深度，仅保存在浏览器 localStorage），记忆失效时回退到已安装 CLI 的默认模型。自动修复沿用触发它的模型。代码审查（`/review` 或右侧栏手动触发）和交付总结均按用户执行时选择的模型运行，不设项目级路由配置，并在浏览器 localStorage 记住各自最近选择的模型。限流记录为运行失败，用户可以切换模型重试。切换模型时沿用 WB-26 会话交接。
 
 ---
 

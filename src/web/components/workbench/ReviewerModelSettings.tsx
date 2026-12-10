@@ -71,7 +71,7 @@ export function EffortControl({
   );
 }
 
-/** Generic model + reasoning-effort picker shared by reviewer, summarizer, and delivery settings. */
+/** Generic model + reasoning-effort picker shared by manual review and delivery settings. */
 export function ModelTargetSettings({
   value,
   harnesses,
@@ -121,31 +121,6 @@ export function ModelTargetSettings({
         onChange={(reasoningEffort) => onChange({ ...value, reasoningEffort })}
         testId={effortTestId}
         title={disabled ? undefined : effortTitle}
-      />
-    </div>
-  );
-}
-
-export function ReviewerModelSettings({
-  reviewer,
-  harnesses,
-  onChange,
-}: {
-  reviewer: ModelTarget;
-  harnesses: HarnessInfo[];
-  onChange: (target: ModelTarget) => void;
-}) {
-  return (
-    <div className="space-y-2">
-      <p className="text-xs text-muted-foreground">用于自动审查和 /review。对话模型在输入框中选择。</p>
-      <ModelTargetSettings
-        value={reviewer}
-        harnesses={harnesses}
-        onChange={onChange}
-        selectTestId="route-select-reviewer"
-        effortTestId="route-effort-reviewer"
-        ariaLabel="Reviewer 模型"
-        effortTitle="Reviewer 思考深度"
       />
     </div>
   );

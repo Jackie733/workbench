@@ -9,7 +9,7 @@ export interface LiveDeltaState {
   updatedAt: number;
 }
 
-export type PipelinePhaseName = "wip" | "checks" | "heal_prepare" | "review_prepare";
+export type PipelinePhaseName = "wip" | "checks" | "heal_prepare";
 
 export interface PipelinePhaseInfo {
   sourceRunId: string;

@@ -85,7 +85,7 @@ export interface TaskDeliveryState {
 }
 
 export interface DeliverySuggestRequest {
-  /** Explicit model chosen in the delivery dialog; omit to use routing.summarizer, then the recent conversation model. */
+  /** Explicit model chosen in the delivery dialog; omit to use the recent conversation model. */
   target?: ModelTarget;
   /** Skip the fingerprint+model cache and force a fresh model call (regenerate button). */
   force?: boolean;

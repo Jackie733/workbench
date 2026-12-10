@@ -119,8 +119,6 @@ function pipelinePhaseLabel(phase: PipelinePhaseInfo): string {
       return phase.checkName ? `正在运行 Checks · ${phase.checkName}` : "正在运行 Checks…";
     case "heal_prepare":
       return "正在准备自动修复…";
-    case "review_prepare":
-      return "正在准备异构审查…";
   }
 }
 

@@ -5,7 +5,6 @@ import {
   type ModelTarget,
   type OutputLanguage,
   type ReasoningEffort,
-  type RoutingConfig,
   type RunBillingMode,
 } from "../core/types.ts";
 
@@ -15,7 +14,6 @@ export {
   type HarnessId,
   type ModelTarget,
   type ReasoningEffort,
-  type RoutingConfig,
 };
 
 export interface DiscoveredModel {

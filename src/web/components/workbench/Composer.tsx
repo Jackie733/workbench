@@ -75,7 +75,7 @@ interface SlashEntry {
 
 const CORE_SLASH_COMMANDS: SlashEntry[] = [
   { kind: "command", id: "plan", label: "/plan", description: "源码只读，可以产出或更新 plan.md", insertText: "/plan " },
-  { kind: "command", id: "review", label: "/review", description: "使用项目 Reviewer 审查当前 Worktree Diff", insertText: "/review" },
+  { kind: "command", id: "review", label: "/review", description: "使用当前所选模型审查当前 Worktree Diff", insertText: "/review" },
   { kind: "command", id: "check", label: "/check", description: "立即运行项目 Checks（零 LLM 消耗）", insertText: "/check" },
   { kind: "command", id: "compact", label: "/compact", description: "收敛压缩上下文并在新会话继续", insertText: "/compact" },
 ];

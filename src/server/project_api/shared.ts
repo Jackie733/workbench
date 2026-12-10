@@ -6,7 +6,6 @@ import { WorkbenchError } from "../../core/errors.ts";
 import { canonicalRoot } from "../../core/fs.ts";
 import type { GiteeApiDeps } from "../../core/gitee.ts";
 import type { GitHubCommandDeps } from "../../core/github.ts";
-import type { RoutingConfig } from "../../core/types.ts";
 import type { HubExecutor } from "../../hub/executor.ts";
 import type { PreviewManager } from "../../hub/preview.ts";
 
@@ -26,7 +25,6 @@ export interface LocalProjectSnapshot {
   openCount: number;
   attentionCount: number;
   runningCount: number;
-  routing: RoutingConfig | null;
 }
 
 export function createProjectApiContext(deps: ProjectApiDeps): ProjectApiContext {
@@ -42,7 +40,6 @@ export function buildLocalProjectSnapshot(root: string, executor: HubExecutor): 
       openCount: 0,
       attentionCount: 0,
       runningCount: executor.getActiveTaskIdsForRoot(base).size,
-      routing: null,
     };
   }
   const runtime = executor.getRuntimeSignalsForRoot(base);
@@ -55,7 +52,6 @@ export function buildLocalProjectSnapshot(root: string, executor: HubExecutor): 
     openCount: openTasks.length,
     attentionCount,
     runningCount: executor.getActiveTaskIdsForRoot(base).size,
-    routing: status.project?.routing ?? null,
   };
 }
 

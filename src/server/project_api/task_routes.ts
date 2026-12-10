@@ -30,7 +30,6 @@ import type {
   TaskInteractionMode,
   TaskTier,
 } from "../../core/types.ts";
-import { buildInitialProjectRouting } from "../../hub/routing.ts";
 import { jsonResponse, readBody, readStringArray, type ProjectApiContext } from "./shared.ts";
 
 export async function handleTaskRoutes(
@@ -67,7 +66,6 @@ export async function handleTaskRoutes(
     if (!isProjectInitialized(base)) {
       await initProject(base, {
         privacyMode: "local",
-        routing: buildInitialProjectRouting(ctx.executor.getHarnessesSnapshot()),
       });
       ctx.ensureWatcherFor?.(base);
       ctx.broadcastUi({ type: "project.updated", root: base });

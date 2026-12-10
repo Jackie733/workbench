@@ -594,12 +594,6 @@ describe("HubExecutor.summarizeDelivery", () => {
     const repoRoot = makeTempGitRepo();
     const { task } = await setupTaskWithChange(repoRoot);
     const target = { harness: "codex", model: "gpt" } as const;
-    const project = readProjectMeta(repoRoot);
-    fs.writeFileSync(path.join(repoRoot, ".workbench", "project.json"), JSON.stringify({
-      ...project,
-      automation: { ...project.automation, autoReview: false },
-      routing: { reviewer: { primary: target, fallbacks: [] } },
-    }));
 
     const capture = {
       calls: 0,
@@ -615,27 +609,28 @@ describe("HubExecutor.summarizeDelivery", () => {
         capabilities: (ctx) => ({ ...driver.capabilities(ctx), osSandbox: "native" }),
       }]),
     });
-    const migrationStarted = Promise.withResolvers<void>();
-    const releaseMigration = Promise.withResolvers<void>();
-    const installedHarnesses = new Set([target.harness]);
-    // Pause the first run during reviewer migration, before it acquires a code-root lock.
-    const discover = spyOn(executor, "getInstalledHarnessIds")
-      .mockResolvedValue(installedHarnesses)
-      .mockImplementationOnce(async () => {
-        migrationStarted.resolve();
-        await releaseMigration.promise;
-        return installedHarnesses;
-      });
+    const startRunEntered = Promise.withResolvers<void>();
+    const releaseStartRun = Promise.withResolvers<void>();
+    type StartRunFn = (...args: unknown[]) => Promise<string>;
+    const internalExecutor = executor as unknown as { startRunInternal: StartRunFn };
+    const origStartRun = internalExecutor.startRunInternal.bind(executor);
+    // Pause the first run right after dispatchTaskTurn reserves pendingRunStarts and
+    // persists the user message, before activeRunByTask is registered.
+    const startRunSpy = spyOn(internalExecutor, "startRunInternal").mockImplementationOnce(async (...args) => {
+      startRunEntered.resolve();
+      await releaseStartRun.promise;
+      return origStartRun(...args);
+    });
     const request = "普通会话先启动的修改请求";
     const dispatch = executor.dispatchTaskTurn(repoRoot, task.id, { text: request, dispatch: "send" });
     let summary: Awaited<ReturnType<HubExecutor["summarizeDelivery"]>>;
     try {
-      await Promise.race([migrationStarted.promise, dispatch]);
+      await Promise.race([startRunEntered.promise, dispatch]);
       expect(executor.listActiveRuns(repoRoot)).toHaveLength(0);
       summary = await executor.summarizeDelivery(repoRoot, task.id, { target });
     } finally {
-      releaseMigration.resolve();
-      discover.mockRestore();
+      releaseStartRun.resolve();
+      startRunSpy.mockRestore();
       await dispatch;
     }
 
@@ -857,7 +852,6 @@ describe("HubExecutor.summarizeDelivery", () => {
   test.each(["handshake", "downgrade startup"] as const)("drains the queued turn after timeout during %s", async (phase) => {
     const repoRoot = makeTempGitRepo();
     const { task } = await setupTaskWithChange(repoRoot);
-    await updateProjectConfig(repoRoot, { automation: { autoReview: false } });
     const handshakeStarted = Promise.withResolvers<void>();
     const handshakeResult = Promise.withResolvers<{ exitCode: number; handshakeFailed: boolean }>();
     const downgradeStarting = Promise.withResolvers<void>();
@@ -941,13 +935,10 @@ describe("HubExecutor.summarizeDelivery", () => {
     expect(executor.isTaskBusy(repoRoot, task.id)).toBe(false);
   });
 
-  test("resolves model chain: explicit target beats routing.summarizer beats conversation model", async () => {
+  test("resolves model chain: explicit target beats conversation model", async () => {
     const repoRoot = makeTempGitRepo();
     const { task } = await setupTaskWithChange(repoRoot);
-    await updateProjectConfig(repoRoot, {
-      routing: { summarizer: { harness: "codex", model: "saved-summary" } },
-    });
-    // Seed a prior conversation run on a different model.
+    // Seed a prior conversation run on a specific model.
     const { upsertTaskRun } = await import("../../src/core/engine.ts");
     await upsertTaskRun(repoRoot, task.id, {
       id: "run-conv01",
@@ -975,21 +966,9 @@ describe("HubExecutor.summarizeDelivery", () => {
     });
 
     await executor.summarizeDelivery(repoRoot, task.id);
-    expect(capture.targets.at(-1)?.model).toBe("saved-summary");
+    expect(capture.targets.at(-1)?.model).toBe("conv-model");
 
     await executor.summarizeDelivery(repoRoot, task.id, { target: { harness: "codex", model: "explicit-model" }, force: true });
     expect(capture.targets.at(-1)?.model).toBe("explicit-model");
-
-    await updateProjectConfig(repoRoot, {
-      routing: { summarizer: undefined as unknown as never },
-    }).catch(() => {});
-    // Clear summarizer by rewriting project.json without it, then the conversation model wins.
-    const projectFile = path.join(repoRoot, ".workbench", "project.json");
-    const meta = JSON.parse(fs.readFileSync(projectFile, "utf8"));
-    delete meta.routing.summarizer;
-    fs.writeFileSync(projectFile, JSON.stringify(meta));
-    await executor.summarizeDelivery(repoRoot, task.id, { force: true });
-    expect(capture.targets.at(-1)?.model).toBe("conv-model");
-    expect(readProjectMeta(repoRoot).routing?.reviewer).toBeTruthy();
   });
 });

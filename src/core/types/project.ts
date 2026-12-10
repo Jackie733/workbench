@@ -24,30 +24,16 @@ export interface ModelTarget {
   reasoningEffort?: ReasoningEffort;
 }
 
-export interface RoutingConfig {
-  /** Independent reviewer for automatic review and /review. */
-  reviewer: ModelTarget;
-  /** Optional dedicated model for delivery commit/PR text summarization. Absent = recent conversation model. */
-  summarizer?: ModelTarget;
-}
-
-export const DEFAULT_PROJECT_ROUTING: RoutingConfig = {
-  reviewer: { harness: "agy", model: "gemini-4-argon" },
-};
-
 export interface ProjectAutomationConfig {
   /** Automatically run configured project checks after a coding turn changes code (defaults to true). */
   autoCheck: boolean;
   /** Automatically heal failing compilation/test checks up to 2 rounds (defaults to true). */
   autoHeal: boolean;
-  /** Automatically dispatch heterogeneous reviewer after checks pass; findings are posted to the chat for human decision (defaults to true). */
-  autoReview: boolean;
 }
 
 export const DEFAULT_PROJECT_AUTOMATION: ProjectAutomationConfig = {
   autoCheck: true,
   autoHeal: true,
-  autoReview: true,
 };
 
 export interface ProjectCheckCommand {
@@ -92,7 +78,6 @@ export interface ProjectMetadata {
   name: string;
   privacyMode: PrivacyMode;
   outputLanguage?: OutputLanguage;
-  routing?: RoutingConfig;
   automation?: ProjectAutomationConfig;
   checks?: ProjectChecksConfig;
   github?: ProjectGitHubConfig;

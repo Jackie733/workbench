@@ -14,7 +14,6 @@ import {
   type ProjectMetadata,
   type ProjectWorktreeConfig,
   type ReasoningEffort,
-  type RoutingConfig,
 } from "../types/project.ts";
 import { SCHEMA_VERSION } from "../types/shared.ts";
 import { GIT_BRANCH_RE, GITEE_ENTERPRISE_RE, GITHUB_REPO_RE } from "./git.ts";
@@ -59,13 +58,16 @@ function validateProjectAutomationConfig(raw: unknown): ProjectAutomationConfig 
   if (raw === undefined) return undefined;
   if (!isRecord(raw)) throw new WorkbenchError("corrupt_record", "project.json automation 配置必须是对象");
   assertSafeExtensionKeys(raw, "project.automation");
-  if (typeof raw.autoCheck !== "boolean" || typeof raw.autoHeal !== "boolean" || typeof raw.autoReview !== "boolean") {
+  if (
+    typeof raw.autoCheck !== "boolean" ||
+    typeof raw.autoHeal !== "boolean" ||
+    (raw.autoReview !== undefined && typeof raw.autoReview !== "boolean")
+  ) {
     throw new WorkbenchError("corrupt_record", "project.automation 字段必须是布尔值");
   }
   return {
     autoCheck: raw.autoCheck,
     autoHeal: raw.autoHeal,
-    autoReview: raw.autoReview,
   };
 }
 
@@ -150,63 +152,6 @@ export function validateModelTarget(raw: unknown, label: string): ModelTarget {
   };
 }
 
-export function isLegacyReviewerRouting(
-  routing: unknown,
-): routing is Record<string, unknown> & { reviewer: Record<string, unknown> & { primary: unknown } } {
-  if (!isRecord(routing)) return false;
-  const reviewer = routing.reviewer;
-  return isRecord(reviewer) && !("harness" in reviewer) && "primary" in reviewer;
-}
-
-function validateLegacyReviewerFallbacks(raw: unknown): ModelTarget[] {
-  if (raw === undefined) return [];
-  if (!Array.isArray(raw) || raw.length > 16) {
-    throw new WorkbenchError("corrupt_record", "project.routing.reviewer.fallbacks 必须是数组");
-  }
-  return raw.map((entry, idx) => validateModelTarget(entry, `project.routing.reviewer.fallbacks[${idx}]`));
-}
-
-function parseLegacyReviewer(reviewer: Record<string, unknown>) {
-  assertSafeExtensionKeys(reviewer, "project.routing.reviewer");
-  return {
-    primary: validateModelTarget(reviewer.primary, "project.routing.reviewer.primary"),
-    fallbacks: validateLegacyReviewerFallbacks(reviewer.fallbacks),
-  };
-}
-
-/** A legacy rule can only be collapsed once discovery confirms one of its own candidates. */
-export function selectInstalledLegacyReviewer(
-  routing: unknown,
-  installed: ReadonlySet<HarnessId>,
-): ModelTarget | null {
-  if (!isLegacyReviewerRouting(routing)) return null;
-  assertSafeExtensionKeys(routing, "project.routing");
-  const { primary, fallbacks } = parseLegacyReviewer(routing.reviewer);
-  if (installed.has(primary.harness)) return primary;
-  return fallbacks.find((target) => installed.has(target.harness)) ?? null;
-}
-
-export function validateProjectRoutingConfig(raw: unknown): RoutingConfig | undefined {
-  if (raw === undefined) return undefined;
-  if (!isRecord(raw)) throw new WorkbenchError("corrupt_record", "project.json routing 配置必须是对象");
-  assertSafeExtensionKeys(raw, "project.routing");
-  // Optional summarizer is validated whenever present and preserved across legacy reviewer forms.
-  const summarizer =
-    raw.summarizer !== undefined
-      ? { summarizer: validateModelTarget(raw.summarizer, "project.routing.summarizer") }
-      : {};
-  if (isLegacyReviewerRouting(raw)) {
-    // The primary is the canonical read view, not a decision to drop the saved fallbacks.
-    return { reviewer: parseLegacyReviewer(raw.reviewer).primary, ...summarizer };
-  }
-  // Partial patches are allowed here (reviewer/summarizer validated only when present);
-  // updateProjectConfig guarantees completeness after field-level merging.
-  return {
-    ...(raw.reviewer !== undefined ? { reviewer: validateModelTarget(raw.reviewer, "project.routing.reviewer") } : {}),
-    ...summarizer,
-  } as RoutingConfig;
-}
-
 export function validateProjectMetadata(raw: unknown): ProjectMetadata {
   if (!isRecord(raw)) throw new WorkbenchError("corrupt_record", "project.json 必须是对象");
   assertSafeExtensionKeys(raw, "project.json");
@@ -232,15 +177,16 @@ export function validateProjectMetadata(raw: unknown): ProjectMetadata {
   ) {
     throw new WorkbenchError("corrupt_record", "project.json outputLanguage 格式不合法");
   }
-  const routing = validateProjectRoutingConfig(raw.routing);
-  validateProjectAutomationConfig(raw.automation);
+  // Tolerate legacy `routing` on disk while stripping it from the normalized metadata view.
+  const automation = validateProjectAutomationConfig(raw.automation);
   validateProjectChecksConfig(raw.checks);
   validateProjectGitHubConfig(raw.github);
   validateProjectGiteeConfig(raw.gitee);
   validateProjectWorktreeConfig(raw.worktree);
+  const { routing: _legacyRouting, ...rest } = raw;
   return {
-    ...(raw as unknown as ProjectMetadata),
-    ...(routing ? { routing } : {}),
+    ...(rest as unknown as ProjectMetadata),
+    ...(automation ? { automation } : {}),
     ...(raw.outputLanguage !== undefined ? { outputLanguage: raw.outputLanguage as OutputLanguage } : {}),
   };
 }

@@ -98,7 +98,7 @@ describe("Workbench v7 Server Task API", () => {
     const repoRoot = makeTempGitRepo();
     await initProject(repoRoot, {
       name: "SrvTest",
-      automation: { autoCheck: false, autoHeal: false, autoReview: false },
+      automation: { autoCheck: false, autoHeal: false },
     });
 
     const mockDriver: HarnessRunDriver = {
@@ -220,30 +220,24 @@ describe("Workbench v7 Server Task API", () => {
     expect(missing.status).toBe(404);
   });
 
-  test("preserves unresolved legacy reviewer updates and chooses a fallback using fresh CLI discovery", async () => {
+  test("tolerates legacy project.json routing/autoReview on PATCH /api/project and strips them on save", async () => {
     const repoRoot = makeTempGitRepo();
     const project = await initProject(repoRoot, { name: "LegacyPatch" });
     const projectFile = path.join(repoRoot, ".workbench", "project.json");
-    const legacyRouting = {
-      reviewer: {
-        primary: { harness: "agy", model: "gemini-4-argon" },
-        fallbacks: [{ harness: "codex", model: "codex-auto-review" }],
-      },
-    };
-    fs.writeFileSync(projectFile, JSON.stringify({ ...project, routing: legacyRouting }));
+    fs.writeFileSync(
+      projectFile,
+      JSON.stringify({
+        ...project,
+        routing: {
+          reviewer: { primary: { harness: "agy", model: "gemini-4-argon" }, fallbacks: [] },
+          summarizer: { harness: "codex", model: "summary-model" },
+        },
+        automation: { autoCheck: true, autoHeal: false, autoReview: true },
+      }),
+    );
 
-    let installed: HarnessId = "opencode";
     const executor = new HubExecutor({
-      harnessProbe: async () => [{
-        id: installed,
-        label: installed,
-        subscription: "none",
-        installed: true,
-        executable: installed,
-        models: [],
-        defaultModel: null,
-        detectedAt: 0,
-      }],
+      initialHarnesses: [],
       driverRegistry: new RunDriverRegistry([]),
     });
     const server = await startWorkbenchServer({
@@ -260,45 +254,21 @@ describe("Workbench v7 Server Task API", () => {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(patch),
     });
-    const savedRouting = () => JSON.parse(fs.readFileSync(projectFile, "utf8")).routing;
 
-    expect((await patchProject({ name: "Renamed" })).status).toBe(200);
-    expect(savedRouting()).toEqual(legacyRouting);
-
-    // Historical clients can submit a single target wrapped in a legacy rule.
-    const primary = { harness: "agy", model: "gemini-4-argon" };
-    const single = await patchProject({ routing: { reviewer: { primary, fallbacks: [] } } });
-    expect(single.status).toBe(200);
-    expect((await single.json()).project.routing).toEqual({ reviewer: primary });
-    expect(savedRouting()).toEqual({ reviewer: { primary, fallbacks: [] } });
-
-    // No candidate is installed. Save the new rule, rather than ignoring it or dropping fallbacks.
-    const fallback = { harness: "codex", model: "codex-auto-review", reasoningEffort: "high" };
-    const submittedPrimary = { ...primary, model: "gemini-4-hydrogen-low" };
-    const routing = { reviewer: { primary: submittedPrimary, fallbacks: [fallback] } };
-    const unresolved = await patchProject({ routing });
-    expect(unresolved.status).toBe(200);
-    expect((await unresolved.json()).project.routing).toEqual({ reviewer: submittedPrimary });
-    expect(savedRouting()).toEqual(routing);
-
-    // Prewarm discovery while the primary CLI is available, then replace it with the fallback CLI.
-    installed = "agy";
-    await executor.refreshHarnesses();
-    installed = "codex";
-    const resolved = await patchProject({ routing });
-    expect(resolved.status).toBe(200);
-    expect((await resolved.json()).project.routing).toEqual({ reviewer: fallback });
-    expect(savedRouting()).toEqual({ reviewer: fallback });
-
-    const invalid = await patchProject({ routing: { reviewer: { primary: fallback, fallbacks: [{}] } } });
-    expect(invalid.status).toBe(422);
-    expect((await invalid.json()).error.message).toContain("reviewer.fallbacks[0]");
-    expect(savedRouting()).toEqual({ reviewer: fallback });
+    const res = await patchProject({ name: "Renamed", routing: { reviewer: { harness: "codex", model: "x" } } });
+    expect(res.status).toBe(200);
+    const payload = (await res.json()) as { project: Record<string, unknown> };
+    expect(payload.project.name).toBe("Renamed");
+    expect(payload.project.routing).toBeUndefined();
+    expect(payload.project.automation).toEqual({ autoCheck: true, autoHeal: false });
+    const disk = JSON.parse(fs.readFileSync(projectFile, "utf8"));
+    expect(disk.routing).toBeUndefined();
+    expect(disk.automation).toEqual({ autoCheck: true, autoHeal: false });
   });
 
   test("deliver/suggest returns deterministic fallback without a usable harness and rejects invalid targets", async () => {
     const repoRoot = makeTempGitRepo();
-    await initProject(repoRoot, { name: "Suggest", automation: { autoCheck: false, autoHeal: false, autoReview: false } });
+    await initProject(repoRoot, { name: "Suggest", automation: { autoCheck: false, autoHeal: false } });
     const task = await createTask(repoRoot, { title: "请帮我修改 v" });
     const worktree = await createTaskWorktree(repoRoot, task.id);
     const wtPath = worktree.path ?? path.join(repoRoot, ".workbench", "worktrees", task.id);
@@ -335,7 +305,7 @@ describe("Workbench v7 Server Task API", () => {
 
   test("local merge carries a multi-line commit message (subject + body)", async () => {
     const repoRoot = makeTempGitRepo();
-    await initProject(repoRoot, { name: "MultiLine", automation: { autoCheck: false, autoHeal: false, autoReview: false } });
+    await initProject(repoRoot, { name: "MultiLine", automation: { autoCheck: false, autoHeal: false } });
     const executor = new HubExecutor({ initialHarnesses: [], driverRegistry: new RunDriverRegistry([]) });
     const server = await startWorkbenchServer({
       root: repoRoot,
