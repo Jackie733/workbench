@@ -94,11 +94,44 @@ export function indexFilePatches(observation: GitObservation | undefined): Map<s
   return patches;
 }
 
-interface PatchRow {
+export interface PatchRow {
   kind: "hunk" | "note" | "context" | "add" | "delete";
   text: string;
   old?: number;
   next?: number;
+}
+
+export function findPatchTargetRows(
+  rows: readonly PatchRow[],
+  line: number | undefined,
+  endLine?: number,
+): { anchorIndex: number; targetedIndices: Set<number> } {
+  const targetedIndices = new Set<number>();
+  if (line === undefined || !Number.isFinite(line) || line <= 0) {
+    return { anchorIndex: -1, targetedIndices };
+  }
+  const end = endLine !== undefined && Number.isFinite(endLine) && endLine >= line ? endLine : line;
+
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i]!;
+    if (row.next !== undefined && row.next >= line && row.next <= end) {
+      targetedIndices.add(i);
+    }
+  }
+  if (targetedIndices.size === 0) {
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i]!;
+      if (row.old !== undefined && row.old >= line && row.old <= end) {
+        targetedIndices.add(i);
+      }
+    }
+  }
+
+  let anchorIndex = -1;
+  for (const idx of targetedIndices) {
+    if (anchorIndex < 0 || idx < anchorIndex) anchorIndex = idx;
+  }
+  return { anchorIndex, targetedIndices };
 }
 
 export function readPatchRows(body: string): PatchRow[] {

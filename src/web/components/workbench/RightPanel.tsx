@@ -42,7 +42,7 @@ import { PlanDocumentPreview } from "./PlanDocumentPreview.tsx";
 import { RunsTab } from "./RunsTab.tsx";
 import { TaskDiffView } from "./TaskDiffView.tsx";
 import { WorkbenchPanel } from "./WorkbenchPanel.tsx";
-import type { WorkspaceDeliveryController, WorkspaceDiffQueryState } from "./WorkbenchWorkspace.tsx";
+import type { DiffFileTarget, WorkspaceDeliveryController, WorkspaceDiffQueryState } from "./WorkbenchWorkspace.tsx";
 
 function resizeLimit(panel: HTMLElement): number {
   return Number.parseFloat(getComputedStyle(panel).maxWidth);
@@ -146,9 +146,13 @@ function RightPanelFrame({ open, children }: { open: boolean; children?: ReactNo
 export function RightPanel({
   delivery,
   diffQuery,
+  diffTarget,
+  onConsumeDiffTarget,
 }: {
   delivery: WorkspaceDeliveryController;
   diffQuery: WorkspaceDiffQueryState;
+  diffTarget?: DiffFileTarget | null;
+  onConsumeDiffTarget?: (id: number) => void;
 }) {
   const rightPanelOpen = useUiStore((s) => s.rightPanelOpen);
   const rightTab = useUiStore((s) => s.rightTab);
@@ -292,6 +296,8 @@ export function RightPanel({
           stats={diffData?.diffStats ?? detail.diffStats}
           request={{ loading: diffLoading, fetching: diffFetching, failed: diffFailed, refresh: () => void refetchDiff() }}
           panelOpen={rightPanelOpen}
+          targetFile={diffTarget}
+          onTargetConsumed={onConsumeDiffTarget}
           onMention={(path) => {
             addMention(selectedTaskId, { path });
             document.getElementById("wb-composer-input")?.focus();

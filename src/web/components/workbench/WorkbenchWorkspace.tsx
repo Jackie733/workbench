@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import type { ModelTarget } from "../../../core/types.ts";
 import { resolveConversationTarget } from "../../../hub/routing.ts";
-import { api, type TaskDetailResponse, type TaskDiffResponse } from "../../api.ts";
+import { api, type ProjectStatusResponse, type TaskDetailResponse, type TaskDiffResponse } from "../../api.ts";
+import { resolveFileLinkTarget, type ParsedFileLink } from "../../lib/markdownLinks.ts";
 import { resolveRememberedModelTarget } from "../../lib/models.ts";
 import {
   buildDeterministicDeliveryDraft,
@@ -21,9 +22,17 @@ import { useLastModelStore } from "../../stores/lastModelStore.ts";
 import { pipelinePhaseKey, useStreamStore } from "../../stores/streamStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
 import { CenterStage } from "./CenterStage.tsx";
+import { FileLinkProvider } from "./FileLinkContext.tsx";
 import { RightPanel } from "./RightPanel.tsx";
 import type { DeliveryBusyAction } from "./TaskDeliveryBar.tsx";
 import { TaskDeliveryDialog } from "./TaskDeliveryDialog.tsx";
+
+export interface DiffFileTarget {
+  id: number;
+  path: string;
+  line?: number;
+  endLine?: number;
+}
 
 export interface WorkspaceDiffQueryState {
   data: TaskDiffResponse | undefined;
@@ -54,6 +63,7 @@ export function WorkbenchWorkspace() {
   const activeProjectId = useUiStore((s) => s.activeProjectId);
   const selectedTaskId = useUiStore((s) => s.selectedTaskId);
   const rightPanelOpen = useUiStore((s) => s.rightPanelOpen);
+  const showRightPanelTab = useUiStore((s) => s.showRightPanelTab);
   const showToast = useUiStore((s) => s.showToast);
 
   const taskKey = makeTaskKey(activeProjectId, selectedTaskId);
@@ -110,6 +120,8 @@ export function WorkbenchWorkspace() {
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [busyByTask, setBusyByTask] = useState<Record<string, "merge" | "pr" | "sync-pr">>({});
   const [postSyncFocusToken, setPostSyncFocusToken] = useState(0);
+  const [diffTarget, setDiffTarget] = useState<DiffFileTarget | null>(null);
+  const fileNavSeqRef = useRef(0);
 
   const inFlightTasksRef = useRef<Set<string>>(new Set());
   const userEditedFieldsRef = useRef<Set<"subject" | "body" | "prBody">>(new Set());
@@ -156,7 +168,7 @@ export function WorkbenchWorkspace() {
       prev.taskKey === taskKey &&
       selectedTaskId
     ) {
-      void diffQuery.refetch();
+      void diffQuery.refetch({ cancelRefetch: false });
     }
   }, [rightPanelOpen, diffQueryEnabled, taskKey, selectedTaskId, diffQuery.refetch]);
 
@@ -205,6 +217,8 @@ export function WorkbenchWorkspace() {
     setSuggesting(false);
     setSuggestDone(false);
     setSubmitError(null);
+    fileNavSeqRef.current += 1;
+    setDiffTarget(null);
   }, [taskKey]);
 
   // Abort any pending suggest request on unmount.
@@ -526,6 +540,116 @@ export function WorkbenchWorkspace() {
     void diffQuery.refetch();
   };
 
+  const latestLinkContextRef = useRef({
+    activeProjectId,
+    selectedTaskId,
+    taskKey,
+    detail,
+    rightPanelOpen,
+    diffQuery,
+    showRightPanelTab,
+    showToast,
+  });
+  latestLinkContextRef.current = {
+    activeProjectId,
+    selectedTaskId,
+    taskKey,
+    detail,
+    rightPanelOpen,
+    diffQuery,
+    showRightPanelTab,
+    showToast,
+  };
+
+  const handleConsumeDiffTarget = useCallback((id: number) => {
+    setDiffTarget((prev) => (prev?.id === id ? null : prev));
+  }, []);
+
+  const handleOpenFileLink = useCallback((link: ParsedFileLink) => {
+    const ctx = latestLinkContextRef.current;
+    if (!ctx.selectedTaskId || !ctx.taskKey) return;
+
+    const reqId = ++fileNavSeqRef.current;
+    const originProjectId = ctx.activeProjectId;
+    const originTaskId = ctx.selectedTaskId;
+    const originTaskKey = ctx.taskKey;
+    const projectRoot = queryClient.getQueryData<ProjectStatusResponse>(qk.project(originProjectId))?.root ?? null;
+    const collectRoots = (codeRoot?: string | null) =>
+      [codeRoot, latestLinkContextRef.current.detail?.state.worktree.path, projectRoot].filter(
+        (v): v is string => Boolean(v),
+      );
+
+    const hasPlan = Boolean(ctx.detail && ctx.detail.planMarkdown !== null);
+    const initial = resolveFileLinkTarget(link, {
+      taskId: originTaskId,
+      hasPlan,
+      roots: collectRoots(ctx.diffQuery.data?.codeRoot),
+      diffFiles: ctx.diffQuery.data ? ctx.diffQuery.data.observation.files : null,
+    });
+
+    if (initial.kind === "plan") {
+      ctx.showRightPanelTab("plan");
+      return;
+    }
+    if (initial.kind === "plan-missing") {
+      ctx.showToast("当前任务暂无 plan.md", "info");
+      return;
+    }
+    if (initial.kind === "diff") {
+      setDiffTarget({
+        id: reqId,
+        path: initial.path,
+        ...(initial.line !== undefined ? { line: initial.line } : {}),
+        ...(initial.endLine !== undefined ? { endLine: initial.endLine } : {}),
+      });
+      ctx.showRightPanelTab("diff");
+      return;
+    }
+
+    if (ctx.rightPanelOpen && ctx.diffQuery.data && !ctx.diffQuery.isFetching) {
+      if (initial.kind === "diff-ambiguous") {
+        ctx.showRightPanelTab("diff");
+        ctx.showToast(`找到多个同名变更文件，请在右侧 Diff 列表搜索：${initial.displayPath}`, "info");
+      } else {
+        ctx.showToast(`当前 Diff 中无此文件变更：${initial.displayPath}`, "info");
+      }
+      return;
+    }
+
+    void ctx.diffQuery.refetch({ cancelRefetch: false }).then((res) => {
+      if (fileNavSeqRef.current !== reqId || currentTaskKeyRef.current !== originTaskKey) return;
+      const latest = latestLinkContextRef.current;
+      if (!res.data) {
+        latest.showToast("无法加载 Diff，请刷新重试", "error");
+        return;
+      }
+      const resolved = resolveFileLinkTarget(link, {
+        taskId: originTaskId,
+        hasPlan: Boolean(latest.detail && latest.detail.planMarkdown !== null),
+        roots: collectRoots(res.data.codeRoot),
+        diffFiles: res.data.observation.files,
+      });
+      if (resolved.kind === "plan") {
+        latest.showRightPanelTab("plan");
+      } else if (resolved.kind === "plan-missing") {
+        latest.showToast("当前任务暂无 plan.md", "info");
+      } else if (resolved.kind === "diff") {
+        setDiffTarget({
+          id: reqId,
+          path: resolved.path,
+          ...(resolved.line !== undefined ? { line: resolved.line } : {}),
+          ...(resolved.endLine !== undefined ? { endLine: resolved.endLine } : {}),
+        });
+        latest.showRightPanelTab("diff");
+      } else if (resolved.kind === "diff-ambiguous") {
+        latest.showRightPanelTab("diff");
+        latest.showToast(`找到多个同名变更文件，请在右侧 Diff 列表搜索：${resolved.displayPath}`, "info");
+      } else {
+        latest.showToast(`当前 Diff 中无此文件变更：${resolved.displayPath}`, "info");
+      }
+    });
+  }, []);
+
   const deliveryController: WorkspaceDeliveryController = {
     view: deliveryView,
     busyAction: currentBusyAction,
@@ -549,10 +673,16 @@ export function WorkbenchWorkspace() {
   };
 
   return (
-    <div className="workbench-workspace flex min-w-0 flex-1">
-      <CenterStage delivery={deliveryController} />
-      <RightPanel delivery={deliveryController} diffQuery={diffQueryState} />
-      <TaskDeliveryDialog
+    <FileLinkProvider value={handleOpenFileLink}>
+      <div className="workbench-workspace flex min-w-0 flex-1">
+        <CenterStage delivery={deliveryController} />
+        <RightPanel
+          delivery={deliveryController}
+          diffQuery={diffQueryState}
+          diffTarget={diffTarget}
+          onConsumeDiffTarget={handleConsumeDiffTarget}
+        />
+        <TaskDeliveryDialog
         mode={dialogMode}
         view={deliveryView}
         subject={deliverySubject}
@@ -586,8 +716,9 @@ export function WorkbenchWorkspace() {
         onRetryDiff={retryDiff}
         onSubmit={() => void handleSubmitDialog()}
         onCancel={closeDeliveryFormCancel}
-        resolveFinalFocus={resolveFinalFocus}
-      />
-    </div>
+          resolveFinalFocus={resolveFinalFocus}
+        />
+      </div>
+    </FileLinkProvider>
   );
 }

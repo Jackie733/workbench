@@ -5447,4 +5447,233 @@ describe("Workbench v7 Browser E2E", () => {
       await browser.close();
     }
   }, 60_000);
+
+  test("clicking AI/review/plan file links opens the matching Diff file or Plan tab in the right panel", async () => {
+    const repoRoot = makeTempGitRepo();
+    fs.mkdirSync(path.join(repoRoot, "src"), { recursive: true });
+    fs.writeFileSync(path.join(repoRoot, "alpha.ts"), "export const alpha = 1;\n", "utf8");
+    fs.writeFileSync(path.join(repoRoot, "src", "beta.ts"), "export const betaA = 1;\nexport const betaB = 2;\n", "utf8");
+    fs.writeFileSync(path.join(repoRoot, "unchanged.ts"), "export const stable = true;\n", "utf8");
+    execFileSync("git", ["add", "."], { cwd: repoRoot, stdio: "ignore" });
+    execFileSync("git", ["commit", "-m", "add fixture files"], { cwd: repoRoot, stdio: "ignore" });
+
+    initProject(repoRoot, { name: "file-links-demo" });
+    const created = await createTask(repoRoot, { title: "文件链接联动右侧边栏测试" });
+    const taskId = created.id;
+    const wt = await createTaskWorktree(repoRoot, taskId);
+    const wtRoot = wt.path!;
+
+    fs.writeFileSync(path.join(wtRoot, "alpha.ts"), "export const alpha = 100;\n", "utf8");
+    fs.writeFileSync(
+      path.join(wtRoot, "src", "beta.ts"),
+      "export const betaA = 1;\nexport const betaB = 200;\nexport const betaC = 300;\n",
+      "utf8",
+    );
+
+    await saveTaskPlan(
+      repoRoot,
+      taskId,
+      `# 实施计划\n\n重点修改 [beta.ts](src/beta.ts#L3) 并检查相关逻辑。\n`,
+    );
+
+    const betaFileUrl = `file://${path.join(wtRoot, "src", "beta.ts")}#L2`;
+    const alphaFileUrl = `file://${path.join(wtRoot, "alpha.ts")}`;
+    const unchangedFileUrl = `file://${path.join(wtRoot, "unchanged.ts")}`;
+    const planFileUrl = `file://${path.join(repoRoot, ".workbench", "tasks", taskId, "plan.md")}`;
+
+    await appendTaskMessage(repoRoot, taskId, {
+      role: "assistant",
+      text: [
+        `已完成修改：`,
+        `- [beta.ts](${betaFileUrl})`,
+        `- [alpha.ts](${alphaFileUrl})`,
+        `- [unchanged.ts](${unchangedFileUrl})`,
+        `- [blocked](javascript:alert(1))`,
+      ].join("\n"),
+    });
+
+    const diff = await getTaskDiff(repoRoot, taskId);
+    const reviewReport = {
+      id: "rev-links-1",
+      reviewerHarness: "codex" as const,
+      reviewerModel: "gpt-6.2-sol",
+      verdict: "concern" as const,
+      summary: "请核对方案与改动",
+      markdown: `请对照 [plan.md](plan.md) 和 [完整方案](${planFileUrl}) 核对改动。`,
+      reviewedCodeTreeHash: diff.observation.fingerprint,
+      reviewedAt: Date.now(),
+      findings: [
+        {
+          id: "f-1",
+          severity: "medium" as const,
+          title: "alpha 数值变更需确认",
+          detail: "检查 alpha.ts 常量更新",
+          files: ["alpha.ts:1"],
+        },
+        {
+          id: "f-2",
+          severity: "low" as const,
+          title: "beta 边界补充说明",
+          detail: "检查 src/beta.ts",
+          files: ["src/beta.ts:2"],
+        },
+      ],
+    };
+    await recordTaskReview(repoRoot, taskId, reviewReport);
+    const { message: reviewMsg } = await appendTaskMessage(repoRoot, taskId, {
+      role: "reviewer",
+      text: reviewReport.markdown,
+      reviewReport,
+    });
+
+    const server = await startWorkbenchServer({
+      root: repoRoot,
+      port: 0,
+      hubMode: false,
+      writeDiscovery: false,
+      executor: new HubExecutor({
+        initialHarnesses: [],
+      }),
+    });
+    handles.push(server);
+
+    const puppeteer = (await import(browserEnv!.puppeteerPath)).default;
+    const browser = await puppeteer.launch({
+      executablePath: browserEnv!.chromePath,
+      headless: browserEnv!.headless,
+      args: ["--no-sandbox", "--disable-setuid-sandbox"],
+    });
+    const pageErrors: string[] = [];
+    const openedTargetUrls: string[] = [];
+    browser.on("targetcreated", (target: { type: () => string; url: () => string }) => {
+      if (target.type() === "page") {
+        openedTargetUrls.push(target.url());
+      }
+    });
+
+    const page: Page = await browser.newPage();
+    try {
+      await page.setViewport({ width: 1360, height: 860 });
+      page.on("pageerror", (err) => {
+        pageErrors.push(err instanceof Error ? err.message : String(err));
+      });
+
+      await page.goto(server.url, { waitUntil: "networkidle0" });
+      await page.waitForSelector(`[data-testid="sidebar-task-${taskId}"]`, { timeout: 10_000 });
+      await page.click(`[data-testid="sidebar-task-${taskId}"]`);
+      await page.waitForSelector(`[data-testid="msg-reviewer-${reviewMsg.id}"]`, { timeout: 10_000 });
+
+      const initialPageUrl = page.url();
+      openedTargetUrls.length = 0;
+
+      // Dangerous javascript: link must render as plain text span, never an anchor with href.
+      const blockedCheck = await page.evaluate(() => {
+        const feed = document.querySelector('[data-testid="message-feed"]');
+        const anchor = Array.from(feed?.querySelectorAll("a") ?? []).find((a) => a.textContent === "blocked");
+        return { hasAnchor: Boolean(anchor), feedHasBlockedText: (feed?.textContent ?? "").includes("blocked") };
+      });
+      expect(blockedCheck).toEqual({ hasAnchor: false, feedHasBlockedText: true });
+
+      // 1. Click file:// link for src/beta.ts#L2 while right panel is collapsed -> opens Diff on src/beta.ts & highlights line 2.
+      await page.evaluate(() => {
+        const link = document.querySelector<HTMLElement>(
+          '[data-testid="message-feed"] a[data-file-link$="/src/beta.ts"]',
+        );
+        if (!link) throw new Error("beta file link not found");
+        link.click();
+      });
+      await page.waitForFunction(
+        () => {
+          const panel = document.getElementById("wb-right-panel");
+          const selected = document.querySelector('[data-testid="task-diff-selected"]')?.textContent ?? "";
+          const targeted = document.querySelector('.task-diff-line[data-targeted="true"]')?.textContent ?? "";
+          return (
+            panel?.getAttribute("data-open") === "true" &&
+            selected.includes("beta.ts") &&
+            targeted.includes("betaB = 200")
+          );
+        },
+        { timeout: 10_000 },
+      );
+
+      // 2. Click bare [plan.md](plan.md) in reviewer message -> opens Plan tab without opening any new browser tab.
+      await page.evaluate(() => {
+        const link = document.querySelector<HTMLElement>(
+          '[data-testid="message-feed"] a[data-file-link="plan.md"]',
+        );
+        if (!link) throw new Error("plan.md link not found");
+        link.click();
+      });
+      await page.waitForSelector('[data-testid="plan-document-preview"]', { visible: true, timeout: 10_000 });
+      expect(page.url()).toBe(initialPageUrl);
+      expect(openedTargetUrls).toEqual([]);
+
+      // 3. Click [beta.ts](src/beta.ts#L3) INSIDE plan.md preview -> switches right panel to Diff on src/beta.ts line 3.
+      await page.evaluate(() => {
+        const link = document.querySelector<HTMLElement>(
+          '[data-testid="plan-document-preview"] a[data-file-link="src/beta.ts"]',
+        );
+        if (!link) throw new Error("plan beta link not found");
+        link.click();
+      });
+      await page.waitForFunction(
+        () => {
+          const selected = document.querySelector('[data-testid="task-diff-selected"]')?.textContent ?? "";
+          const targeted = document.querySelector('.task-diff-line[data-targeted="true"]')?.textContent ?? "";
+          return selected.includes("beta.ts") && targeted.includes("betaC = 300");
+        },
+        { timeout: 10_000 },
+      );
+
+      // 4. Click alpha.ts:1 inside ReviewFindingsList -> switches Diff to alpha.ts WITHOUT unchecking the finding checkbox.
+      const checkboxSelector = `[data-testid="review-finding-checkbox-${reviewMsg.id}-0"]`;
+      const checkedBefore = await page.$eval(checkboxSelector, (el) => el.getAttribute("aria-checked"));
+      expect(checkedBefore).toBe("true");
+      await page.evaluate((msgId) => {
+        const btn = document.querySelector<HTMLElement>(
+          `[data-testid="review-findings-${msgId}"] button[data-file-link="alpha.ts"]`,
+        );
+        if (!btn) throw new Error("finding file button not found");
+        btn.click();
+      }, reviewMsg.id);
+      await page.waitForFunction(
+        () => (document.querySelector('[data-testid="task-diff-selected"]')?.textContent ?? "").includes("alpha.ts"),
+        { timeout: 10_000 },
+      );
+      const checkedAfter = await page.$eval(checkboxSelector, (el) => el.getAttribute("aria-checked"));
+      expect(checkedAfter).toBe("true");
+
+      // 5. Click unchanged.ts (not in diff) -> shows toast and keeps alpha.ts selected without navigating.
+      await page.evaluate(() => {
+        const link = document.querySelector<HTMLElement>(
+          '[data-testid="message-feed"] a[data-file-link$="/unchanged.ts"]',
+        );
+        if (!link) throw new Error("unchanged file link not found");
+        link.click();
+      });
+      await page.waitForFunction(
+        () => (document.body.textContent ?? "").includes("当前 Diff 中无此文件变更"),
+        { timeout: 10_000 },
+      );
+      expect(
+        await page.$eval('[data-testid="task-diff-selected"]', (el) => el.textContent ?? ""),
+      ).toContain("alpha.ts");
+
+      // 6. Click explicit .workbench/tasks/<id>/plan.md file:// link -> switches back to Plan tab.
+      await page.evaluate(() => {
+        const link = document.querySelector<HTMLElement>(
+          '[data-testid="message-feed"] a[data-file-link$="/plan.md"]',
+        );
+        if (!link) throw new Error("explicit plan file link not found");
+        link.click();
+      });
+      await page.waitForSelector('[data-testid="plan-document-preview"]', { visible: true, timeout: 10_000 });
+
+      expect(page.url()).toBe(initialPageUrl);
+      expect(openedTargetUrls).toEqual([]);
+      expect(pageErrors).toEqual([]);
+    } finally {
+      await browser.close();
+    }
+  }, 60_000);
 });

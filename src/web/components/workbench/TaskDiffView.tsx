@@ -1,12 +1,19 @@
 import { AtSign, ChevronDown, ChevronLeft, ChevronRight, RefreshCw, WrapText } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { ChangedFile, GitObservation, TaskDiffStats } from "../../../core/types.ts";
-import { DIFF_LINE_WINDOW, indexFilePatches, readPatchRows, type FilePatch } from "../../lib/taskDiff.ts";
+import {
+  DIFF_LINE_WINDOW,
+  findPatchTargetRows,
+  indexFilePatches,
+  readPatchRows,
+  type FilePatch,
+} from "../../lib/taskDiff.ts";
 import { Button } from "../ui/button.tsx";
 import { Input } from "../ui/input.tsx";
 import { Popover, PopoverPopup, PopoverTitle, PopoverTrigger } from "../ui/popover.tsx";
 import { ScrollArea } from "../ui/scroll-area.tsx";
 import { Spinner } from "../ui/spinner.tsx";
+import type { DiffFileTarget } from "./WorkbenchWorkspace.tsx";
 
 const emptyFiles: ChangedFile[] = [];
 
@@ -69,20 +76,48 @@ function FileList({ files, patches, selected, onSelect, searchRef }: {
   );
 }
 
-function PatchLines({ body }: { body: string }) {
+function PatchLines({
+  body,
+  lineTarget,
+}: {
+  body: string;
+  lineTarget?: { id: number; line?: number; endLine?: number } | null;
+}) {
   const [expandedAll, setExpandedAll] = useState(false);
+  const linesRef = useRef<HTMLDivElement>(null);
   const rows = useMemo(() => readPatchRows(body), [body]);
-  const truncated = !expandedAll && rows.length > DIFF_LINE_WINDOW;
+  const { anchorIndex, targetedIndices } = useMemo(
+    () => findPatchTargetRows(rows, lineTarget?.line, lineTarget?.endLine),
+    [rows, lineTarget?.line, lineTarget?.endLine],
+  );
+  const needsExpandForTarget = anchorIndex >= DIFF_LINE_WINDOW;
+  const truncated = !expandedAll && !needsExpandForTarget && rows.length > DIFF_LINE_WINDOW;
   const visibleRows = useMemo(
     () => (truncated ? rows.slice(0, DIFF_LINE_WINDOW) : rows),
     [rows, truncated],
   );
+
+  useEffect(() => {
+    if (!lineTarget || anchorIndex < 0) return;
+    const anchor = linesRef.current?.querySelector<HTMLElement>('[data-target-anchor="true"]');
+    if (!anchor) return;
+    const reduced =
+      typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    anchor.scrollIntoView({ block: "center", behavior: reduced ? "auto" : "smooth" });
+  }, [lineTarget?.id, anchorIndex]);
+
   return (
-    <div className="task-diff-lines">
+    <div ref={linesRef} className="task-diff-lines">
       {visibleRows.map(({ kind, text, old, next }, index) => kind === "hunk" || kind === "note" ? (
         <div key={index} className="task-diff-marker" data-kind={kind}>{text}</div>
       ) : (
-        <div key={index} className="task-diff-line" data-kind={kind}>
+        <div
+          key={index}
+          className="task-diff-line"
+          data-kind={kind}
+          data-targeted={targetedIndices.has(index) ? "true" : undefined}
+          data-target-anchor={index === anchorIndex ? "true" : undefined}
+        >
           <span className="task-diff-gutter" title="旧行号">{old}</span>
           <span className="task-diff-gutter" title="新行号">{next}</span>
           <span className="task-diff-sign">{kind === "add" ? "+" : kind === "delete" ? "−" : ""}</span>
@@ -106,31 +141,78 @@ function PatchLines({ body }: { body: string }) {
   );
 }
 
-export function TaskDiffView({ observation, stats, request, panelOpen, onMention, delivery, signals }: {
+export function TaskDiffView({
+  observation,
+  stats,
+  request,
+  panelOpen,
+  targetFile,
+  onTargetConsumed,
+  onMention,
+  delivery,
+  signals,
+}: {
   observation: GitObservation | undefined;
   stats: TaskDiffStats;
   request: { loading: boolean; fetching: boolean; failed: boolean; refresh: () => void };
   panelOpen: boolean;
+  targetFile?: DiffFileTarget | null;
+  onTargetConsumed?: (id: number) => void;
   onMention: (path: string) => void;
   delivery?: ReactNode;
   signals?: ReactNode;
 }) {
   const files = observation?.files ?? emptyFiles;
-  const [selected, setSelected] = useState<string | null>(null);
+  const [selected, setSelected] = useState<string | null>(() => targetFile?.path ?? null);
+  const [appliedTargetId, setAppliedTargetId] = useState<number | null>(null);
+  const [activeLineTarget, setActiveLineTarget] = useState<DiffFileTarget | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [wrap, setWrap] = useState(false);
   const layoutRef = useRef<HTMLDivElement>(null);
+  const navRef = useRef<HTMLElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const patches = useMemo(() => indexFilePatches(observation), [observation]);
-  let selectedIndex = files.findIndex((file) => file.path === selected);
+
+  const matchedPendingTarget =
+    targetFile && targetFile.id !== appliedTargetId && files.some((f) => f.path === targetFile.path)
+      ? targetFile
+      : null;
+
+  if (matchedPendingTarget) {
+    setAppliedTargetId(matchedPendingTarget.id);
+    setActiveLineTarget(matchedPendingTarget);
+    if (selected !== matchedPendingTarget.path) setSelected(matchedPendingTarget.path);
+    if (pickerOpen) setPickerOpen(false);
+  }
+
+  const effectiveSelected = matchedPendingTarget ? matchedPendingTarget.path : selected;
+  let selectedIndex = files.findIndex((file) => file.path === effectiveSelected);
   if (selectedIndex < 0 && files.length) {
     selectedIndex = Math.max(0, files.findIndex((file) => patches.get(file.path)?.kind === "text"));
   }
   const file = files[selectedIndex];
-  if (observation && selected !== (file?.path ?? null)) setSelected(file?.path ?? null);
+  if (observation && !matchedPendingTarget && selected !== (file?.path ?? null)) {
+    setSelected(file?.path ?? null);
+  }
   if (!panelOpen && pickerOpen) setPickerOpen(false);
   const patch = file ? patches.get(file.path) : undefined;
+  const currentLineTarget =
+    activeLineTarget && file && activeLineTarget.path === file.path ? activeLineTarget : null;
+
+  const selectFileManually = (nextPath: string) => {
+    setSelected(nextPath);
+    setActiveLineTarget(null);
+  };
+
+  useEffect(() => {
+    if (appliedTargetId === null) return;
+    if (targetFile && targetFile.id === appliedTargetId) {
+      onTargetConsumed?.(appliedTargetId);
+    }
+    const activeItem = navRef.current?.querySelector<HTMLElement>('button[aria-current="true"]');
+    activeItem?.scrollIntoView({ block: "nearest" });
+  }, [appliedTargetId, targetFile, onTargetConsumed]);
 
   useEffect(() => {
     if (!pickerOpen || !layoutRef.current) return;
@@ -153,7 +235,7 @@ export function TaskDiffView({ observation, stats, request, panelOpen, onMention
   } else if (patch?.kind === "omitted") {
     content = "文件内容已省略，无法预览文本差异";
   } else if (patch?.kind === "text") {
-    content = <PatchLines body={patch.body} />;
+    content = <PatchLines body={patch.body} lineTarget={currentLineTarget} />;
   } else if (patch?.kind === "metadata") {
     content = <pre className="task-diff-metadata">{patch.metadata.trimEnd()}</pre>;
   } else if (file || (observation && observation.diffStatus !== "empty")) {
@@ -174,7 +256,7 @@ export function TaskDiffView({ observation, stats, request, panelOpen, onMention
             <PopoverPopup align="start" initialFocus={searchRef} className="w-72" viewportClassName="p-0!">
               <PopoverTitle className="sr-only">变更文件</PopoverTitle>
               <FileList files={files} patches={patches} selected={file?.path} searchRef={searchRef} onSelect={(path) => {
-                setSelected(path);
+                selectFileManually(path);
                 setPickerOpen(false);
               }} />
             </PopoverPopup>
@@ -202,8 +284,8 @@ export function TaskDiffView({ observation, stats, request, panelOpen, onMention
       )}
       <div className="task-diff-workspace" data-has-files={files.length > 0}>
         {files.length > 0 && (
-          <nav className="task-diff-nav" aria-label="变更文件" data-testid="task-diff-nav">
-            <FileList files={files} patches={patches} selected={file?.path} onSelect={setSelected} />
+          <nav ref={navRef} className="task-diff-nav" aria-label="变更文件" data-testid="task-diff-nav">
+            <FileList files={files} patches={patches} selected={file?.path} onSelect={selectFileManually} />
           </nav>
         )}
         <section className="task-diff-detail" aria-label="文件差异">
@@ -212,10 +294,10 @@ export function TaskDiffView({ observation, stats, request, panelOpen, onMention
               <div className="min-w-0 flex-1" data-testid="task-diff-selected"><FileName path={file.path} /></div>
               <div className="flex shrink-0 items-center gap-0.5">
                 <Button size="icon-xs" variant="ghost" aria-label="上一个文件" title="上一个文件" disabled={selectedIndex === 0}
-                  onClick={() => setSelected(files[selectedIndex - 1]!.path)}><ChevronLeft className="size-3.5" /></Button>
+                  onClick={() => selectFileManually(files[selectedIndex - 1]!.path)}><ChevronLeft className="size-3.5" /></Button>
                 <span className="px-0.5 text-[11px] text-muted-foreground tabular-nums">{selectedIndex + 1}/{files.length}</span>
                 <Button size="icon-xs" variant="ghost" aria-label="下一个文件" title="下一个文件" disabled={selectedIndex === files.length - 1}
-                  onClick={() => setSelected(files[selectedIndex + 1]!.path)}><ChevronRight className="size-3.5" /></Button>
+                  onClick={() => selectFileManually(files[selectedIndex + 1]!.path)}><ChevronRight className="size-3.5" /></Button>
                 <Button size="icon-xs" variant="ghost" aria-label="自动换行" title="自动换行" aria-pressed={wrap} disabled={patch?.kind !== "text"}
                   onClick={() => setWrap(!wrap)}><WrapText className="size-3.5" /></Button>
                 <Button size="icon-xs" variant="ghost" aria-label="引用该文件到输入框" title="引用该文件到输入框"

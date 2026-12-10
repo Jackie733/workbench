@@ -1,11 +1,13 @@
-import { useEffect, useId, useState } from "react";
+import { Fragment, useEffect, useId, useState } from "react";
 import { Wrench } from "lucide-react";
 import type { ReviewFinding } from "../../../core/types.ts";
+import { classifyMarkdownHref } from "../../lib/markdownLinks.ts";
 import { cn } from "../../lib/utils.ts";
 import { Badge } from "../ui/badge.tsx";
 import { Button } from "../ui/button.tsx";
 import { Checkbox } from "../ui/checkbox.tsx";
 import { Label } from "../ui/label.tsx";
+import { useFileLinkHandler } from "./FileLinkContext.tsx";
 
 function severityVariant(severity: ReviewFinding["severity"]): "error" | "warning" | "secondary" {
   if (severity === "high") return "error";
@@ -14,6 +16,7 @@ function severityVariant(severity: ReviewFinding["severity"]): "error" | "warnin
 }
 
 function FindingDetails({ finding }: { finding: ReviewFinding }) {
+  const openFileLink = useFileLinkHandler();
   const detail = finding.detail?.trim() ?? "";
   const suggestion = finding.suggestion?.trim() ?? "";
   return (
@@ -29,8 +32,32 @@ function FindingDetails({ finding }: { finding: ReviewFinding }) {
         <p className="mt-1 text-foreground/80">建议：{suggestion}</p>
       )}
       {finding.files && finding.files.length > 0 && (
-        <div className="mt-1 font-mono text-[11px] text-muted-foreground">
-          {finding.files.join(", ")}
+        <div className="mt-1 flex flex-wrap items-center gap-x-1 gap-y-0.5 font-mono text-[11px] text-muted-foreground">
+          {finding.files.map((rawFile, idx) => {
+            const classified = openFileLink ? classifyMarkdownHref(rawFile) : null;
+            return (
+              <Fragment key={`${rawFile}-${idx}`}>
+                {idx > 0 && <span aria-hidden="true">,</span>}
+                {classified?.kind === "file" && openFileLink ? (
+                  <button
+                    type="button"
+                    data-file-link={classified.path}
+                    title={`在右侧边栏查看 ${rawFile}`}
+                    className="console-link text-left font-mono text-[11px]"
+                    onClick={(event) => {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      openFileLink(classified);
+                    }}
+                  >
+                    {rawFile}
+                  </button>
+                ) : (
+                  <span>{rawFile}</span>
+                )}
+              </Fragment>
+            );
+          })}
         </div>
       )}
     </>
