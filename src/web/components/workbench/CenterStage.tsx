@@ -19,8 +19,11 @@ import { useUiStore } from "../../stores/uiStore.ts";
 import { Badge } from "../ui/badge.tsx";
 import { Button } from "../ui/button.tsx";
 import { Input } from "../ui/input.tsx";
+import { Skeleton } from "../ui/skeleton.tsx";
 import { Composer } from "./Composer.tsx";
+import { TaskDetailErrorState, TaskDetailLoadingState } from "./LoadingStates.tsx";
 import { MessageFeed } from "./MessageFeed.tsx";
+import { QueryRefreshNotice } from "./QueryRefreshNotice.tsx";
 
 // Read the old visual position before React mutates the layout, including any in-flight transform.
 class ComposerAnchor extends Component<{ centered: boolean; children: ReactNode }> {
@@ -75,7 +78,14 @@ export function CenterStage() {
   const showRightPanelTab = useUiStore((s) => s.showRightPanelTab);
   const showToast = useUiStore((s) => s.showToast);
 
-  const { data: taskData, dataUpdatedAt } = useTaskDetailQuery(activeProjectId, selectedTaskId, Boolean(selectedTaskId));
+  const {
+    data: taskData,
+    dataUpdatedAt,
+    isLoading: taskLoading,
+    isError: taskError,
+    error: taskFetchError,
+    refetch: refetchTask,
+  } = useTaskDetailQuery(activeProjectId, selectedTaskId, Boolean(selectedTaskId));
   const detail = taskData?.detail ?? null;
 
   const activeRuns = useStreamStore((s) => s.activeRuns);
@@ -307,6 +317,10 @@ export function CenterStage() {
                 {detail.state.title}
               </button>
             )
+          ) : selectedTaskId && taskLoading ? (
+            <Skeleton className="h-4 w-36 rounded-md" data-testid="task-title-skeleton" />
+          ) : selectedTaskId && taskError ? (
+            <span className="text-sm font-medium text-destructive-foreground">任务加载失败</span>
           ) : (
             <span className="text-sm font-medium text-muted-foreground">新任务</span>
           )}
@@ -392,20 +406,31 @@ export function CenterStage() {
         </div>
       </header>
 
+      <QueryRefreshNotice projectId={activeProjectId} taskId={selectedTaskId} />
+
       {/* 舞台：有内容时 feed 占满、composer 贴底；新建时标题 + composer 靠 auto margin 成组居中。
           composer 始终在同一 DOM 位置（不卸载），位置变化由 ComposerAnchor 的 FLIP 过渡衔接。 */}
       <div className="flex min-h-0 flex-1 flex-col">
-        {!isNewCanvas && (
-          <MessageFeed
-            projectId={activeProjectId}
-            taskId={selectedTaskId}
-            messages={taskMessages}
-            activeRun={liveRun}
-            pipelinePhase={liveRun ? null : pipelinePhase}
-            backgroundBusy={backgroundBusy}
-            taskClosed={detail?.state.status === "closed"}
-            onAskFixFindings={handleAskFixFindings}
+        {selectedTaskId && !detail && taskLoading ? (
+          <TaskDetailLoadingState />
+        ) : selectedTaskId && !detail && taskError ? (
+          <TaskDetailErrorState
+            message={taskFetchError instanceof Error ? taskFetchError.message : undefined}
+            onRetry={() => refetchTask()}
           />
+        ) : (
+          !isNewCanvas && (
+            <MessageFeed
+              projectId={activeProjectId}
+              taskId={selectedTaskId}
+              messages={taskMessages}
+              activeRun={liveRun}
+              pipelinePhase={liveRun ? null : pipelinePhase}
+              backgroundBusy={backgroundBusy}
+              taskClosed={detail?.state.status === "closed"}
+              onAskFixFindings={handleAskFixFindings}
+            />
+          )
         )}
 
         <div className={isNewCanvas ? "my-auto shrink-0" : "shrink-0"}>

@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import {
   Activity,
-  AlertTriangle,
   CheckCircle2,
   ChevronDown,
   ExternalLink,
@@ -11,15 +10,10 @@ import {
   GitMerge,
   GitPullRequest,
   History,
-  Play,
   RefreshCw,
   RotateCcw,
-  ShieldCheck,
-  Sparkles,
-  Square,
   Trash2,
   X,
-  XCircle,
 } from "lucide-react";
 import { api } from "../../api.ts";
 import { resolveConversationTarget } from "../../../hub/routing.ts";
@@ -29,7 +23,6 @@ import { resolveRememberedModelTarget } from "../../lib/models.ts";
 import { useDraftStore } from "../../stores/draftStore.ts";
 import { useLastModelStore } from "../../stores/lastModelStore.ts";
 import { RIGHT_PANEL_MIN_WIDTH, useUiStore, type RightPanelTab } from "../../stores/uiStore.ts";
-import { Alert, AlertDescription } from "../ui/alert.tsx";
 import {
   AlertDialog,
   AlertDialogClose,
@@ -41,17 +34,14 @@ import {
 } from "../ui/alert-dialog.tsx";
 import { Badge } from "../ui/badge.tsx";
 import { Button } from "../ui/button.tsx";
-import { Card, CardPanel } from "../ui/card.tsx";
-import { Checkbox } from "../ui/checkbox.tsx";
-import { Dialog, DialogDescription, DialogFooter, DialogHeader, DialogPanel, DialogPopup, DialogPrimitive, DialogTitle } from "../ui/dialog.tsx";
-import { Input } from "../ui/input.tsx";
-import { Label } from "../ui/label.tsx";
 import { Menu, MenuGroup, MenuGroupLabel, MenuItem, MenuPopup, MenuSeparator, MenuSub, MenuSubPopup, MenuSubTrigger, MenuTrigger } from "../ui/menu.tsx";
 import { ScrollArea } from "../ui/scroll-area.tsx";
 import { Tabs, TabsList, TabsTab } from "../ui/tabs.tsx";
 import { Textarea } from "../ui/textarea.tsx";
+import { ChecksTab } from "./ChecksTab.tsx";
+import { DeliveryDialog } from "./DeliveryDialog.tsx";
 import { PlanDocumentPreview } from "./PlanDocumentPreview.tsx";
-import { ModelTargetSettings } from "./ReviewerModelSettings.tsx";
+import { RunsTab } from "./RunsTab.tsx";
 import { TaskDiffView } from "./TaskDiffView.tsx";
 import { WorkbenchPanel } from "./WorkbenchPanel.tsx";
 
@@ -191,10 +181,6 @@ export function RightPanel() {
   const [releaseAfterPr, setReleaseAfterPr] = useState(false);
   const [editingPlan, setEditingPlan] = useState(false);
   const [planDraft, setPlanDraft] = useState("");
-  const [openCheckLogId, setOpenCheckLogId] = useState<string | null>(null);
-  const [checkLogs, setCheckLogs] = useState<Record<string, string>>({});
-  const [openRunLogId, setOpenRunLogId] = useState<string | null>(null);
-  const [runLogs, setRunLogs] = useState<Record<string, string>>({});
   const [rollbackTarget, setRollbackTarget] = useState<{ hash: string; shortHash: string } | null>(null);
   const [forceCleanupConfirm, setForceCleanupConfirm] = useState(false);
   const deliveryTrigger = useRef<HTMLButtonElement>(null);
@@ -400,38 +386,6 @@ export function RightPanel() {
       showToast("已保存 plan.md", "success");
     });
 
-  const toggleCheckLog = async (resultId: string) => {
-    if (openCheckLogId === resultId) {
-      setOpenCheckLogId(null);
-      return;
-    }
-    setOpenCheckLogId(resultId);
-    if (!checkLogs[resultId]) {
-      try {
-        const res = await api.getCheckLog(selectedTaskId, resultId, activeProjectId);
-        setCheckLogs((prev) => ({ ...prev, [resultId]: res.log }));
-      } catch {
-        setCheckLogs((prev) => ({ ...prev, [resultId]: "(无法读取日志)" }));
-      }
-    }
-  };
-
-  const toggleRunLog = async (runId: string) => {
-    if (openRunLogId === runId) {
-      setOpenRunLogId(null);
-      return;
-    }
-    setOpenRunLogId(runId);
-    if (!runLogs[runId]) {
-      try {
-        const res = await api.getRunLog(selectedTaskId, runId, activeProjectId);
-        setRunLogs((prev) => ({ ...prev, [runId]: res.log }));
-      } catch {
-        setRunLogs((prev) => ({ ...prev, [runId]: "(无日志)" }));
-      }
-    }
-  };
-
   return (
     <RightPanelFrame open={rightPanelOpen}>
       {/* coss Tabs Header */}
@@ -590,183 +544,32 @@ export function RightPanel() {
       {effectiveTab !== "diff" && (
         <ScrollArea className="min-h-0 flex-1" contentProps={{ className: "p-4" }} scrollFade>
           {effectiveTab === "checks" && (
-            <div className="flex flex-col gap-4">
-              <div className="flex items-center justify-between">
-                <div className="text-xs font-semibold text-foreground">项目检查（透明信号）</div>
-                <Button
-                  size="xs"
-                  variant="outline"
-                  disabled={busyAction !== null}
-                  loading={busyAction === "checks"}
-                  onClick={() => void handleRunChecks()}
-                >
-                  <Play className="size-3" />
-                  <span>运行 Checks</span>
-                </Button>
-              </div>
-
-              {state.latestChecks && state.latestChecks.results.length > 0 ? (
-                <div className="flex flex-col gap-2">
-                  {detail.checksStale && (
-                    <Alert variant="warning" className="text-xs">
-                      <AlertTriangle />
-                      <AlertDescription>上次检查后代码已有新变更，可点击上方按钮重跑。</AlertDescription>
-                    </Alert>
-                  )}
-                  {state.latestChecks.results.map((r) => (
-                    <Card key={r.id} className="rounded-xl">
-                      <CardPanel className="p-2.5 text-xs">
-                        <button
-                          type="button"
-                          onClick={() => void toggleCheckLog(r.id)}
-                          className="flex w-full items-center justify-between gap-2 text-left"
-                        >
-                          <div className="flex min-w-0 items-center gap-2 font-medium">
-                            {r.passed ? (
-                              <CheckCircle2 className="size-3.5 shrink-0 text-emerald-500" />
-                            ) : (
-                              <XCircle className="size-3.5 shrink-0 text-red-500" />
-                            )}
-                            <span className="shrink-0">{r.name}</span>
-                            <span className="truncate font-mono text-[11px] text-muted-foreground">{r.command}</span>
-                          </div>
-                          <div className="flex shrink-0 items-center gap-1.5 text-muted-foreground">
-                            <span className="tabular-nums">{(r.durationMs / 1000).toFixed(1)}s</span>
-                            <ChevronDown className="size-3.5" />
-                          </div>
-                        </button>
-                        {openCheckLogId === r.id && (
-                          <pre className="mt-2 max-h-60 overflow-auto rounded-lg border border-border/60 bg-muted/40 p-2 font-mono text-[11px] whitespace-pre-wrap">
-                            {checkLogs[r.id] ?? r.outputPreview ?? "(无输出)"}
-                          </pre>
-                        )}
-                      </CardPanel>
-                    </Card>
-                  ))}
-                </div>
-              ) : (
-                <div className="rounded-xl border border-dashed border-border p-5 text-center text-xs text-muted-foreground">
-                  暂无检查记录。可在「项目设置 → Checks 命令」配置 <code>typecheck</code> / <code>test</code> 命令。
-                </div>
-              )}
-
-              {/* Manual Code Review */}
-              <Card className="rounded-xl" data-testid="manual-review-card">
-                <CardPanel className="space-y-3 p-3.5 text-xs">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                      <span className="font-semibold text-foreground">代码审查（手动触发）</span>
-                      {state.latestReview && (
-                        <Badge
-                          size="sm"
-                          variant={
-                            state.latestReview.verdict === "pass"
-                              ? "success"
-                              : state.latestReview.verdict === "concern"
-                                ? "warning"
-                                : "error"
-                          }
-                        >
-                          {state.latestReview.verdict === "pass"
-                            ? "通过"
-                            : state.latestReview.verdict === "concern"
-                              ? "存在关注点"
-                              : "建议修复"}
-                        </Badge>
-                      )}
-                      {state.latestReview && detail.reviewStale && (
-                        <Badge size="sm" variant="secondary">已过期</Badge>
-                      )}
-                    </div>
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="outline"
-                      data-testid="manual-review-btn"
-                      disabled={isClosed || !reviewerTarget || busyAction !== null}
-                      loading={busyAction === "review"}
-                      onClick={() => void handleRunReview()}
-                    >
-                      <ShieldCheck className="size-3" />
-                      <span>执行审查</span>
-                    </Button>
-                  </div>
-                  {reviewerTarget ? (
-                    <ModelTargetSettings
-                      value={reviewerTarget}
-                      harnesses={harnesses}
-                      onChange={(next) => rememberReviewerModel(projectKey, next)}
-                      selectTestId="manual-review-select"
-                      effortTestId="manual-review-effort"
-                      ariaLabel="审查模型"
-                      effortTitle="审查模型思考深度"
-                      disabled={isClosed || busyAction === "review"}
-                    />
-                  ) : (
-                    <p className="text-xs text-muted-foreground">正在加载模型列表…</p>
-                  )}
-                  {state.latestReview?.summary && (
-                    <p className="line-clamp-2 text-[11px] text-muted-foreground">
-                      最近审查：{state.latestReview.summary}
-                    </p>
-                  )}
-                </CardPanel>
-              </Card>
-
-              {/* Sandbox Preview */}
-              <Card className="rounded-xl">
-                <CardPanel className="flex items-center justify-between gap-2 p-3.5 text-xs">
-                  <div className="min-w-0">
-                    <div className="font-semibold text-foreground">一键沙箱预览</div>
-                    <div className="truncate font-mono text-[11px] text-muted-foreground">
-                      {projectData?.project?.worktree?.previewCommand || "尚未配置 worktree.previewCommand"}
-                    </div>
-                  </div>
-                  {preview.state === "running" ? (
-                    <div className="flex shrink-0 items-center gap-1.5">
-                      {preview.url && (
-                        <Button
-                          size="xs"
-                          render={<a href={preview.url} target="_blank" rel="noreferrer" />}
-                        >
-                          <span>打开预览</span>
-                          <ExternalLink className="size-3" />
-                        </Button>
-                      )}
-                      <Button
-                        size="icon-xs"
-                        variant="destructive"
-                        title="停止预览"
-                        onClick={() =>
-                          void runAction("stop-preview", async () => {
-                            await api.stopPreview(selectedTaskId, activeProjectId);
-                            invalidateProjectTasks(activeProjectId, selectedTaskId);
-                          })
-                        }
-                      >
-                        <Square className="size-3" />
-                      </Button>
-                    </div>
-                  ) : (
-                    <Button
-                      size="xs"
-                      variant="outline"
-                      disabled={!projectData?.project?.worktree?.previewCommand || busyAction !== null}
-                      loading={busyAction === "start-preview"}
-                      onClick={() =>
-                        void runAction("start-preview", async () => {
-                          await api.startPreview(selectedTaskId, activeProjectId);
-                          invalidateProjectTasks(activeProjectId, selectedTaskId);
-                        })
-                      }
-                    >
-                      <Play className="size-3" />
-                      <span>启动预览</span>
-                    </Button>
-                  )}
-                </CardPanel>
-              </Card>
-            </div>
+            <ChecksTab
+              projectId={activeProjectId}
+              taskId={selectedTaskId}
+              detail={detail}
+              preview={preview}
+              previewCommand={projectData?.project?.worktree?.previewCommand}
+              harnesses={harnesses}
+              reviewerTarget={reviewerTarget}
+              isClosed={isClosed}
+              busyAction={busyAction}
+              onRunChecks={handleRunChecks}
+              onRunReview={handleRunReview}
+              onChangeReviewer={(next) => rememberReviewerModel(projectKey, next)}
+              onStartPreview={() =>
+                runAction("start-preview", async () => {
+                  await api.startPreview(selectedTaskId, activeProjectId);
+                  invalidateProjectTasks(activeProjectId, selectedTaskId);
+                })
+              }
+              onStopPreview={() =>
+                runAction("stop-preview", async () => {
+                  await api.stopPreview(selectedTaskId, activeProjectId);
+                  invalidateProjectTasks(activeProjectId, selectedTaskId);
+                })
+              }
+            />
           )}
 
           {effectiveTab === "plan" && (
@@ -829,151 +632,46 @@ export function RightPanel() {
           )}
 
           {effectiveTab === "runs" && (
-            <div className="flex flex-col gap-2">
-              <div className="text-xs font-semibold text-foreground">执行记录与用量 ({state.runs.length})</div>
-              {state.runs.length === 0 ? (
-                <div className="py-6 text-center text-xs text-muted-foreground">暂无运行记录</div>
-              ) : (
-                <div className="run-tree" data-testid="run-tree">
-                  {[...state.runs].reverse().map((run) => {
-                    const expanded = openRunLogId === run.id;
-                    return (
-                      <div key={run.id} className="run-tree-item text-xs" data-testid={`run-tree-row-${run.id}`}>
-                        <span className="run-tree-dot" data-status={run.status} aria-hidden="true" />
-                        <button
-                          type="button"
-                          aria-expanded={expanded}
-                          onClick={() => void toggleRunLog(run.id)}
-                          className="flex w-full items-center justify-between gap-2 text-left"
-                        >
-                          <div className="flex min-w-0 items-center gap-2">
-                            <Badge
-                              size="sm"
-                              variant={
-                                run.status === "succeeded" ? "success" : run.status === "failed" ? "error" : "secondary"
-                              }
-                            >
-                              {run.action}
-                            </Badge>
-                            <span className="truncate font-mono text-[11px]">
-                              {run.harness}/{run.effectiveModel || run.model}
-                            </span>
-                          </div>
-                          <div className="flex shrink-0 items-center gap-2 text-[11px] text-muted-foreground tabular-nums">
-                            <span>{(run.durationMs / 1000).toFixed(1)}s</span>
-                            {run.usage?.totalTokens ? <span>{Math.round(run.usage.totalTokens / 1000)}k tok</span> : null}
-                            <ChevronDown
-                              className={`size-3.5 shrink-0 transition-transform ${expanded ? "rotate-180" : ""}`}
-                              aria-hidden="true"
-                            />
-                          </div>
-                        </button>
-                        {expanded && (
-                          <pre className="run-tree-log max-h-60 overflow-auto">
-                            {runLogs[run.id] ?? "加载日志..."}
-                          </pre>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
+            <RunsTab
+              projectId={activeProjectId}
+              taskId={selectedTaskId}
+              runs={state.runs}
+            />
           )}
         </ScrollArea>
       )}
 
-      <Dialog open={showMergeForm !== null} onOpenChange={(open) => { if (!open) closeDeliveryForm(); }}>
-        <DialogPopup finalFocus={deliveryTrigger}>
-          <DialogHeader>
-            <DialogTitle>{showMergeForm === "merge" ? "合入主干" : pr ? "更新 PR" : "创建 PR"}</DialogTitle>
-            <DialogDescription>
-              {showMergeForm === "merge"
-                ? "Squash 合入后将自动清理 Worktree。可手动基于最终 Diff 生成提交文本。"
-                : "提交信息、PR 标题与 PR 正文相互分离。可手动基于最终 Diff 生成提交文本。"}
-            </DialogDescription>
-          </DialogHeader>
-          <form className="contents" onSubmit={(event) => {
-            event.preventDefault();
-            if (busyAction === null && !suggesting) void (showMergeForm === "merge" ? handleMerge() : handleCreatePr());
-          }}>
-            <DialogPanel className="space-y-3">
-              <div className="space-y-1.5">
-                <Label htmlFor="wb-delivery-message">标题</Label>
-                <Input
-                  id="wb-delivery-message"
-                  data-testid="delivery-subject-input"
-                  value={deliverySubject}
-                  onChange={(event) => { markDeliveryFieldEdited("subject"); setDeliverySubject(event.target.value); }}
-                />
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="wb-delivery-body">提交信息正文</Label>
-                <Textarea
-                  id="wb-delivery-body"
-                  data-testid="delivery-body-input"
-                  rows={4}
-                  value={deliveryBody}
-                  onChange={(event) => { markDeliveryFieldEdited("body"); setDeliveryBody(event.target.value); }}
-                />
-              </div>
-              {showMergeForm === "pr" && (
-                <div className="space-y-1.5">
-                  <Label htmlFor="wb-delivery-pr-body">PR 正文</Label>
-                  <Textarea
-                    id="wb-delivery-pr-body"
-                    data-testid="delivery-pr-body-input"
-                    rows={6}
-                    value={deliveryPrBody}
-                    onChange={(event) => { markDeliveryFieldEdited("prBody"); setDeliveryPrBody(event.target.value); }}
-                  />
-                </div>
-              )}
-              <div className="space-y-1.5">
-                <Label>交付总结模型</Label>
-                {summarizerTarget ? (
-                  <ModelTargetSettings
-                    value={summarizerTarget}
-                    harnesses={hubData?.harnesses ?? []}
-                    onChange={handleSummarizerChange}
-                    selectTestId="delivery-summarizer-select"
-                    effortTestId="delivery-summarizer-effort"
-                    ariaLabel="交付总结模型"
-                    effortTitle="交付总结模型思考深度"
-                    disabled={suggesting}
-                  />
-                ) : (
-                  <p className="text-xs text-muted-foreground">正在加载模型列表…</p>
-                )}
-              </div>
-              {showMergeForm === "pr" && (
-                <label className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
-                  <Checkbox checked={releaseAfterPr} onCheckedChange={(value) => setReleaseAfterPr(Boolean(value))} />
-                  <span>推送创建 PR 后立即释放本地 Worktree 磁盘空间</span>
-                </label>
-              )}
-            </DialogPanel>
-            <DialogFooter>
-              <Button
-                type="button"
-                variant="outline"
-                disabled={!summarizerTarget || busyAction !== null}
-                loading={suggesting}
-                data-testid="delivery-generate-btn"
-                onClick={() => void handleGenerateDeliveryText(suggestDone)}
-              >
-                <Sparkles className="size-3.5" />
-                <span>{suggestDone ? "重新生成" : "生成提交文本"}</span>
-              </Button>
-              <DialogPrimitive.Close render={<Button variant="ghost" />}>取消</DialogPrimitive.Close>
-              <Button type="submit" disabled={busyAction !== null || suggesting} loading={busyAction === "merge" || busyAction === "pr"}
-                data-testid="deliver-confirm-btn">
-                {showMergeForm === "merge" ? "确认合入主干" : "确认推送并创建 PR"}
-              </Button>
-            </DialogFooter>
-          </form>
-        </DialogPopup>
-      </Dialog>
+      <DeliveryDialog
+        mode={showMergeForm}
+        hasPr={Boolean(pr)}
+        triggerRef={deliveryTrigger}
+        subject={deliverySubject}
+        body={deliveryBody}
+        prBody={deliveryPrBody}
+        releaseAfterPr={releaseAfterPr}
+        summarizerTarget={summarizerTarget}
+        harnesses={harnesses}
+        busyAction={busyAction}
+        suggesting={suggesting}
+        suggestDone={suggestDone}
+        onClose={closeDeliveryForm}
+        onSubjectChange={(value) => {
+          markDeliveryFieldEdited("subject");
+          setDeliverySubject(value);
+        }}
+        onBodyChange={(value) => {
+          markDeliveryFieldEdited("body");
+          setDeliveryBody(value);
+        }}
+        onPrBodyChange={(value) => {
+          markDeliveryFieldEdited("prBody");
+          setDeliveryPrBody(value);
+        }}
+        onReleaseAfterPrChange={setReleaseAfterPr}
+        onSummarizerChange={handleSummarizerChange}
+        onGenerate={() => void handleGenerateDeliveryText(suggestDone)}
+        onSubmit={() => void (showMergeForm === "merge" ? handleMerge() : handleCreatePr())}
+      />
 
       {/* coss AlertDialog: WIP Checkpoint Rollback */}
       <AlertDialog open={Boolean(rollbackTarget)} onOpenChange={(next) => !next && setRollbackTarget(null)}>

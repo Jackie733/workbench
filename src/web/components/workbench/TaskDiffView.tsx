@@ -1,7 +1,7 @@
 import { AtSign, ChevronDown, ChevronLeft, ChevronRight, RefreshCw, WrapText } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { ChangedFile, GitObservation, TaskDiffStats } from "../../../core/types.ts";
-import { indexFilePatches, readPatchRows } from "../../lib/taskDiff.ts";
+import { DIFF_LINE_WINDOW, indexFilePatches, readPatchRows, type FilePatch } from "../../lib/taskDiff.ts";
 import { Button } from "../ui/button.tsx";
 import { Input } from "../ui/input.tsx";
 import { Popover, PopoverPopup, PopoverTitle, PopoverTrigger } from "../ui/popover.tsx";
@@ -20,8 +20,9 @@ function FileName({ path }: { path: string }) {
   );
 }
 
-function FileList({ files, selected, onSelect, searchRef }: {
+function FileList({ files, patches, selected, onSelect, searchRef }: {
   files: ChangedFile[];
+  patches: Map<string, FilePatch>;
   selected: string | undefined;
   onSelect: (path: string) => void;
   searchRef?: React.RefObject<HTMLInputElement | null>;
@@ -40,16 +41,28 @@ function FileList({ files, selected, onSelect, searchRef }: {
         />
       </div>
       <ul className="task-diff-file-list">
-        {shown.map((file) => (
-          <li key={file.path}>
-            <button type="button" aria-current={file.path === selected ? "true" : undefined}
-              aria-label={file.path} className="task-diff-file" onClick={() => onSelect(file.path)}
-            >
-              <span className="task-diff-file-status" aria-hidden="true" data-status={file.status}>{file.status}</span>
-              <FileName path={file.path} />
-            </button>
-          </li>
-        ))}
+        {shown.map((file) => {
+          const filePatch = patches.get(file.path);
+          const hasLineStats = Boolean(
+            filePatch?.kind === "text" && (filePatch.additions > 0 || filePatch.deletions > 0),
+          );
+          return (
+            <li key={file.path}>
+              <button type="button" aria-current={file.path === selected ? "true" : undefined}
+                aria-label={file.path} className="task-diff-file" onClick={() => onSelect(file.path)}
+              >
+                <span className="task-diff-file-status" aria-hidden="true" data-status={file.status}>{file.status}</span>
+                <FileName path={file.path} />
+                {hasLineStats && filePatch && (
+                  <span className="task-diff-file-stats" aria-hidden="true">
+                    {filePatch.additions > 0 && <span className="task-diff-stat-add">+{filePatch.additions}</span>}
+                    {filePatch.deletions > 0 && <span className="task-diff-stat-del">−{filePatch.deletions}</span>}
+                  </span>
+                )}
+              </button>
+            </li>
+          );
+        })}
         {shown.length === 0 && <li className="px-2 py-2 text-xs text-muted-foreground">无匹配文件</li>}
       </ul>
     </>
@@ -57,10 +70,16 @@ function FileList({ files, selected, onSelect, searchRef }: {
 }
 
 function PatchLines({ body }: { body: string }) {
+  const [expandedAll, setExpandedAll] = useState(false);
   const rows = useMemo(() => readPatchRows(body), [body]);
+  const truncated = !expandedAll && rows.length > DIFF_LINE_WINDOW;
+  const visibleRows = useMemo(
+    () => (truncated ? rows.slice(0, DIFF_LINE_WINDOW) : rows),
+    [rows, truncated],
+  );
   return (
     <div className="task-diff-lines">
-      {rows.map(({ kind, text, old, next }, index) => kind === "hunk" || kind === "note" ? (
+      {visibleRows.map(({ kind, text, old, next }, index) => kind === "hunk" || kind === "note" ? (
         <div key={index} className="task-diff-marker" data-kind={kind}>{text}</div>
       ) : (
         <div key={index} className="task-diff-line" data-kind={kind}>
@@ -70,6 +89,19 @@ function PatchLines({ body }: { body: string }) {
           <code>{text}</code>
         </div>
       ))}
+      {truncated && (
+        <div className="flex items-center justify-center border-t border-border/60 py-2.5">
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            data-testid="task-diff-expand-lines"
+            onClick={() => setExpandedAll(true)}
+          >
+            展开剩余 +{rows.length - DIFF_LINE_WINDOW} 行
+          </Button>
+        </div>
+      )}
     </div>
   );
 }
@@ -141,7 +173,7 @@ export function TaskDiffView({ observation, stats, request, panelOpen, onMention
             </PopoverTrigger>
             <PopoverPopup align="start" initialFocus={searchRef} className="w-72" viewportClassName="p-0!">
               <PopoverTitle className="sr-only">变更文件</PopoverTitle>
-              <FileList files={files} selected={file?.path} searchRef={searchRef} onSelect={(path) => {
+              <FileList files={files} patches={patches} selected={file?.path} searchRef={searchRef} onSelect={(path) => {
                 setSelected(path);
                 setPickerOpen(false);
               }} />
@@ -171,7 +203,7 @@ export function TaskDiffView({ observation, stats, request, panelOpen, onMention
       <div className="task-diff-workspace" data-has-files={files.length > 0}>
         {files.length > 0 && (
           <nav className="task-diff-nav" aria-label="变更文件" data-testid="task-diff-nav">
-            <FileList files={files} selected={file?.path} onSelect={setSelected} />
+            <FileList files={files} patches={patches} selected={file?.path} onSelect={setSelected} />
           </nav>
         )}
         <section className="task-diff-detail" aria-label="文件差异">

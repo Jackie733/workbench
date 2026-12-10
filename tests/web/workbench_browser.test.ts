@@ -966,6 +966,7 @@ describe("Workbench v7 Browser E2E", () => {
       expect(JSON.parse(fs.readFileSync(projectFile, "utf8")).routing).toBeUndefined();
 
       // Now select agy/gemini-4-neon in Composer and run /review: it uses Composer's selected model.
+      await waitForComposerSettled(page);
       await page.click('[data-testid="composer-model-btn"]');
       await page.waitForSelector('[data-testid="composer-model-search"]');
       await page.type('[data-testid="composer-model-search"]', "gemini-4-neon");
@@ -4372,6 +4373,158 @@ describe("Workbench v7 Browser E2E", () => {
         })
         .catch(() => {});
       releasePlanRun();
+      await browser.close();
+    }
+  }, 60_000);
+
+  test("covers diff line windowing, runs usage summary, lightbox zoom/rotate, and notification toggle", async () => {
+    if (!browserEnv) {
+      throw new Error("Chromium browser required for UI QA");
+    }
+    const repoRoot = makeTempGitRepo();
+    initProject(repoRoot, { privacyMode: "local" });
+    const created = await createTask(repoRoot, { title: "UI 增强验证任务" });
+    const wt = await createTaskWorktree(repoRoot, created.id);
+
+    // Create a large (>650 lines) file change to exercise DIFF_LINE_WINDOW truncation & per-file stats.
+    const bigLines = Array.from({ length: 650 }, (_, idx) => `export const line_${idx} = ${idx};`).join("\n") + "\n";
+    fs.writeFileSync(path.join(wt.path!, "big.ts"), bigLines, "utf8");
+
+    // Seed a completed run with usage/cost and a raw log file so RunsTab KPI strip & log toggle can be verified.
+    const runId = "run-ui-qa-1";
+    const runsDir = path.join(repoRoot, ".workbench", "tasks", created.id, "runs");
+    fs.mkdirSync(runsDir, { recursive: true });
+    fs.writeFileSync(path.join(runsDir, `${runId}.log`), "hello from raw run log\n", "utf8");
+    const taskPath = path.join(repoRoot, ".workbench", "tasks", created.id, "task.json");
+    const taskJson = JSON.parse(fs.readFileSync(taskPath, "utf8")) as { runs: unknown[] };
+    taskJson.runs.push({
+      id: runId,
+      taskId: created.id,
+      action: "turn",
+      harness: "codex",
+      model: "gpt-5",
+      status: "succeeded",
+      startedAt: Date.now() - 4500,
+      endedAt: Date.now(),
+      exitCode: 0,
+      durationMs: 4500,
+      logPath: `runs/${runId}.log`,
+      usage: {
+        inputTokens: 10000,
+        uncachedInputTokens: 4000,
+        cacheReadTokens: 6000,
+        cacheWriteTokens: 0,
+        outputTokens: 2000,
+        reasoningTokens: 0,
+        totalTokens: 12000,
+      },
+      cost: {
+        apiCostUsd: 0.05,
+        equivalentCostUsd: 0.05,
+        billingMode: "api",
+        costSource: "reported",
+        quotaPool: "default",
+        currency: "USD",
+      },
+    });
+    fs.writeFileSync(taskPath, JSON.stringify(taskJson, null, 2), "utf8");
+
+    const executor = new HubExecutor({
+      initialHarnesses: [],
+      driverRegistry: new RunDriverRegistry([]),
+    });
+    const server = await startWorkbenchServer({
+      root: repoRoot,
+      hubMode: false,
+      port: 0,
+      writeDiscovery: false,
+      executor,
+    });
+    handles.push(server);
+
+    const puppeteer = (await import(browserEnv.puppeteerPath)).default;
+    const browser = await puppeteer.launch({
+      executablePath: browserEnv.chromePath,
+      headless: browserEnv.headless,
+      args: ["--no-sandbox", "--disable-setuid-sandbox"],
+    });
+    try {
+      const page: Page = await browser.newPage();
+      await page.setViewport({ width: 1440, height: 900 });
+      const pageErrors: string[] = [];
+      page.on("pageerror", (err) => {
+        pageErrors.push(err instanceof Error ? err.message : String(err));
+      });
+
+      await page.goto(server.url, { waitUntil: "networkidle0" });
+      await page.waitForSelector('[data-testid="sidebar-notifications-btn"]', { timeout: 10_000 });
+      await page.waitForSelector(`[data-testid="sidebar-task-${created.id}"]`, { timeout: 10_000 });
+      await page.click(`[data-testid="sidebar-task-${created.id}"]`);
+      await page.waitForSelector('[data-testid="header-diff-pill"]', { timeout: 10_000 });
+
+      // 1. Open Diff panel and verify per-file +650 stat + 600-line truncation button
+      await page.click('[data-testid="header-diff-pill"]');
+      await page.waitForSelector('[data-testid="task-diff-expand-lines"]', { timeout: 10_000 });
+      const navText = await page.$eval('[data-testid="task-diff-nav"]', (el) => el.textContent ?? "");
+      expect(navText).toContain("+650");
+      await page.click('[data-testid="task-diff-expand-lines"]');
+      await page.waitForSelector('[data-testid="task-diff-expand-lines"]', { hidden: true });
+
+      // 2. Switch to Runs tab and verify KPI summary + expandable raw log view
+      await page.click('[data-testid="right-tab-runs"]');
+      await page.waitForSelector('[data-testid="runs-usage-summary"]', { timeout: 10_000 });
+      const summaryText = await page.$eval('[data-testid="runs-usage-summary"]', (el) => el.textContent ?? "");
+      expect(summaryText).toContain("4.5s");
+      expect(summaryText).toContain("12.0k");
+      expect(summaryText).toContain("60%");
+      expect(summaryText).toContain("$0.05");
+
+      await page.click(`[data-testid="run-tree-row-${runId}"] button`);
+      await page.waitForSelector(`[data-testid="run-mode-log-${runId}"]`, { timeout: 10_000 });
+      await page.waitForFunction(
+        (id: string) =>
+          (document.querySelector(`[data-testid="run-tree-row-${id}"] pre`)?.textContent ?? "").includes(
+            "hello from raw run log",
+          ),
+        { timeout: 10_000 },
+        runId,
+      );
+
+      // 3. Upload an image attachment and verify lightbox zoom + rotate + reset controls
+      const localImage = path.join(repoRoot, "zoom-test.png");
+      fs.writeFileSync(
+        localImage,
+        Buffer.from(
+          "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+          "base64",
+        ),
+      );
+      const uploadButton = '[data-slot="composer-action-group"][data-align="start"] > button:first-of-type[aria-label="添加附件"]';
+      const [chooser] = await Promise.all([
+        page.waitForFileChooser(),
+        page.click(uploadButton),
+      ]);
+      await chooser.accept([localImage]);
+      await page.waitForSelector('[data-testid="composer-dock"] [data-testid="attachment-image"]', { timeout: 10_000 });
+      await page.click('[data-testid="composer-dock"] [data-testid="attachment-image"]');
+      await page.waitForSelector('[data-testid="lightbox-controls"]', { visible: true });
+
+      expect(await page.$eval('[data-testid="lightbox-zoom-reset"]', (el) => el.textContent?.trim())).toBe("100%");
+      await page.click('[data-testid="lightbox-zoom-in"]');
+      expect(await page.$eval('[data-testid="lightbox-zoom-reset"]', (el) => el.textContent?.trim())).toBe("125%");
+      await page.click('[data-testid="lightbox-rotate"]');
+      const rotatedTransform = await page.$eval(
+        '[data-testid="lightbox-image"]',
+        (el) => (el as HTMLElement).style.transform,
+      );
+      expect(rotatedTransform).toContain("rotate(90deg)");
+      await page.click('[data-testid="lightbox-zoom-reset"]');
+      expect(await page.$eval('[data-testid="lightbox-zoom-reset"]', (el) => el.textContent?.trim())).toBe("100%");
+      await page.keyboard.press("Escape");
+      await page.waitForSelector('[data-testid="attachment-lightbox"]', { hidden: true });
+
+      expect(pageErrors).toEqual([]);
+    } finally {
       await browser.close();
     }
   }, 60_000);

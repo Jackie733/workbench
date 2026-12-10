@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import {
   Archive,
+  Bell,
+  BellOff,
   Check,
   ChevronDown,
   ChevronRight,
@@ -21,6 +23,7 @@ import {
 import type { TaskDerivedStatus, TaskSummary } from "../../../core/types.ts";
 import { api, type HubProjectSummary } from "../../api.ts";
 import { ApiError } from "../../api_error.ts";
+import { getBrowserNotificationPermission } from "../../lib/desktopNotifications.ts";
 import { invalidateProjectTasks, queryClient, qk, useHubStateQuery, useProjectQuery, useTasksQuery } from "../../queries.ts";
 import { useUiStore, type TaskListFilter } from "../../stores/uiStore.ts";
 import { BrandMark } from "../BrandMark.tsx";
@@ -41,6 +44,7 @@ import { InputGroup, InputGroupAddon, InputGroupInput } from "../ui/input-group.
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu.tsx";
 import { ScrollArea } from "../ui/scroll-area.tsx";
 import { SegmentedControl, SegmentedControlItem } from "../ui/segmented-control.tsx";
+import { TaskListErrorState, TaskListSkeleton } from "./LoadingStates.tsx";
 import { WorkbenchPanel } from "./WorkbenchPanel.tsx";
 
 function statusDotClass(status: TaskDerivedStatus): string {
@@ -107,9 +111,22 @@ function ProjectTaskRows({
   const showToast = useUiStore((s) => s.showToast);
 
   const apiScope = filter === "closed" ? "closed" : "open";
-  const { data } = useTasksQuery(projectId, apiScope, searchQuery, true);
+  const { data, isLoading, isError, error, refetch } = useTasksQuery(projectId, apiScope, searchQuery, true);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameText, setRenameText] = useState("");
+
+  if (isLoading && !data) {
+    return <TaskListSkeleton rows={3} />;
+  }
+
+  if (isError && !data) {
+    return (
+      <TaskListErrorState
+        message={error instanceof Error ? error.message : undefined}
+        onRetry={() => refetch()}
+      />
+    );
+  }
 
   const rawItems = data?.items ?? [];
   const items =
@@ -300,6 +317,8 @@ function ProjectTaskRows({
 export function Sidebar() {
   const theme = useUiStore((s) => s.theme);
   const toggleTheme = useUiStore((s) => s.toggleTheme);
+  const desktopNotifications = useUiStore((s) => s.desktopNotifications);
+  const setDesktopNotifications = useUiStore((s) => s.setDesktopNotifications);
   const sidebarOpen = useUiStore((s) => s.sidebarOpen);
   const sidebarWidth = useUiStore((s) => s.sidebarWidth);
   const setSidebarOpen = useUiStore((s) => s.setSidebarOpen);
@@ -603,7 +622,7 @@ export function Sidebar() {
         </div>
       </ScrollArea>
 
-      {/* Bottom Bar: Settings & Theme */}
+      {/* Bottom Bar: Settings, Notifications & Theme */}
       <div className="flex shrink-0 items-center justify-between border-t border-border/60 px-2.5 py-2">
         <Button
           size="icon-xs"
@@ -615,15 +634,50 @@ export function Sidebar() {
         >
           <Settings className="size-4" />
         </Button>
-        <Button
-          size="icon-xs"
-          variant="ghost"
-          title="切换明暗主题"
-          aria-label="切换明暗主题"
-          onClick={toggleTheme}
-        >
-          {theme === "dark" ? <Sun className="size-4" /> : <Moon className="size-4" />}
-        </Button>
+        <div className="flex items-center gap-1">
+          <Button
+            size="icon-xs"
+            variant="ghost"
+            title={desktopNotifications ? "已开启后台桌面提醒（点击关闭）" : "开启后台桌面提醒"}
+            aria-label={desktopNotifications ? "关闭后台桌面提醒" : "开启后台桌面提醒"}
+            aria-pressed={desktopNotifications}
+            data-testid="sidebar-notifications-btn"
+            onClick={async () => {
+              if (desktopNotifications) {
+                setDesktopNotifications(false);
+                showToast("已关闭后台桌面提醒", "info");
+                return;
+              }
+              const permission = getBrowserNotificationPermission();
+              if (permission === "unsupported") {
+                showToast("当前浏览器不支持系统通知", "warning");
+                return;
+              }
+              if (permission === "denied") {
+                showToast("浏览器已拒绝通知权限，请在站点设置中重新允许", "warning");
+                return;
+              }
+              const result = permission === "granted" ? "granted" : await Notification.requestPermission();
+              if (result === "granted") {
+                setDesktopNotifications(true);
+                showToast("已开启后台桌面提醒（切走标签页时通知）", "success");
+              } else {
+                showToast("未获得系统通知权限", "warning");
+              }
+            }}
+          >
+            {desktopNotifications ? <Bell className="size-4 text-info" /> : <BellOff className="size-4" />}
+          </Button>
+          <Button
+            size="icon-xs"
+            variant="ghost"
+            title="切换明暗主题"
+            aria-label="切换明暗主题"
+            onClick={toggleTheme}
+          >
+            {theme === "dark" ? <Sun className="size-4" /> : <Moon className="size-4" />}
+          </Button>
+        </div>
       </div>
 
       {/* coss AlertDialog: Dirty Worktree Close Decision */}

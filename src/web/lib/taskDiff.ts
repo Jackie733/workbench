@@ -1,9 +1,24 @@
 import type { GitObservation } from "../../core/types.ts";
 
-interface FilePatch {
+export const DIFF_LINE_WINDOW = 600;
+
+export interface FilePatch {
   metadata: string;
   body: string;
   kind: "text" | "metadata" | "binary" | "omitted";
+  additions: number;
+  deletions: number;
+}
+
+export function countPatchLineStats(body: string): { additions: number; deletions: number } {
+  let additions = 0;
+  let deletions = 0;
+  if (!body) return { additions, deletions };
+  for (const line of body.split("\n")) {
+    if (line.startsWith("+")) additions += 1;
+    else if (line.startsWith("-")) deletions += 1;
+  }
+  return { additions, deletions };
 }
 
 const pathDecoder = new TextDecoder("utf-8", { ignoreBOM: true });
@@ -71,7 +86,8 @@ export function indexFilePatches(observation: GitObservation | undefined): Map<s
       if (binary.has(path) || /^(?:Binary files .* differ|GIT binary patch)$/m.test(metadata)) kind = "binary";
       else if (omitted.has(path) || /^new file mode 100644\n--- \/dev\/null\n\+\+\+ b\/[^\n]+\n@@ -0,0 \+1 @@\n\+\[untracked file \d+ bytes omitted\]\n*$/.test(section)) kind = "omitted";
       else kind = body ? "text" : "metadata";
-      patches.set(path, { metadata, body, kind });
+      const stats = kind === "text" ? countPatchLineStats(body) : { additions: 0, deletions: 0 };
+      patches.set(path, { metadata, body, kind, ...stats });
     }
     current = next;
   }

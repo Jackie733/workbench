@@ -11,6 +11,7 @@ export const RIGHT_PANEL_MIN_WIDTH = 360;
 
 interface UiState {
   theme: ThemeMode;
+  desktopNotifications: boolean;
   sidebarOpen: boolean;
   sidebarWidth: number;
   /** Sidebar toggle button that should receive focus after the current open/close transition. */
@@ -32,6 +33,7 @@ interface UiState {
 
   setTheme: (theme: ThemeMode) => void;
   toggleTheme: () => void;
+  setDesktopNotifications: (enabled: boolean) => void;
   setSidebarOpen: (open: boolean) => void;
   consumeSidebarToggleFocus: () => void;
   setSidebarWidth: (width: number) => void;
@@ -64,11 +66,17 @@ function applyThemeToDom(theme: ThemeMode): void {
   }
 }
 
+function readStoredDesktopNotifications(): boolean {
+  if (typeof window === "undefined") return false;
+  return window.localStorage.getItem("wb.desktopNotifications") === "1";
+}
+
 const initialTheme = readStoredTheme();
 applyThemeToDom(initialTheme);
 
 export const useUiStore = create<UiState>((set, get) => ({
   theme: initialTheme,
+  desktopNotifications: readStoredDesktopNotifications(),
   sidebarOpen: true,
   sidebarWidth: 276,
   sidebarToggleFocus: null,
@@ -92,6 +100,12 @@ export const useUiStore = create<UiState>((set, get) => ({
     const next = get().theme === "dark" ? "light" : "dark";
     applyThemeToDom(next);
     set({ theme: next });
+  },
+  setDesktopNotifications: (desktopNotifications) => {
+    if (typeof window !== "undefined") {
+      window.localStorage.setItem("wb.desktopNotifications", desktopNotifications ? "1" : "0");
+    }
+    set({ desktopNotifications });
   },
   setSidebarOpen: (sidebarOpen) =>
     set({ sidebarOpen, sidebarToggleFocus: sidebarOpen ? "collapse" : "expand" }),

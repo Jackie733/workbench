@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   ArrowDown,
@@ -12,6 +12,7 @@ import type {
   TaskMessage,
 } from "../../../core/types.ts";
 import { taskAttachmentUrl, type LiveRunInfo } from "../../api.ts";
+import { useChatScroll } from "../../hooks/useChatScroll.ts";
 import { useStreamStore, type PipelinePhaseInfo } from "../../stores/streamStore.ts";
 import { Alert, AlertDescription, AlertTitle } from "../ui/alert.tsx";
 import { Badge } from "../ui/badge.tsx";
@@ -19,17 +20,11 @@ import { Button } from "../ui/button.tsx";
 import { Card, CardHeader, CardPanel } from "../ui/card.tsx";
 import { ScrollArea } from "../ui/scroll-area.tsx";
 import { Spinner } from "../ui/spinner.tsx";
-import { ExecutionSteps } from "./ExecutionSteps.tsx";
 import { AttachmentPreview } from "./AttachmentPreview.tsx";
+import { ChatTypingIndicator } from "./ChatTypingIndicator.tsx";
+import { ExecutionSteps } from "./ExecutionSteps.tsx";
 import { MarkdownContent } from "./MarkdownContent.tsx";
 import { ReviewFindingsList } from "./ReviewFindingsList.tsx";
-
-const SHOW_JUMP_DISTANCE = 80;
-const BOTTOM_TOLERANCE = 1; // scrollTop can be fractional, unlike the dimensions.
-
-function getViewportBottom(el: HTMLElement) {
-  return Math.max(0, el.scrollHeight - el.clientHeight);
-}
 
 function LiveRunStream({
   projectId,
@@ -41,6 +36,7 @@ function LiveRunStream({
   run: LiveRunInfo;
 }) {
   const delta = useStreamStore((s) => s.deltasByRun[run.id]);
+  const hasTraceEvents = useStreamStore((s) => (s.tracesByRun[run.id]?.length ?? 0) > 0);
   const [elapsedSec, setElapsedSec] = useState(() => Math.max(0, Math.floor((Date.now() - run.startedAt) / 1000)));
 
   useEffect(() => {
@@ -58,6 +54,7 @@ function LiveRunStream({
         : run.action === "plan"
           ? "规划分析中"
           : "执行中";
+  const waitingFirstOutput = !delta?.text && !delta?.thinking && !hasTraceEvents;
 
   return (
     <div data-testid="live-run-stream" className="min-w-0 py-3">
@@ -79,6 +76,7 @@ function LiveRunStream({
         defaultExpanded
       />
 
+      {waitingFirstOutput && <ChatTypingIndicator label="等待模型响应…" />}
       {delta?.text && <MarkdownContent content={delta.text} />}
     </div>
   );
@@ -102,11 +100,14 @@ function BackgroundStatus({ label, startedAt }: { label: string; startedAt?: num
 
   return (
     <div data-testid="pipeline-phase-stream" className="min-w-0 py-3">
-      <div className="mb-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-        <Spinner className="size-3.5 text-info" />
-        <span className="font-medium text-foreground">{label}</span>
-        {elapsedSec !== null && <span className="tabular-nums">{elapsedSec}s</span>}
-      </div>
+      <ChatTypingIndicator
+        label={label}
+        trailing={
+          elapsedSec !== null ? (
+            <span className="text-xs text-muted-foreground tabular-nums">{elapsedSec}s</span>
+          ) : null
+        }
+      />
     </div>
   );
 }
@@ -141,85 +142,6 @@ export function MessageFeed({
   taskClosed?: boolean;
   onAskFixFindings: (findings: ReviewFinding[]) => Promise<void> | void;
 }) {
-  const viewportRef = useRef<HTMLDivElement | null>(null);
-  const contentRef = useRef<HTMLDivElement | null>(null);
-  const followBottomRef = useRef(true);
-  const jumpTargetRef = useRef<number | null>(null);
-  const lastScrollTopRef = useRef(0);
-  const [showScrollToBottom, setShowScrollToBottom] = useState(false);
-
-  const pinToBottom = useCallback((el: HTMLElement, bottom: number) => {
-    const wasJumping = jumpTargetRef.current !== null;
-    jumpTargetRef.current = null;
-    if (wasJumping || el.scrollTop !== bottom) {
-      el.scrollTo({ top: bottom, behavior: "instant" });
-    }
-    // A queued scroll event might include both this jump and a subsequent manual scroll.
-    lastScrollTopRef.current = el.scrollTop;
-    setShowScrollToBottom(false);
-  }, []);
-
-  const handleViewportScroll = useCallback(() => {
-    const el = viewportRef.current;
-    if (!el) return;
-    const top = el.scrollTop;
-    const movedUp = top < lastScrollTopRef.current;
-    lastScrollTopRef.current = top;
-    const distance = getViewportBottom(el) - top;
-    if (distance <= BOTTOM_TOLERANCE) {
-      jumpTargetRef.current = null;
-      followBottomRef.current = true;
-    } else if (movedUp) {
-      jumpTargetRef.current = null;
-      followBottomRef.current = false;
-    } else if (jumpTargetRef.current !== null) {
-      return;
-    }
-    setShowScrollToBottom(distance > SHOW_JUMP_DISTANCE);
-  }, []);
-
-  const handleViewportResize = useCallback(() => {
-    const el = viewportRef.current;
-    if (!el) return;
-    const bottom = getViewportBottom(el);
-    if (followBottomRef.current) {
-      // Let an explicit jump finish unless layout invalidated its destination.
-      if (jumpTargetRef.current !== bottom) pinToBottom(el, bottom);
-    } else {
-      setShowScrollToBottom(bottom - el.scrollTop > SHOW_JUMP_DISTANCE);
-    }
-  }, [pinToBottom]);
-
-  const handleJumpEnd = useCallback(() => {
-    const el = viewportRef.current;
-    const target = jumpTargetRef.current;
-    if (!el || target === null) return;
-    const bottom = getViewportBottom(el);
-    if (el.scrollTop >= Math.min(target, bottom) - BOTTOM_TOLERANCE) {
-      pinToBottom(el, bottom);
-    } else {
-      // Native input can interrupt the smooth jump without moving upward.
-      jumpTargetRef.current = null;
-      followBottomRef.current = false;
-      setShowScrollToBottom(bottom - el.scrollTop > SHOW_JUMP_DISTANCE);
-    }
-  }, [pinToBottom]);
-
-  const handleScrollToBottomClick = useCallback(() => {
-    const el = viewportRef.current;
-    if (!el) return;
-    const bottom = getViewportBottom(el);
-    followBottomRef.current = true;
-    lastScrollTopRef.current = el.scrollTop;
-    if (bottom - el.scrollTop <= BOTTOM_TOLERANCE) {
-      pinToBottom(el, bottom);
-    } else {
-      jumpTargetRef.current = bottom;
-      setShowScrollToBottom(false);
-      el.scrollTo({ top: bottom, behavior: "smooth" });
-    }
-  }, [pinToBottom]);
-
   const lastStepsMsgId = useMemo(() => {
     for (let i = messages.length - 1; i >= 0; i--) {
       const m = messages[i]!;
@@ -233,28 +155,13 @@ export function MessageFeed({
   const hasFeed =
     Boolean(taskId) && (messages.length > 0 || Boolean(activeRun) || Boolean(pipelinePhase) || backgroundBusy);
 
-  // Jump to the newest content when the task changes: cached conversations reuse the same
-  // viewport node, so scrollTop would otherwise carry over to the incoming task.
-  useLayoutEffect(() => {
-    followBottomRef.current = true;
-    const el = viewportRef.current;
-    if (el) pinToBottom(el, getViewportBottom(el));
-  }, [taskId, hasFeed, pinToBottom]);
-
-  useLayoutEffect(() => {
-    const el = viewportRef.current;
-    const content = contentRef.current;
-    if (!el || !content) return;
-    // Both content growth and changes to the available space can change the scroll range.
-    const observer = new ResizeObserver(handleViewportResize);
-    observer.observe(content);
-    observer.observe(el);
-    el.addEventListener("scrollend", handleJumpEnd);
-    return () => {
-      observer.disconnect();
-      el.removeEventListener("scrollend", handleJumpEnd);
-    };
-  }, [hasFeed, handleViewportResize, handleJumpEnd]);
+  const {
+    viewportRef,
+    contentRef,
+    showScrollToBottom,
+    onScroll: handleViewportScroll,
+    scrollToBottom: handleScrollToBottomClick,
+  } = useChatScroll({ resetKey: taskId, active: hasFeed });
 
   // 无内容时只占住 feed 空间（新建的标题 + composer 居中由 CenterStage 负责）；
   // 主要出现在任务详情加载的间隙，避免 composer 从中央跳到底部再跳回去。

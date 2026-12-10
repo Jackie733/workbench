@@ -1,7 +1,13 @@
 import { QueryClient, useQuery } from "@tanstack/react-query";
 import { api, type LiveRunInfo, type TaskDetailResponse } from "./api.ts";
+import {
+  buildElicitationNotification,
+  buildRunEndedNotification,
+  deliverDesktopNotification,
+} from "./lib/desktopNotifications.ts";
 import { useStreamStore } from "./stores/streamStore.ts";
-import type { PendingElicitationItem, RunToolCategory, RunTraceEvent, TaskDiffStats, TaskSummary } from "../core/types.ts";
+import { useUiStore } from "./stores/uiStore.ts";
+import type { AgentAction, PendingElicitationItem, RunToolCategory, RunTraceEvent, TaskDiffStats, TaskSummary } from "../core/types.ts";
 
 export const queryClient = new QueryClient({
   defaultOptions: {
@@ -265,15 +271,43 @@ export function connectWorkbenchWs(): () => void {
           if (msg.run) store.handleRunStarted(msg.run as LiveRunInfo, at);
           void queryClient.invalidateQueries({ queryKey: ["tasks"] });
           break;
-        case "run.ended":
+        case "run.ended": {
+          const endedProjectId = (msg.projectId as string | undefined) ?? null;
+          const endedTaskId = typeof msg.taskId === "string" ? msg.taskId : undefined;
           if (typeof msg.run === "object" && msg.run && "id" in msg.run) {
-            store.handleRunEnded(String((msg.run as { id: string }).id), at, {
-              projectId: (msg.projectId as string | undefined) ?? null,
-              taskId: typeof msg.taskId === "string" ? msg.taskId : undefined,
+            const runObj = msg.run as {
+              id: string;
+              action?: AgentAction;
+              status?: string;
+              error?: string;
+            };
+            store.handleRunEnded(String(runObj.id), at, {
+              projectId: endedProjectId,
+              taskId: endedTaskId,
             });
+            if (endedTaskId) {
+              const cachedDetail = queryClient.getQueryData<TaskDetailResponse>(qk.task(endedProjectId, endedTaskId));
+              const notice = buildRunEndedNotification({
+                projectId: endedProjectId,
+                taskId: endedTaskId,
+                taskTitle: cachedDetail?.detail.state.title,
+                runId: String(runObj.id),
+                action: runObj.action,
+                status: runObj.status,
+                error: runObj.error,
+              });
+              if (notice) {
+                const ui = useUiStore.getState();
+                deliverDesktopNotification(notice, {
+                  enabled: ui.desktopNotifications,
+                  onSelectTask: (tid, pid) => ui.selectTask(tid, pid),
+                });
+              }
+            }
           }
-          invalidateProjectTasks((msg.projectId as string | undefined) ?? null, msg.taskId as string | undefined);
+          invalidateProjectTasks(endedProjectId, endedTaskId);
           break;
+        }
         case "pipeline.phase": {
           if (typeof msg.taskId !== "string" || typeof msg.sourceRunId !== "string") break;
           const phase =
@@ -318,7 +352,21 @@ export function connectWorkbenchWs(): () => void {
           break;
         }
         case "elicitation.pending":
-          if (msg.item) store.handleElicitationPending(msg.item as PendingElicitationItem, at);
+          if (msg.item) {
+            const item = msg.item as PendingElicitationItem;
+            store.handleElicitationPending(item, at);
+            const cachedDetail = queryClient.getQueryData<TaskDetailResponse>(
+              qk.task(item.projectId ?? null, item.taskId),
+            );
+            const ui = useUiStore.getState();
+            deliverDesktopNotification(
+              buildElicitationNotification(item, cachedDetail?.detail.state.title),
+              {
+                enabled: ui.desktopNotifications,
+                onSelectTask: (tid, pid) => ui.selectTask(tid, pid),
+              },
+            );
+          }
           void queryClient.invalidateQueries({ queryKey: ["tasks"] });
           break;
         case "elicitation.resolved":

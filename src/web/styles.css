@@ -579,9 +579,21 @@ body:has(.right-panel-resizer[data-dragging]) {
 
 .task-diff-file-name {
   display: block;
+  flex: 1 1 0;
   min-width: 0;
   font: 500 var(--fs-meta) / 16px var(--mono);
 }
+
+.task-diff-file-stats {
+  display: inline-flex;
+  flex: none;
+  gap: 3px;
+  margin-left: auto;
+  font: 500 var(--fs-micro) / 16px var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+.task-diff-stat-add { color: var(--success-foreground); }
+.task-diff-stat-del { color: var(--destructive-foreground); }
 
 .task-diff-file-name > * {
   display: block;

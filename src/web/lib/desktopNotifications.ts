@@ -1,0 +1,114 @@
+import type { AgentAction, PendingElicitationItem } from "../../core/types.ts";
+
+export interface DesktopNotificationPayload {
+  title: string;
+  body: string;
+  tag: string;
+  projectId: string | null;
+  taskId: string;
+}
+
+export interface RunEndedNoticeInput {
+  projectId: string | null;
+  taskId: string;
+  taskTitle?: string;
+  runId: string;
+  action?: AgentAction;
+  status?: string;
+  error?: string;
+}
+
+function actionDisplayLabel(action?: AgentAction): string {
+  switch (action) {
+    case "plan":
+      return "规划";
+    case "review":
+      return "异构审查";
+    case "heal":
+      return "自动修复";
+    case "summarize":
+      return "摘要生成";
+    default:
+      return "任务执行";
+  }
+}
+
+export function buildRunEndedNotification(input: RunEndedNoticeInput): DesktopNotificationPayload | null {
+  if (input.action === "summarize") return null;
+  if (input.status === "cancelled") return null;
+  const label = actionDisplayLabel(input.action);
+  const subject = input.taskTitle ? `「${input.taskTitle}」` : input.taskId;
+  if (input.status === "failed") {
+    return {
+      title: `Workbench · ${label}失败`,
+      body: input.error ? `${subject}：${input.error}` : `${subject} 运行失败，请查看详情`,
+      tag: `wb-run-${input.runId}`,
+      projectId: input.projectId,
+      taskId: input.taskId,
+    };
+  }
+  return {
+    title: `Workbench · ${label}已完成`,
+    body: `${subject} 已完成，等待你查看或继续下一步`,
+    tag: `wb-run-${input.runId}`,
+    projectId: input.projectId,
+    taskId: input.taskId,
+  };
+}
+
+export function buildElicitationNotification(
+  item: PendingElicitationItem,
+  taskTitle?: string,
+): DesktopNotificationPayload {
+  const subject = taskTitle ? `「${taskTitle}」` : item.taskId;
+  return {
+    title: "Workbench · 需要你确认信息",
+    body: `${subject}：${item.message}`,
+    tag: `wb-elicitation-${item.elicitationId}`,
+    projectId: item.projectId ?? null,
+    taskId: item.taskId,
+  };
+}
+
+export function canDeliverDesktopNotification(options: {
+  enabled: boolean;
+  hidden: boolean;
+  permission: NotificationPermission | "unsupported";
+}): boolean {
+  return options.enabled && options.hidden && options.permission === "granted";
+}
+
+export function getBrowserNotificationPermission(): NotificationPermission | "unsupported" {
+  if (typeof window === "undefined" || typeof Notification === "undefined") {
+    return "unsupported";
+  }
+  return Notification.permission;
+}
+
+export function deliverDesktopNotification(
+  payload: DesktopNotificationPayload,
+  options: {
+    enabled: boolean;
+    onSelectTask: (taskId: string, projectId: string | null) => void;
+  },
+): boolean {
+  if (typeof document === "undefined" || typeof window === "undefined") return false;
+  const permission = getBrowserNotificationPermission();
+  if (!canDeliverDesktopNotification({ enabled: options.enabled, hidden: document.hidden, permission })) {
+    return false;
+  }
+  try {
+    const notice = new Notification(payload.title, {
+      body: payload.body,
+      tag: payload.tag,
+    });
+    notice.onclick = () => {
+      window.focus();
+      options.onSelectTask(payload.taskId, payload.projectId);
+      notice.close();
+    };
+    return true;
+  } catch {
+    return false;
+  }
+}
