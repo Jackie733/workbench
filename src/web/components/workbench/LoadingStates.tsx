@@ -1,6 +1,7 @@
 import { AlertTriangle } from "lucide-react";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "../ui/alert.tsx";
 import { AsyncButton } from "../ui/async-button.tsx";
+import { Button } from "../ui/button.tsx";
 import { Skeleton } from "../ui/skeleton.tsx";
 
 export function TaskListSkeleton({ rows = 4 }: { rows?: number }) {
@@ -75,9 +76,11 @@ export function TaskDetailLoadingState() {
 export function TaskDetailErrorState({
   message,
   onRetry,
+  onReset,
 }: {
   message?: string;
   onRetry: () => Promise<unknown> | unknown;
+  onReset?: () => void;
 }) {
   return (
     <div className="flex min-h-0 flex-1 items-center justify-center p-6" data-testid="task-detail-error">
@@ -89,6 +92,17 @@ export function TaskDetailErrorState({
             {message || "无法读取该任务内容，请稍后重试。"}
           </AlertDescription>
           <AlertAction>
+            {onReset && (
+              <Button
+                size="xs"
+                variant="ghost"
+                type="button"
+                data-testid="task-detail-reset-btn"
+                onClick={onReset}
+              >
+                返回新任务
+              </Button>
+            )}
             <AsyncButton size="xs" variant="outline" type="button" onAction={onRetry}>
               重试
             </AsyncButton>

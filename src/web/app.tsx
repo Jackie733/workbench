@@ -15,6 +15,7 @@ import { GlobalSettingsModal } from "./components/workbench/GlobalSettingsModal.
 import { AddProjectModal, ProjectSettingsModal } from "./components/workbench/Modals.tsx";
 import { Sidebar } from "./components/workbench/Sidebar.tsx";
 import { WorkbenchWorkspace } from "./components/workbench/WorkbenchWorkspace.tsx";
+import { readCurrentTaskRoute } from "./lib/taskRoute.ts";
 import { connectWorkbenchWs, queryClient, useAuthQuery, useHubStateQuery } from "./queries.ts";
 import { useUiStore } from "./stores/uiStore.ts";
 
@@ -153,7 +154,9 @@ function LoginGate({ onLoggedIn }: { onLoggedIn: () => void }) {
 
 function WorkbenchShell() {
   const activeProjectId = useUiStore((s) => s.activeProjectId);
+  const selectedTaskId = useUiStore((s) => s.selectedTaskId);
   const setActiveProjectId = useUiStore((s) => s.setActiveProjectId);
+  const selectTask = useUiStore((s) => s.selectTask);
 
   const { data: auth, refetch: refetchAuth } = useAuthQuery();
   const authed = !auth || !auth.required || auth.authenticated;
@@ -165,14 +168,37 @@ function WorkbenchShell() {
   }, [authed]);
 
   useEffect(() => {
-    if (!hub?.hubMode) return;
-    const valid = activeProjectId && hub.projects.some((p) => p.id === activeProjectId);
-    if (!valid && hub.activeProjectId) {
-      setActiveProjectId(hub.activeProjectId);
-    } else if (!valid && hub.projects[0]) {
-      setActiveProjectId(hub.projects[0].id);
+    const onPopState = () => {
+      const route = readCurrentTaskRoute();
+      useUiStore.getState().selectTask(route.taskId, route.projectId, { history: "none" });
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
+
+  useEffect(() => {
+    if (!hub) return;
+    if (!hub.hubMode) {
+      if (activeProjectId !== null) {
+        selectTask(null, null, { history: "replace" });
+      }
+      return;
     }
-  }, [activeProjectId, hub?.activeProjectId, hub?.hubMode, hub?.projects, setActiveProjectId]);
+    const valid = activeProjectId !== null && hub.projects.some((p) => p.id === activeProjectId);
+    if (valid) return;
+    const fallbackProjectId =
+      (hub.activeProjectId && hub.projects.some((p) => p.id === hub.activeProjectId) ? hub.activeProjectId : null) ??
+      hub.projects[0]?.id ??
+      null;
+    if (activeProjectId !== null) {
+      // Stale/removed project from URL: clear task selection since it belonged to a missing project.
+      selectTask(null, fallbackProjectId, { history: "replace" });
+    } else if (fallbackProjectId) {
+      setActiveProjectId(fallbackProjectId);
+    } else if (selectedTaskId !== null) {
+      selectTask(null, null, { history: "replace" });
+    }
+  }, [activeProjectId, selectedTaskId, hub, selectTask, setActiveProjectId]);
 
   if (auth?.required && !auth.authenticated) {
     return <LoginGate onLoggedIn={() => void refetchAuth()} />;

@@ -1,5 +1,10 @@
 import { create } from "zustand";
 import { toastManager } from "../components/ui/toast.tsx";
+import {
+  readCurrentTaskRoute,
+  syncTaskRouteToHistory,
+  type TaskRouteHistoryMode,
+} from "../lib/taskRoute.ts";
 
 export type RightPanelTab = "diff" | "checks" | "plan" | "runs";
 export type TaskListFilter = "open" | "attention" | "closed";
@@ -44,8 +49,12 @@ interface UiState {
   /** Non-toggling open for automatic reveals (e.g. a freshly generated plan.md). */
   showRightPanelTab: (tab: RightPanelTab) => void;
   setRightTab: (tab: RightPanelTab) => void;
-  setActiveProjectId: (projectId: string | null) => void;
-  selectTask: (taskId: string | null, projectId?: string | null) => void;
+  setActiveProjectId: (projectId: string | null, options?: { history?: TaskRouteHistoryMode }) => void;
+  selectTask: (
+    taskId: string | null,
+    projectId?: string | null,
+    options?: { history?: TaskRouteHistoryMode },
+  ) => void;
   setTaskFilter: (filter: TaskListFilter) => void;
   setSearchQuery: (q: string) => void;
   setGlobalSettingsOpen: (open: boolean) => void;
@@ -75,6 +84,7 @@ function readStoredDesktopNotifications(): boolean {
 
 const initialTheme = readStoredTheme();
 applyThemeToDom(initialTheme);
+const initialRoute = readCurrentTaskRoute();
 
 export const useUiStore = create<UiState>((set, get) => ({
   theme: initialTheme,
@@ -85,8 +95,8 @@ export const useUiStore = create<UiState>((set, get) => ({
   rightPanelOpen: false,
   rightPanelWidth: null,
   rightTab: "diff",
-  activeProjectId: null,
-  selectedTaskId: null,
+  activeProjectId: initialRoute.projectId,
+  selectedTaskId: initialRoute.taskId,
   taskSelectionVersion: 0,
   taskFilter: "open",
   searchQuery: "",
@@ -129,23 +139,36 @@ export const useUiStore = create<UiState>((set, get) => ({
   },
   showRightPanelTab: (tab) => set({ rightPanelOpen: true, rightTab: tab }),
   setRightTab: (rightTab) => set({ rightTab }),
-  setActiveProjectId: (activeProjectId) =>
-    set((prev) => ({
-      activeProjectId,
-      taskSelectionVersion: prev.taskSelectionVersion + (activeProjectId !== prev.activeProjectId ? 1 : 0),
-    })),
-  selectTask: (selectedTaskId, projectId) =>
-    set((prev) => {
-      const activeProjectId = projectId === undefined ? prev.activeProjectId : projectId;
-      const selectionChanged = selectedTaskId !== prev.selectedTaskId || activeProjectId !== prev.activeProjectId;
-      return {
-        selectedTaskId,
+  setActiveProjectId: (activeProjectId, options) => {
+    const prev = get();
+    const changed = activeProjectId !== prev.activeProjectId;
+    if (changed) {
+      set({
         activeProjectId,
-        taskSelectionVersion: prev.taskSelectionVersion + (selectionChanged ? 1 : 0),
-        // Keep right panel closed on brand-new task canvas.
-        ...(selectedTaskId === null ? { rightPanelOpen: false } : {}),
-      };
-    }),
+        taskSelectionVersion: prev.taskSelectionVersion + 1,
+      });
+    }
+    const historyMode = options?.history ?? "replace";
+    if (historyMode !== "none") {
+      syncTaskRouteToHistory({ projectId: activeProjectId, taskId: prev.selectedTaskId }, historyMode);
+    }
+  },
+  selectTask: (selectedTaskId, projectId, options) => {
+    const prev = get();
+    const activeProjectId = projectId === undefined ? prev.activeProjectId : projectId;
+    const selectionChanged = selectedTaskId !== prev.selectedTaskId || activeProjectId !== prev.activeProjectId;
+    set({
+      selectedTaskId,
+      activeProjectId,
+      taskSelectionVersion: prev.taskSelectionVersion + (selectionChanged ? 1 : 0),
+      // Keep right panel closed on brand-new task canvas.
+      ...(selectedTaskId === null ? { rightPanelOpen: false } : {}),
+    });
+    const historyMode = options?.history ?? "push";
+    if (historyMode !== "none") {
+      syncTaskRouteToHistory({ projectId: activeProjectId, taskId: selectedTaskId }, historyMode);
+    }
+  },
   setTaskFilter: (taskFilter) => set({ taskFilter }),
   setSearchQuery: (searchQuery) => set({ searchQuery }),
   setGlobalSettingsOpen: (globalSettingsOpen) => set({ globalSettingsOpen }),

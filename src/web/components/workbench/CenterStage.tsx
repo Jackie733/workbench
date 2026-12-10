@@ -82,6 +82,7 @@ export function CenterStage({ delivery }: { delivery: WorkspaceDeliveryControlle
   const setRightPanelOpen = useUiStore((s) => s.setRightPanelOpen);
   const openRightPanelTab = useUiStore((s) => s.openRightPanelTab);
   const showRightPanelTab = useUiStore((s) => s.showRightPanelTab);
+  const selectTask = useUiStore((s) => s.selectTask);
   const showToast = useUiStore((s) => s.showToast);
 
   const {
@@ -436,6 +437,7 @@ export function CenterStage({ delivery }: { delivery: WorkspaceDeliveryControlle
           <TaskDetailErrorState
             message={taskFetchError instanceof Error ? taskFetchError.message : undefined}
             onRetry={() => refetchTask()}
+            onReset={() => selectTask(null, activeProjectId, { history: "replace" })}
           />
         ) : isNewCanvas ? (
           <div className="flex flex-1 basis-0 flex-col justify-end">

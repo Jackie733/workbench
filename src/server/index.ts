@@ -178,7 +178,12 @@ export async function startWorkbenchServer(options: {
     if (!fs.existsSync(wbDir)) return;
     try {
       const w = fs.watch(wbDir, { recursive: true }, (_eventType, filename) => {
-        if (typeof filename === "string" && filename.includes(".tmp-")) return;
+        if (
+          typeof filename === "string" &&
+          (filename.includes(".tmp-") || filename === ".lock" || filename.endsWith("/.lock") || filename.endsWith("\\.lock"))
+        ) {
+          return;
+        }
         const prevTimer = watchDebounces.get(projectRoot);
         if (prevTimer) clearTimeout(prevTimer);
         watchDebounces.set(

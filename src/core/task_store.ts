@@ -337,6 +337,15 @@ export async function updateTaskIndexDiffStats(
 ): Promise<void> {
   const base = canonicalRoot(root);
   assertTaskId(taskId);
+  const fastEntry = readTaskIndex(base).tasks.find((item) => item.id === taskId);
+  if (
+    !fastEntry ||
+    (fastEntry.diffStats.additions === diffStats.additions &&
+      fastEntry.diffStats.deletions === diffStats.deletions &&
+      fastEntry.diffStats.filesChanged === diffStats.filesChanged)
+  ) {
+    return;
+  }
   await withProjectWriteLock(base, () => {
     const current = readTaskIndex(base);
     const idx = current.tasks.findIndex((item) => item.id === taskId);

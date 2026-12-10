@@ -1,5 +1,6 @@
 import { QueryClient, useQuery } from "@tanstack/react-query";
 import { api, type LiveRunInfo, type TaskDetailResponse } from "./api.ts";
+import { ApiError } from "./api_error.ts";
 import {
   buildElicitationNotification,
   buildRunEndedNotification,
@@ -79,6 +80,12 @@ export function useTaskDetailQuery(projectId: string | null, taskId: string | nu
   return useQuery({
     queryKey: qk.task(projectId, taskId),
     enabled: enabled && Boolean(taskId),
+    retry: (failureCount, error) => {
+      if (error instanceof ApiError && (error.status === 404 || error.code === "not_found")) {
+        return false;
+      }
+      return failureCount < 1;
+    },
     queryFn: () => api.getTask(taskId!, projectId),
   });
 }

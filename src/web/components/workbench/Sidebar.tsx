@@ -188,7 +188,7 @@ function ProjectTaskRows({
     try {
       await api.deleteTask(task.id, false, projectId);
       invalidateProjectTasks(projectId, task.id);
-      if (selectedTaskId === task.id) selectTask(null, projectId);
+      if (selectedTaskId === task.id) selectTask(null, projectId, { history: "replace" });
       showToast("已删除任务", "success");
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) {
@@ -390,7 +390,7 @@ export function Sidebar() {
     try {
       await api.deleteTask(task.id, true, projectId);
       invalidateProjectTasks(projectId, task.id);
-      if (useUiStore.getState().selectedTaskId === task.id) selectTask(null, projectId);
+      if (useUiStore.getState().selectedTaskId === task.id) selectTask(null, projectId, { history: "replace" });
       showToast("已强制删除任务及沙箱", "success");
     } catch (err) {
       showToast(err instanceof Error ? err.message : "删除失败", "error");
@@ -405,7 +405,7 @@ export function Sidebar() {
       const res = await api.removeHubProject(target.id);
       await queryClient.invalidateQueries({ queryKey: qk.hub });
       if (activeProjectId === target.id) {
-        selectTask(null, res.activeProjectId ?? null);
+        selectTask(null, res.activeProjectId ?? null, { history: "replace" });
       }
       showToast(`已从 Hub 移除项目：${target.name}`, "success");
     } catch (err) {

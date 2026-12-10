@@ -3863,6 +3863,12 @@ describe("Workbench v7 Browser E2E", () => {
         { timeout: 5_000 },
       );
       await page.reload({ waitUntil: "networkidle0" });
+      await page.waitForSelector('[data-testid="header-plan-pill"]', { timeout: 10_000 });
+      await new Promise((resolve) => setTimeout(resolve, 800));
+      expect(await page.$eval("#wb-right-panel", (panel) => panel.hasAttribute("inert"))).toBe(true);
+
+      // Opening the root URL starts a fresh blank session; clicking the completed task also keeps the right panel closed.
+      await page.goto(server.url, { waitUntil: "networkidle0" });
       await page.waitForSelector('[data-testid="new-task-canvas"]');
       const taskId = fs
         .readdirSync(path.join(repoRoot, ".workbench", "tasks"))
@@ -5320,6 +5326,121 @@ describe("Workbench v7 Browser E2E", () => {
       // Clicking the empty backdrop stage outside the image closes the full-screen preview.
       await page.mouse.click(24, 240);
       await page.waitForSelector('[data-testid="attachment-lightbox"]', { hidden: true });
+
+      expect(pageErrors).toEqual([]);
+    } finally {
+      await browser.close();
+    }
+  }, 60_000);
+
+  const runReloadPersistenceTest = browserEnv ? test : test.skip;
+  runReloadPersistenceTest("reloading on a task detail page preserves the current task, Hub project, and history navigation", async () => {
+    const repoA = makeTempGitRepo();
+    const repoB = makeSiblingGitRepo(repoA, "repo-b");
+    await initProject(repoA, { name: "Reload Alpha" });
+    await initProject(repoB, { name: "Reload Beta" });
+
+    const taskA = await createTask(repoA, { title: "Alpha 刷新保留测试" });
+    await appendTaskMessage(repoA, taskA.id, { role: "user", text: "Alpha 用户消息内容" });
+    await appendTaskMessage(repoA, taskA.id, { role: "assistant", text: "Alpha 助手回复内容" });
+
+    const taskB = await createTask(repoB, { title: "Beta 跨项目刷新测试" });
+    await appendTaskMessage(repoB, taskB.id, { role: "user", text: "Beta 用户消息内容" });
+    await appendTaskMessage(repoB, taskB.id, { role: "assistant", text: "Beta 助手回复内容" });
+
+    const projectA = registerHubProject(repoA, { name: "Reload Alpha", activate: true }).project;
+    const projectB = registerHubProject(repoB, { name: "Reload Beta", activate: false }).project;
+
+    const executor = new HubExecutor({
+      initialHarnesses: [],
+    });
+    const server = await startWorkbenchServer({
+      root: repoA,
+      hubMode: true,
+      port: 0,
+      writeDiscovery: false,
+      executor,
+    });
+    handles.push(server);
+
+    const puppeteer = (await import(browserEnv!.puppeteerPath)).default;
+    const browser = await puppeteer.launch({
+      executablePath: browserEnv!.chromePath,
+      headless: browserEnv!.headless,
+      args: ["--no-sandbox", "--disable-setuid-sandbox"],
+    });
+    const pageErrors: string[] = [];
+    const page: Page = await browser.newPage();
+    try {
+      await page.setViewport({ width: 1360, height: 860 });
+      page.on("pageerror", (err) => {
+        pageErrors.push(err instanceof Error ? err.message : String(err));
+      });
+
+      // 1. Open root URL -> blank canvas on default project A.
+      await page.goto(server.url, { waitUntil: "networkidle0" });
+      await page.waitForSelector('[data-testid="new-task-canvas"]');
+
+      // 2. Select task in non-default project B -> URL tracks both project and task.
+      await page.waitForSelector(`[data-testid="sidebar-task-${taskB.id}"]`, { timeout: 10_000 });
+      await page.click(`[data-testid="sidebar-task-${taskB.id}"]`);
+      await page.waitForFunction(
+        () => (document.querySelector('[data-testid="message-feed"]')?.textContent ?? "").includes("Beta 助手回复内容"),
+        { timeout: 10_000 },
+      );
+      const urlBeforeReload = new URL(page.url());
+      expect(urlBeforeReload.searchParams.get("project")).toBe(projectB.id);
+      expect(urlBeforeReload.searchParams.get("task")).toBe(taskB.id);
+
+      // 3. Reloading on task detail must keep task B content instead of resetting to new-task-canvas.
+      await page.reload({ waitUntil: "networkidle0" });
+      await page.waitForFunction(
+        () => (document.querySelector('[data-testid="message-feed"]')?.textContent ?? "").includes("Beta 助手回复内容"),
+        { timeout: 10_000 },
+      );
+      expect(await page.$('[data-testid="new-task-canvas"]')).toBeNull();
+      expect(await page.$eval("header", (el) => el.textContent ?? "")).toContain("Beta 跨项目刷新测试");
+
+      // 4. Switch to task A, reload, then use browser Back/Forward to navigate between tasks.
+      await page.waitForSelector(`[data-testid="sidebar-task-${taskA.id}"]`, { timeout: 10_000 });
+      await page.click(`[data-testid="sidebar-task-${taskA.id}"]`);
+      await page.waitForFunction(
+        () => (document.querySelector('[data-testid="message-feed"]')?.textContent ?? "").includes("Alpha 助手回复内容"),
+        { timeout: 10_000 },
+      );
+      await page.reload({ waitUntil: "networkidle0" });
+      await page.waitForFunction(
+        () => (document.querySelector('[data-testid="message-feed"]')?.textContent ?? "").includes("Alpha 助手回复内容"),
+        { timeout: 10_000 },
+      );
+
+      await page.goBack();
+      await page.waitForFunction(
+        () => (document.querySelector('[data-testid="message-feed"]')?.textContent ?? "").includes("Beta 助手回复内容"),
+        { timeout: 10_000 },
+      );
+      await page.goForward();
+      await page.waitForFunction(
+        () => (document.querySelector('[data-testid="message-feed"]')?.textContent ?? "").includes("Alpha 助手回复内容"),
+        { timeout: 10_000 },
+      );
+
+      // 5. Missing task id shows error state with a button to return to new task canvas; stale project id auto-recovers.
+      await page.goto(`${server.url}/?project=${encodeURIComponent(projectA.id)}&task=task-nonexistent`, {
+        waitUntil: "networkidle0",
+      });
+      await page.waitForSelector('[data-testid="task-detail-error"]', { timeout: 10_000 });
+      await page.click('[data-testid="task-detail-reset-btn"]');
+      await page.waitForSelector('[data-testid="new-task-canvas"]', { timeout: 10_000 });
+      expect(new URL(page.url()).searchParams.get("task")).toBeNull();
+
+      await page.goto(`${server.url}/?project=proj-removed&task=${encodeURIComponent(taskB.id)}`, {
+        waitUntil: "networkidle0",
+      });
+      await page.waitForSelector('[data-testid="new-task-canvas"]', { timeout: 10_000 });
+      const recoveredUrl = new URL(page.url());
+      expect(recoveredUrl.searchParams.get("project")).toBe(projectA.id);
+      expect(recoveredUrl.searchParams.get("task")).toBeNull();
 
       expect(pageErrors).toEqual([]);
     } finally {
