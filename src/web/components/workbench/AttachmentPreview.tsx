@@ -194,7 +194,7 @@ export function AttachmentPreview({
 
   const isTransformed = scale !== 1 || rotation !== 0 || pan.x !== 0 || pan.y !== 0;
   const toolButtonClass =
-    "inline-flex size-8 items-center justify-center rounded-md text-white/75 transition-colors hover:bg-white/12 hover:text-white focus-visible:ring-2 focus-visible:ring-white/60 focus-visible:outline-none disabled:pointer-events-none disabled:opacity-35";
+    "inline-flex size-8 items-center justify-center rounded-md text-white/85 transition-colors hover:bg-white/15 hover:text-white focus-visible:ring-2 focus-visible:ring-white/60 focus-visible:outline-none disabled:pointer-events-none disabled:opacity-40";
 
   return (
     <div className={`flex flex-wrap items-center gap-1.5 ${align === "end" ? "justify-end" : ""}`}>
@@ -273,18 +273,18 @@ export function AttachmentPreview({
       <Dialog open={activeImage !== null} onOpenChange={(open) => !open && setPreviewId(null)}>
         {activeImage && (
           <DialogPortal>
-            <DialogBackdrop className="bg-black/75 backdrop-blur-md" />
+            <DialogBackdrop className="bg-black/55 backdrop-blur-md" />
             <DialogPrimitive.Popup
               data-testid="attachment-lightbox"
               className="fixed inset-0 z-50 flex flex-col text-white outline-none transition-opacity duration-150 data-ending-style:opacity-0 data-starting-style:opacity-0"
             >
-              <header className="flex h-12 shrink-0 items-center justify-between gap-4 bg-black/35 px-4">
+              <header className="flex h-12 shrink-0 items-center justify-between gap-4 px-4">
                 <div className="flex min-w-0 items-center gap-2.5">
-                  <DialogTitle className="truncate font-sans text-sm font-medium text-white/90">
+                  <DialogTitle className="truncate font-sans text-sm font-medium text-white/95">
                     {activeImage.name}
                   </DialogTitle>
                   {images.length > 1 && (
-                    <span className="shrink-0 text-xs text-white/55 tabular-nums">
+                    <span className="shrink-0 text-xs text-white/70 tabular-nums">
                       {activeIndex + 1} / {images.length}
                     </span>
                   )}
@@ -320,7 +320,7 @@ export function AttachmentPreview({
                     disabled={!isTransformed}
                     data-testid="lightbox-zoom-reset"
                     onClick={resetTransform}
-                    className="inline-flex h-8 min-w-11 items-center justify-center rounded-md px-1.5 font-mono text-xs text-white/80 tabular-nums transition-colors hover:bg-white/12 hover:text-white focus-visible:ring-2 focus-visible:ring-white/60 focus-visible:outline-none disabled:pointer-events-none disabled:opacity-45"
+                    className="inline-flex h-8 min-w-11 items-center justify-center rounded-md px-1.5 font-mono text-xs text-white/85 tabular-nums transition-colors hover:bg-white/15 hover:text-white focus-visible:ring-2 focus-visible:ring-white/60 focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50"
                   >
                     {Math.round(scale * 100)}%
                   </button>
