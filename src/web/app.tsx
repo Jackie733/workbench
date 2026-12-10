@@ -12,6 +12,7 @@ import { Label } from "./components/ui/label.tsx";
 import { AnchoredToastProvider, ToastProvider } from "./components/ui/toast.tsx";
 import { TooltipProvider } from "./components/ui/tooltip.tsx";
 import { CenterStage } from "./components/workbench/CenterStage.tsx";
+import { GlobalSettingsModal } from "./components/workbench/GlobalSettingsModal.tsx";
 import { AddProjectModal, ProjectSettingsModal } from "./components/workbench/Modals.tsx";
 import { RightPanel } from "./components/workbench/RightPanel.tsx";
 import { Sidebar } from "./components/workbench/Sidebar.tsx";
@@ -186,6 +187,7 @@ function WorkbenchShell() {
         <RightPanel />
       </div>
       <AddProjectModal />
+      <GlobalSettingsModal />
       <ProjectSettingsModal />
     </div>
   );

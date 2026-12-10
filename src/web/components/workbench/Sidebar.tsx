@@ -330,6 +330,7 @@ export function Sidebar() {
   const selectTask = useUiStore((s) => s.selectTask);
   const setTaskFilter = useUiStore((s) => s.setTaskFilter);
   const setSearchQuery = useUiStore((s) => s.setSearchQuery);
+  const setGlobalSettingsOpen = useUiStore((s) => s.setGlobalSettingsOpen);
   const setSettingsOpen = useUiStore((s) => s.setSettingsOpen);
   const setAddProjectOpen = useUiStore((s) => s.setAddProjectOpen);
   const showToast = useUiStore((s) => s.showToast);
@@ -553,7 +554,7 @@ export function Sidebar() {
                     </button>
 
                     <div className="flex shrink-0 items-center gap-0.5">
-                      {hub?.hubMode && proj.id && (
+                      {hub?.hubMode && proj.id ? (
                         <Menu>
                           <MenuTrigger
                             render={
@@ -561,6 +562,7 @@ export function Sidebar() {
                                 size="icon-xs"
                                 variant="ghost"
                                 aria-label="项目操作"
+                                data-testid={`project-menu-btn-${key}`}
                                 className="size-6 opacity-0 transition-opacity group-hover:opacity-100 data-popup-open:opacity-100"
                               >
                                 <MoreHorizontal className="size-3.5" />
@@ -570,6 +572,7 @@ export function Sidebar() {
                           <MenuPopup align="end" sideOffset={4} className="min-w-36">
                             <MenuItem
                               nativeButton
+                              data-testid={`project-menu-settings-${key}`}
                               onClick={() => setSettingsOpen(true, proj.id)}
                               render={<button type="button" />}
                             >
@@ -588,6 +591,18 @@ export function Sidebar() {
                             </MenuItem>
                           </MenuPopup>
                         </Menu>
+                      ) : (
+                        <Button
+                          size="icon-xs"
+                          variant="ghost"
+                          title="项目设置"
+                          aria-label="项目设置"
+                          data-testid={`project-settings-btn-${key}`}
+                          className="size-6 opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100"
+                          onClick={() => setSettingsOpen(true, proj.id)}
+                        >
+                          <Settings className="size-3.5" />
+                        </Button>
                       )}
                       <Button
                         size="icon-xs"
@@ -622,15 +637,15 @@ export function Sidebar() {
         </div>
       </ScrollArea>
 
-      {/* Bottom Bar: Settings, Notifications & Theme */}
+      {/* Bottom Bar: Global Settings, Notifications & Theme */}
       <div className="flex shrink-0 items-center justify-between border-t border-border/60 px-2.5 py-2">
         <Button
           size="icon-xs"
           variant="ghost"
-          title="项目与路由设置"
-          aria-label="项目与路由设置"
+          title="全局设置"
+          aria-label="全局设置"
           data-testid="sidebar-settings-btn"
-          onClick={() => setSettingsOpen(true, activeProjectId)}
+          onClick={() => setGlobalSettingsOpen(true)}
         >
           <Settings className="size-4" />
         </Button>

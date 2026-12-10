@@ -719,10 +719,25 @@ describe("Workbench v7 Browser E2E", () => {
         { timeout: 10_000 },
       );
 
-      // Project settings no longer expose reviewer/summarizer model routing pickers.
+      // Bottom-left settings opens Global Settings with left-right sidebar nav (not project settings).
       await page.click('[data-testid="sidebar-settings-btn"]');
+      await page.waitForSelector('[data-testid="global-settings-modal"]');
+      expect(await page.$('[data-testid="global-settings-modal"] [data-testid="settings-sidebar-nav"]')).not.toBeNull();
+      expect(await page.$('[data-testid="global-settings-modal"] [data-slot="tabs-list"]')).toBeNull();
+      await page.click('[data-testid="global-settings-modal"] [data-testid="settings-nav-cli"]');
+      await page.waitForSelector('[data-testid="global-pane-cli"]');
+      await page.click('[data-testid="global-settings-modal"] [data-testid="settings-nav-workspace"]');
+      await page.waitForSelector('[data-testid="global-pane-workspace"]');
+      await page.keyboard.press("Escape");
+      await page.waitForSelector('[data-testid="global-settings-modal"]', { hidden: true });
+
+      // Per-project settings opens via the project menu and uses left-right sidebar nav without legacy routing pickers.
+      await page.click('[data-testid^="project-menu-btn-"]');
+      await page.waitForSelector('[data-testid^="project-menu-settings-"]', { visible: true });
+      await page.click('[data-testid^="project-menu-settings-"]');
       await page.waitForSelector('[data-testid="project-settings-modal"]');
-      expect(await page.$('[data-testid="project-settings-modal"] [data-slot="tabs-list"]')).not.toBeNull();
+      expect(await page.$('[data-testid="project-settings-modal"] [data-testid="settings-sidebar-nav"]')).not.toBeNull();
+      expect(await page.$('[data-testid="project-settings-modal"] [data-slot="tabs-list"]')).toBeNull();
       expect(await page.$('[data-testid="route-select-reviewer-trigger"]')).toBeNull();
       expect(await page.$('[data-testid="route-select-summarizer-trigger"]')).toBeNull();
       expect(await page.$$('[data-field="route-model-select"]')).toHaveLength(0);
@@ -897,28 +912,14 @@ describe("Workbench v7 Browser E2E", () => {
         { timeout: 10_000 },
       );
 
-      // Open settings, add a Checks command, and save: legacy routing & autoReview are stripped cleanly.
-      await page.click('[data-testid="sidebar-settings-btn"]');
+      // Open project settings via project menu, add a Checks command, and save: legacy routing & autoReview are stripped cleanly.
+      await page.click('[data-testid^="project-menu-btn-"]');
+      await page.waitForSelector('[data-testid^="project-menu-settings-"]', { visible: true });
+      await page.click('[data-testid^="project-menu-settings-"]');
       await page.waitForSelector('[data-testid="project-settings-modal"]');
-      await page.evaluate(() => {
-        const checksTab = [...document.querySelectorAll<HTMLElement>('[data-slot="tabs-tab"]')].find((tab) =>
-          tab.textContent?.includes("Checks"),
-        );
-        checksTab?.click();
-      });
-      await page.waitForFunction(
-        () =>
-          [...document.querySelectorAll<HTMLButtonElement>("button")].some(
-            (btn) => btn.textContent?.includes("添加命令") && btn.offsetParent !== null,
-          ),
-        { timeout: 5_000 },
-      );
-      await page.evaluate(() => {
-        const addBtn = [...document.querySelectorAll<HTMLButtonElement>("button")].find((btn) =>
-          btn.textContent?.includes("添加命令"),
-        );
-        addBtn?.click();
-      });
+      await page.click('[data-testid="project-settings-modal"] [data-testid="settings-nav-checks"]');
+      await page.waitForSelector('[data-testid="project-add-check-btn"]', { visible: true });
+      await page.click('[data-testid="project-add-check-btn"]');
       await page.waitForSelector('input[placeholder="名称（如 Typecheck）"]', { visible: true });
       await page.type('input[placeholder="名称（如 Typecheck）"]', "Smoke");
       await page.type('input[placeholder="命令（如 bun run typecheck）"]', "echo ok");

@@ -1,9 +1,14 @@
 import { useEffect, useState } from "react";
 import {
   AlertTriangle,
+  Folder,
+  GitBranch,
   Plus,
-  RefreshCw,
+  Settings,
+  ShieldCheck,
+  SlidersHorizontal,
   Trash2,
+  Zap,
 } from "lucide-react";
 import {
   DEFAULT_PROJECT_AUTOMATION,
@@ -29,11 +34,10 @@ import {
 } from "../ui/dialog.tsx";
 import { Input } from "../ui/input.tsx";
 import { Label } from "../ui/label.tsx";
-import { ScrollArea } from "../ui/scroll-area.tsx";
 import { SimpleSelect } from "../ui/select.tsx";
 import { Spinner } from "../ui/spinner.tsx";
-import { Tabs, TabsList, TabsPanel, TabsTab } from "../ui/tabs.tsx";
 import { ProjectDirectoryBrowser } from "./ProjectDirectoryBrowser.tsx";
+import { SettingsDialogLayout, type SettingsNavGroup } from "./SettingsDialogLayout.tsx";
 
 export function AddProjectModal() {
   const open = useUiStore((s) => s.addProjectOpen);
@@ -203,6 +207,10 @@ export function AddProjectModal() {
   );
 }
 
+type ProjectSettingsSection = "automation" | "checks" | "worktree" | "general";
+
+const PROJECT_SECTION_CARD = "min-w-0 space-y-3.5 rounded-xl border bg-background p-4";
+
 export function ProjectSettingsModal() {
   const open = useUiStore((s) => s.settingsOpen);
   const settingsProjectId = useUiStore((s) => s.settingsProjectId);
@@ -215,6 +223,7 @@ export function ProjectSettingsModal() {
   const { data: projectData, isLoading: projectLoading, refetch: refetchProject } = useProjectQuery(targetProjectId, open);
   const project = projectData?.project ?? null;
 
+  const [section, setSection] = useState<ProjectSettingsSection>("automation");
   const [autoCheck, setAutoCheck] = useState(true);
   const [autoHeal, setAutoHeal] = useState(true);
   const [checks, setChecks] = useState<ProjectCheckCommand[]>([]);
@@ -225,7 +234,10 @@ export function ProjectSettingsModal() {
   const [outputLanguage, setOutputLanguage] = useState<string>("inherit");
   const [saving, setSaving] = useState(false);
   const [initializing, setInitializing] = useState(false);
-  const [refreshingCli, setRefreshingCli] = useState(false);
+
+  useEffect(() => {
+    if (open) setSection("automation");
+  }, [open, targetProjectId]);
 
   useEffect(() => {
     if (!project) return;
@@ -240,9 +252,25 @@ export function ProjectSettingsModal() {
     setOutputLanguage(project.outputLanguage ?? "inherit");
   }, [project, open]);
 
-  const harnesses = hub?.harnesses ?? [];
   const hubProjectMeta = hub?.projects.find((p) => p.id === targetProjectId);
   const displayName = project?.name ?? hubProjectMeta?.name ?? "当前项目";
+
+  const savedAuto = project?.automation ?? DEFAULT_PROJECT_AUTOMATION;
+  const automationDirty = Boolean(project && (autoCheck !== savedAuto.autoCheck || autoHeal !== savedAuto.autoHeal));
+  const checksDirty = Boolean(
+    project && JSON.stringify(checks) !== JSON.stringify(project.checks?.commands ?? []),
+  );
+  const worktreeDirty = Boolean(
+    project &&
+      (setupScript !== (project.worktree?.setupScript ?? "") ||
+        previewCommand !== (project.worktree?.previewCommand ?? "") ||
+        idleHours !== (project.worktree?.autoCleanupIdleHours ?? 24)),
+  );
+  const generalDirty = Boolean(
+    project &&
+      (privacyMode !== (project.privacyMode ?? "local") ||
+        outputLanguage !== (project.outputLanguage ?? "inherit")),
+  );
 
   const handleInitProject = async () => {
     setInitializing(true);
@@ -288,266 +316,118 @@ export function ProjectSettingsModal() {
     }
   };
 
+  const groups: SettingsNavGroup<ProjectSettingsSection>[] = [
+    {
+      title: "当前项目",
+      items: [
+        {
+          id: "automation",
+          label: "自动化闭环",
+          description: "配置主程产码后的自动检查与失败自愈策略。",
+          icon: Zap,
+          dirty: automationDirty,
+        },
+        {
+          id: "checks",
+          label: "Checks 命令",
+          description: "作为透明工程信号展示，永不硬性阻断你的合并与交付。",
+          icon: ShieldCheck,
+          dirty: checksDirty,
+        },
+        {
+          id: "worktree",
+          label: "Worktree 沙箱",
+          description: "配置任务隔离工作树的初始化脚本、预览命令与空闲回收。",
+          icon: GitBranch,
+          dirty: worktreeDirty,
+        },
+        {
+          id: "general",
+          label: "通用与隐私",
+          description: "配置项目级 .workbench 存储策略与 Agent 输出语言覆写。",
+          icon: SlidersHorizontal,
+          dirty: generalDirty,
+        },
+      ],
+    },
+  ];
+
+  const sectionAction =
+    section === "checks" ? (
+      <Button
+        type="button"
+        size="xs"
+        variant="outline"
+        data-testid="project-add-check-btn"
+        onClick={() =>
+          setChecks((prev) => [
+            ...prev,
+            { id: `chk-${Date.now().toString(36)}`, name: "Check", command: "", runOnAutoCheck: true },
+          ])
+        }
+      >
+        <Plus className="size-3.5" />
+        <span>添加命令</span>
+      </Button>
+    ) : section === "worktree" ? (
+      <Button
+        type="button"
+        size="xs"
+        variant="outline"
+        onClick={async () => {
+          try {
+            const res = await api.recycleWorktrees(0, targetProjectId);
+            showToast(`已回收 ${res.recycled.length} 个零改动空闲 Worktree`, "info");
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : "清理失败", "error");
+          }
+        }}
+      >
+        立即清理空闲 Worktree
+      </Button>
+    ) : undefined;
+
+  const bodyOverride = projectLoading ? (
+    <div className="flex items-center justify-center gap-2 py-12 text-xs text-muted-foreground">
+      <Spinner className="size-4" />
+      <span>加载项目配置...</span>
+    </div>
+  ) : !project ? (
+    <div className="space-y-4 py-2">
+      <Alert variant="warning">
+        <AlertTriangle />
+        <AlertTitle>该项目尚未初始化为 Workbench v7</AlertTitle>
+        <AlertDescription>
+          目录 <code className="font-mono text-xs">{projectData?.root || hubProjectMeta?.root || "-"}</code>{" "}
+          尚未创建 v7 项目配置（或仍是旧版数据）。初始化后会写入新的 <code>.workbench/project.json</code>。
+        </AlertDescription>
+      </Alert>
+      <Button loading={initializing} onClick={() => void handleInitProject()}>
+        立即初始化项目（v7）
+      </Button>
+    </div>
+  ) : undefined;
+
   return (
-    <Dialog open={open} onOpenChange={(next) => setSettingsOpen(next)}>
-      <DialogPopup className="max-w-3xl" data-testid="project-settings-modal">
-        <DialogHeader>
-          <DialogTitle>项目设置 · {displayName}</DialogTitle>
-          <DialogDescription>
-            配置后台自动化、Checks 与 Worktree。
-          </DialogDescription>
-        </DialogHeader>
-
-        <DialogPanel>
-          {projectLoading ? (
-            <div className="flex items-center justify-center gap-2 py-10 text-xs text-muted-foreground">
-              <Spinner className="size-4" />
-              <span>加载项目配置...</span>
-            </div>
-          ) : !project ? (
-            <div className="space-y-4 py-2">
-              <Alert variant="warning">
-                <AlertTriangle />
-                <AlertTitle>该项目尚未初始化为 Workbench v7</AlertTitle>
-                <AlertDescription>
-                  目录 <code className="font-mono text-xs">{projectData?.root || hubProjectMeta?.root || "-"}</code>{" "}
-                  尚未创建 v7 项目配置（或仍是旧版数据）。初始化后会写入新的 <code>.workbench/project.json</code>。
-                </AlertDescription>
-              </Alert>
-              <Button loading={initializing} onClick={() => void handleInitProject()}>
-                立即初始化项目（v7）
-              </Button>
-            </div>
-          ) : (
-            <Tabs defaultValue="automation" className="gap-4">
-              <TabsList size="sm">
-                <TabsTab value="automation">自动化与 CLI</TabsTab>
-                <TabsTab value="checks">Checks 命令</TabsTab>
-                <TabsTab value="worktree">Worktree 与通用</TabsTab>
-              </TabsList>
-
-              <TabsPanel value="automation" className="space-y-4 text-xs">
-                <section className="space-y-2.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <h4 className="font-semibold text-foreground">本机 CLI 模型</h4>
-                      {harnesses.map((h) => (
-                        <Badge key={h.id} size="sm" variant={h.installed ? "success" : "secondary"}>
-                          {h.id}
-                          {h.installed ? ` (${h.models.length})` : " 未安装"}
-                        </Badge>
-                      ))}
-                    </div>
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="outline"
-                      loading={refreshingCli}
-                      onClick={async () => {
-                        setRefreshingCli(true);
-                        try {
-                          await api.refreshHarnesses();
-                          await queryClient.invalidateQueries({ queryKey: qk.hub });
-                          showToast("已重新探测本机 CLI 模型", "info");
-                        } catch (err) {
-                          showToast(err instanceof Error ? err.message : "探测失败", "error");
-                        } finally {
-                          setRefreshingCli(false);
-                        }
-                      }}
-                    >
-                      <RefreshCw className="size-3" />
-                      <span>重新探测 CLI</span>
-                    </Button>
-                  </div>
-                  <p className="text-xs text-muted-foreground">
-                    对话、手动代码审查与交付总结均按执行时所选模型运行，无需在项目级单独配置路由。
-                  </p>
-                </section>
-
-                <section className="space-y-2.5 rounded-xl border border-border/80 bg-muted/20 p-3.5">
-                  <h4 className="font-semibold text-foreground">L1 后台异步闭环</h4>
-                  <label className="flex cursor-pointer items-center gap-2.5">
-                    <Checkbox checked={autoCheck} onCheckedChange={(v) => setAutoCheck(Boolean(v))} />
-                    <span className="text-foreground/90">主程产码后自动运行项目 Checks</span>
-                  </label>
-                  <label className="flex cursor-pointer items-center gap-2.5">
-                    <Checkbox checked={autoHeal} onCheckedChange={(v) => setAutoHeal(Boolean(v))} />
-                    <span className="text-foreground/90">Checks 失败时自动修复（上限 2 轮，第 2 轮新会话破局）</span>
-                  </label>
-                </section>
-              </TabsPanel>
-
-              <TabsPanel value="checks" className="space-y-3 text-xs">
-                <div className="flex items-center justify-between gap-2">
-                  <div>
-                    <h4 className="font-semibold text-foreground">项目 Checks 命令</h4>
-                    <p className="text-muted-foreground">作为透明工程信号展示，永不硬性阻断你的合并与交付。</p>
-                  </div>
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="outline"
-                    onClick={() =>
-                      setChecks((prev) => [
-                        ...prev,
-                        { id: `chk-${Date.now().toString(36)}`, name: "Check", command: "", runOnAutoCheck: true },
-                      ])
-                    }
-                  >
-                    <Plus className="size-3.5" />
-                    <span>添加命令</span>
-                  </Button>
-                </div>
-
-                {checks.length === 0 ? (
-                  <div className="rounded-xl border border-dashed border-border p-5 text-center text-muted-foreground">
-                    尚未配置检查命令，点击右上角「添加命令」添加如 <code>bun run typecheck</code> 或 <code>bun test</code>。
-                  </div>
-                ) : (
-                  <div className="space-y-2">
-                    {checks.map((c, idx) => (
-                      <div key={c.id} className="flex items-center gap-2">
-                        <Input
-                          size="sm"
-                          value={c.name}
-                          onChange={(e) =>
-                            setChecks((prev) =>
-                              prev.map((item, i) => (i === idx ? { ...item, name: e.target.value } : item)),
-                            )
-                          }
-                          placeholder="名称（如 Typecheck）"
-                          className="w-36 shrink-0"
-                        />
-                        <Input
-                          size="sm"
-                          value={c.command}
-                          onChange={(e) =>
-                            setChecks((prev) =>
-                              prev.map((item, i) => (i === idx ? { ...item, command: e.target.value } : item)),
-                            )
-                          }
-                          placeholder="命令（如 bun run typecheck）"
-                          className="flex-1 font-mono text-xs"
-                        />
-                        <Button
-                          type="button"
-                          size="icon-xs"
-                          variant="ghost"
-                          title="删除"
-                          onClick={() => setChecks((prev) => prev.filter((_, i) => i !== idx))}
-                        >
-                          <Trash2 className="size-3.5" />
-                        </Button>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </TabsPanel>
-
-              <TabsPanel value="worktree" className="space-y-4 text-xs">
-                <section className="space-y-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <h4 className="font-semibold text-foreground">Worktree 隔离与清理</h4>
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="outline"
-                      onClick={async () => {
-                        try {
-                          const res = await api.recycleWorktrees(0, targetProjectId);
-                          showToast(`已回收 ${res.recycled.length} 个零改动空闲 Worktree`, "info");
-                        } catch (err) {
-                          showToast(err instanceof Error ? err.message : "清理失败", "error");
-                        }
-                      }}
-                    >
-                      立即清理空闲 Worktree
-                    </Button>
-                  </div>
-
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    <div className="space-y-1.5">
-                      <Label htmlFor="wt-setup" className="text-xs text-muted-foreground">
-                        初始化脚本（setupScript）
-                      </Label>
-                      <Input
-                        id="wt-setup"
-                        size="sm"
-                        value={setupScript}
-                        onChange={(e) => setSetupScript(e.target.value)}
-                        placeholder="cp -a --reflink=auto $WORKBENCH_PROJECT_ROOT/node_modules ."
-                        className="font-mono text-xs"
-                      />
-                    </div>
-                    <div className="space-y-1.5">
-                      <Label htmlFor="wt-preview" className="text-xs text-muted-foreground">
-                        沙箱预览命令（previewCommand）
-                      </Label>
-                      <Input
-                        id="wt-preview"
-                        size="sm"
-                        value={previewCommand}
-                        onChange={(e) => setPreviewCommand(e.target.value)}
-                        placeholder="bun run dev --port $PORT"
-                        className="font-mono text-xs"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                    <div className="space-y-1.5">
-                      <Label htmlFor="wt-idle" className="text-xs text-muted-foreground">
-                        空闲零改动回收阈值（小时）
-                      </Label>
-                      <Input
-                        id="wt-idle"
-                        size="sm"
-                        type="number"
-                        min={0}
-                        value={String(idleHours)}
-                        onChange={(e) => setIdleHours(Number(e.target.value))}
-                      />
-                    </div>
-                    <div className="space-y-1.5">
-                      <Label htmlFor="proj-privacy" className="text-xs text-muted-foreground">
-                        .workbench 隐私模式
-                      </Label>
-                      <SimpleSelect
-                        id="proj-privacy"
-                        size="sm"
-                        value={privacyMode}
-                        onValueChange={(v) => setPrivacyMode(v as PrivacyMode)}
-                        options={[
-                          { value: "local", label: "本地私有（local）" },
-                          { value: "tracked", label: "仓库跟踪（tracked）" },
-                        ]}
-                      />
-                    </div>
-                    <div className="space-y-1.5">
-                      <Label htmlFor="proj-lang" className="text-xs text-muted-foreground">
-                        Agent 输出语言
-                      </Label>
-                      <SimpleSelect
-                        id="proj-lang"
-                        size="sm"
-                        value={outputLanguage}
-                        onValueChange={(v) => setOutputLanguage(v)}
-                        options={[
-                          { value: "inherit", label: "跟随全局默认" },
-                          { value: "zh-CN", label: "简体中文 (zh-CN)" },
-                          { value: "en", label: "English (en)" },
-                        ]}
-                      />
-                    </div>
-                  </div>
-                </section>
-              </TabsPanel>
-            </Tabs>
-          )}
-        </DialogPanel>
-
-        <DialogFooter>
+    <SettingsDialogLayout
+      open={open}
+      onOpenChange={(next) => setSettingsOpen(next)}
+      testId="project-settings-modal"
+      title="项目设置"
+      icon={Settings}
+      headerBadge={
+        <Badge variant="secondary" size="sm" className="max-w-[180px] shrink-0 truncate font-normal">
+          <Folder className="size-3" />
+          <span className="truncate">{displayName}</span>
+        </Badge>
+      }
+      groups={groups}
+      activeSection={section}
+      onSelectSection={setSection}
+      sectionAction={sectionAction}
+      bodyOverride={bodyOverride}
+      footer={
+        <>
           <Button type="button" variant="ghost" onClick={() => setSettingsOpen(false)}>
             取消
           </Button>
@@ -562,8 +442,168 @@ export function ProjectSettingsModal() {
               保存配置
             </Button>
           )}
-        </DialogFooter>
-      </DialogPopup>
-    </Dialog>
+        </>
+      }
+    >
+      {section === "automation" && (
+        <div className="space-y-3 text-xs" data-testid="project-pane-automation">
+          <section className={PROJECT_SECTION_CARD}>
+            <h4 className="font-semibold text-foreground">L1 后台异步闭环</h4>
+            <label className="flex cursor-pointer items-center gap-2.5">
+              <Checkbox checked={autoCheck} onCheckedChange={(v) => setAutoCheck(Boolean(v))} />
+              <span className="text-foreground/90">主程产码后自动运行项目 Checks</span>
+            </label>
+            <label className="flex cursor-pointer items-center gap-2.5">
+              <Checkbox checked={autoHeal} onCheckedChange={(v) => setAutoHeal(Boolean(v))} />
+              <span className="text-foreground/90">Checks 失败时自动修复（上限 2 轮，第 2 轮新会话破局）</span>
+            </label>
+          </section>
+          <p className="px-1 text-[11px] text-muted-foreground">
+            本机 CLI 探测与全局默认语言已归入左下角「全局设置」；对话、手动代码审查与交付总结均按执行时所选模型运行。
+          </p>
+        </div>
+      )}
+
+      {section === "checks" && (
+        <div className="space-y-3 text-xs" data-testid="project-pane-checks">
+          <section className={PROJECT_SECTION_CARD}>
+            {checks.length === 0 ? (
+              <div className="rounded-lg border border-dashed border-border p-5 text-center text-muted-foreground">
+                尚未配置检查命令，点击右上角「添加命令」添加如 <code>bun run typecheck</code> 或 <code>bun test</code>。
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {checks.map((c, idx) => (
+                  <div key={c.id} className="flex items-center gap-2">
+                    <Input
+                      size="sm"
+                      value={c.name}
+                      onChange={(e) =>
+                        setChecks((prev) =>
+                          prev.map((item, i) => (i === idx ? { ...item, name: e.target.value } : item)),
+                        )
+                      }
+                      placeholder="名称（如 Typecheck）"
+                      className="w-36 shrink-0"
+                    />
+                    <Input
+                      size="sm"
+                      value={c.command}
+                      onChange={(e) =>
+                        setChecks((prev) =>
+                          prev.map((item, i) => (i === idx ? { ...item, command: e.target.value } : item)),
+                        )
+                      }
+                      placeholder="命令（如 bun run typecheck）"
+                      className="flex-1 font-mono text-xs"
+                    />
+                    <Button
+                      type="button"
+                      size="icon-xs"
+                      variant="ghost"
+                      title="删除"
+                      onClick={() => setChecks((prev) => prev.filter((_, i) => i !== idx))}
+                    >
+                      <Trash2 className="size-3.5" />
+                    </Button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        </div>
+      )}
+
+      {section === "worktree" && (
+        <div className="space-y-3 text-xs" data-testid="project-pane-worktree">
+          <section className={PROJECT_SECTION_CARD}>
+            <div className="space-y-1.5">
+              <Label htmlFor="wt-setup" className="text-xs text-muted-foreground">
+                初始化脚本（setupScript）
+              </Label>
+              <Input
+                id="wt-setup"
+                size="sm"
+                value={setupScript}
+                onChange={(e) => setSetupScript(e.target.value)}
+                placeholder="cp -a --reflink=auto $WORKBENCH_PROJECT_ROOT/node_modules ."
+                className="font-mono text-xs"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="wt-preview" className="text-xs text-muted-foreground">
+                沙箱预览命令（previewCommand）
+              </Label>
+              <Input
+                id="wt-preview"
+                size="sm"
+                value={previewCommand}
+                onChange={(e) => setPreviewCommand(e.target.value)}
+                placeholder="bun run dev --port $PORT"
+                className="font-mono text-xs"
+              />
+            </div>
+            <div className="max-w-xs space-y-1.5">
+              <Label htmlFor="wt-idle" className="text-xs text-muted-foreground">
+                空闲零改动回收阈值（小时）
+              </Label>
+              <Input
+                id="wt-idle"
+                size="sm"
+                type="number"
+                min={0}
+                value={String(idleHours)}
+                onChange={(e) => setIdleHours(Number(e.target.value))}
+              />
+            </div>
+          </section>
+        </div>
+      )}
+
+      {section === "general" && (
+        <div className="space-y-3 text-xs" data-testid="project-pane-general">
+          <section className={PROJECT_SECTION_CARD}>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <Label htmlFor="proj-privacy" className="text-xs text-muted-foreground">
+                  .workbench 隐私模式
+                </Label>
+                <SimpleSelect
+                  id="proj-privacy"
+                  size="sm"
+                  value={privacyMode}
+                  onValueChange={(v) => setPrivacyMode(v as PrivacyMode)}
+                  options={[
+                    { value: "local", label: "本地私有（local）" },
+                    { value: "tracked", label: "仓库跟踪（tracked）" },
+                  ]}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="proj-lang" className="text-xs text-muted-foreground">
+                  Agent 输出语言
+                </Label>
+                <SimpleSelect
+                  id="proj-lang"
+                  size="sm"
+                  value={outputLanguage}
+                  onValueChange={(v) => setOutputLanguage(v)}
+                  options={[
+                    { value: "inherit", label: "跟随全局默认" },
+                    { value: "zh-CN", label: "简体中文 (zh-CN)" },
+                    { value: "en", label: "English (en)" },
+                  ]}
+                />
+              </div>
+            </div>
+            {projectData?.root && (
+              <div className="rounded-lg border border-border/70 bg-muted/30 px-3 py-2 font-mono text-[11px] text-muted-foreground">
+                项目目录：{projectData.root}
+              </div>
+            )}
+          </section>
+        </div>
+      )}
+    </SettingsDialogLayout>
   );
 }

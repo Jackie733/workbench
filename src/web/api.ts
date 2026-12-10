@@ -192,6 +192,11 @@ export const api = {
 
   // Hub
   hubState: (stats = false) => reqJson<HubStateResponse>(`/api/hub/state${stats ? "?stats=1" : ""}`),
+  updateHubPreferences: (payload: { outputLanguage?: OutputLanguage }) =>
+    reqJson<{ outputLanguage: OutputLanguage }>("/api/hub/preferences", {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
   addHubProject: (input: { root: string; name?: string; initPrivacy?: PrivacyMode }) =>
     reqJson<{ project: HubProjectSummary; activeProjectId: string | null; projects: HubProjectSummary[] }>("/api/hub/projects", {
       method: "POST",

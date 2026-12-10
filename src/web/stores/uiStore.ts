@@ -27,6 +27,7 @@ interface UiState {
   taskSelectionVersion: number;
   taskFilter: TaskListFilter;
   searchQuery: string;
+  globalSettingsOpen: boolean;
   settingsOpen: boolean;
   settingsProjectId: string | null;
   addProjectOpen: boolean;
@@ -47,6 +48,7 @@ interface UiState {
   selectTask: (taskId: string | null, projectId?: string | null) => void;
   setTaskFilter: (filter: TaskListFilter) => void;
   setSearchQuery: (q: string) => void;
+  setGlobalSettingsOpen: (open: boolean) => void;
   setSettingsOpen: (open: boolean, projectId?: string | null) => void;
   setAddProjectOpen: (open: boolean) => void;
   showToast: (text: string, tone?: ToastTone) => void;
@@ -88,6 +90,7 @@ export const useUiStore = create<UiState>((set, get) => ({
   taskSelectionVersion: 0,
   taskFilter: "open",
   searchQuery: "",
+  globalSettingsOpen: false,
   settingsOpen: false,
   settingsProjectId: null,
   addProjectOpen: false,
@@ -145,6 +148,7 @@ export const useUiStore = create<UiState>((set, get) => ({
     }),
   setTaskFilter: (taskFilter) => set({ taskFilter }),
   setSearchQuery: (searchQuery) => set({ searchQuery }),
+  setGlobalSettingsOpen: (globalSettingsOpen) => set({ globalSettingsOpen }),
   setSettingsOpen: (settingsOpen, projectId) =>
     set((prev) => ({
       settingsOpen,
