@@ -6,16 +6,19 @@ import * as path from "node:path";
 import type { HTTPRequest, HTTPResponse, Page } from "puppeteer-core";
 import {
   appendTaskMessage,
+  closeTask,
   createTask,
   createTaskWorktree,
   getTask,
   getTaskDiff,
   initProject,
+  recordTaskChecks,
   recordTaskReview,
   saveTaskPlan,
   updateProjectConfig,
 } from "../../src/core/engine.ts";
 import { withProjectWriteLock } from "../../src/core/fs.ts";
+import type { GitHubCommandDeps } from "../../src/core/github.ts";
 import { HubExecutor } from "../../src/hub/executor.ts";
 import { RunDriverRegistry } from "../../src/hub/drivers/registry.ts";
 import { isOsSandboxAvailable } from "../../src/hub/sandbox_guard.ts";
@@ -617,6 +620,18 @@ describe("Workbench v7 Browser E2E", () => {
         { timeout: 10_000 },
       );
       expect(fs.readFileSync(path.join(repoRoot, "hello.ts"), "utf8")).toContain("greeting = 'v7'");
+      // Persisted local delivery receipt appears in the CenterStage delivery bar with target branch + short hash.
+      const landedShortHash = execFileSync("git", ["-C", repoRoot, "rev-parse", "--short=8", "HEAD"], {
+        encoding: "utf8",
+      }).trim();
+      await page.waitForSelector('[data-testid="task-delivery-bar"][data-delivery-kind="delivered_local"]', {
+        visible: true,
+        timeout: 10_000,
+      });
+      const receiptText = await page.$eval('[data-testid="delivery-bar-receipt"]', (el) => el.textContent ?? "");
+      expect(receiptText).toContain("已合入本地主干");
+      expect(receiptText).toContain("main");
+      expect(receiptText).toContain(landedShortHash);
       expect(pageErrors).toEqual([]);
     } finally {
       await browser.close();
@@ -4382,6 +4397,771 @@ describe("Workbench v7 Browser E2E", () => {
         })
         .catch(() => {});
       releasePlanRun();
+      await browser.close();
+    }
+  }, 60_000);
+
+  runTest("delivers an approved task from the CenterStage bar with collapsed right panel, long feed, narrow layout, and keyboard focus restoration", async () => {
+    const repoRoot = makeTempGitRepo();
+    await initProject(repoRoot, {
+      name: "DeliveryApprovedDemo",
+      automation: { autoCheck: false, autoHeal: false },
+    });
+    await updateProjectConfig(repoRoot, {
+      github: { repo: "acme/workbench", defaultBaseBranch: "main" },
+    });
+
+    const mockDriver: HarnessRunDriver = {
+      id: "headless_cli",
+      canHandle: () => true,
+      resolveSpawn: () => ({ command: "true", args: [], displayCommand: "mock", stdioPipe: false }),
+      capabilities: () => ({ steerMode: "native_mid_turn", tokenStreaming: true, nativeResume: true }),
+      attach: (_child, options) => {
+        const done = (async () => {
+          fs.writeFileSync(path.join(options.cwd, "hello.ts"), "export const greeting = 'approved-v7';\n", "utf8");
+          options.onReplyText("已完成代码修改。");
+          return { exitCode: 0 };
+        })();
+        return {
+          driverId: "headless_cli",
+          capabilities: { steerMode: "native_mid_turn", tokenStreaming: true, nativeResume: true },
+          done,
+          cancel: () => {},
+          steer: async () => ({ accepted: true, mode: "native_mid_turn" as const }),
+          flush: () => {},
+          readReplyTail: () => "",
+        };
+      },
+    };
+
+    const executor = new HubExecutor({
+      driverRegistry: new RunDriverRegistry([mockDriver]),
+      initialHarnesses: [
+        {
+          id: "codex",
+          label: "Codex",
+          executable: "codex",
+          defaultModel: "gpt-6.2-sol",
+          detectedAt: Date.now(),
+          installed: true,
+          subscription: "CLI",
+          models: [{ id: "gpt-6.2-sol", label: "GPT-6.2-Sol", tier: "sota", source: "detected" }],
+        },
+      ],
+    });
+    const server = await startWorkbenchServer({
+      root: repoRoot,
+      port: 0,
+      writeDiscovery: false,
+      hubMode: false,
+      executor,
+    });
+    handles.push(server);
+
+    const puppeteer = (await import(browserEnv!.puppeteerPath)).default;
+    const browser = await puppeteer.launch({
+      executablePath: browserEnv!.chromePath,
+      headless: browserEnv!.headless,
+      args: ["--no-sandbox", "--disable-setuid-sandbox"],
+    });
+    const pageErrors: string[] = [];
+    const deliveryPosts: string[] = [];
+    const page: Page = await browser.newPage();
+    try {
+      await page.setViewport({ width: 1360, height: 860 });
+      page.on("pageerror", (err) => { pageErrors.push(err instanceof Error ? err.message : String(err)); });
+      page.on("request", (req: HTTPRequest) => {
+        if (req.method() === "POST" && /\/api\/tasks\/[^/]+\/deliver\/(merge|pr)$/.test(new URL(req.url()).pathname)) {
+          deliveryPosts.push(new URL(req.url()).pathname);
+        }
+      });
+
+      await page.goto(server.url, { waitUntil: "networkidle0" });
+      await page.type('[data-testid="composer-input"]', "把 greeting 更新为 approved-v7");
+      await page.click('[data-testid="composer-send-btn"]');
+      await page.waitForFunction(
+        () => (document.querySelector('[data-testid="message-feed"]')?.textContent ?? "").includes("已完成代码修改"),
+        { timeout: 10_000 },
+      );
+
+      const tasksRes = await fetch(`${server.url}/api/tasks?scope=open`).then((r) => r.json() as Promise<{ items: Array<{ id: string }> }>);
+      const taskId = tasksRes.items[0]!.id;
+      await waitForRunCount(repoRoot, taskId, 1);
+
+      // Seed long conversation + passing review for current fingerprint.
+      const diff = await getTaskDiff(repoRoot, taskId);
+      expect(diff.observation.fingerprint).toBeTruthy();
+      await recordTaskReview(repoRoot, taskId, {
+        id: "rev-pass-1",
+        reviewerHarness: "codex",
+        reviewerModel: "gpt-6.2-sol",
+        verdict: "pass",
+        summary: "代码清晰无问题",
+        markdown: "LGTM",
+        reviewedCodeTreeHash: diff.observation.fingerprint,
+        reviewedAt: Date.now(),
+      });
+      for (let i = 0; i < 20; i++) {
+        await appendTaskMessage(repoRoot, taskId, {
+          role: "assistant",
+          text: `长对话段落 ${i + 1}\n\n${"用于验证交付条固定在消息列表外部的占位文本。".repeat(4)}`,
+        });
+      }
+
+      // Reload with right panel collapsed (default).
+      await page.reload({ waitUntil: "networkidle0" });
+      await page.waitForSelector(`[data-testid="sidebar-task-${taskId}"]`, { timeout: 10_000 });
+      await page.click(`[data-testid="sidebar-task-${taskId}"]`);
+      await page.waitForSelector('[data-testid="task-delivery-bar"][data-delivery-kind="ready"]', {
+        visible: true,
+        timeout: 10_000,
+      });
+      await page.waitForSelector('[data-testid="delivery-bar-pr-btn"]', { visible: true, timeout: 10_000 });
+
+      expect(await page.$eval("#wb-right-panel", (panel) => panel.hasAttribute("inert"))).toBe(true);
+      expect(await page.$eval('[data-testid="delivery-bar-status"]', (el) => el.textContent ?? "")).toContain("审核通过 · 待交付");
+
+      // Wide layout: status and actions on one row, PR primary and Merge secondary.
+      const wideGeometry = await page.evaluate(() => {
+        const status = document.querySelector('[data-testid="delivery-bar-status"]')!.getBoundingClientRect();
+        const actions = document.querySelector('[data-testid="delivery-bar-actions"]')!.getBoundingClientRect();
+        const mergeBtn = document.querySelector('[data-testid="delivery-bar-merge-btn"]')!.getBoundingClientRect();
+        const prBtn = document.querySelector('[data-testid="delivery-bar-pr-btn"]')!.getBoundingClientRect();
+        return {
+          sameRow: Math.abs(actions.top - status.top) < 16,
+          mergeLeftOfPr: mergeBtn.right <= prBtn.left + 2,
+          prIsPrimary: document.querySelector('[data-testid="delivery-bar-pr-btn"]')?.className.includes("bg-primary") ?? false,
+        };
+      });
+      expect(wideGeometry).toEqual({ sameRow: true, mergeLeftOfPr: true, prIsPrimary: true });
+
+      // Long conversation scrolling leaves the delivery bar fixed outside the scroll viewport.
+      const barTopBeforeScroll = await page.$eval('[data-testid="task-delivery-bar"]', (el) => el.getBoundingClientRect().top);
+      const scrollMetrics = await page.evaluate(() => {
+        const viewport = document.querySelector<HTMLElement>('[data-testid="message-feed"] [data-slot="scroll-area-viewport"]')!;
+        viewport.scrollTop = 0;
+        const atTop = viewport.scrollTop;
+        viewport.scrollTop = viewport.scrollHeight;
+        return { scrollable: viewport.scrollHeight > viewport.clientHeight, atTop, atBottom: viewport.scrollTop };
+      });
+      expect(scrollMetrics.scrollable).toBe(true);
+      expect(scrollMetrics.atBottom).toBeGreaterThan(scrollMetrics.atTop);
+      const barTopAfterScroll = await page.$eval('[data-testid="task-delivery-bar"]', (el) => el.getBoundingClientRect().top);
+      expect(barTopAfterScroll).toBeCloseTo(barTopBeforeScroll, 1);
+
+      // Narrow CenterStage: status and actions split cleanly into two rows without clipping.
+      await page.setViewport({ width: 720, height: 860 });
+      await page.waitForFunction(() => {
+        const status = document.querySelector('[data-testid="delivery-bar-status"]')?.getBoundingClientRect();
+        const actions = document.querySelector('[data-testid="delivery-bar-actions"]')?.getBoundingClientRect();
+        return Boolean(status && actions && actions.top >= status.bottom - 1);
+      });
+      const narrowCheck = await page.evaluate(() => {
+        const center = document.querySelector('[data-testid="wb-center-stage"]')!.getBoundingClientRect();
+        const prBtn = document.querySelector('[data-testid="delivery-bar-pr-btn"]')!.getBoundingClientRect();
+        const mergeBtn = document.querySelector('[data-testid="delivery-bar-merge-btn"]')!.getBoundingClientRect();
+        return prBtn.right <= center.right + 1 && mergeBtn.right <= center.right + 1;
+      });
+      expect(narrowCheck).toBe(true);
+      await page.setViewport({ width: 1360, height: 860 });
+
+      // Keyboard open + cancel restores focus for PR button without firing delivery API.
+      await page.focus('[data-testid="delivery-bar-pr-btn"]');
+      await page.keyboard.press("Enter");
+      await page.waitForSelector('[data-testid="delivery-dialog"]', { visible: true, timeout: 10_000 });
+      expect(deliveryPosts).toEqual([]);
+      const prDialogText = await page.$eval('[data-testid="delivery-dialog"]', (el) => el.textContent ?? "");
+      expect(prDialogText).toContain("acme/workbench");
+      expect(prDialogText).toContain("main");
+      expect(prDialogText).toContain("确认推送并创建 PR");
+      await page.keyboard.press("Escape");
+      await page.waitForSelector('[data-testid="delivery-dialog"]', { hidden: true, timeout: 10_000 });
+      await page.waitForFunction(
+        () => document.activeElement?.getAttribute("data-testid") === "delivery-bar-pr-btn",
+        { timeout: 5_000 },
+      );
+
+      // Keyboard open + cancel restores focus for Merge button without firing delivery API.
+      await page.focus('[data-testid="delivery-bar-merge-btn"]');
+      await page.keyboard.press("Enter");
+      await page.waitForSelector('[data-testid="delivery-dialog"]', { visible: true, timeout: 10_000 });
+      expect(deliveryPosts).toEqual([]);
+      const mergeDialogText = await page.$eval('[data-testid="delivery-dialog"]', (el) => el.textContent ?? "");
+      expect(mergeDialogText).toContain("Squash");
+      expect(mergeDialogText).toContain("清理 Worktree");
+      await page.keyboard.press("Escape");
+      await page.waitForSelector('[data-testid="delivery-dialog"]', { hidden: true, timeout: 10_000 });
+      await page.waitForFunction(
+        () => document.activeElement?.getAttribute("data-testid") === "delivery-bar-merge-btn",
+        { timeout: 5_000 },
+      );
+
+      // Confirm real local merge from CenterStage while right panel remains collapsed.
+      await page.keyboard.press("Enter");
+      await page.waitForSelector('[data-testid="deliver-confirm-btn"]', { visible: true, timeout: 10_000 });
+      await page.click('[data-testid="deliver-confirm-btn"]');
+
+      await page.waitForSelector('[data-testid="task-delivery-bar"][data-delivery-kind="delivered_local"]', {
+        visible: true,
+        timeout: 10_000,
+      });
+      expect(fs.readFileSync(path.join(repoRoot, "hello.ts"), "utf8")).toContain("approved-v7");
+      const landedShortHash = execFileSync("git", ["-C", repoRoot, "rev-parse", "--short=8", "HEAD"], {
+        encoding: "utf8",
+      }).trim();
+      const receiptText = await page.$eval('[data-testid="delivery-bar-receipt"]', (el) => el.textContent ?? "");
+      expect(receiptText).toContain("已合入本地主干");
+      expect(receiptText).toContain("main");
+      expect(receiptText).toContain(landedShortHash);
+      expect(await page.$('[data-testid="delivery-bar-merge-btn"]')).toBeNull();
+      // Focus moves to receipt when the trigger button is replaced by the persisted receipt.
+      await page.waitForFunction(
+        () => document.activeElement?.getAttribute("data-testid") === "delivery-bar-receipt",
+        { timeout: 5_000 },
+      );
+      expect(pageErrors).toEqual([]);
+    } finally {
+      await browser.close();
+    }
+  }, 45_000);
+
+  runTest("surfaces unreviewed, stale, review/check signals, busy pause, no-change, local-only, and manual-close states accurately", async () => {
+    const repoRoot = makeTempGitRepo();
+    await initProject(repoRoot, {
+      name: "DeliverySignalsDemo",
+      automation: { autoCheck: false, autoHeal: false },
+    });
+
+    const runningTurn = Promise.withResolvers<void>();
+    const gatedDriver: HarnessRunDriver = {
+      id: "headless_cli",
+      canHandle: () => true,
+      resolveSpawn: () => ({ command: "true", args: [], displayCommand: "mock", stdioPipe: false }),
+      capabilities: () => ({ steerMode: "native_mid_turn", tokenStreaming: true, nativeResume: true }),
+      attach: (_child, options) => {
+        const done = (async () => {
+          await runningTurn.promise;
+          options.onReplyText("运行完成");
+          return { exitCode: 0 };
+        })();
+        return {
+          driverId: "headless_cli",
+          capabilities: { steerMode: "native_mid_turn", tokenStreaming: true, nativeResume: true },
+          done,
+          cancel: () => {
+            runningTurn.resolve();
+          },
+          steer: async () => ({ accepted: true, mode: "native_mid_turn" as const }),
+          flush: () => {},
+          readReplyTail: () => "",
+        };
+      },
+    };
+
+    const task = await createTask(repoRoot, { title: "状态信号验证" });
+    await createTaskWorktree(repoRoot, task.id);
+    await appendTaskMessage(repoRoot, task.id, { role: "assistant", text: "准备验证交付状态。" });
+    const wtPath = getTask(repoRoot, task.id).state.worktree.path!;
+
+    const closedTask = await createTask(repoRoot, { title: "手动关闭的无交付任务" });
+    await appendTaskMessage(repoRoot, closedTask.id, { role: "assistant", text: "无需交付。" });
+    await closeTask(repoRoot, closedTask.id);
+
+    const executor = new HubExecutor({
+      driverRegistry: new RunDriverRegistry([gatedDriver]),
+      initialHarnesses: [
+        {
+          id: "codex",
+          label: "Codex",
+          executable: "codex",
+          defaultModel: "gpt-6.2-sol",
+          detectedAt: Date.now(),
+          installed: true,
+          subscription: "CLI",
+          models: [{ id: "gpt-6.2-sol", label: "GPT-6.2-Sol", tier: "sota", source: "detected" }],
+        },
+      ],
+    });
+    const server = await startWorkbenchServer({
+      root: repoRoot,
+      port: 0,
+      writeDiscovery: false,
+      hubMode: false,
+      executor,
+    });
+    handles.push(server);
+
+    const puppeteer = (await import(browserEnv!.puppeteerPath)).default;
+    const browser = await puppeteer.launch({
+      executablePath: browserEnv!.chromePath,
+      headless: browserEnv!.headless,
+      args: ["--no-sandbox", "--disable-setuid-sandbox"],
+    });
+    const pageErrors: string[] = [];
+    const page: Page = await browser.newPage();
+    try {
+      await page.setViewport({ width: 1360, height: 860 });
+      page.on("pageerror", (err) => { pageErrors.push(err instanceof Error ? err.message : String(err)); });
+
+      // 1. No code changes -> delivery bar hidden.
+      await page.goto(server.url, { waitUntil: "networkidle0" });
+      await page.waitForSelector(`[data-testid="sidebar-task-${task.id}"]`, { timeout: 10_000 });
+      await page.click(`[data-testid="sidebar-task-${task.id}"]`);
+      await page.waitForSelector('[data-testid="header-diff-pill"]', { timeout: 10_000 });
+      expect(await page.$('[data-testid="task-delivery-bar"]')).toBeNull();
+
+      // 2. Changes without review (local-only repo, derivedStatus === ready_to_deliver) -> "待交付" + "未审核", local merge primary, no PR button.
+      fs.writeFileSync(path.join(wtPath, "hello.ts"), "export const greeting = 'signal-1';\n", "utf8");
+      await page.reload({ waitUntil: "networkidle0" });
+      await page.waitForSelector(`[data-testid="sidebar-task-${task.id}"]`, { timeout: 10_000 });
+      await page.click(`[data-testid="sidebar-task-${task.id}"]`);
+      await page.waitForSelector('[data-testid="task-delivery-bar"][data-delivery-kind="ready"]', { visible: true, timeout: 10_000 });
+      const unreviewedText = await page.$eval('[data-testid="delivery-bar-status"]', (el) => el.textContent ?? "");
+      expect(unreviewedText).toContain("待交付");
+      expect(unreviewedText).toContain("未审核");
+      expect(unreviewedText).not.toContain("审核通过");
+      expect(await page.$('[data-testid="delivery-bar-pr-btn"]')).toBeNull();
+      expect(await page.$eval('[data-testid="delivery-bar-merge-btn"]', (el) => el.className)).toContain("bg-primary");
+
+      // 3. Passing review on current fingerprint + failing/stale Checks -> shows "审核通过 · 待交付" + Checks badges; dialog still allows confirm.
+      const diffV1 = await getTaskDiff(repoRoot, task.id);
+      await recordTaskReview(repoRoot, task.id, {
+        id: "rev-pass-v1",
+        reviewerHarness: "codex",
+        reviewerModel: "gpt-6.2-sol",
+        verdict: "pass",
+        summary: "通过",
+        markdown: "通过",
+        reviewedCodeTreeHash: diffV1.observation.fingerprint,
+        reviewedAt: Date.now(),
+      });
+      await recordTaskChecks(
+        repoRoot,
+        task.id,
+        {
+          id: "chk-fail-1",
+          ranAt: Date.now(),
+          codeTreeHash: "stale-hash-0",
+          allPassed: false,
+          results: [
+            {
+              id: "r-fail",
+              checkId: "test",
+              name: "unit-test",
+              command: "bun test",
+              passed: false,
+              exitCode: 1,
+              timedOut: false,
+              durationMs: 120,
+              outputPreview: "failed",
+              logPath: "checks/r-fail.log",
+              ranAt: Date.now(),
+            },
+          ],
+        },
+        diffV1.diffStats,
+      );
+      await page.reload({ waitUntil: "networkidle0" });
+      await page.waitForSelector(`[data-testid="sidebar-task-${task.id}"]`, { timeout: 10_000 });
+      await page.click(`[data-testid="sidebar-task-${task.id}"]`);
+      await page.waitForFunction(
+        () => (document.querySelector('[data-testid="delivery-bar-status"]')?.textContent ?? "").includes("审核通过 · 待交付"),
+        { timeout: 10_000 },
+      );
+      expect(await page.$('[data-testid="delivery-bar-checks-failed"]')).not.toBeNull();
+      expect(await page.$('[data-testid="delivery-bar-checks-stale"]')).not.toBeNull();
+
+      await page.click('[data-testid="delivery-bar-merge-btn"]');
+      await page.waitForSelector('[data-testid="delivery-dialog-signals"]', { visible: true, timeout: 10_000 });
+      const dialogSignals = await page.$eval('[data-testid="delivery-dialog-signals"]', (el) => el.textContent ?? "");
+      expect(dialogSignals).toContain("Checks 存在失败项");
+      expect(dialogSignals).toContain("Checks 已过期");
+      expect(await page.$eval('[data-testid="deliver-confirm-btn"]', (el) => (el as HTMLButtonElement).disabled)).toBe(false);
+      await page.keyboard.press("Escape");
+      await page.waitForSelector('[data-testid="delivery-dialog"]', { hidden: true, timeout: 10_000 });
+
+      // 4. Fingerprint change immediately withdraws "审核通过" when diff refreshes.
+      fs.writeFileSync(path.join(wtPath, "hello.ts"), "export const greeting = 'signal-2-changed';\n", "utf8");
+      await page.click('[data-testid="header-diff-pill"]');
+      await page.waitForFunction(
+        () => {
+          const text = document.querySelector('[data-testid="delivery-bar-status"]')?.textContent ?? "";
+          return text.includes("审核已过期") && !text.includes("审核通过");
+        },
+        { timeout: 10_000 },
+      );
+      await page.click('[data-testid="toggle-right-panel-btn"]');
+
+      // 5. Block review finding on current fingerprint -> shows "审核有阻塞发现", dialog still allows confirm.
+      const diffV2 = await getTaskDiff(repoRoot, task.id);
+      await recordTaskReview(repoRoot, task.id, {
+        id: "rev-block-v2",
+        reviewerHarness: "codex",
+        reviewerModel: "gpt-6.2-sol",
+        verdict: "block",
+        summary: "存在边界缺陷",
+        markdown: "存在边界缺陷",
+        reviewedCodeTreeHash: diffV2.observation.fingerprint,
+        reviewedAt: Date.now(),
+      });
+      await page.reload({ waitUntil: "networkidle0" });
+      await page.waitForSelector(`[data-testid="sidebar-task-${task.id}"]`, { timeout: 10_000 });
+      await page.click(`[data-testid="sidebar-task-${task.id}"]`);
+      await page.waitForFunction(
+        () => (document.querySelector('[data-testid="delivery-bar-status"]')?.textContent ?? "").includes("审核有阻塞发现"),
+        { timeout: 10_000 },
+      );
+
+      // 6. While task is executing -> delivery bar pauses/hides new delivery initiation.
+      await page.type('[data-testid="composer-input"]', "修复审查发现");
+      await page.click('[data-testid="composer-send-btn"]');
+      await page.waitForFunction(
+        () => document.querySelector('[data-testid="task-delivery-bar"]') === null,
+        { timeout: 10_000 },
+      );
+      runningTurn.resolve();
+      await waitForRunCount(repoRoot, task.id, 1);
+      await page.waitForSelector('[data-testid="task-delivery-bar"]', { visible: true, timeout: 10_000 });
+
+      // 7. Manually closed task without delivery record -> delivery bar hidden.
+      await page.click('[data-testid="sidebar-filter-closed"]');
+      await page.waitForSelector(`[data-testid="sidebar-task-${closedTask.id}"]`, { timeout: 10_000 });
+      await page.click(`[data-testid="sidebar-task-${closedTask.id}"]`);
+      await page.waitForFunction(
+        () => (document.querySelector('[data-testid="message-feed"]')?.textContent ?? "").includes("无需交付"),
+        { timeout: 10_000 },
+      );
+      expect(await page.$('[data-testid="task-delivery-bar"]')).toBeNull();
+      expect(pageErrors).toEqual([]);
+    } finally {
+      runningTurn.resolve();
+      await browser.close();
+    }
+  }, 45_000);
+
+  runTest("supports PR create failure retry, PR update with worktree release, sync to merged, and task-switch isolation", async () => {
+    const repoRoot = makeTempGitRepo();
+    const bareRemote = path.join(path.dirname(repoRoot), "origin.git");
+    execFileSync("git", ["init", "--bare", bareRemote], { stdio: "ignore" });
+    execFileSync("git", ["remote", "add", "origin", bareRemote], { cwd: repoRoot, stdio: "ignore" });
+    execFileSync("git", ["push", "-u", "origin", "main"], { cwd: repoRoot, stdio: "ignore" });
+
+    await initProject(repoRoot, {
+      name: "DeliveryPrLifecycleDemo",
+      automation: { autoCheck: false, autoHeal: false },
+    });
+    await updateProjectConfig(repoRoot, {
+      github: { repo: "acme/workbench", defaultBaseBranch: "main" },
+    });
+
+    const taskA = await createTask(repoRoot, { title: "远程 PR 任务 A" });
+    await createTaskWorktree(repoRoot, taskA.id);
+    await appendTaskMessage(repoRoot, taskA.id, { role: "assistant", text: "任务 A 改动完成。" });
+    const wtA = getTask(repoRoot, taskA.id).state.worktree.path!;
+    fs.writeFileSync(path.join(wtA, "hello.ts"), "export const greeting = 'pr-v1';\n", "utf8");
+
+    const taskB = await createTask(repoRoot, { title: "本地交付任务 B" });
+    await createTaskWorktree(repoRoot, taskB.id);
+    await appendTaskMessage(repoRoot, taskB.id, { role: "assistant", text: "任务 B 改动完成。" });
+    const wtB = getTask(repoRoot, taskB.id).state.worktree.path!;
+    fs.writeFileSync(path.join(wtB, "task-b.ts"), "export const taskB = true;\n", "utf8");
+
+    let failFirstCreate = true;
+    let prCreated = false;
+    let prState: "OPEN" | "MERGED" | "CLOSED" = "OPEN";
+    let prTitle = "远程 PR 任务 A";
+    let prEditCalls = 0;
+
+    const githubDeps: GitHubCommandDeps = {
+      whichGh: () => "/usr/bin/gh",
+      runGh: async (_bin, args) => {
+        if (args[0] === "pr" && args[1] === "list") {
+          const headIdx = args.indexOf("--head");
+          const headBranch = headIdx >= 0 ? args[headIdx + 1] : "";
+          const list =
+            prCreated && prState === "OPEN"
+              ? [
+                  {
+                    number: 12,
+                    url: "https://github.com/acme/workbench/pull/12",
+                    title: prTitle,
+                    state: prState,
+                    baseRefName: "main",
+                    headRefName: headBranch,
+                  },
+                ]
+              : [];
+          return { code: 0, stdout: JSON.stringify(list), stderr: "" };
+        }
+        if (args[0] === "pr" && args[1] === "create") {
+          if (failFirstCreate) {
+            failFirstCreate = false;
+            return { code: 1, stdout: "", stderr: "simulated remote rate limit" };
+          }
+          const titleIdx = args.indexOf("--title");
+          if (titleIdx >= 0 && args[titleIdx + 1]) prTitle = args[titleIdx + 1]!;
+          prCreated = true;
+          prState = "OPEN";
+          return { code: 0, stdout: "https://github.com/acme/workbench/pull/12\n", stderr: "" };
+        }
+        if (args[0] === "pr" && args[1] === "edit") {
+          prEditCalls += 1;
+          const titleIdx = args.indexOf("--title");
+          if (titleIdx >= 0 && args[titleIdx + 1]) prTitle = args[titleIdx + 1]!;
+          return { code: 0, stdout: "", stderr: "" };
+        }
+        if (args[0] === "pr" && args[1] === "view") {
+          return {
+            code: 0,
+            stdout: JSON.stringify({
+              number: 12,
+              url: "https://github.com/acme/workbench/pull/12",
+              title: prTitle,
+              state: prState,
+              mergedAt: prState === "MERGED" ? new Date().toISOString() : null,
+              mergeCommit: prState === "MERGED" ? { oid: "deadbeef12345678" } : null,
+              baseRefName: "main",
+              headRefName: `wb/${taskA.id}`,
+            }),
+            stderr: "",
+          };
+        }
+        return { code: 0, stdout: "", stderr: "" };
+      },
+    };
+
+    const executor = new HubExecutor({
+      initialHarnesses: [
+        {
+          id: "codex",
+          label: "Codex",
+          executable: "codex",
+          defaultModel: "gpt-6.2-sol",
+          detectedAt: Date.now(),
+          installed: true,
+          subscription: "CLI",
+          models: [{ id: "gpt-6.2-sol", label: "GPT-6.2-Sol", tier: "sota", source: "detected" }],
+        },
+      ],
+    });
+    const server = await startWorkbenchServer({
+      root: repoRoot,
+      port: 0,
+      writeDiscovery: false,
+      hubMode: false,
+      executor,
+      githubDeps,
+    });
+    handles.push(server);
+
+    const puppeteer = (await import(browserEnv!.puppeteerPath)).default;
+    const browser = await puppeteer.launch({
+      executablePath: browserEnv!.chromePath,
+      headless: browserEnv!.headless,
+      args: ["--no-sandbox", "--disable-setuid-sandbox"],
+    });
+    const pageErrors: string[] = [];
+    const page: Page = await browser.newPage();
+    try {
+      await page.setViewport({ width: 1360, height: 860 });
+      page.on("pageerror", (err) => { pageErrors.push(err instanceof Error ? err.message : String(err)); });
+
+      // Instrument fetch so we can verify suggest abort and late merge response isolation on task switch.
+      await page.evaluateOnNewDocument(() => {
+        const controls = window as unknown as {
+          __wbHoldSuggest: boolean;
+          __wbSuggestAborted: boolean;
+          __wbHoldMerge: boolean;
+          __wbMergeHeld: boolean;
+          __wbReleaseMerge?: () => void;
+        };
+        controls.__wbHoldSuggest = false;
+        controls.__wbSuggestAborted = false;
+        controls.__wbHoldMerge = false;
+        controls.__wbMergeHeld = false;
+        const originalFetch = window.fetch.bind(window);
+        window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+          const rawUrl = input instanceof Request ? input.url : input instanceof URL ? input.href : String(input);
+          const pathname = new URL(rawUrl, window.location.href).pathname;
+          if (controls.__wbHoldSuggest && pathname.endsWith("/deliver/suggest")) {
+            return await new Promise<Response>((_resolve, reject) => {
+              const onAbort = () => {
+                controls.__wbSuggestAborted = true;
+                reject(new DOMException("Aborted", "AbortError"));
+              };
+              if (init?.signal?.aborted) {
+                onAbort();
+              } else {
+                init?.signal?.addEventListener("abort", onAbort, { once: true });
+              }
+            });
+          }
+          if (controls.__wbHoldMerge && pathname.endsWith("/deliver/merge")) {
+            const response = await originalFetch(input, init);
+            controls.__wbMergeHeld = true;
+            await new Promise<void>((resolve) => {
+              controls.__wbReleaseMerge = () => resolve();
+            });
+            return response;
+          }
+          return originalFetch(input, init);
+        }) as typeof fetch;
+      });
+
+      await page.goto(server.url, { waitUntil: "networkidle0" });
+      await page.waitForSelector(`[data-testid="sidebar-task-${taskA.id}"]`, { timeout: 10_000 });
+      await page.click(`[data-testid="sidebar-task-${taskA.id}"]`);
+      await page.waitForSelector('[data-testid="delivery-bar-pr-btn"]', { visible: true, timeout: 10_000 });
+
+      // 1. Create PR fails first -> inline error inside dialog, form preserved -> retry succeeds!
+      await page.click('[data-testid="delivery-bar-pr-btn"]');
+      await page.waitForSelector('[data-testid="delivery-subject-input"]', { visible: true, timeout: 10_000 });
+      await page.click('[data-testid="delivery-subject-input"]', { count: 3 });
+      await page.type('[data-testid="delivery-subject-input"]', "feat: retryable PR title");
+      await page.click('[data-testid="deliver-confirm-btn"]');
+
+      await page.waitForSelector('[data-testid="delivery-submit-error"]', { visible: true, timeout: 10_000 });
+      expect(await page.$eval('[data-testid="delivery-submit-error"]', (el) => el.textContent ?? "")).toContain(
+        "simulated remote rate limit",
+      );
+      expect(
+        await page.$eval('[data-testid="delivery-subject-input"]', (el) => (el as HTMLInputElement).value),
+      ).toBe("feat: retryable PR title");
+
+      // Retry submit -> succeeds and focuses PR link!
+      await page.click('[data-testid="deliver-confirm-btn"]');
+      await page.waitForSelector('[data-testid="task-delivery-bar"][data-delivery-kind="pr_open"]', {
+        visible: true,
+        timeout: 10_000,
+      });
+      expect(await page.$eval('[data-testid="delivery-bar-pr-link"]', (el) => el.textContent ?? "")).toContain("查看 PR #12");
+      expect(await page.$('[data-testid="delivery-bar-pr-btn"]')).not.toBeNull();
+      expect(await page.$eval('[data-testid="delivery-bar-pr-btn"]', (el) => el.textContent ?? "")).toContain("更新 PR");
+      expect(await page.$('[data-testid="delivery-bar-sync-pr-btn"]')).not.toBeNull();
+      await page.waitForFunction(
+        () => document.activeElement?.getAttribute("data-testid") === "delivery-bar-pr-link",
+        { timeout: 5_000 },
+      );
+
+      // 2. Update PR + release local worktree -> keeps view + sync, removes update button.
+      fs.writeFileSync(path.join(wtA, "hello.ts"), "export const greeting = 'pr-v2';\n", "utf8");
+      await page.click('[data-testid="delivery-bar-pr-btn"]');
+      await page.waitForSelector('[data-testid="delivery-dialog"]', { visible: true, timeout: 10_000 });
+      expect(await page.$eval('[data-testid="deliver-confirm-btn"]', (el) => el.textContent ?? "")).toContain("确认推送并更新 PR");
+      await page.click('[data-testid="delivery-release-worktree-checkbox"]');
+      await page.click('[data-testid="deliver-confirm-btn"]');
+      await page.waitForSelector('[data-testid="delivery-dialog"]', { hidden: true, timeout: 10_000 });
+      expect(prEditCalls).toBe(1);
+      await page.waitForFunction(
+        () =>
+          document.querySelector('[data-testid="delivery-bar-pr-btn"]') === null &&
+          document.querySelector('[data-testid="delivery-bar-pr-link"]') !== null &&
+          document.querySelector('[data-testid="delivery-bar-sync-pr-btn"]') !== null,
+        { timeout: 10_000 },
+      );
+      await page.waitForFunction(
+        () => document.activeElement?.getAttribute("data-testid") === "delivery-bar-pr-link",
+        { timeout: 5_000 },
+      );
+
+      // 3. Sync PR state when remote is merged -> transitions to delivered_pr receipt and focuses PR link.
+      prState = "MERGED";
+      await page.focus('[data-testid="delivery-bar-sync-pr-btn"]');
+      await page.click('[data-testid="delivery-bar-sync-pr-btn"]');
+      await page.waitForSelector('[data-testid="task-delivery-bar"][data-delivery-kind="delivered_pr"]', {
+        visible: true,
+        timeout: 10_000,
+      });
+      expect(await page.$eval('[data-testid="delivery-bar-receipt"]', (el) => el.textContent ?? "")).toContain("PR #12 已合并");
+      expect(await page.$('[data-testid="delivery-bar-sync-pr-btn"]')).toBeNull();
+      await page.waitForFunction(
+        () => document.activeElement?.getAttribute("data-testid") === "delivery-bar-pr-link",
+        { timeout: 5_000 },
+      );
+
+      // 4. Task-switch isolation: uncommitted form & in-flight suggest are cleared/aborted on switch.
+      await page.click(`[data-testid="sidebar-task-${taskB.id}"]`);
+      await page.waitForSelector('[data-testid="delivery-bar-merge-btn"]', { visible: true, timeout: 10_000 });
+      await page.evaluate(() => {
+        (window as unknown as { __wbHoldSuggest: boolean }).__wbHoldSuggest = true;
+      });
+      await page.click('[data-testid="delivery-bar-merge-btn"]');
+      await page.waitForSelector('[data-testid="delivery-subject-input"]', { visible: true, timeout: 10_000 });
+      await page.click('[data-testid="delivery-subject-input"]', { count: 3 });
+      await page.type('[data-testid="delivery-subject-input"]', "未提交的任务 B 草稿");
+      await page.click('[data-testid="delivery-generate-btn"]');
+
+      // Switch to closed Task A while dialog & suggest are active.
+      // Invoke sidebar buttons directly because the open modal dialog backdrop intercepts pointer hits.
+      await page.evaluate(() => {
+        document.querySelector<HTMLElement>('[data-testid="sidebar-filter-closed"]')?.click();
+      });
+      await page.waitForSelector(`[data-testid="sidebar-task-${taskA.id}"]`, { timeout: 10_000 });
+      await page.evaluate((id) => {
+        document.querySelector<HTMLElement>(`[data-testid="sidebar-task-${id}"]`)?.click();
+      }, taskA.id);
+      await page.waitForSelector('[data-testid="delivery-dialog"]', { hidden: true, timeout: 10_000 });
+      expect(
+        await page.evaluate(() => (window as unknown as { __wbSuggestAborted: boolean }).__wbSuggestAborted),
+      ).toBe(true);
+
+      // Switch back to Task B: uncommitted draft was cleaned up.
+      await page.click('[data-testid="sidebar-filter-open"]');
+      await page.waitForSelector(`[data-testid="sidebar-task-${taskB.id}"]`, { timeout: 10_000 });
+      await page.click(`[data-testid="sidebar-task-${taskB.id}"]`);
+      await page.waitForSelector('[data-testid="delivery-bar-merge-btn"]', { visible: true, timeout: 10_000 });
+      await page.click('[data-testid="delivery-bar-merge-btn"]');
+      await page.waitForSelector('[data-testid="delivery-subject-input"]', { visible: true, timeout: 10_000 });
+      expect(
+        await page.$eval('[data-testid="delivery-subject-input"]', (el) => (el as HTMLInputElement).value),
+      ).not.toContain("未提交的任务 B 草稿");
+
+      // 5. Late merge response updates Task B's cache without disturbing Task A.
+      await page.evaluate(() => {
+        (window as unknown as { __wbHoldMerge: boolean }).__wbHoldMerge = true;
+      });
+      await page.click('[data-testid="deliver-confirm-btn"]');
+      await page.waitForFunction(
+        () => (window as unknown as { __wbMergeHeld: boolean }).__wbMergeHeld === true,
+        { timeout: 10_000 },
+      );
+
+      // Switch to Task A while Task B's merge response is still held.
+      await page.evaluate(() => {
+        document.querySelector<HTMLElement>('[data-testid="sidebar-filter-closed"]')?.click();
+      });
+      await page.waitForSelector(`[data-testid="sidebar-task-${taskA.id}"]`, { timeout: 10_000 });
+      await page.evaluate((id) => {
+        document.querySelector<HTMLElement>(`[data-testid="sidebar-task-${id}"]`)?.click();
+      }, taskA.id);
+      await page.waitForSelector('[data-testid="task-delivery-bar"][data-delivery-kind="delivered_pr"]', {
+        visible: true,
+        timeout: 10_000,
+      });
+
+      // Release Task B's merge response; Task A stays on delivered_pr, while Task B's cache receives its receipt.
+      await page.evaluate(() => {
+        (window as unknown as { __wbReleaseMerge?: () => void }).__wbReleaseMerge?.();
+      });
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(await page.$eval('[data-testid="task-delivery-bar"]', (el) => el.getAttribute("data-delivery-kind"))).toBe(
+        "delivered_pr",
+      );
+
+      await page.waitForSelector(`[data-testid="sidebar-task-${taskB.id}"]`, { timeout: 10_000 });
+      await page.click(`[data-testid="sidebar-task-${taskB.id}"]`);
+      await page.waitForSelector('[data-testid="task-delivery-bar"][data-delivery-kind="delivered_local"]', {
+        visible: true,
+        timeout: 10_000,
+      });
+      expect(fs.existsSync(path.join(repoRoot, "task-b.ts"))).toBe(true);
+      expect(pageErrors).toEqual([]);
+    } finally {
+      await page
+        .evaluate(() => {
+          (window as unknown as { __wbReleaseMerge?: () => void }).__wbReleaseMerge?.();
+        })
+        .catch(() => {});
       await browser.close();
     }
   }, 60_000);
