@@ -3,7 +3,6 @@ import type {
   AttachmentMeta,
   ModelTarget,
   TaskFileMention,
-  TaskInteractionMode,
 } from "../../core/types.ts";
 import { validatePlanQuote, type PlanQuoteValidation } from "../lib/planQuotes.ts";
 
@@ -14,7 +13,6 @@ export interface PlanQuoteDraft {
 
 export interface TaskComposerDraft {
   text: string;
-  mode: TaskInteractionMode;
   useWorktree: boolean;
   runnerOverride: ModelTarget | null;
   attachments: AttachmentMeta[];
@@ -25,7 +23,6 @@ export interface TaskComposerDraft {
 
 export const EMPTY_DRAFT: TaskComposerDraft = {
   text: "",
-  mode: "auto",
   useWorktree: true,
   runnerOverride: null,
   attachments: [],

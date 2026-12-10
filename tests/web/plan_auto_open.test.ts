@@ -2,7 +2,9 @@ import { describe, expect, test } from "bun:test";
 import {
   adoptPlanFallbackRun,
   evaluatePlanAutoOpen,
+  hasCoreSlashCommand,
   isPlanDispatchIntent,
+  togglePlanCommandPrefix,
   type PendingPlanRun,
   type PlanAutoOpenInput,
   type PlanRunRecord,
@@ -330,6 +332,25 @@ describe("plan dispatch intent", () => {
     expect(isPlanDispatchIntent({ mode: "plan", text: "/check" })).toBe(false);
     expect(isPlanDispatchIntent({ mode: "plan", text: "/compact" })).toBe(false);
     expect(isPlanDispatchIntent({ mode: "plan", text: "/planx 不是命令" })).toBe(true);
+  });
+
+  test("toggles /plan command prefix cleanly for Shift+Tab", () => {
+    expect(togglePlanCommandPrefix("")).toBe("/plan ");
+    expect(togglePlanCommandPrefix("/plan ")).toBe("");
+    expect(togglePlanCommandPrefix("/plan")).toBe("");
+    expect(togglePlanCommandPrefix("重构认证模块")).toBe("/plan 重构认证模块");
+    expect(togglePlanCommandPrefix("/plan 重构认证模块")).toBe("重构认证模块");
+    expect(togglePlanCommandPrefix("  /PLAN   重构认证模块")).toBe("重构认证模块");
+    expect(togglePlanCommandPrefix("/plan\n补充细节")).toBe("补充细节");
+  });
+
+  test("detects built-in core slash commands", () => {
+    expect(hasCoreSlashCommand("/plan 写方案")).toBe(true);
+    expect(hasCoreSlashCommand("/review")).toBe(true);
+    expect(hasCoreSlashCommand("/check")).toBe(true);
+    expect(hasCoreSlashCommand("/compact")).toBe(true);
+    expect(hasCoreSlashCommand("/planx 不是命令")).toBe(false);
+    expect(hasCoreSlashCommand("普通消息")).toBe(false);
   });
 });
 

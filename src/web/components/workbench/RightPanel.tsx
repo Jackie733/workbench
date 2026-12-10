@@ -14,6 +14,7 @@ import {
   RotateCcw,
   Trash2,
   X,
+  XCircle,
 } from "lucide-react";
 import { api } from "../../api.ts";
 import { resolveConversationTarget } from "../../../hub/routing.ts";
@@ -192,7 +193,29 @@ export function RightPanel({
     : null;
   const hasPlan = detail.planMarkdown !== null;
   const effectiveTab: RightPanelTab = rightTab === "plan" && !hasPlan && !editingPlan ? "diff" : rightTab;
-  const hasChanges = (diffData?.diffStats.filesChanged ?? detail.diffStats.filesChanged) > 0;
+  const diffStats = diffData?.diffStats ?? detail.diffStats;
+  const hasChanges = diffStats.filesChanged > 0;
+  const hasDiff = hasChanges || diffStats.additions > 0 || diffStats.deletions > 0;
+  const latestChecks = state.latestChecks ?? null;
+  const checksTabStatus = !latestChecks
+    ? "none"
+    : !latestChecks.allPassed
+      ? "failed"
+      : detail.checksStale
+        ? "stale"
+        : "passed";
+  const checksTabTitle = !latestChecks
+    ? "Checks"
+    : !latestChecks.allPassed
+      ? detail.checksStale
+        ? "Checks · 存在失败项（已过期）"
+        : "Checks · 存在失败项"
+      : detail.checksStale
+        ? "Checks · 已过期"
+        : "Checks · 已通过";
+  const diffTabTitle = hasDiff
+    ? `Diff（${diffStats.filesChanged} 个文件，+${diffStats.additions}${diffStats.deletions > 0 ? ` -${diffStats.deletions}` : ""}）`
+    : "Diff";
   const isClosed = state.status === "closed";
   const canDeliver = !isClosed && Boolean(state.worktree.path);
   const pr = state.delivery?.pr;
@@ -255,12 +278,34 @@ export function RightPanel({
       <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border/70 px-3">
         <Tabs value={effectiveTab} onValueChange={(v) => setRightTab(v as RightPanelTab)}>
           <TabsList size="sm" variant="default">
-            <TabsTab value="diff" data-testid="right-tab-diff" className="text-xs">
+            <TabsTab value="diff" data-testid="right-tab-diff" title={diffTabTitle} className="text-xs">
               <FileDiff className="size-3.5" />
               <span>Diff</span>
+              {hasChanges && (
+                <span
+                  data-testid="right-tab-diff-count"
+                  className="font-mono text-[10px] tabular-nums text-muted-foreground"
+                >
+                  {diffStats.filesChanged}
+                </span>
+              )}
             </TabsTab>
-            <TabsTab value="checks" data-testid="right-tab-checks" className="text-xs">
-              <CheckCircle2 className="size-3.5" />
+            <TabsTab
+              value="checks"
+              data-testid="right-tab-checks"
+              data-checks-status={checksTabStatus}
+              title={checksTabTitle}
+              className="text-xs"
+            >
+              {checksTabStatus === "failed" ? (
+                <XCircle className="size-3.5 text-red-500 opacity-100" />
+              ) : checksTabStatus === "stale" ? (
+                <CheckCircle2 className="size-3.5 text-amber-500 opacity-100" />
+              ) : checksTabStatus === "passed" ? (
+                <CheckCircle2 className="size-3.5 text-emerald-500 opacity-100" />
+              ) : (
+                <CheckCircle2 className="size-3.5" />
+              )}
               <span>Checks</span>
             </TabsTab>
             {(hasPlan || editingPlan) && (

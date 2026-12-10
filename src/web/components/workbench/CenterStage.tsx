@@ -340,60 +340,62 @@ export function CenterStage({ delivery }: { delivery: WorkspaceDeliveryControlle
           )}
         </div>
 
-        {/* Right Header Pills (trigger the default-collapsed RightPanel) */}
+        {/* Right Header Pills: collapsed projection of RightPanel signals */}
         <div className="flex shrink-0 items-center gap-1.5">
           {detail && (
             <>
-              <Button
-                type="button"
-                size="xs"
-                variant={hasDiff ? "outline" : "ghost"}
-                data-testid="header-diff-pill"
-                onClick={() => openRightPanelTab("diff")}
-              >
-                <FileDiff className="size-3.5" />
-                {hasDiff ? (
-                  <span className="font-mono text-[11px] tabular-nums">
-                    <span className="text-emerald-600 dark:text-emerald-400">+{diffStats.additions}</span>
-                    {diffStats.deletions > 0 && (
-                      <span className="ml-1 text-red-500 dark:text-red-400">-{diffStats.deletions}</span>
-                    )}
-                  </span>
-                ) : (
-                  <span>Diff</span>
-                )}
-              </Button>
-
-              {latestChecks && (
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="outline"
-                  data-testid="header-checks-pill"
-                  onClick={() => openRightPanelTab("checks")}
-                >
-                  {latestChecks.allPassed ? (
-                    <CheckCircle2 className="size-3.5 text-emerald-500" />
-                  ) : (
-                    <XCircle className="size-3.5 text-red-500" />
+              {!rightPanelOpen && (
+                <>
+                  {hasDiff && (
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      data-testid="header-diff-pill"
+                      onClick={() => openRightPanelTab("diff")}
+                    >
+                      <FileDiff className="size-3.5" />
+                      <span className="font-mono text-[11px] tabular-nums">
+                        <span className="text-emerald-600 dark:text-emerald-400">+{diffStats.additions}</span>
+                        {diffStats.deletions > 0 && (
+                          <span className="ml-1 text-red-500 dark:text-red-400">-{diffStats.deletions}</span>
+                        )}
+                      </span>
+                    </Button>
                   )}
-                  <span className={detail.checksStale ? "text-amber-600 dark:text-amber-400" : ""}>
-                    Checks{detail.checksStale ? " · 已过期" : ""}
-                  </span>
-                </Button>
-              )}
 
-              {hasPlan && (
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="outline"
-                  data-testid="header-plan-pill"
-                  onClick={() => openRightPanelTab("plan")}
-                >
-                  <FileText className="size-3.5" />
-                  <span>Plan</span>
-                </Button>
+                  {latestChecks && (
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      data-testid="header-checks-pill"
+                      onClick={() => openRightPanelTab("checks")}
+                    >
+                      {latestChecks.allPassed ? (
+                        <CheckCircle2 className="size-3.5 text-emerald-500" />
+                      ) : (
+                        <XCircle className="size-3.5 text-red-500" />
+                      )}
+                      <span className={detail.checksStale ? "text-amber-600 dark:text-amber-400" : ""}>
+                        Checks{detail.checksStale ? " · 已过期" : ""}
+                      </span>
+                    </Button>
+                  )}
+
+                  {hasPlan && (
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      data-testid="header-plan-pill"
+                      onClick={() => openRightPanelTab("plan")}
+                    >
+                      <FileText className="size-3.5" />
+                      <span>Plan</span>
+                    </Button>
+                  )}
+                </>
               )}
 
               <Button
@@ -464,7 +466,6 @@ export function CenterStage({ delivery }: { delivery: WorkspaceDeliveryControlle
           <Composer
             projectId={activeProjectId}
             taskId={selectedTaskId}
-            taskMode={detail?.state.mode ?? "auto"}
             planMarkdown={detail ? detail.planMarkdown : undefined}
             taskRuns={detail?.state.runs ?? []}
             taskClosed={detail?.state.status === "closed"}

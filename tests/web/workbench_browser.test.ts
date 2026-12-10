@@ -1320,7 +1320,8 @@ describe("Workbench v7 Browser E2E", () => {
       await page.goto(server.url, { waitUntil: "networkidle0" });
       await page.waitForSelector('[data-testid="wb-sidebar"]');
       await page.click(`[data-testid="sidebar-task-${task.id}"]`);
-      await page.waitForSelector('[data-testid="header-diff-pill"]');
+      await page.waitForSelector('[data-testid="toggle-right-panel-btn"]');
+      expect(await page.$('[data-testid="header-diff-pill"]')).toBeNull();
 
       // Dispatch a turn through the same API path the composer uses; the mock
       // driver writes live-1, then parks on the second-write gate mid-run.
@@ -1339,7 +1340,7 @@ describe("Workbench v7 Browser E2E", () => {
       expect(fs.readFileSync(helloPath, "utf8")).toContain("live-1");
 
       // Open the Diff panel mid-run and see the first edit.
-      await page.click('[data-testid="header-diff-pill"]');
+      await page.click('[data-testid="toggle-right-panel-btn"]');
       await page.waitForFunction(
         () => document.querySelector('[data-testid="task-diff-patch"]')?.textContent?.includes("live-1"),
         { timeout: 10_000 },
@@ -1450,9 +1451,9 @@ describe("Workbench v7 Browser E2E", () => {
       await page.goto(server.url, { waitUntil: "networkidle0" });
       await page.waitForSelector('[data-testid="wb-sidebar"]');
       await page.click(`[data-testid="sidebar-task-${task.id}"]`);
-      await page.waitForSelector('[data-testid="header-diff-pill"]');
-      // 尚未 dispatch 时没有改动，顶栏只显示 Diff。
-      expect(await page.$eval('[data-testid="header-diff-pill"]', (el: Element) => el.textContent ?? "")).toContain("Diff");
+      await page.waitForSelector('[data-testid="toggle-right-panel-btn"]');
+      // 尚未 dispatch 时没有改动，顶栏不显示空的 Diff 胶囊。
+      expect(await page.$('[data-testid="header-diff-pill"]')).toBeNull();
 
       const dispatch = await fetch(`${server.url}/api/tasks/${task.id}/turns`, {
         method: "POST",
@@ -1468,25 +1469,31 @@ describe("Workbench v7 Browser E2E", () => {
       }
       expect(fs.readFileSync(helloPath, "utf8")).toContain("silent-1");
 
-      // 打开 Diff 面板：面板内容与顶栏统计都应跟上第一次静默写入（+1 -1）。
-      await page.click('[data-testid="header-diff-pill"]');
+      // 打开 Diff 面板：面板内容与工具栏统计都应跟上第一次静默写入（+1 -1），且展开时隐藏顶栏胶囊。
+      await page.click('[data-testid="toggle-right-panel-btn"]');
       await page.waitForFunction(
         () => document.querySelector('[data-testid="task-diff-patch"]')?.textContent?.includes("silent-1"),
         { timeout: 10_000 },
       );
+      expect(await page.$('[data-testid="header-diff-pill"]')).toBeNull();
       await page.waitForFunction(
-        () => (document.querySelector('[data-testid="header-diff-pill"]')?.textContent ?? "").includes("+1"),
+        () => (document.querySelector(".task-diff-stats")?.textContent ?? "").includes("+1"),
         { timeout: 10_000 },
       );
 
       // 第二次静默写入落在门控内、运行未结束、也无任何工具事件：
-      // 面板与顶栏只能靠运行期轮询同步更新到新统计（+5 -1）。
+      // 面板只能靠运行期轮询同步更新到新统计（+5 -1）；收起面板后顶栏胶囊同步展示最新统计。
       releaseSecondWrite();
       await page.waitForFunction(
         () =>
           (document.querySelector('[data-testid="task-diff-patch"]')?.textContent ?? "").includes("silent-2") &&
-          (document.querySelector('[data-testid="header-diff-pill"]')?.textContent ?? "").includes("+5") &&
-          !(document.querySelector('[data-testid="header-diff-pill"]')?.textContent ?? "").includes("+1"),
+          (document.querySelector(".task-diff-stats")?.textContent ?? "").includes("+5") &&
+          !(document.querySelector(".task-diff-stats")?.textContent ?? "").includes("+1"),
+        { timeout: 10_000 },
+      );
+      await page.click('[data-testid="toggle-right-panel-btn"]');
+      await page.waitForFunction(
+        () => (document.querySelector('[data-testid="header-diff-pill"]')?.textContent ?? "").includes("+5"),
         { timeout: 10_000 },
       );
       expect(getTask(repoRoot, task.id).state.runs.at(-1)?.status).toBe("running");
@@ -2862,6 +2869,35 @@ describe("Workbench v7 Browser E2E", () => {
       // Project Alpha starts from the installed CLI default before anything was remembered.
       await modelButtonShows("codex/gpt-6.2-sol");
 
+      // Auto/Plan toggle is removed; model + effort controls sit in the right action group next to Send.
+      expect(await page.$('[data-testid="composer-mode-toggle"]')).toBeNull();
+      const rightGroupLayout = await page.evaluate(() => {
+        const endGroup = document.querySelector('[data-slot="composer-action-group"][data-align="end"]');
+        const modelBtn = document.querySelector('[data-testid="composer-model-btn"]');
+        const effortBtn = document.querySelector('[data-testid="composer-effort-btn"]');
+        const sendBtn = document.querySelector('[data-testid="composer-send-btn"]');
+        if (!endGroup || !modelBtn || !effortBtn || !sendBtn) return null;
+        const m = modelBtn.getBoundingClientRect();
+        const e = effortBtn.getBoundingClientRect();
+        const s = sendBtn.getBoundingClientRect();
+        return {
+          inEndGroup: endGroup.contains(modelBtn) && endGroup.contains(effortBtn) && endGroup.contains(sendBtn),
+          ordered: m.right <= e.left + 1 && e.right <= s.left + 1,
+        };
+      });
+      expect(rightGroupLayout).toEqual({ inEndGroup: true, ordered: true });
+
+      // Shift+Tab toggles the /plan prefix directly in the composer input.
+      await page.focus('[data-testid="composer-input"]');
+      await page.keyboard.down("Shift");
+      await page.keyboard.press("Tab");
+      await page.keyboard.up("Shift");
+      expect(await page.$eval('[data-testid="composer-input"]', (el: Element) => (el as HTMLTextAreaElement).value)).toBe("/plan ");
+      await page.keyboard.down("Shift");
+      await page.keyboard.press("Tab");
+      await page.keyboard.up("Shift");
+      expect(await page.$eval('[data-testid="composer-input"]', (el: Element) => (el as HTMLTextAreaElement).value)).toBe("");
+
       // Explicitly pick AGY + neon and an xhigh thinking depth on the blank canvas.
       await page.click('[data-testid="composer-model-btn"]');
       await page.waitForSelector('[data-testid="composer-model-search"]');
@@ -3065,8 +3101,8 @@ describe("Workbench v7 Browser E2E", () => {
       await page.waitForSelector('[data-testid="live-run-stream"]');
       const emit = await stream.promise;
       emit("开始输出。\n\n");
-      await page.click('[data-testid="header-diff-pill"]');
-      await page.click('[data-testid="right-tab-plan"]');
+      await page.waitForSelector('[data-testid="header-plan-pill"]');
+      await page.click('[data-testid="header-plan-pill"]');
       const preview = '[data-testid="plan-document-preview"]';
       const quoteButton = '[data-testid="plan-quote-add-btn"]';
       const planViewport = '#wb-right-panel [data-slot="scroll-area-viewport"]';
@@ -3259,9 +3295,8 @@ describe("Workbench v7 Browser E2E", () => {
 
       await page.goto(server.url, { waitUntil: "networkidle0" });
       await page.click(`[data-testid="sidebar-task-${task.id}"]`);
-      await page.waitForSelector('[data-testid="header-diff-pill"]');
-      await page.click('[data-testid="header-diff-pill"]');
-      await page.click('[data-testid="right-tab-plan"]');
+      await page.waitForSelector('[data-testid="header-plan-pill"]');
+      await page.click('[data-testid="header-plan-pill"]');
       await page.waitForFunction(
         (m: string) => (document.querySelector('[data-testid="plan-document-preview"]')?.textContent ?? "").includes(m),
         { timeout: 10_000 },
@@ -3674,10 +3709,14 @@ describe("Workbench v7 Browser E2E", () => {
       expect(await page.$eval("#wb-right-panel", (panel) => [panel.hasAttribute("inert"), panel.getBoundingClientRect().width]))
         .toEqual([true, 0]);
 
-      // Compose a new task in Plan mode and send it.
-      await page.click('[data-testid="composer-mode-toggle"]');
+      // Compose a new task with /plan (via Shift+Tab shortcut) and send it.
+      expect(await page.$('[data-testid="composer-mode-toggle"]')).toBeNull();
+      await page.focus('[data-testid="composer-input"]');
+      await page.keyboard.down("Shift");
+      await page.keyboard.press("Tab");
+      await page.keyboard.up("Shift");
       await page.waitForFunction(
-        () => document.querySelector('[data-testid="composer-mode-toggle"]')?.textContent?.trim() === "Plan",
+        () => (document.querySelector<HTMLTextAreaElement>('[data-testid="composer-input"]')?.value ?? "") === "/plan ",
       );
       await page.type('[data-testid="composer-input"]', "分析需求并写技术方案");
       await page.click('[data-testid="composer-send-btn"]');
@@ -3812,12 +3851,8 @@ describe("Workbench v7 Browser E2E", () => {
       await page.waitForSelector('[data-testid="new-task-canvas"]');
       expect(await page.$eval("#wb-right-panel", (panel) => panel.hasAttribute("inert"))).toBe(true);
 
-      // Compose a new Plan task; the mock writes plan.md and exits immediately.
-      await page.click('[data-testid="composer-mode-toggle"]');
-      await page.waitForFunction(
-        () => document.querySelector('[data-testid="composer-mode-toggle"]')?.textContent?.trim() === "Plan",
-      );
-      await page.type('[data-testid="composer-input"]', "分析需求并写技术方案");
+      // Compose a new Plan task via /plan; the mock writes plan.md and exits immediately.
+      await page.type('[data-testid="composer-input"]', "/plan 分析需求并写技术方案");
       await page.click('[data-testid="composer-send-btn"]');
 
       // Wait for the Plan run itself to end before any task detail response is
@@ -4020,11 +4055,7 @@ describe("Workbench v7 Browser E2E", () => {
       await page.waitForSelector('[data-testid="new-task-canvas"]');
       expect(await page.$eval("#wb-right-panel", (panel) => panel.hasAttribute("inert"))).toBe(true);
 
-      await page.click('[data-testid="composer-mode-toggle"]');
-      await page.waitForFunction(
-        () => document.querySelector('[data-testid="composer-mode-toggle"]')?.textContent?.trim() === "Plan",
-      );
-      await page.type('[data-testid="composer-input"]', "分析需求并写技术方案");
+      await page.type('[data-testid="composer-input"]', "/plan 分析需求并写技术方案");
       await page.click('[data-testid="composer-send-btn"]');
 
       // The original handshake failure and the successful fallback both end
@@ -4172,10 +4203,10 @@ describe("Workbench v7 Browser E2E", () => {
       await page.goto(server.url, { waitUntil: "networkidle0" });
       await page.waitForSelector(`[data-testid="sidebar-task-${task.id}"]`, { timeout: 10_000 });
       await page.click(`[data-testid="sidebar-task-${task.id}"]`);
-      await page.waitForSelector('[data-testid="header-diff-pill"]', { timeout: 10_000 });
+      await page.waitForSelector('[data-testid="toggle-right-panel-btn"]', { timeout: 10_000 });
       expect(await page.$eval("#wb-right-panel", (panel) => panel.hasAttribute("inert"))).toBe(true);
 
-      await page.type('[data-testid="composer-input"]', "更新已有任务的技术方案");
+      await page.type('[data-testid="composer-input"]', "/plan 更新已有任务的技术方案");
       await page.click('[data-testid="composer-send-btn"]');
 
       // The run writes plan.md mid-run; the header pill appears, but the held
@@ -4335,10 +4366,10 @@ describe("Workbench v7 Browser E2E", () => {
       await page.waitForSelector(`[data-testid="sidebar-task-${planTask.id}"]`, { timeout: 10_000 });
       await page.waitForSelector(`[data-testid="sidebar-task-${otherTask.id}"]`, { timeout: 10_000 });
       await page.click(`[data-testid="sidebar-task-${planTask.id}"]`);
-      await page.waitForSelector('[data-testid="header-diff-pill"]', { timeout: 10_000 });
+      await page.waitForSelector('[data-testid="toggle-right-panel-btn"]', { timeout: 10_000 });
       expect(await page.$eval("#wb-right-panel", (panel) => panel.hasAttribute("inert"))).toBe(true);
 
-      await page.type('[data-testid="composer-input"]', "更新已有任务的技术方案");
+      await page.type('[data-testid="composer-input"]', "/plan 更新已有任务的技术方案");
       await page.click('[data-testid="composer-send-btn"]');
       if (navigate === "before") {
         await page.waitForFunction(
@@ -4709,11 +4740,12 @@ describe("Workbench v7 Browser E2E", () => {
       await page.setViewport({ width: 1360, height: 860 });
       page.on("pageerror", (err) => { pageErrors.push(err instanceof Error ? err.message : String(err)); });
 
-      // 1. No code changes -> delivery bar hidden.
+      // 1. No code changes -> delivery bar and empty diff header pill both hidden.
       await page.goto(server.url, { waitUntil: "networkidle0" });
       await page.waitForSelector(`[data-testid="sidebar-task-${task.id}"]`, { timeout: 10_000 });
       await page.click(`[data-testid="sidebar-task-${task.id}"]`);
-      await page.waitForSelector('[data-testid="header-diff-pill"]', { timeout: 10_000 });
+      await page.waitForSelector('[data-testid="toggle-right-panel-btn"]', { timeout: 10_000 });
+      expect(await page.$('[data-testid="header-diff-pill"]')).toBeNull();
       expect(await page.$('[data-testid="task-delivery-bar"]')).toBeNull();
 
       // 2. Changes without review (local-only repo, derivedStatus === ready_to_deliver) -> "待交付" + "未审核", local merge primary, no PR button.
@@ -4787,7 +4819,9 @@ describe("Workbench v7 Browser E2E", () => {
       await page.waitForSelector('[data-testid="delivery-dialog"]', { hidden: true, timeout: 10_000 });
 
       // 4. Fingerprint change immediately withdraws "审核通过" when diff refreshes.
+      // Opening the right panel hides the collapsed header pills and surfaces signals in the panel tabs.
       fs.writeFileSync(path.join(wtPath, "hello.ts"), "export const greeting = 'signal-2-changed';\n", "utf8");
+      expect(await page.$('[data-testid="header-checks-pill"]')).not.toBeNull();
       await page.click('[data-testid="header-diff-pill"]');
       await page.waitForFunction(
         () => {
@@ -4796,7 +4830,14 @@ describe("Workbench v7 Browser E2E", () => {
         },
         { timeout: 10_000 },
       );
+      expect(await page.$('[data-testid="header-diff-pill"]')).toBeNull();
+      expect(await page.$('[data-testid="header-checks-pill"]')).toBeNull();
+      expect(await page.$eval('[data-testid="right-tab-diff-count"]', (el) => el.textContent?.trim())).toBe("1");
+      expect(await page.$eval('[data-testid="right-tab-checks"]', (el) => el.getAttribute("data-checks-status"))).toBe("failed");
+      await page.waitForFunction(() => document.getElementById("wb-right-panel")!.getAnimations().length === 0);
       await page.click('[data-testid="toggle-right-panel-btn"]');
+      await page.waitForSelector('[data-testid="header-diff-pill"]', { timeout: 5_000 });
+      expect(await page.$('[data-testid="header-checks-pill"]')).not.toBeNull();
 
       // 5. Block review finding on current fingerprint -> shows "审核有阻塞发现", dialog still allows confirm.
       const diffV2 = await getTaskDiff(repoRoot, task.id);

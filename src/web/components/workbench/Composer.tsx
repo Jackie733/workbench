@@ -19,7 +19,6 @@ import {
   type PendingElicitationItem,
   type QueuedTurn,
   type ReasoningEffort,
-  type TaskInteractionMode,
   type AgentRunRecord,
 } from "../../../core/types.ts";
 import { resolveConversationTarget } from "../../../hub/routing.ts";
@@ -31,7 +30,11 @@ import {
   resolveRememberedModelTarget,
 } from "../../lib/models.ts";
 import { resolveModelVendor } from "../../lib/modelVendor.ts";
-import { isPlanDispatchIntent } from "../../lib/planAutoOpen.ts";
+import {
+  hasCoreSlashCommand,
+  isPlanDispatchIntent,
+  togglePlanCommandPrefix,
+} from "../../lib/planAutoOpen.ts";
 import { invalidateProjectTasks, useHubStateQuery, useProjectQuery, useTaskFilesQuery } from "../../queries.ts";
 import { getIncompatibleSlashCommand, serializePlanQuotes } from "../../lib/planQuotes.ts";
 import { EMPTY_DRAFT, useDraftStore, type ClearAfterSendSnapshot } from "../../stores/draftStore.ts";
@@ -83,7 +86,6 @@ const CORE_SLASH_COMMANDS: SlashEntry[] = [
 export function Composer({
   projectId,
   taskId,
-  taskMode,
   planMarkdown,
   taskRuns,
   taskClosed,
@@ -94,7 +96,6 @@ export function Composer({
 }: {
   projectId: string | null;
   taskId: string | null;
-  taskMode: TaskInteractionMode;
   /**
    * Current plan.md, captured before dispatch as the next Plan run's baseline.
    * `undefined` means the task detail has not loaded yet, so no reliable
@@ -156,16 +157,15 @@ export function Composer({
     );
   }, [mentionQuery, menuIdx]);
 
-  const effectiveMode: TaskInteractionMode = taskId ? taskMode : draft.mode;
   const isRunning = Boolean(activeRun && activeRun.status === "running");
   const isBusy = isRunning || taskBusy;
   const canSteer = Boolean(
     activeRun && isRunning
     && activeRun.capabilities?.steerMode && activeRun.capabilities.steerMode !== "none"
-    // One-shot runs (e.g. delivery summarize) are read-only and never persist a
-    // reply, so steering them would silently lose the user's request; queue instead.
-    && (activeRun.action === "turn" || activeRun.action === "plan")
-    && (activeRun.action === "plan") === (effectiveMode === "plan"),
+    // One-shot runs (e.g. delivery summarize) and read-only plan runs cannot
+    // receive an auto-mode steer, and explicit slash commands always queue.
+    && activeRun.action === "turn"
+    && !hasCoreSlashCommand(draft.text),
   );
 
   const { data: filesData } = useTaskFilesQuery(projectId, taskId, mentionQuery ?? "", mentionQuery !== null && Boolean(taskId));
@@ -213,12 +213,21 @@ export function Composer({
     }
   };
 
-  const handleModeChange = async (next: TaskInteractionMode) => {
-    patchDraft(draftKey, { mode: next });
-    if (taskId) {
-      await api.updateTask(taskId, { mode: next }, projectId).catch(() => {});
-      invalidateProjectTasks(projectId, taskId);
-    }
+  const handleTogglePlanPrefix = () => {
+    if (taskClosed) return;
+    const inputEl = document.getElementById("wb-composer-input") as HTMLTextAreaElement | null;
+    const prevText = draft.text;
+    const nextText = togglePlanCommandPrefix(prevText);
+    const prevPos = inputEl?.selectionEnd ?? prevText.length;
+    const nextPos = Math.max(0, Math.min(nextText.length, prevPos + (nextText.length - prevText.length)));
+    patchDraft(draftKey, { text: nextText });
+    setSlashQuery(null);
+    window.requestAnimationFrame(() => {
+      const el = document.getElementById("wb-composer-input") as HTMLTextAreaElement | null;
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(nextPos, nextPos);
+    });
   };
 
   const submitMessage = async (opts: { dispatch?: "send" | "steer" | "queue"; stayNewAfterCreate?: boolean } = {}) => {
@@ -234,7 +243,7 @@ export function Composer({
       return;
     }
     const text = serializePlanQuotes(userText, planQuotes);
-    const planIntent = isPlanDispatchIntent({ mode: effectiveMode, text });
+    const planIntent = isPlanDispatchIntent({ mode: "auto", text });
     const clearSnapshot: ClearAfterSendSnapshot = {
       text: draft.text,
       attachmentIds: draft.attachments.map((a) => a.id),
@@ -249,7 +258,7 @@ export function Composer({
         const res = await api.createTask(
           {
             initialPrompt: text,
-            mode: draft.mode,
+            mode: "auto",
             useWorktree: draft.useWorktree,
             stagedAttachmentIds,
             mentions: draft.mentions,
@@ -292,7 +301,7 @@ export function Composer({
           taskId,
           {
             text,
-            mode: effectiveMode,
+            mode: "auto",
             stagedAttachmentIds,
             mentions: draft.mentions,
             runnerOverride: draft.runnerOverride ?? undefined,
@@ -505,9 +514,7 @@ export function Composer({
                     : `输入下一条指令（Enter 加入待发队列）${fileMentionHint}...`
                   : isBusy
                     ? `后台处理中，输入下一条指令将加入待发队列${fileMentionHint}...`
-                  : effectiveMode === "plan"
-                    ? `Plan：源码只读，可写 plan.md（Shift+Tab 切回 Auto）${fileMentionHint}...`
-                    : `描述需求、问题，或输入 /plan /review /check${fileMentionHint}...`
+                    : `描述需求、问题，或输入 /plan（Shift+Tab）、/review、/check${fileMentionHint}...`
             }
             className="text-[14px] leading-relaxed"
             onPaste={(e) => {
@@ -528,7 +535,7 @@ export function Composer({
             onKeyDown={(e) => {
               if (e.key === "Tab" && e.shiftKey) {
                 e.preventDefault();
-                void handleModeChange(effectiveMode === "plan" ? "auto" : "plan");
+                handleTogglePlanPrefix();
                 return;
               }
               if (slashQuery !== null && slashItems.length > 0) {
@@ -616,20 +623,29 @@ export function Composer({
                 {uploading ? <Spinner className="size-3.5" /> : <Paperclip className="size-3.5" />}
               </Button>
 
-              {/* 1. Auto / Plan Mode Pill */}
-              <Button
-                type="button"
-                size="xs"
-                variant={effectiveMode === "plan" ? "secondary" : "ghost"}
-                data-testid="composer-mode-toggle"
-                title="切换 Auto / Plan（Plan 源码只读，Shift+Tab）"
-                onClick={() => void handleModeChange(effectiveMode === "plan" ? "auto" : "plan")}
-                className={effectiveMode === "plan" ? "text-info-foreground" : "text-muted-foreground"}
-              >
-                {effectiveMode === "plan" ? "Plan" : "Auto"}
-              </Button>
+              {/* New-task Worktree Toggle */}
+              {!taskId && (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  title="是否为新任务分配独立 Git Worktree 沙箱"
+                  onClick={() => patchDraft(draftKey, { useWorktree: !draft.useWorktree })}
+                  className={
+                    draft.useWorktree
+                      ? "text-emerald-700 hover:bg-emerald-500/10 dark:text-emerald-400"
+                      : "text-muted-foreground"
+                  }
+                >
+                  <GitBranch className="size-3.5" />
+                  <span>{draft.useWorktree ? "Worktree" : "主目录"}</span>
+                </Button>
+              )}
+            </ComposerActionGroup>
 
-              {/* 2. Searchable Model Picker (coss Popover + ModelPickerMenu) */}
+            {/* Right Action Group: Model + Effort + Send / Stop / Steer+Queue */}
+            <ComposerActionGroup align="end" className="shrink flex-wrap justify-end gap-1.5">
+              {/* Searchable Model Picker (coss Popover + ModelPickerMenu) */}
               <Popover open={modelPopoverOpen} onOpenChange={setModelPopoverOpen}>
                 <PopoverTrigger
                   render={
@@ -647,7 +663,7 @@ export function Composer({
                   }
                 />
                 <PopoverPopup
-                  align="start"
+                  align="end"
                   side="top"
                   sideOffset={6}
                   className="w-[min(360px,calc(100vw-2rem))] overflow-hidden rounded-xl p-0"
@@ -694,7 +710,7 @@ export function Composer({
                       </Button>
                     }
                   />
-                  <MenuPopup align="start" side="top" sideOffset={6} className="min-w-40">
+                  <MenuPopup align="end" side="top" sideOffset={6} className="min-w-40">
                     <MenuItem
                       nativeButton
                       onClick={() => {
@@ -727,29 +743,6 @@ export function Composer({
                   </MenuPopup>
                 </Menu>
               )}
-
-              {/* New-task Worktree Toggle */}
-              {!taskId && (
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="ghost"
-                  title="是否为新任务分配独立 Git Worktree 沙箱"
-                  onClick={() => patchDraft(draftKey, { useWorktree: !draft.useWorktree })}
-                  className={
-                    draft.useWorktree
-                      ? "text-emerald-700 hover:bg-emerald-500/10 dark:text-emerald-400"
-                      : "text-muted-foreground"
-                  }
-                >
-                  <GitBranch className="size-3.5" />
-                  <span>{draft.useWorktree ? "Worktree" : "主目录"}</span>
-                </Button>
-              )}
-            </ComposerActionGroup>
-
-            {/* Right Action Group: Send / Stop / Steer+Queue */}
-            <ComposerActionGroup align="end" className="gap-1.5">
               {isBusy && draft.text.trim() ? (
                 <>
                   {canSteer && (
