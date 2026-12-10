@@ -183,49 +183,65 @@ export function MessageFeed({
         >
         {messages.map((msg) => {
           if (msg.role === "user") {
+            const imageAttachments = (msg.attachments ?? []).filter((a) => a.mimeType.startsWith("image/"));
+            const fileAttachments = (msg.attachments ?? []).filter((a) => !a.mimeType.startsWith("image/"));
+            const hasBadges = Boolean(msg.slashCommand || msg.skillName || msg.mode === "plan");
+            const hasMentions = Boolean(msg.mentions && msg.mentions.length > 0);
+            const hasBubbleContent = Boolean(hasBadges || msg.text || hasMentions || fileAttachments.length > 0);
             return (
               <div key={msg.id} className="flex justify-end" data-testid={`msg-user-${msg.id}`}>
-                <div className="max-w-[85%] rounded-2xl border border-border/60 bg-muted/75 px-4 py-2.5 text-[14px] leading-relaxed text-foreground">
-                  {(msg.slashCommand || msg.skillName || msg.mode === "plan") && (
-                    <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
-                      {msg.slashCommand && (
-                        <Badge size="sm" variant="secondary">
-                          /{msg.slashCommand}
-                        </Badge>
-                      )}
-                      {msg.skillName && (
-                        <Badge size="sm" variant="info">
-                          skill:{msg.skillName}
-                        </Badge>
-                      )}
-                      {msg.mode === "plan" && !msg.slashCommand && (
-                        <Badge size="sm" variant="secondary">
-                          Plan
-                        </Badge>
-                      )}
-                    </div>
+                <div className="flex max-w-[85%] flex-col items-end gap-1.5">
+                  {imageAttachments.length > 0 && (
+                    <AttachmentPreview
+                      attachments={imageAttachments}
+                      urlFor={(id) => taskAttachmentUrl(taskId, id, projectId)}
+                      align="end"
+                    />
                   )}
-                  <div className="whitespace-pre-wrap break-words">{msg.text}</div>
-                  {((msg.mentions && msg.mentions.length > 0) || (msg.attachments && msg.attachments.length > 0)) && (
-                    <div className="mt-2 flex flex-col gap-1.5">
-                      {msg.mentions && msg.mentions.length > 0 && (
-                        <div className="flex flex-wrap gap-1.5">
-                          {msg.mentions.map((m) => (
-                            <Badge key={`${m.path}:${m.startLine ?? ""}`} variant="outline" size="sm" className="font-mono">
-                              <FileCode2 className="size-3" />
-                              <span>
-                                {m.path}
-                                {m.startLine ? `:${m.startLine}` : ""}
-                              </span>
+                  {hasBubbleContent && (
+                    <div className="rounded-2xl border border-border/60 bg-muted/75 px-4 py-2.5 text-[14px] leading-relaxed text-foreground">
+                      {hasBadges && (
+                        <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
+                          {msg.slashCommand && (
+                            <Badge size="sm" variant="secondary">
+                              /{msg.slashCommand}
                             </Badge>
-                          ))}
+                          )}
+                          {msg.skillName && (
+                            <Badge size="sm" variant="info">
+                              skill:{msg.skillName}
+                            </Badge>
+                          )}
+                          {msg.mode === "plan" && !msg.slashCommand && (
+                            <Badge size="sm" variant="secondary">
+                              Plan
+                            </Badge>
+                          )}
                         </div>
                       )}
-                      {msg.attachments && msg.attachments.length > 0 && (
-                        <AttachmentPreview
-                          attachments={msg.attachments}
-                          urlFor={(id) => taskAttachmentUrl(taskId, id, projectId)}
-                        />
+                      {msg.text && <div className="whitespace-pre-wrap break-words">{msg.text}</div>}
+                      {(hasMentions || fileAttachments.length > 0) && (
+                        <div className={`${msg.text || hasBadges ? "mt-2" : ""} flex flex-col gap-1.5`}>
+                          {hasMentions && (
+                            <div className="flex flex-wrap gap-1.5">
+                              {msg.mentions!.map((m) => (
+                                <Badge key={`${m.path}:${m.startLine ?? ""}`} variant="outline" size="sm" className="font-mono">
+                                  <FileCode2 className="size-3" />
+                                  <span>
+                                    {m.path}
+                                    {m.startLine ? `:${m.startLine}` : ""}
+                                  </span>
+                                </Badge>
+                              ))}
+                            </div>
+                          )}
+                          {fileAttachments.length > 0 && (
+                            <AttachmentPreview
+                              attachments={fileAttachments}
+                              urlFor={(id) => taskAttachmentUrl(taskId, id, projectId)}
+                            />
+                          )}
+                        </div>
                       )}
                     </div>
                   )}

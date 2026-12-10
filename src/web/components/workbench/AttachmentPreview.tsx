@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState, type PointerEvent, type WheelEvent } from "react";
+import { useEffect, useRef, useState, type MouseEvent, type PointerEvent, type WheelEvent } from "react";
 import {
   ChevronLeft,
   ChevronRight,
+  Download,
   ExternalLink,
   Paperclip,
   RotateCw,
@@ -10,12 +11,13 @@ import {
   ZoomOut,
 } from "lucide-react";
 import type { AttachmentMeta } from "../../../core/types.ts";
-import { Button } from "../ui/button.tsx";
 import {
   Dialog,
+  DialogBackdrop,
+  DialogClose,
   DialogDescription,
-  DialogHeader,
-  DialogPopup,
+  DialogPortal,
+  DialogPrimitive,
   DialogTitle,
 } from "../ui/dialog.tsx";
 
@@ -49,21 +51,29 @@ export function AttachmentPreview({
   urlFor,
   onRemove,
   compact = false,
+  align = "start",
 }: {
   attachments: AttachmentMeta[];
   urlFor: (attachmentId: string) => string;
   onRemove?: (attachmentId: string) => void;
   /** Composer 草稿中使用小缩略图，聊天流中使用大缩略图。 */
   compact?: boolean;
+  align?: "start" | "end";
 }) {
   const [previewId, setPreviewId] = useState<string | null>(null);
   const [scale, setScale] = useState(1);
   const [rotation, setRotation] = useState(0);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [dragging, setDragging] = useState(false);
-  const dragRef = useRef<{ pointerId: number; startX: number; startY: number; originX: number; originY: number } | null>(
-    null,
-  );
+  const dragRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    originX: number;
+    originY: number;
+    moved: boolean;
+  } | null>(null);
+  const suppressBackdropClickRef = useRef(false);
 
   const images = attachments.filter((meta) => meta.mimeType.startsWith("image/"));
   const files = attachments.filter((meta) => !meta.mimeType.startsWith("image/"));
@@ -132,6 +142,7 @@ export function AttachmentPreview({
       startY: event.clientY,
       originX: pan.x,
       originY: pan.y,
+      moved: false,
     };
     setDragging(true);
   };
@@ -139,17 +150,35 @@ export function AttachmentPreview({
   const handlePointerMove = (event: PointerEvent<HTMLDivElement>) => {
     const drag = dragRef.current;
     if (!drag || drag.pointerId !== event.pointerId) return;
+    const dx = event.clientX - drag.startX;
+    const dy = event.clientY - drag.startY;
+    if (Math.abs(dx) > 3 || Math.abs(dy) > 3) {
+      drag.moved = true;
+    }
     setPan({
-      x: drag.originX + (event.clientX - drag.startX),
-      y: drag.originY + (event.clientY - drag.startY),
+      x: drag.originX + dx,
+      y: drag.originY + dy,
     });
   };
 
   const endDrag = (event: PointerEvent<HTMLDivElement>) => {
     const drag = dragRef.current;
     if (!drag || drag.pointerId !== event.pointerId) return;
+    if (drag.moved) {
+      suppressBackdropClickRef.current = true;
+    }
     dragRef.current = null;
     setDragging(false);
+  };
+
+  const handleStageClick = (event: MouseEvent<HTMLDivElement>) => {
+    if (suppressBackdropClickRef.current) {
+      suppressBackdropClickRef.current = false;
+      return;
+    }
+    if (event.target === event.currentTarget) {
+      setPreviewId(null);
+    }
   };
 
   const handleDoubleClick = () => {
@@ -164,9 +193,11 @@ export function AttachmentPreview({
   if (attachments.length === 0) return null;
 
   const isTransformed = scale !== 1 || rotation !== 0 || pan.x !== 0 || pan.y !== 0;
+  const toolButtonClass =
+    "inline-flex size-8 items-center justify-center rounded-md text-white/75 transition-colors hover:bg-white/12 hover:text-white focus-visible:ring-2 focus-visible:ring-white/60 focus-visible:outline-none disabled:pointer-events-none disabled:opacity-35";
 
   return (
-    <div className="flex flex-wrap items-center gap-1.5">
+    <div className={`flex flex-wrap items-center gap-1.5 ${align === "end" ? "justify-end" : ""}`}>
       {images.map((meta) => (
         <div key={meta.id} className="relative">
           <button
@@ -176,7 +207,9 @@ export function AttachmentPreview({
             title={`${meta.name} · ${formatSize(meta.size)}`}
             aria-label={`预览图片 ${meta.name}`}
             onClick={() => setPreviewId(meta.id)}
-            className="block overflow-hidden rounded-lg border border-border/70 bg-muted transition-opacity hover:opacity-90 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+            className={`block overflow-hidden border border-border/70 bg-muted transition-opacity hover:opacity-90 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none ${
+              compact ? "rounded-lg" : "rounded-xl"
+            }`}
           >
             <img
               src={urlFor(meta.id)}
@@ -239,144 +272,167 @@ export function AttachmentPreview({
 
       <Dialog open={activeImage !== null} onOpenChange={(open) => !open && setPreviewId(null)}>
         {activeImage && (
-          <DialogPopup
-            data-testid="attachment-lightbox"
-            className="w-full max-w-[min(1100px,calc(100vw-2rem))] overflow-hidden p-0"
-          >
-            <DialogHeader className="flex-row flex-wrap items-center justify-between gap-2 border-b py-2.5 pr-12 pl-4">
-              <div className="min-w-0 flex-1">
-                <DialogTitle className="truncate text-sm font-medium">{activeImage.name}</DialogTitle>
-                <DialogDescription className="text-[11px]">
-                  {formatSize(activeImage.size)}
-                  {images.length > 1 ? " · ← / → 切换" : ""}
-                  {" · 滚轮缩放 · 双击放大"}
-                </DialogDescription>
-              </div>
-              <div className="flex shrink-0 items-center gap-1" data-testid="lightbox-controls">
-                <Button
-                  type="button"
-                  size="icon-xs"
-                  variant="ghost"
-                  aria-label="缩小"
-                  title="缩小 (-)"
-                  disabled={scale <= MIN_LIGHTBOX_SCALE}
-                  data-testid="lightbox-zoom-out"
-                  onClick={() =>
-                    setScale((prev) => {
-                      const next = stepLightboxScale(prev, "out");
-                      if (next <= 1) setPan({ x: 0, y: 0 });
-                      return next;
-                    })
-                  }
-                >
-                  <ZoomOut className="size-3.5" />
-                </Button>
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="ghost"
-                  aria-label="重置缩放"
-                  title="重置缩放与旋转 (0)"
-                  disabled={!isTransformed}
-                  data-testid="lightbox-zoom-reset"
-                  onClick={resetTransform}
-                  className="min-w-11 px-1.5 font-mono text-[11px] tabular-nums"
-                >
-                  {Math.round(scale * 100)}%
-                </Button>
-                <Button
-                  type="button"
-                  size="icon-xs"
-                  variant="ghost"
-                  aria-label="放大"
-                  title="放大 (+)"
-                  disabled={scale >= MAX_LIGHTBOX_SCALE}
-                  data-testid="lightbox-zoom-in"
-                  onClick={() => setScale((prev) => stepLightboxScale(prev, "in"))}
-                >
-                  <ZoomIn className="size-3.5" />
-                </Button>
-                <Button
-                  type="button"
-                  size="icon-xs"
-                  variant="ghost"
-                  aria-label="顺时针旋转 90 度"
-                  title="旋转 90° (R)"
-                  data-testid="lightbox-rotate"
-                  onClick={() => setRotation((prev) => nextLightboxRotation(prev))}
-                >
-                  <RotateCw className="size-3.5" />
-                </Button>
-                <a
-                  href={urlFor(activeImage.id)}
-                  target="_blank"
-                  rel="noreferrer"
-                  title="在新标签页打开原图"
-                  aria-label="在新标签页打开原图"
-                  className="ml-1 inline-flex shrink-0 items-center gap-1 rounded-md border border-border bg-background px-2 py-1 text-[11px] text-muted-foreground hover:text-foreground"
-                >
-                  <ExternalLink className="size-3" />
-                  <span>原图</span>
-                </a>
-              </div>
-            </DialogHeader>
-            <div
-              onWheel={handleWheel}
-              onPointerDown={handlePointerDown}
-              onPointerMove={handlePointerMove}
-              onPointerUp={endDrag}
-              onPointerCancel={endDrag}
-              onDoubleClick={handleDoubleClick}
-              data-testid="lightbox-stage"
-              className={`relative flex h-[72vh] items-center justify-center overflow-hidden bg-black/30 p-2 select-none touch-none ${
-                scale > 1 ? (dragging ? "cursor-grabbing" : "cursor-grab") : "cursor-zoom-in"
-              }`}
+          <DialogPortal>
+            <DialogBackdrop className="bg-black/75 backdrop-blur-md" />
+            <DialogPrimitive.Popup
+              data-testid="attachment-lightbox"
+              className="fixed inset-0 z-50 flex flex-col text-white outline-none transition-opacity duration-150 data-ending-style:opacity-0 data-starting-style:opacity-0"
             >
-              <img
-                src={urlFor(activeImage.id)}
-                alt={activeImage.name}
-                draggable={false}
-                data-testid="lightbox-image"
-                style={{
-                  transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${scale}) rotate(${rotation}deg)`,
-                  transition: dragging ? "none" : "transform 160ms cubic-bezier(0.215, 0.61, 0.355, 1)",
-                }}
-                className="max-h-full w-auto max-w-full object-contain will-change-transform motion-reduce:transition-none"
-              />
-              {images.length > 1 && (
-                <>
-                  <Button
+              <header className="flex h-12 shrink-0 items-center justify-between gap-4 bg-black/35 px-4">
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <DialogTitle className="truncate font-sans text-sm font-medium text-white/90">
+                    {activeImage.name}
+                  </DialogTitle>
+                  {images.length > 1 && (
+                    <span className="shrink-0 text-xs text-white/55 tabular-nums">
+                      {activeIndex + 1} / {images.length}
+                    </span>
+                  )}
+                  <DialogDescription className="sr-only">
+                    {formatSize(activeImage.size)}
+                    {images.length > 1 ? " · 左右方向键切换" : ""}
+                    {" · 滚轮缩放 · 双击放大 · 点击空白处或按 Esc 关闭"}
+                  </DialogDescription>
+                </div>
+
+                <div className="flex shrink-0 items-center gap-0.5" data-testid="lightbox-controls">
+                  <button
                     type="button"
-                    size="icon-sm"
-                    variant="outline"
-                    aria-label="上一张图片"
-                    title="上一张图片"
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      setPreviewId(images[(activeIndex - 1 + images.length) % images.length]!.id);
-                    }}
-                    className="absolute top-1/2 left-3 -translate-y-1/2 rounded-full shadow-md"
+                    aria-label="缩小"
+                    title="缩小 (-)"
+                    disabled={scale <= MIN_LIGHTBOX_SCALE}
+                    data-testid="lightbox-zoom-out"
+                    onClick={() =>
+                      setScale((prev) => {
+                        const next = stepLightboxScale(prev, "out");
+                        if (next <= 1) setPan({ x: 0, y: 0 });
+                        return next;
+                      })
+                    }
+                    className={toolButtonClass}
                   >
-                    <ChevronLeft className="size-4" />
-                  </Button>
-                  <Button
+                    <ZoomOut className="size-4" />
+                  </button>
+                  <button
                     type="button"
-                    size="icon-sm"
-                    variant="outline"
-                    aria-label="下一张图片"
-                    title="下一张图片"
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      setPreviewId(images[(activeIndex + 1) % images.length]!.id);
-                    }}
-                    className="absolute top-1/2 right-3 -translate-y-1/2 rounded-full shadow-md"
+                    aria-label="重置缩放"
+                    title="重置缩放与旋转 (0)"
+                    disabled={!isTransformed}
+                    data-testid="lightbox-zoom-reset"
+                    onClick={resetTransform}
+                    className="inline-flex h-8 min-w-11 items-center justify-center rounded-md px-1.5 font-mono text-xs text-white/80 tabular-nums transition-colors hover:bg-white/12 hover:text-white focus-visible:ring-2 focus-visible:ring-white/60 focus-visible:outline-none disabled:pointer-events-none disabled:opacity-45"
                   >
-                    <ChevronRight className="size-4" />
-                  </Button>
-                </>
-              )}
-            </div>
-          </DialogPopup>
+                    {Math.round(scale * 100)}%
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="放大"
+                    title="放大 (+)"
+                    disabled={scale >= MAX_LIGHTBOX_SCALE}
+                    data-testid="lightbox-zoom-in"
+                    onClick={() => setScale((prev) => stepLightboxScale(prev, "in"))}
+                    className={toolButtonClass}
+                  >
+                    <ZoomIn className="size-4" />
+                  </button>
+                  <span aria-hidden="true" className="mx-1 h-4 w-px bg-white/15" />
+                  <button
+                    type="button"
+                    aria-label="顺时针旋转 90 度"
+                    title="旋转 90° (R)"
+                    data-testid="lightbox-rotate"
+                    onClick={() => setRotation((prev) => nextLightboxRotation(prev))}
+                    className={toolButtonClass}
+                  >
+                    <RotateCw className="size-4" />
+                  </button>
+                  <a
+                    href={urlFor(activeImage.id)}
+                    download={activeImage.name}
+                    title="下载原图"
+                    aria-label="下载原图"
+                    className={toolButtonClass}
+                  >
+                    <Download className="size-4" />
+                  </a>
+                  <a
+                    href={urlFor(activeImage.id)}
+                    target="_blank"
+                    rel="noreferrer"
+                    title="在新标签页打开原图"
+                    aria-label="在新标签页打开原图"
+                    className={toolButtonClass}
+                  >
+                    <ExternalLink className="size-4" />
+                  </a>
+                  <DialogClose
+                    aria-label="关闭预览"
+                    title="关闭 (Esc)"
+                    data-testid="lightbox-close"
+                    className={toolButtonClass}
+                  >
+                    <X className="size-4" />
+                  </DialogClose>
+                </div>
+              </header>
+
+              <div
+                onClick={handleStageClick}
+                onWheel={handleWheel}
+                onPointerDown={handlePointerDown}
+                onPointerMove={handlePointerMove}
+                onPointerUp={endDrag}
+                onPointerCancel={endDrag}
+                data-testid="lightbox-stage"
+                className={`relative flex min-h-0 flex-1 items-center justify-center overflow-hidden px-6 pt-4 pb-12 select-none touch-none sm:px-12 ${
+                  scale > 1 ? (dragging ? "cursor-grabbing" : "cursor-grab") : "cursor-default"
+                }`}
+              >
+                <img
+                  src={urlFor(activeImage.id)}
+                  alt={activeImage.name}
+                  draggable={false}
+                  onDoubleClick={handleDoubleClick}
+                  data-testid="lightbox-image"
+                  style={{
+                    transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${scale}) rotate(${rotation}deg)`,
+                    transition: dragging ? "none" : "transform 160ms cubic-bezier(0.215, 0.61, 0.355, 1)",
+                  }}
+                  className={`max-h-full w-auto max-w-full rounded-sm object-contain shadow-2xl will-change-transform motion-reduce:transition-none ${
+                    scale > 1 ? (dragging ? "cursor-grabbing" : "cursor-grab") : "cursor-zoom-in"
+                  }`}
+                />
+                {images.length > 1 && (
+                  <>
+                    <button
+                      type="button"
+                      aria-label="上一张图片"
+                      title="上一张图片 (←)"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        setPreviewId(images[(activeIndex - 1 + images.length) % images.length]!.id);
+                      }}
+                      className="absolute top-1/2 left-4 inline-flex size-10 -translate-y-1/2 items-center justify-center rounded-full border border-white/15 bg-black/45 text-white/90 shadow-lg backdrop-blur-sm transition-colors hover:bg-black/65 focus-visible:ring-2 focus-visible:ring-white/60 focus-visible:outline-none"
+                    >
+                      <ChevronLeft className="size-5" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="下一张图片"
+                      title="下一张图片 (→)"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        setPreviewId(images[(activeIndex + 1) % images.length]!.id);
+                      }}
+                      className="absolute top-1/2 right-4 inline-flex size-10 -translate-y-1/2 items-center justify-center rounded-full border border-white/15 bg-black/45 text-white/90 shadow-lg backdrop-blur-sm transition-colors hover:bg-black/65 focus-visible:ring-2 focus-visible:ring-white/60 focus-visible:outline-none"
+                    >
+                      <ChevronRight className="size-5" />
+                    </button>
+                  </>
+                )}
+              </div>
+            </DialogPrimitive.Popup>
+          </DialogPortal>
         )}
       </Dialog>
     </div>

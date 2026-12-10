@@ -61,7 +61,11 @@ class ComposerAnchor extends Component<{ centered: boolean; children: ReactNode 
   }
 
   render() {
-    return <div ref={this.anchorRef} data-testid="composer-anchor" className="will-change-transform">{this.props.children}</div>;
+    return (
+      <div ref={this.anchorRef} data-testid="composer-anchor" className="shrink-0 will-change-transform">
+        {this.props.children}
+      </div>
+    );
   }
 }
 
@@ -408,7 +412,7 @@ export function CenterStage() {
 
       <QueryRefreshNotice projectId={activeProjectId} taskId={selectedTaskId} />
 
-      {/* 舞台：有内容时 feed 占满、composer 贴底；新建时标题 + composer 靠 auto margin 成组居中。
+      {/* 舞台：有内容时 feed 占满、composer 贴底；新建时 composer 垂直居中、标题紧贴其上方。
           composer 始终在同一 DOM 位置（不卸载），位置变化由 ComposerAnchor 的 FLIP 过渡衔接。 */}
       <div className="flex min-h-0 flex-1 flex-col">
         {selectedTaskId && !detail && taskLoading ? (
@@ -418,45 +422,43 @@ export function CenterStage() {
             message={taskFetchError instanceof Error ? taskFetchError.message : undefined}
             onRetry={() => refetchTask()}
           />
-        ) : (
-          !isNewCanvas && (
-            <MessageFeed
-              projectId={activeProjectId}
-              taskId={selectedTaskId}
-              messages={taskMessages}
-              activeRun={liveRun}
-              pipelinePhase={liveRun ? null : pipelinePhase}
-              backgroundBusy={backgroundBusy}
-              taskClosed={detail?.state.status === "closed"}
-              onAskFixFindings={handleAskFixFindings}
-            />
-          )
-        )}
-
-        <div className={isNewCanvas ? "my-auto shrink-0" : "shrink-0"}>
-          {isNewCanvas && (
+        ) : isNewCanvas ? (
+          <div className="flex flex-1 basis-0 flex-col justify-end">
             <div data-testid="new-task-canvas" className="new-task-heading mb-5 px-4 text-center">
               <h2 className="text-xl font-semibold text-foreground">开始一个新任务</h2>
               <p className="mt-1.5 text-sm text-muted-foreground">描述需求即可开始</p>
             </div>
-          )}
+          </div>
+        ) : (
+          <MessageFeed
+            projectId={activeProjectId}
+            taskId={selectedTaskId}
+            messages={taskMessages}
+            activeRun={liveRun}
+            pipelinePhase={liveRun ? null : pipelinePhase}
+            backgroundBusy={backgroundBusy}
+            taskClosed={detail?.state.status === "closed"}
+            onAskFixFindings={handleAskFixFindings}
+          />
+        )}
 
-          {/* Unified 3-Layer Minimal coss Composer */}
-          <ComposerAnchor centered={isNewCanvas}>
-            <Composer
-              projectId={activeProjectId}
-              taskId={selectedTaskId}
-              taskMode={detail?.state.mode ?? "auto"}
-              planMarkdown={detail ? detail.planMarkdown : undefined}
-              taskRuns={detail?.state.runs ?? []}
-              taskClosed={detail?.state.status === "closed"}
-              activeRun={liveRun}
-              taskBusy={Boolean(pipelinePhase || detail?.isRunning)}
-              queuedTurns={detail?.state.queuedTurns ?? []}
-              pendingElicitations={taskElicitations}
-            />
-          </ComposerAnchor>
-        </div>
+        {/* Unified 3-Layer Minimal coss Composer */}
+        <ComposerAnchor centered={isNewCanvas}>
+          <Composer
+            projectId={activeProjectId}
+            taskId={selectedTaskId}
+            taskMode={detail?.state.mode ?? "auto"}
+            planMarkdown={detail ? detail.planMarkdown : undefined}
+            taskRuns={detail?.state.runs ?? []}
+            taskClosed={detail?.state.status === "closed"}
+            activeRun={liveRun}
+            taskBusy={Boolean(pipelinePhase || detail?.isRunning)}
+            queuedTurns={detail?.state.queuedTurns ?? []}
+            pendingElicitations={taskElicitations}
+          />
+        </ComposerAnchor>
+
+        {isNewCanvas && <div aria-hidden="true" className="flex-1 basis-0" />}
       </div>
     </main>
   );

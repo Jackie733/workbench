@@ -341,7 +341,7 @@ describe("Workbench v7 Browser E2E", () => {
         const stageRect = stage.getBoundingClientRect();
         const composerRect = composer.getBoundingClientRect();
         const stageCenter = stageRect.top + 48 + (stageRect.height - 48) / 2;
-        return Math.abs(composerRect.top + composerRect.height / 2 - stageCenter) < 90;
+        return Math.abs(composerRect.top + composerRect.height / 2 - stageCenter) < 16;
       });
       expect(composerCentered).toBe(true);
       expect(await page.$('[data-testid="composer-perm-btn"]')).toBeNull();
@@ -423,13 +423,21 @@ describe("Workbench v7 Browser E2E", () => {
       await page.keyboard.press("Escape");
       await page.waitForSelector('[data-testid="attachment-lightbox"]', { hidden: true });
 
-      // Sent messages keep the image preview inside the conversation feed.
+      // Sent messages keep the image preview above the user message bubble in the conversation feed.
       await page.type('[data-testid="composer-input"]', "看一下这张预览图");
       await page.click('[data-testid="composer-send-btn"]');
       await page.waitForFunction(() => {
         const img = document.querySelector('[data-testid="message-feed"] [data-testid="attachment-image"] img');
         return img instanceof HTMLImageElement && img.complete && img.naturalWidth > 0;
       });
+      const imageAboveMessage = await page.evaluate(() => {
+        const imgBtn = document.querySelector('[data-testid="message-feed"] [data-testid="attachment-image"]');
+        const msgRow = imgBtn?.closest('[data-testid^="msg-user-"]');
+        const bubble = msgRow?.querySelector(".rounded-2xl");
+        if (!imgBtn || !bubble) return false;
+        return imgBtn.getBoundingClientRect().bottom <= bubble.getBoundingClientRect().top;
+      });
+      expect(imageAboveMessage).toBe(true);
       const worktreePath = { cwd: editedWorktree };
       const longFile = path.join(editedWorktree, "zz docs", "中文 file.md");
       fs.writeFileSync(path.join(editedWorktree, "a-binary.dat"), Buffer.from([0, 1, 2]));
@@ -4510,6 +4518,14 @@ describe("Workbench v7 Browser E2E", () => {
       await page.click('[data-testid="composer-dock"] [data-testid="attachment-image"]');
       await page.waitForSelector('[data-testid="lightbox-controls"]', { visible: true });
 
+      const lightboxFullViewport = await page.evaluate(() => {
+        const lightbox = document.querySelector('[data-testid="attachment-lightbox"]');
+        if (!lightbox) return false;
+        const rect = lightbox.getBoundingClientRect();
+        return Math.round(rect.width) === window.innerWidth && Math.round(rect.height) === window.innerHeight;
+      });
+      expect(lightboxFullViewport).toBe(true);
+
       expect(await page.$eval('[data-testid="lightbox-zoom-reset"]', (el) => el.textContent?.trim())).toBe("100%");
       await page.click('[data-testid="lightbox-zoom-in"]');
       expect(await page.$eval('[data-testid="lightbox-zoom-reset"]', (el) => el.textContent?.trim())).toBe("125%");
@@ -4521,7 +4537,8 @@ describe("Workbench v7 Browser E2E", () => {
       expect(rotatedTransform).toContain("rotate(90deg)");
       await page.click('[data-testid="lightbox-zoom-reset"]');
       expect(await page.$eval('[data-testid="lightbox-zoom-reset"]', (el) => el.textContent?.trim())).toBe("100%");
-      await page.keyboard.press("Escape");
+      // Clicking the empty backdrop stage outside the image closes the full-screen preview.
+      await page.mouse.click(24, 240);
       await page.waitForSelector('[data-testid="attachment-lightbox"]', { hidden: true });
 
       expect(pageErrors).toEqual([]);
