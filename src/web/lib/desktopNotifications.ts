@@ -70,6 +70,27 @@ export function buildElicitationNotification(
   };
 }
 
+export function buildAttentionNotification(input: {
+  kind: string;
+  projectId: string | null;
+  taskId: string;
+  taskTitle?: string;
+  title: string;
+  body: string;
+  at: number;
+}): DesktopNotificationPayload | null {
+  // Elicitations already fire dedicated elicitation.pending notifications.
+  if (input.kind === "elicitation") return null;
+  const subject = input.taskTitle ? `「${input.taskTitle}」` : input.taskId;
+  return {
+    title: input.title,
+    body: input.body ? `${subject}：${input.body}` : subject,
+    tag: `wb-attention-${input.kind}-${input.taskId}-${Math.floor(input.at / 5000)}`,
+    projectId: input.projectId,
+    taskId: input.taskId,
+  };
+}
+
 export function canDeliverDesktopNotification(options: {
   enabled: boolean;
   hidden: boolean;

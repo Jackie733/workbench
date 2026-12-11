@@ -71,7 +71,10 @@ export {
   createTaskWorktree,
   ensureTaskWorktreeMounted,
   parseGitNumstat,
+  parseGitNumstatAsync,
   inspectTaskWorktree,
+  listTaskChangedFiles,
+  detectWorktreeFileOverlaps,
   commitTaskWipCheckpoint,
   listTaskWipCheckpoints,
   rollbackTaskToWipCheckpoint,
@@ -80,6 +83,7 @@ export {
   cascadeFastForwardCleanWorktrees,
   syncTaskWorktreeWithMain,
   type TaskWorktreeInspection,
+  type WorktreeFileOverlap,
 } from "./task_worktree.ts";
 
 export { listRecentCommitSubjects } from "./git/commits.ts";
@@ -88,6 +92,7 @@ export {
   getTaskDiff,
   buildFallbackDeliveryText,
   composePrBody,
+  matchesCheckPathPatterns,
   runTaskChecks,
   mergeTaskToMain,
   createTaskPr,

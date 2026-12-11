@@ -118,15 +118,36 @@ function isHeavyBrowserTest(relPath: string): boolean {
 }
 
 async function main(): Promise<number> {
-  const args = process.argv.slice(2);
-  if (args.length > 0) {
-    return runPassthrough(args);
+  const rawArgs = process.argv.slice(2);
+  let noBrowser = false;
+  let browserOnly = false;
+  const passthroughArgs: string[] = [];
+  for (const arg of rawArgs) {
+    if (arg === "--no-browser") {
+      noBrowser = true;
+    } else if (arg === "--browser-only") {
+      browserOnly = true;
+    } else {
+      passthroughArgs.push(arg);
+    }
+  }
+  if (passthroughArgs.length > 0) {
+    return runPassthrough(passthroughArgs);
   }
 
   // Schedule heaviest files (including browser suites) first so isolated workers stay balanced instead of idling on a serial tail.
-  const files = collectTestFiles(TESTS_DIR).sort(
+  let files = collectTestFiles(TESTS_DIR).sort(
     (a, b) => estimateWeight(b) - estimateWeight(a) || a.localeCompare(b),
   );
+  if (noBrowser && !browserOnly) {
+    files = files.filter((f) => !isHeavyBrowserTest(f));
+  } else if (browserOnly && !noBrowser) {
+    files = files.filter((f) => isHeavyBrowserTest(f));
+  }
+  if (files.length === 0) {
+    process.stdout.write("No matching test files found.\n");
+    return 0;
+  }
   const rawWorkers = Number(process.env.WORKBENCH_TEST_WORKERS ?? "");
   const defaultWorkers = Math.min(6, Math.max(2, Math.floor(os.cpus().length / 2)));
   const concurrency = Math.max(1, Math.min(files.length, Number.isFinite(rawWorkers) && rawWorkers > 0 ? Math.floor(rawWorkers) : defaultWorkers));

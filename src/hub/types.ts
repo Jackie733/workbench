@@ -94,12 +94,22 @@ export interface HubModelVisibilityConfig {
   harnesses?: Partial<Record<HarnessId, HarnessVisibilityRule>>;
 }
 
+export interface HubNotificationsConfig {
+  /** Enable outgoing webhook notifications when human attention is needed. */
+  webhookEnabled?: boolean;
+  /** Webhook endpoint (Feishu / DingTalk / WeCom / Slack / Discord / generic JSON). */
+  webhookUrl?: string;
+  /** Optional base URL (e.g. http://192.168.1.10:4318) used to build clickable task deep links. */
+  publicBaseUrl?: string;
+}
+
 export interface HubConfig {
   schemaVersion: 1;
   activeProjectId: string | null;
   projects: HubProjectEntry[];
   outputLanguage?: OutputLanguage;
   modelVisibility?: HubModelVisibilityConfig;
+  notifications?: HubNotificationsConfig;
 
   observability?: HubObservabilityConfig;
 }

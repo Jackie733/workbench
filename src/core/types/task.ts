@@ -50,6 +50,8 @@ export interface TaskCheckResult {
   name: string;
   command: string;
   passed: boolean;
+  skipped?: boolean;
+  skipReason?: string;
   exitCode: number | null;
   timedOut: boolean;
   durationMs: number;

@@ -29,7 +29,7 @@ import type {
   TaskSummary,
   TaskTier,
 } from "../core/types.ts";
-import type { HarnessInfo, HubModelVisibilityConfig } from "../hub/types.ts";
+import type { HarnessInfo, HubModelVisibilityConfig, HubNotificationsConfig } from "../hub/types.ts";
 import { ApiError } from "./api_error.ts";
 
 export interface HubProjectSummary {
@@ -75,6 +75,7 @@ export interface HubStateResponse {
   harnesses: HarnessInfo[];
   outputLanguage: OutputLanguage;
   modelVisibility?: HubModelVisibilityConfig;
+  notifications?: HubNotificationsConfig;
   activeRuns: LiveRunInfo[];
   pendingElicitations: PendingElicitationItem[];
   cooldownCount: number;
@@ -196,9 +197,19 @@ export const api = {
   updateHubPreferences: (payload: {
     outputLanguage?: OutputLanguage;
     modelVisibility?: HubModelVisibilityConfig | null;
+    notifications?: HubNotificationsConfig | null;
   }) =>
-    reqJson<{ outputLanguage: OutputLanguage; modelVisibility?: HubModelVisibilityConfig }>("/api/hub/preferences", {
+    reqJson<{
+      outputLanguage: OutputLanguage;
+      modelVisibility?: HubModelVisibilityConfig;
+      notifications?: HubNotificationsConfig;
+    }>("/api/hub/preferences", {
       method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+  testWebhookNotification: (payload: { webhookUrl?: string; publicBaseUrl?: string }) =>
+    reqJson<{ ok: boolean; status?: number }>("/api/hub/notifications/test", {
+      method: "POST",
       body: JSON.stringify(payload),
     }),
   addHubProject: (input: { root: string; name?: string; initPrivacy?: PrivacyMode }) =>
@@ -256,6 +267,10 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ idleHours }),
     }),
+  getWorktreeOverlaps: (projectId?: string | null) =>
+    reqJson<{ overlaps: Record<string, Array<{ taskId: string; taskTitle: string; files: string[] }>> }>(
+      projectUrl("/api/worktrees/overlaps", projectId),
+    ),
 
   // Tasks
   listTasks: (projectId?: string | null, scope: "open" | "closed" | "all" = "open", q = "") => {

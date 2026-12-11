@@ -28,7 +28,7 @@ Schema v7 采用干净切断策略，统一将任务持久化在 `.workbench/tas
 
 ### 1.2 全局 Hub 存储（`~/.workbench-hub/`）
 
-- `hub.json`：本地项目注册表与全局输出语言偏好；
+- `hub.json`：本地项目注册表、全局输出语言、CLI/模型可见性与远端 Webhook 通知配置；
 - `daemon.json` / `service.json` / `hub.log`：守护进程与用户级服务元数据；
 - `worktrees/<projHash>/<taskId>/`：隔离 Git Worktree 沙箱目录；
 - `uploads/<attId>/`：附件暂存区（TTL 24h）；

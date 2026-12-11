@@ -2,6 +2,7 @@ import { QueryClient, useQuery } from "@tanstack/react-query";
 import { api, type LiveRunInfo, type TaskDetailResponse } from "./api.ts";
 import { ApiError } from "./api_error.ts";
 import {
+  buildAttentionNotification,
   buildElicitationNotification,
   buildRunEndedNotification,
   deliverDesktopNotification,
@@ -28,6 +29,7 @@ export const qk = {
   task: (projectId: string | null, taskId: string | null) => ["task", projectId ?? "__local__", taskId ?? "__none__"] as const,
   taskDiff: (projectId: string | null, taskId: string | null) => ["taskDiff", projectId ?? "__local__", taskId ?? "__none__"] as const,
   taskFiles: (projectId: string | null, taskId: string | null, q: string) => ["taskFiles", projectId ?? "__local__", taskId ?? "__none__", q] as const,
+  worktreeOverlaps: (projectId: string | null) => ["worktreeOverlaps", projectId ?? "__local__"] as const,
 };
 
 export function useAuthQuery() {
@@ -73,6 +75,15 @@ export function useTasksQuery(projectId: string | null, scope: "open" | "closed"
     queryKey: qk.tasks(projectId, scope, q),
     enabled,
     queryFn: () => api.listTasks(projectId, scope, q),
+  });
+}
+
+export function useWorktreeOverlapsQuery(projectId: string | null, enabled = true) {
+  return useQuery({
+    queryKey: qk.worktreeOverlaps(projectId),
+    enabled,
+    staleTime: 5_000,
+    queryFn: () => api.getWorktreeOverlaps(projectId),
   });
 }
 
@@ -207,6 +218,7 @@ export function useTaskFilesQuery(projectId: string | null, taskId: string | nul
 
 export function invalidateProjectTasks(projectId: string | null, taskId?: string | null): void {
   void queryClient.invalidateQueries({ queryKey: ["tasks"] });
+  void queryClient.invalidateQueries({ queryKey: ["worktreeOverlaps"] });
   void queryClient.invalidateQueries({ queryKey: qk.hub });
   if (taskId) {
     if (projectId) {
@@ -382,6 +394,27 @@ export function connectWorkbenchWs(): () => void {
           }
           void queryClient.invalidateQueries({ queryKey: ["tasks"] });
           break;
+        case "task.attention": {
+          if (typeof msg.taskId === "string" && typeof msg.title === "string") {
+            const notice = buildAttentionNotification({
+              kind: typeof msg.kind === "string" ? msg.kind : "attention",
+              projectId: (msg.projectId as string | undefined) ?? null,
+              taskId: msg.taskId,
+              taskTitle: typeof msg.taskTitle === "string" ? msg.taskTitle : undefined,
+              title: msg.title,
+              body: typeof msg.body === "string" ? msg.body : "",
+              at,
+            });
+            if (notice) {
+              const ui = useUiStore.getState();
+              deliverDesktopNotification(notice, {
+                enabled: ui.desktopNotifications,
+                onSelectTask: (tid, pid) => ui.selectTask(tid, pid),
+              });
+            }
+          }
+          break;
+        }
         case "task.updated":
         case "task.deleted":
           invalidateProjectTasks((msg.projectId as string | undefined) ?? null, msg.taskId as string | undefined);

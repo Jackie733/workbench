@@ -227,6 +227,7 @@ export function ProjectSettingsModal() {
   const [autoCheck, setAutoCheck] = useState(true);
   const [autoHeal, setAutoHeal] = useState(true);
   const [checks, setChecks] = useState<ProjectCheckCommand[]>([]);
+  const [matchPathsRaw, setMatchPathsRaw] = useState<Record<string, string>>({});
   const [setupScript, setSetupScript] = useState("");
   const [previewCommand, setPreviewCommand] = useState("");
   const [idleHours, setIdleHours] = useState(24);
@@ -244,7 +245,11 @@ export function ProjectSettingsModal() {
     const auto = project.automation ?? DEFAULT_PROJECT_AUTOMATION;
     setAutoCheck(auto.autoCheck);
     setAutoHeal(auto.autoHeal);
-    setChecks(project.checks?.commands ?? []);
+    const nextChecks = project.checks?.commands ?? [];
+    setChecks(nextChecks);
+    setMatchPathsRaw(
+      Object.fromEntries(nextChecks.map((c) => [c.id, (c.matchPaths ?? []).join(", ")])),
+    );
     setSetupScript(project.worktree?.setupScript ?? "");
     setPreviewCommand(project.worktree?.previewCommand ?? "");
     setIdleHours(project.worktree?.autoCleanupIdleHours ?? 24);
@@ -296,7 +301,20 @@ export function ProjectSettingsModal() {
           privacyMode,
           outputLanguage: outputLanguage === "inherit" ? null : (outputLanguage as OutputLanguage),
           automation: { autoCheck, autoHeal },
-          checks: { commands: checks.filter((c) => c.name.trim() && c.command.trim()) },
+          checks: {
+            commands: checks
+              .filter((c) => c.name.trim() && c.command.trim())
+              .map((c) => {
+                const matchPaths = (c.matchPaths ?? []).map((p) => p.trim()).filter(Boolean);
+                return {
+                  id: c.id,
+                  name: c.name.trim(),
+                  command: c.command.trim(),
+                  runOnAutoCheck: c.runOnAutoCheck !== false,
+                  ...(matchPaths.length > 0 ? { matchPaths } : {}),
+                };
+              }),
+          },
           worktree: {
             setupScript: setupScript.trim() || undefined,
             previewCommand: previewCommand.trim() || undefined,
@@ -472,40 +490,74 @@ export function ProjectSettingsModal() {
                 尚未配置检查命令，点击右上角「添加命令」添加如 <code>bun run typecheck</code> 或 <code>bun test</code>。
               </div>
             ) : (
-              <div className="space-y-2">
+              <div className="space-y-3">
                 {checks.map((c, idx) => (
-                  <div key={c.id} className="flex items-center gap-2">
-                    <Input
-                      size="sm"
-                      value={c.name}
-                      onChange={(e) =>
-                        setChecks((prev) =>
-                          prev.map((item, i) => (i === idx ? { ...item, name: e.target.value } : item)),
-                        )
-                      }
-                      placeholder="名称（如 Typecheck）"
-                      className="w-36 shrink-0"
-                    />
-                    <Input
-                      size="sm"
-                      value={c.command}
-                      onChange={(e) =>
-                        setChecks((prev) =>
-                          prev.map((item, i) => (i === idx ? { ...item, command: e.target.value } : item)),
-                        )
-                      }
-                      placeholder="命令（如 bun run typecheck）"
-                      className="flex-1 font-mono text-xs"
-                    />
-                    <Button
-                      type="button"
-                      size="icon-xs"
-                      variant="ghost"
-                      title="删除"
-                      onClick={() => setChecks((prev) => prev.filter((_, i) => i !== idx))}
-                    >
-                      <Trash2 className="size-3.5" />
-                    </Button>
+                  <div key={c.id} className="space-y-2 rounded-lg border border-border/60 bg-muted/20 p-2.5">
+                    <div className="flex items-center gap-2">
+                      <Input
+                        size="sm"
+                        value={c.name}
+                        onChange={(e) =>
+                          setChecks((prev) =>
+                            prev.map((item, i) => (i === idx ? { ...item, name: e.target.value } : item)),
+                          )
+                        }
+                        placeholder="名称（如 Typecheck）"
+                        className="w-36 shrink-0"
+                      />
+                      <Input
+                        size="sm"
+                        value={c.command}
+                        onChange={(e) =>
+                          setChecks((prev) =>
+                            prev.map((item, i) => (i === idx ? { ...item, command: e.target.value } : item)),
+                          )
+                        }
+                        placeholder="命令（如 bun run typecheck）"
+                        className="flex-1 font-mono text-xs"
+                      />
+                      <Button
+                        type="button"
+                        size="icon-xs"
+                        variant="ghost"
+                        title="删除"
+                        onClick={() => setChecks((prev) => prev.filter((_, i) => i !== idx))}
+                      >
+                        <Trash2 className="size-3.5" />
+                      </Button>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-3">
+                      <label className="flex cursor-pointer items-center gap-1.5 text-[11px] text-muted-foreground">
+                        <Checkbox
+                          checked={c.runOnAutoCheck !== false}
+                          onCheckedChange={(v) =>
+                            setChecks((prev) =>
+                              prev.map((item, i) => (i === idx ? { ...item, runOnAutoCheck: Boolean(v) } : item)),
+                            )
+                          }
+                        />
+                        <span>产码后自动运行</span>
+                      </label>
+                      <Input
+                        size="sm"
+                        value={matchPathsRaw[c.id] ?? (c.matchPaths ?? []).join(", ")}
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          setMatchPathsRaw((prev) => ({ ...prev, [c.id]: raw }));
+                          const parsed = raw
+                            .split(/[,\n]/)
+                            .map((s) => s.trim())
+                            .filter(Boolean);
+                          setChecks((prev) =>
+                            prev.map((item, i) =>
+                              i === idx ? { ...item, matchPaths: parsed.length > 0 ? parsed : undefined } : item,
+                            ),
+                          );
+                        }}
+                        placeholder="触发路径（可选，逗号分隔，如 src/web/**, tests/web/**）"
+                        className="min-w-[220px] flex-1 font-mono text-[11px]"
+                      />
+                    </div>
                   </div>
                 ))}
               </div>

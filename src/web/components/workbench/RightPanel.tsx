@@ -7,6 +7,7 @@ import {
   FileDiff,
   FileText,
   GitBranch,
+  GitCompareArrows,
   GitMerge,
   GitPullRequest,
   History,
@@ -18,9 +19,10 @@ import {
 } from "lucide-react";
 import { api } from "../../api.ts";
 import { resolveConversationTarget } from "../../../hub/routing.ts";
-import { invalidateProjectTasks, useHubStateQuery, useProjectQuery, useTaskDetailQuery } from "../../queries.ts";
+import { invalidateProjectTasks, useHubStateQuery, useProjectQuery, useTaskDetailQuery, useWorktreeOverlapsQuery } from "../../queries.ts";
 import { resolveRememberedModelTarget } from "../../lib/models.ts";
-import { useDraftStore } from "../../stores/draftStore.ts";
+import { formatDiffCommentsPrompt } from "../../lib/diffComments.ts";
+import { EMPTY_DRAFT, useDraftStore } from "../../stores/draftStore.ts";
 import { useLastModelStore } from "../../stores/lastModelStore.ts";
 import { RIGHT_PANEL_MIN_WIDTH, useUiStore, type RightPanelTab } from "../../stores/uiStore.ts";
 import {
@@ -161,10 +163,17 @@ export function RightPanel({
   const selectedTaskId = useUiStore((s) => s.selectedTaskId);
   const setRightPanelOpen = useUiStore((s) => s.setRightPanelOpen);
   const setRightTab = useUiStore((s) => s.setRightTab);
+  const selectTask = useUiStore((s) => s.selectTask);
   const showToast = useUiStore((s) => s.showToast);
 
   const addMention = useDraftStore((s) => s.addMention);
   const addPlanQuote = useDraftStore((s) => s.addPlanQuote);
+  const patchDraft = useDraftStore((s) => s.patchDraft);
+  const addDiffComment = useDraftStore((s) => s.addDiffComment);
+  const removeDiffComment = useDraftStore((s) => s.removeDiffComment);
+  const clearDiffComments = useDraftStore((s) => s.clearDiffComments);
+  const currentDraft = useDraftStore((s) => (selectedTaskId ? (s.draftsByKey[selectedTaskId] ?? EMPTY_DRAFT) : EMPTY_DRAFT));
+  const diffComments = currentDraft.diffComments ?? [];
 
   const enabled = rightPanelOpen && Boolean(selectedTaskId);
   const projectKey = activeProjectId ?? "__local__";
@@ -173,6 +182,8 @@ export function RightPanel({
   const { data: projectData } = useProjectQuery(activeProjectId, enabled);
   const { data: taskData } = useTaskDetailQuery(activeProjectId, selectedTaskId, enabled);
   const { data: hubData } = useHubStateQuery(enabled);
+  const { data: overlapData } = useWorktreeOverlapsQuery(activeProjectId, enabled);
+  const taskOverlaps = selectedTaskId ? (overlapData?.overlaps?.[selectedTaskId] ?? []) : [];
   const { data: diffData, isLoading: diffLoading, isFetching: diffFetching, isError: diffFailed, refetch: refetchDiff } =
     diffQuery;
 
@@ -349,11 +360,88 @@ export function RightPanel({
             addMention(selectedTaskId, { path });
             document.getElementById("wb-composer-input")?.focus();
           }}
-          signals={(failedChecks || detail.checksStale || reviewWarning) && (
+          diffComments={diffComments}
+          canComment={!isClosed}
+          sendingFix={busyAction === "diff-comments-fix"}
+          onAddDiffComment={(item) => {
+            addDiffComment(selectedTaskId, item);
+          }}
+          onRemoveDiffComment={(id) => {
+            removeDiffComment(selectedTaskId, id);
+          }}
+          onClearDiffComments={() => {
+            clearDiffComments(selectedTaskId);
+          }}
+          onInsertDiffComments={() => {
+            const prompt = formatDiffCommentsPrompt(diffComments);
+            if (!prompt) return;
+            const prevText = currentDraft.text.trim();
+            patchDraft(selectedTaskId, { text: prevText ? `${prevText}\n\n${prompt}` : prompt });
+            for (const filePath of new Set(diffComments.map((c) => c.path))) {
+              addMention(selectedTaskId, { path: filePath });
+            }
+            clearDiffComments(selectedTaskId);
+            showToast("已将 Diff 批注放入输入框", "success");
+            document.getElementById("wb-composer-input")?.focus();
+          }}
+          onSendDiffCommentsFix={() => {
+            const prompt = formatDiffCommentsPrompt(diffComments);
+            if (!prompt) return;
+            const mentions = Array.from(new Set(diffComments.map((c) => c.path))).map((path) => ({ path }));
+            void runAction("diff-comments-fix", async () => {
+              const target =
+                currentDraft.runnerOverride ??
+                resolveConversationTarget(harnesses, state.runs, modelVisibility);
+              await api.dispatchTurn(
+                selectedTaskId,
+                {
+                  text: prompt,
+                  mentions,
+                  mode: "auto",
+                  runnerOverride: target ?? undefined,
+                },
+                activeProjectId,
+              );
+              clearDiffComments(selectedTaskId);
+              invalidateProjectTasks(activeProjectId, selectedTaskId);
+              showToast("已打包 Diff 批注发送给主程修复", "success");
+            });
+          }}
+          signals={(failedChecks || detail.checksStale || reviewWarning || taskOverlaps.length > 0) && (
             <>
               {failedChecks && <Badge size="sm" variant="error">Checks 有失败项（不阻断合并）</Badge>}
               {detail.checksStale && <Badge size="sm" variant="warning">代码有新改动，Checks 已过期</Badge>}
               {reviewWarning && <Badge size="sm" variant="warning">异构审查标记了阻塞建议</Badge>}
+              {taskOverlaps.length > 0 && (
+                <button
+                  type="button"
+                  data-testid="diff-overlap-warning"
+                  onClick={() => {
+                    if (taskOverlaps.length === 1) {
+                      selectTask(taskOverlaps[0]!.taskId, activeProjectId);
+                    } else {
+                      showToast(
+                        taskOverlaps
+                          .map((o) => `「${o.taskTitle}」(${o.files.slice(0, 2).join(", ")}${o.files.length > 2 ? "…" : ""})`)
+                          .join("；"),
+                        "warning",
+                      );
+                    }
+                  }}
+                  title={taskOverlaps
+                    .map((o) => `与「${o.taskTitle}」共享：${o.files.join(", ")}`)
+                    .join("\n")}
+                  className="inline-flex items-center"
+                >
+                  <Badge size="sm" variant="warning" className="cursor-pointer gap-1">
+                    <GitCompareArrows className="size-3" />
+                    <span>
+                      与 {taskOverlaps.length === 1 ? `「${taskOverlaps[0]!.taskTitle.slice(0, 14)}${taskOverlaps[0]!.taskTitle.length > 14 ? "…" : ""}」` : `${taskOverlaps.length} 个并行任务`}共享修改文件（
+                      {Array.from(new Set(taskOverlaps.flatMap((o) => o.files))).length}）
+                    </span>
+                  </Badge>
+                </button>
+              )}
             </>
           )}
           delivery={(canDeliver || pr || state.worktree.branch || Boolean(checkpoints?.length)) && (

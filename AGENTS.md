@@ -24,6 +24,8 @@ bun install
 bun run serve --hub --host 127.0.0.1 --port 4318 --root "$PWD"  # foreground Hub
 bun run typecheck                                               # strict tsc --noEmit
 bun test tests/core/task_engine.test.ts                         # focused domain tests
+bun run test:fast                                               # isolated non-browser regression
+bun run test:browser                                            # Chromium browser E2E suite
 bun run test                                                    # isolated full regression
 ```
 
@@ -44,4 +46,4 @@ There is no standalone build or lint script. The server bundles the browser entr
 
 ## Testing & QA
 
-Use `bun:test`. Run `bun run typecheck` and affected `tests/<area>/*.test.ts` during iteration, and `bun run test` for full isolated regression. For UI changes, confirm `tests/web/workbench_browser.test.ts` actually ran in Chromium (not skipped).
+Use `bun:test`. During iteration, run `bun run typecheck` and affected `tests/<area>/*.test.ts` (Workbench `autoCheck` automatically runs `typecheck` and `bun run test:fast` after code-changing turns, so avoid redundantly running the full Chromium suite on every turn). Before merging/delivery, run `bun run test:fast` — and for UI changes (`src/web/**`, `src/server/web_assets.ts`), confirm `bun run test:browser` (`tests/web/workbench_browser.test.ts`) actually ran in Chromium (not skipped).

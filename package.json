@@ -12,6 +12,8 @@
     "deploy": "bun run scripts/deploy.ts",
     "deploy:check": "bun run scripts/check-deployment.ts",
     "test": "bun run scripts/test.ts",
+    "test:fast": "bun run scripts/test.ts --no-browser",
+    "test:browser": "bun run scripts/test.ts --browser-only",
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {

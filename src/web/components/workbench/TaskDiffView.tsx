@@ -1,6 +1,7 @@
-import { AtSign, ChevronDown, ChevronLeft, ChevronRight, RefreshCw, WrapText } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { AtSign, ChevronDown, ChevronLeft, ChevronRight, MessageSquarePlus, RefreshCw, Send, Trash2, WrapText, X } from "lucide-react";
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { ChangedFile, GitObservation, TaskDiffStats } from "../../../core/types.ts";
+import type { DiffLineComment } from "../../lib/diffComments.ts";
 import {
   DIFF_LINE_WINDOW,
   findPatchTargetRows,
@@ -8,11 +9,13 @@ import {
   readPatchRows,
   type FilePatch,
 } from "../../lib/taskDiff.ts";
+import { Badge } from "../ui/badge.tsx";
 import { Button } from "../ui/button.tsx";
 import { Input } from "../ui/input.tsx";
 import { Popover, PopoverPopup, PopoverTitle, PopoverTrigger } from "../ui/popover.tsx";
 import { ScrollArea } from "../ui/scroll-area.tsx";
 import { Spinner } from "../ui/spinner.tsx";
+import { Textarea } from "../ui/textarea.tsx";
 import type { DiffFileTarget } from "./WorkbenchWorkspace.tsx";
 
 const emptyFiles: ChangedFile[] = [];
@@ -77,13 +80,25 @@ function FileList({ files, patches, selected, onSelect, searchRef }: {
 }
 
 function PatchLines({
+  filePath,
   body,
   lineTarget,
+  canComment,
+  fileComments,
+  onAddComment,
+  onRemoveComment,
 }: {
+  filePath: string;
   body: string;
   lineTarget?: { id: number; line?: number; endLine?: number } | null;
+  canComment?: boolean;
+  fileComments: DiffLineComment[];
+  onAddComment?: (item: Omit<DiffLineComment, "id">) => void;
+  onRemoveComment?: (id: string) => void;
 }) {
   const [expandedAll, setExpandedAll] = useState(false);
+  const [editingRowIndex, setEditingRowIndex] = useState<number | null>(null);
+  const [commentText, setCommentText] = useState("");
   const linesRef = useRef<HTMLDivElement>(null);
   const rows = useMemo(() => readPatchRows(body), [body]);
   const { anchorIndex, targetedIndices } = useMemo(
@@ -106,24 +121,127 @@ function PatchLines({
     anchor.scrollIntoView({ block: "center", behavior: reduced ? "auto" : "smooth" });
   }, [lineTarget?.id, anchorIndex]);
 
+  const submitRowComment = (row: { kind: "add" | "delete" | "context"; text: string; old?: number; next?: number }) => {
+    const clean = commentText.trim();
+    if (!clean || !onAddComment) return;
+    onAddComment({
+      path: filePath,
+      line: row.next ?? null,
+      oldLine: row.old ?? null,
+      kind: row.kind,
+      code: row.text,
+      comment: clean,
+    });
+    setCommentText("");
+    setEditingRowIndex(null);
+  };
+
   return (
     <div ref={linesRef} className="task-diff-lines">
-      {visibleRows.map(({ kind, text, old, next }, index) => kind === "hunk" || kind === "note" ? (
-        <div key={index} className="task-diff-marker" data-kind={kind}>{text}</div>
-      ) : (
-        <div
-          key={index}
-          className="task-diff-line"
-          data-kind={kind}
-          data-targeted={targetedIndices.has(index) ? "true" : undefined}
-          data-target-anchor={index === anchorIndex ? "true" : undefined}
-        >
-          <span className="task-diff-gutter" title="旧行号">{old}</span>
-          <span className="task-diff-gutter" title="新行号">{next}</span>
-          <span className="task-diff-sign">{kind === "add" ? "+" : kind === "delete" ? "−" : ""}</span>
-          <code>{text}</code>
-        </div>
-      ))}
+      {visibleRows.map((row, index) => {
+        const { kind, text, old, next } = row;
+        if (kind === "hunk" || kind === "note") {
+          return <div key={index} className="task-diff-marker" data-kind={kind}>{text}</div>;
+        }
+        const rowComments = fileComments.filter(
+          (c) => (c.line ?? null) === (next ?? null) && (c.oldLine ?? null) === (old ?? null),
+        );
+        const isEditing = editingRowIndex === index;
+        return (
+          <Fragment key={index}>
+            <div
+              className="task-diff-line"
+              data-kind={kind}
+              data-commentable={canComment ? "true" : undefined}
+              data-targeted={targetedIndices.has(index) ? "true" : undefined}
+              data-target-anchor={index === anchorIndex ? "true" : undefined}
+            >
+              <span className="task-diff-gutter" title="旧行号">
+                {canComment && (
+                  <button
+                    type="button"
+                    data-testid="task-diff-line-comment-btn"
+                    className="task-diff-comment-trigger"
+                    title="给此行添加审查批注"
+                    aria-label={`给第 ${next ?? old ?? index + 1} 行添加批注`}
+                    onClick={() => {
+                      setEditingRowIndex(isEditing ? null : index);
+                      setCommentText("");
+                    }}
+                  >
+                    <MessageSquarePlus className="size-3" />
+                  </button>
+                )}
+                {old}
+              </span>
+              <span className="task-diff-gutter" title="新行号">{next}</span>
+              <span className="task-diff-sign">{kind === "add" ? "+" : kind === "delete" ? "−" : ""}</span>
+              <code>{text}</code>
+            </div>
+            {rowComments.map((item) => (
+              <div key={item.id} className="task-diff-line-comment-box" data-testid="task-diff-line-comment-card">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0 flex-1 whitespace-pre-wrap text-foreground">{item.comment}</div>
+                  {onRemoveComment && (
+                    <Button
+                      type="button"
+                      size="icon-xs"
+                      variant="ghost"
+                      title="删除批注"
+                      onClick={() => onRemoveComment(item.id)}
+                    >
+                      <X className="size-3" />
+                    </Button>
+                  )}
+                </div>
+              </div>
+            ))}
+            {isEditing && (
+              <div className="task-diff-line-comment-box space-y-2" data-testid="task-diff-line-comment-editor">
+                <Textarea
+                  autoFocus
+                  rows={2}
+                  value={commentText}
+                  onChange={(e) => setCommentText(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") {
+                      setEditingRowIndex(null);
+                      setCommentText("");
+                    } else if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+                      e.preventDefault();
+                      submitRowComment({ kind, text, old, next });
+                    }
+                  }}
+                  placeholder={`针对 ${filePath}:${next ?? old ?? "?"} 写下修改建议（Cmd/Ctrl+Enter 提交）…`}
+                  className="text-xs"
+                />
+                <div className="flex items-center justify-end gap-1.5">
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    onClick={() => {
+                      setEditingRowIndex(null);
+                      setCommentText("");
+                    }}
+                  >
+                    取消
+                  </Button>
+                  <Button
+                    type="button"
+                    size="xs"
+                    data-testid="task-diff-line-comment-save"
+                    disabled={!commentText.trim()}
+                    onClick={() => submitRowComment({ kind, text, old, next })}
+                  >
+                    添加批注
+                  </Button>
+                </div>
+              </div>
+            )}
+          </Fragment>
+        );
+      })}
       {truncated && (
         <div className="flex items-center justify-center border-t border-border/60 py-2.5">
           <Button
@@ -149,6 +267,14 @@ export function TaskDiffView({
   targetFile,
   onTargetConsumed,
   onMention,
+  diffComments = [],
+  canComment = false,
+  sendingFix = false,
+  onAddDiffComment,
+  onRemoveDiffComment,
+  onClearDiffComments,
+  onInsertDiffComments,
+  onSendDiffCommentsFix,
   delivery,
   signals,
 }: {
@@ -159,6 +285,14 @@ export function TaskDiffView({
   targetFile?: DiffFileTarget | null;
   onTargetConsumed?: (id: number) => void;
   onMention: (path: string) => void;
+  diffComments?: DiffLineComment[];
+  canComment?: boolean;
+  sendingFix?: boolean;
+  onAddDiffComment?: (item: Omit<DiffLineComment, "id">) => void;
+  onRemoveDiffComment?: (id: string) => void;
+  onClearDiffComments?: () => void;
+  onInsertDiffComments?: () => void;
+  onSendDiffCommentsFix?: () => void;
   delivery?: ReactNode;
   signals?: ReactNode;
 }) {
@@ -234,8 +368,19 @@ export function TaskDiffView({
     content = "二进制文件，无法预览文本差异";
   } else if (patch?.kind === "omitted") {
     content = "文件内容已省略，无法预览文本差异";
-  } else if (patch?.kind === "text") {
-    content = <PatchLines body={patch.body} lineTarget={currentLineTarget} />;
+  } else if (patch?.kind === "text" && file) {
+    const fileComments = diffComments.filter((c) => c.path === file.path);
+    content = (
+      <PatchLines
+        filePath={file.path}
+        body={patch.body}
+        lineTarget={currentLineTarget}
+        canComment={canComment}
+        fileComments={fileComments}
+        onAddComment={onAddDiffComment}
+        onRemoveComment={onRemoveDiffComment}
+      />
+    );
   } else if (patch?.kind === "metadata") {
     content = <pre className="task-diff-metadata">{patch.metadata.trimEnd()}</pre>;
   } else if (file || (observation && observation.diffStatus !== "empty")) {
@@ -316,6 +461,57 @@ export function TaskDiffView({
           </ScrollArea>
         </section>
       </div>
+      {diffComments.length > 0 && (
+        <div className="task-diff-comments-bar" data-testid="task-diff-comments-bar">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <Badge size="sm" variant="info">
+              {diffComments.length} 条行内批注
+            </Badge>
+            <span className="truncate text-[11px] text-muted-foreground">
+              涉及 {new Set(diffComments.map((c) => c.path)).size} 个文件
+            </span>
+          </div>
+          <div className="ml-auto flex shrink-0 items-center gap-1.5">
+            {onClearDiffComments && (
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                disabled={sendingFix}
+                onClick={onClearDiffComments}
+              >
+                <Trash2 className="size-3" />
+                <span>清空</span>
+              </Button>
+            )}
+            {onInsertDiffComments && (
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                data-testid="task-diff-comments-to-composer"
+                disabled={sendingFix}
+                onClick={onInsertDiffComments}
+              >
+                放入输入框
+              </Button>
+            )}
+            {onSendDiffCommentsFix && (
+              <Button
+                type="button"
+                size="xs"
+                data-testid="task-diff-comments-send-fix"
+                loading={sendingFix}
+                disabled={sendingFix}
+                onClick={onSendDiffCommentsFix}
+              >
+                <Send className="size-3" />
+                <span>一键让主程修复</span>
+              </Button>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

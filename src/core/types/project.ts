@@ -42,6 +42,8 @@ export interface ProjectCheckCommand {
   command: string;
   /** Run automatically after code-modifying turns when autoCheck is enabled (defaults to true). */
   runOnAutoCheck?: boolean;
+  /** Optional glob patterns (e.g. ["src/web/**"]); when set, skip unless a task changed file matches. */
+  matchPaths?: string[];
 }
 
 export interface ProjectChecksConfig {

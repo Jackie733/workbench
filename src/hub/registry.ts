@@ -12,6 +12,7 @@ import {
   type DaemonInfo,
   type HubConfig,
   type HubModelVisibilityConfig,
+  type HubNotificationsConfig,
   type HubObservabilityConfig,
   type HubProjectEntry,
   type ModelPriceOverride,
@@ -73,6 +74,7 @@ function cloneHubConfig(config: HubConfig): HubConfig {
     projects: config.projects.map((p) => ({ ...p })),
     outputLanguage: config.outputLanguage,
     ...(config.modelVisibility ? { modelVisibility: structuredClone(config.modelVisibility) } : {}),
+    ...(config.notifications ? { notifications: { ...config.notifications } } : {}),
     ...(config.observability ? { observability: structuredClone(config.observability) } : {}),
   };
 }
@@ -134,6 +136,7 @@ function readHubConfigEntry(): HubConfigCacheEntry {
 
     const outputLanguage = normalizeOutputLanguage(raw.outputLanguage) ?? DEFAULT_OUTPUT_LANGUAGE;
     const modelVisibility = normalizeModelVisibilityConfig(raw.modelVisibility);
+    const notifications = normalizeNotificationsConfig(raw.notifications);
     const observability = normalizeObservabilityConfig(raw.observability);
 
     const config: HubConfig = {
@@ -142,6 +145,7 @@ function readHubConfigEntry(): HubConfigCacheEntry {
       projects,
       outputLanguage,
       ...(modelVisibility ? { modelVisibility } : {}),
+      ...(notifications ? { notifications } : {}),
       ...(observability ? { observability } : {}),
     };
     hubConfigCache = buildHubConfigCacheEntry(filePath, sig, config);
@@ -336,6 +340,7 @@ export function updateHubProjectMeta(
 export function updateHubPreferences(patch: {
   outputLanguage?: OutputLanguage;
   modelVisibility?: HubModelVisibilityConfig | null;
+  notifications?: HubNotificationsConfig | null;
 }): HubConfig {
   const config = readHubConfig();
   if (patch.outputLanguage !== undefined) {
@@ -350,7 +355,28 @@ export function updateHubPreferences(patch: {
     if (normalized) config.modelVisibility = normalized;
     else delete config.modelVisibility;
   }
+  if (patch.notifications !== undefined) {
+    const normalized = patch.notifications === null ? undefined : normalizeNotificationsConfig(patch.notifications);
+    if (normalized) config.notifications = normalized;
+    else delete config.notifications;
+  }
   return writeHubConfig(config);
+}
+
+function normalizeNotificationsConfig(raw: unknown): HubNotificationsConfig | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const obj = raw as Record<string, unknown>;
+  const out: HubNotificationsConfig = {};
+  if (typeof obj.webhookEnabled === "boolean") out.webhookEnabled = obj.webhookEnabled;
+  if (typeof obj.webhookUrl === "string") {
+    const url = obj.webhookUrl.trim();
+    if (url.length > 0 && url.length <= 2048) out.webhookUrl = url;
+  }
+  if (typeof obj.publicBaseUrl === "string") {
+    const base = obj.publicBaseUrl.trim().replace(/\/+$/, "");
+    if (base.length > 0 && base.length <= 512) out.publicBaseUrl = base;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
 }
 
 function normalizeObservabilityConfig(raw: unknown): HubObservabilityConfig | undefined {

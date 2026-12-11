@@ -6,6 +6,7 @@ import {
   ExternalLink,
   Play,
   ShieldCheck,
+  SkipForward,
   Square,
   XCircle,
 } from "lucide-react";
@@ -104,16 +105,25 @@ export function ChecksTab({
                   className="flex w-full items-center justify-between gap-2 text-left"
                 >
                   <div className="flex min-w-0 items-center gap-2 font-medium">
-                    {r.passed ? (
+                    {r.skipped ? (
+                      <SkipForward className="size-3.5 shrink-0 text-muted-foreground" />
+                    ) : r.passed ? (
                       <CheckCircle2 className="size-3.5 shrink-0 text-emerald-500" />
                     ) : (
                       <XCircle className="size-3.5 shrink-0 text-red-500" />
                     )}
                     <span className="shrink-0">{r.name}</span>
+                    {r.skipped && (
+                      <Badge size="sm" variant="secondary" className="shrink-0 font-normal">
+                        已跳过
+                      </Badge>
+                    )}
                     <span className="truncate font-mono text-[11px] text-muted-foreground">{r.command}</span>
                   </div>
                   <div className="flex shrink-0 items-center gap-1.5 text-muted-foreground">
-                    <span className="tabular-nums">{(r.durationMs / 1000).toFixed(1)}s</span>
+                    <span className="tabular-nums">
+                      {r.skipped ? (r.skipReason ?? "未命中路径") : `${(r.durationMs / 1000).toFixed(1)}s`}
+                    </span>
                     <ChevronDown className="size-3.5" />
                   </div>
                 </button>

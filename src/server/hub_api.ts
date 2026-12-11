@@ -18,8 +18,9 @@ import {
   updateHubProjectMeta,
 } from "../hub/registry.ts";
 import { isHarnessDisabled } from "../hub/model_visibility.ts";
+import { sendWebhookNotification } from "../hub/notifications.ts";
 import { clearModelCooldown, summarizeTelemetry } from "../hub/telemetry.ts";
-import { HARNESS_IDS, type HubConfig, type HubModelVisibilityConfig } from "../hub/types.ts";
+import { HARNESS_IDS, type HubConfig, type HubModelVisibilityConfig, type HubNotificationsConfig } from "../hub/types.ts";
 import { buildLocalProjectSnapshot, jsonResponse, readBody, type LocalProjectSnapshot } from "./project_api.ts";
 
 export const findProjectId = (cfg: HubConfig, root: string): string | undefined =>
@@ -198,6 +199,7 @@ export function createHubApiHandler(context: HubApiContext) {
         harnesses,
         outputLanguage: cfg.outputLanguage ?? DEFAULT_OUTPUT_LANGUAGE,
         modelVisibility: cfg.modelVisibility ?? {},
+        notifications: cfg.notifications ?? {},
         activeRuns,
         pendingElicitations: executor.listPendingElicitations().map((item) => ({
           ...item,
@@ -223,8 +225,18 @@ export function createHubApiHandler(context: HubApiContext) {
           throw new WorkbenchError("invalid_input", "modelVisibility 必须为对象或 null");
         }
       }
+      let notifications: HubNotificationsConfig | null | undefined;
+      if (body.notifications !== undefined) {
+        if (body.notifications === null) {
+          notifications = null;
+        } else if (typeof body.notifications === "object" && !Array.isArray(body.notifications)) {
+          notifications = body.notifications as HubNotificationsConfig;
+        } else {
+          throw new WorkbenchError("invalid_input", "notifications 必须为对象或 null");
+        }
+      }
       const prevVisibility = readHubConfig().modelVisibility;
-      const cfg = updateHubPreferences({ outputLanguage, modelVisibility });
+      const cfg = updateHubPreferences({ outputLanguage, modelVisibility, notifications });
       const reenabledAny = HARNESS_IDS.some(
         (id) => isHarnessDisabled(prevVisibility, id) && !isHarnessDisabled(cfg.modelVisibility, id),
       );
@@ -235,7 +247,33 @@ export function createHubApiHandler(context: HubApiContext) {
       return jsonResponse({
         outputLanguage: cfg.outputLanguage ?? DEFAULT_OUTPUT_LANGUAGE,
         modelVisibility: cfg.modelVisibility ?? {},
+        notifications: cfg.notifications ?? {},
       });
+    }
+
+    if (method === "POST" && pathname === "/api/hub/notifications/test") {
+      const body = await readBody<{ webhookUrl?: string; publicBaseUrl?: string }>(req);
+      const saved = readHubConfig().notifications;
+      const testConfig: HubNotificationsConfig = {
+        webhookEnabled: true,
+        webhookUrl: typeof body.webhookUrl === "string" ? body.webhookUrl.trim() : saved?.webhookUrl,
+        publicBaseUrl: typeof body.publicBaseUrl === "string" ? body.publicBaseUrl.trim() : saved?.publicBaseUrl,
+      };
+      const result = await sendWebhookNotification(
+        testConfig,
+        {
+          kind: "ready_to_deliver",
+          projectId: readHubConfig().activeProjectId,
+          projectName: readHubConfig().projects.find((p) => p.id === readHubConfig().activeProjectId)?.name,
+          taskId: "test-notification",
+          taskTitle: "Webhook 连通性测试",
+          title: "Workbench · 通知通道测试成功",
+          body: "当你离开工位时，只有在需要确认信息、检查失败、审查阻塞或可交付时才会推送通知。",
+          at: Date.now(),
+        },
+        { strict: true },
+      );
+      return jsonResponse({ ok: result.sent, status: result.status });
     }
 
     if (method === "POST" && pathname === "/api/hub/projects") {

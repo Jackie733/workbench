@@ -5,6 +5,7 @@ import type {
   TaskFileMention,
 } from "../../core/types.ts";
 import { validatePlanQuote, type PlanQuoteValidation } from "../lib/planQuotes.ts";
+import type { DiffLineComment } from "../lib/diffComments.ts";
 
 export interface PlanQuoteDraft {
   id: string;
@@ -19,6 +20,7 @@ export interface TaskComposerDraft {
   mentions: TaskFileMention[];
   skillName: string | null;
   planQuotes: PlanQuoteDraft[];
+  diffComments: DiffLineComment[];
 }
 
 export const EMPTY_DRAFT: TaskComposerDraft = {
@@ -29,6 +31,7 @@ export const EMPTY_DRAFT: TaskComposerDraft = {
   mentions: [],
   skillName: null,
   planQuotes: [],
+  diffComments: [],
 };
 
 export interface ClearAfterSendSnapshot {
@@ -51,6 +54,9 @@ interface DraftStoreState {
   removeAttachment: (key: string, id: string) => void;
   addPlanQuote: (key: string, text: string) => AddPlanQuoteResult;
   removePlanQuote: (key: string, id: string) => void;
+  addDiffComment: (key: string, comment: Omit<DiffLineComment, "id">) => DiffLineComment;
+  removeDiffComment: (key: string, id: string) => void;
+  clearDiffComments: (key: string) => void;
   clearAfterSend: (key: string, snapshot?: ClearAfterSendSnapshot) => void;
 }
 
@@ -141,6 +147,39 @@ export const useDraftStore = create<DraftStoreState>((set, get) => ({
         draftsByKey: {
           ...s.draftsByKey,
           [key]: { ...prev, planQuotes: (prev.planQuotes ?? []).filter((q) => q.id !== id) },
+        },
+      };
+    }),
+  addDiffComment: (key, input) => {
+    const item: DiffLineComment = { ...input, id: newQuoteId() };
+    set((s) => {
+      const prev = s.draftsByKey[key] ?? EMPTY_DRAFT;
+      return {
+        draftsByKey: {
+          ...s.draftsByKey,
+          [key]: { ...prev, diffComments: [...(prev.diffComments ?? []), item] },
+        },
+      };
+    });
+    return item;
+  },
+  removeDiffComment: (key, id) =>
+    set((s) => {
+      const prev = s.draftsByKey[key] ?? EMPTY_DRAFT;
+      return {
+        draftsByKey: {
+          ...s.draftsByKey,
+          [key]: { ...prev, diffComments: (prev.diffComments ?? []).filter((c) => c.id !== id) },
+        },
+      };
+    }),
+  clearDiffComments: (key) =>
+    set((s) => {
+      const prev = s.draftsByKey[key] ?? EMPTY_DRAFT;
+      return {
+        draftsByKey: {
+          ...s.draftsByKey,
+          [key]: { ...prev, diffComments: [] },
         },
       };
     }),

@@ -281,6 +281,22 @@ export class HubExecutor {
       },
       onRequested: (item, waitingCount) => {
         this.emit({ type: "elicitation.pending", item, waitingElicitationCount: waitingCount });
+        let taskTitle = item.taskId;
+        try {
+          taskTitle = readTaskState(item.root, item.taskId).title || item.taskId;
+        } catch {
+          // Best-effort title lookup.
+        }
+        this.emit({
+          type: "task.attention",
+          kind: "elicitation",
+          root: item.root,
+          taskId: item.taskId,
+          taskTitle,
+          title: "Workbench · 需要你确认信息",
+          body: item.message,
+          at: Date.now(),
+        });
       },
       onResolved: (payload) => {
         this.emit({ type: "elicitation.resolved", ...payload });
@@ -1572,6 +1588,19 @@ export class HubExecutor {
               reviewReport: report,
             });
             latestMessageId = message.id;
+            if (report.verdict === "block") {
+              const reviewTaskTitle = readTaskState(base, opts.taskId).title || opts.taskId;
+              this.emit({
+                type: "task.attention",
+                kind: "review_block",
+                root: base,
+                taskId: opts.taskId,
+                taskTitle: reviewTaskTitle,
+                title: "Workbench · 异构审查发现阻塞项",
+                body: report.summary || `发现 ${report.findings?.length ?? 0} 条建议，请决定是否让主程修复`,
+                at: Date.now(),
+              });
+            }
           } else {
             const { message } = await appendTaskMessage(base, opts.taskId, {
               role: "assistant",
@@ -1604,8 +1633,20 @@ export class HubExecutor {
               healthy: true,
             });
           } else if (!succeeded && !handle.cancelled) {
+            const failReason = errorSummary || "运行失败";
             await updateTaskMeta(base, opts.taskId, {
-              attentionReason: errorSummary || "运行失败",
+              attentionReason: failReason,
+            });
+            const failTaskTitle = readTaskState(base, opts.taskId).title || opts.taskId;
+            this.emit({
+              type: "task.attention",
+              kind: "attention",
+              root: base,
+              taskId: opts.taskId,
+              taskTitle: failTaskTitle,
+              title: "Workbench · 任务运行失败",
+              body: failReason,
+              at: Date.now(),
             });
           }
 
@@ -1650,11 +1691,47 @@ export class HubExecutor {
                   });
                   return;
                 }
+                const attentionText = isInfraFailure ? "项目检查执行环境异常或超时" : "自动修复已达上限，检查仍未通过";
                 await updateTaskMeta(base, opts.taskId, {
-                  attentionReason: isInfraFailure ? "项目检查执行环境异常或超时" : "自动修复已达上限，检查仍未通过",
+                  attentionReason: attentionText,
                 });
                 this.emit({ type: "task.updated", root: base, taskId: opts.taskId });
+                const attTaskTitle = readTaskState(base, opts.taskId).title || opts.taskId;
+                this.emit({
+                  type: "task.attention",
+                  kind: "attention",
+                  root: base,
+                  taskId: opts.taskId,
+                  taskTitle: attTaskTitle,
+                  title: "Workbench · 检查未通过，需人工介入",
+                  body: attentionText,
+                  at: Date.now(),
+                });
+              } else {
+                const readyTaskTitle = readTaskState(base, opts.taskId).title || opts.taskId;
+                this.emit({
+                  type: "task.attention",
+                  kind: "ready_to_deliver",
+                  root: base,
+                  taskId: opts.taskId,
+                  taskTitle: readyTaskTitle,
+                  title: "Workbench · 检查已通过，待交付",
+                  body: "代码改动与项目 Checks 已全部通过，可以查看 Diff 或直接合并交付。",
+                  at: Date.now(),
+                });
               }
+            } else {
+              const readyTaskTitle = readTaskState(base, opts.taskId).title || opts.taskId;
+              this.emit({
+                type: "task.attention",
+                kind: "ready_to_deliver",
+                root: base,
+                taskId: opts.taskId,
+                taskTitle: readyTaskTitle,
+                title: "Workbench · 产码已完成，待审查或交付",
+                body: "本轮代码改动已提交 WIP 检查点，可以查看 Diff 或触发审查。",
+                at: Date.now(),
+              });
             }
           }
 

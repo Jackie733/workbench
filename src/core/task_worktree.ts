@@ -13,6 +13,7 @@ import {
   resolveGitCommitEnv,
   resolveTargetMainRef,
 } from "./git.ts";
+import { execGit } from "./git/commands.ts";
 import {
   readProjectMetaOrNull,
   readTaskIndex,
@@ -45,6 +46,13 @@ export interface TaskWorktreeInspection {
   aheadCommits: number;
   hasUnsavedWork: boolean;
   diffStats: TaskDiffStats;
+  changedFiles?: string[];
+}
+
+export interface WorktreeFileOverlap {
+  taskId: string;
+  taskTitle: string;
+  files: string[];
 }
 
 function resolveHubBaseDir(): string {
@@ -65,6 +73,15 @@ function isGitRepoDir(dir: string): boolean {
   try {
     execFileSync("git", ["-C", dir, "rev-parse", "--is-inside-work-tree"], { stdio: "ignore" });
     return true;
+  } catch {
+    return false;
+  }
+}
+
+async function isGitRepoDirAsync(dir: string): Promise<boolean> {
+  try {
+    const res = await execGit(dir, ["rev-parse", "--is-inside-work-tree"]);
+    return res.code === 0;
   } catch {
     return false;
   }
@@ -439,7 +456,76 @@ export function parseGitNumstat(codeRoot: string, baseHead: string | null): Task
   return { additions, deletions, filesChanged: touched.size };
 }
 
-/** Compare with incorporated upstream, not the task's creation commit. */
+export async function parseGitNumstatAsync(
+  codeRoot: string,
+  baseHead: string | null,
+): Promise<{ diffStats: TaskDiffStats; changedFiles: string[] }> {
+  let additions = 0;
+  let deletions = 0;
+  const touched = new Set<string>();
+  const numstatArgs = baseHead
+    ? ["diff", "--numstat", baseHead, "--", ".", ":(exclude).workbench", ":(exclude).omp/workbench"]
+    : ["diff", "--numstat", "HEAD", "--", ".", ":(exclude).workbench", ":(exclude).omp/workbench"];
+  const untrackedArgs = [
+    "ls-files",
+    "--others",
+    "--exclude-standard",
+    "-z",
+    "--",
+    ".",
+    ":(exclude).workbench",
+    ":(exclude).omp/workbench",
+  ];
+
+  const [numstatRes, untrackedRes] = await Promise.all([
+    execGit(codeRoot, numstatArgs).catch(() => null),
+    execGit(codeRoot, untrackedArgs).catch(() => null),
+  ]);
+
+  if (numstatRes && numstatRes.code === 0) {
+    const out = numstatRes.stdout.toString("utf8");
+    for (const line of out.split(/\r?\n/)) {
+      if (!line.trim()) continue;
+      const [addStr, delStr, ...rest] = line.split("\t");
+      const filePath = rest.join("\t").trim();
+      if (filePath) touched.add(filePath);
+      const a = Number(addStr);
+      const d = Number(delStr);
+      if (Number.isFinite(a)) additions += a;
+      if (Number.isFinite(d)) deletions += d;
+    }
+  }
+
+  if (untrackedRes && untrackedRes.code === 0) {
+    const untracked = untrackedRes.stdout
+      .toString("utf8")
+      .split("\0")
+      .filter((p) => p && p !== "node_modules" && !p.startsWith("node_modules/"));
+    for (const rel of untracked) {
+      touched.add(rel);
+      try {
+        const full = path.join(codeRoot, rel);
+        const st = await fs.promises.lstat(full);
+        if (st.isFile() && st.size <= 512 * 1024) {
+          const buf = await fs.promises.readFile(full);
+          if (!buf.includes(0)) {
+            const lines = buf.toString("utf8").split("\n").length;
+            additions += lines;
+          }
+        }
+      } catch {
+        // Ignore single untracked read failure.
+      }
+    }
+  }
+
+  return {
+    diffStats: { additions, deletions, filesChanged: touched.size },
+    changedFiles: Array.from(touched).sort(),
+  };
+}
+
+/** Compare with incorporated upstream, not the task's creation commit (sync fallback for low-frequency sync callers). */
 function taskComparisonBase(codeRoot: string, worktree: TaskWorktreeState): string | null {
   if (worktree.baseBranch) {
     try {
@@ -448,6 +534,20 @@ function taskComparisonBase(codeRoot: string, worktree: TaskWorktreeState): stri
         encoding: "utf8",
         stdio: ["ignore", "pipe", "ignore"],
       }).trim();
+    } catch {
+      // An origin-only base branch might have no corresponding local ref.
+    }
+  }
+  return worktree.baseHead;
+}
+
+/** Compare with incorporated upstream, not the task's creation commit. */
+async function taskComparisonBaseAsync(codeRoot: string, worktree: TaskWorktreeState): Promise<string | null> {
+  if (worktree.baseBranch) {
+    try {
+      const res = await execGit(codeRoot, ["merge-base", "HEAD", `refs/heads/${worktree.baseBranch}`]);
+      const hash = res.code === 0 ? res.stdout.toString("utf8").trim() : "";
+      if (hash) return hash;
     } catch {
       // An origin-only base branch might have no corresponding local ref.
     }
@@ -466,7 +566,7 @@ export async function inspectTaskWorktree(
   const exists = Boolean(wt.enabled && wt.path && fs.existsSync(wt.path));
   const hasOwnCodeTree = exists || !wt.enabled;
   const codeRoot = exists ? canonicalRoot(wt.path!) : base;
-  const gitRepo = isGitRepoDir(codeRoot);
+  const gitRepo = await isGitRepoDirAsync(codeRoot);
   if (!gitRepo || !hasOwnCodeTree) {
     const diffStats = { additions: 0, deletions: 0, filesChanged: 0 };
     if (gitRepo && opts.syncIndex !== false) {
@@ -484,21 +584,20 @@ export async function inspectTaskWorktree(
       aheadCommits: 0,
       hasUnsavedWork: false,
       diffStats,
+      changedFiles: [],
     };
   }
 
   const snap = await observeGitSnapshot(codeRoot);
   const head = snap?.head || null;
-  const baseHead = exists && head ? taskComparisonBase(codeRoot, wt) : wt.baseHead;
-  let aheadCommits = 0;
-  if (head && baseHead && head !== baseHead) {
-    try {
-      aheadCommits = await countCommitsBetween(codeRoot, baseHead, head);
-    } catch {
-      aheadCommits = 0;
-    }
-  }
-  const diffStats = parseGitNumstat(codeRoot, baseHead);
+  const baseHead = exists && head ? await taskComparisonBaseAsync(codeRoot, wt) : wt.baseHead;
+  const [aheadCommits, numstat] = await Promise.all([
+    head && baseHead && head !== baseHead
+      ? countCommitsBetween(codeRoot, baseHead, head).catch(() => 0)
+      : Promise.resolve(0),
+    parseGitNumstatAsync(codeRoot, baseHead),
+  ]);
+  const { diffStats, changedFiles } = numstat;
   const dirty = Boolean(snap?.dirty);
   const hasUnsavedWork = dirty || aheadCommits > 0;
 
@@ -518,7 +617,86 @@ export async function inspectTaskWorktree(
     aheadCommits,
     hasUnsavedWork,
     diffStats,
+    changedFiles,
   };
+}
+
+export async function listTaskChangedFiles(projectRoot: string, taskId: string): Promise<string[]> {
+  const inspection = await inspectTaskWorktree(projectRoot, taskId, { syncIndex: false });
+  return inspection.changedFiles ?? [];
+}
+
+/**
+ * Computes file-level overlap warnings across all open tasks in a project that have
+ * active code changes. Uses async git reads in parallel so the Hub event loop stays responsive.
+ */
+export async function detectWorktreeFileOverlaps(
+  projectRoot: string,
+): Promise<Record<string, WorktreeFileOverlap[]>> {
+  const base = canonicalRoot(projectRoot);
+  const index = readTaskIndex(base);
+  const candidates = index.tasks.filter(
+    (entry) =>
+      entry.status === "open" &&
+      Boolean(entry.worktreePath) &&
+      fs.existsSync(entry.worktreePath!),
+  );
+  if (candidates.length < 2) return {};
+
+  const inspected = await Promise.all(
+    candidates.map(async (entry) => {
+      try {
+        const res = await inspectTaskWorktree(base, entry.id, { syncIndex: false });
+        return {
+          id: entry.id,
+          title: entry.title,
+          files: res.changedFiles ?? [],
+        };
+      } catch {
+        return { id: entry.id, title: entry.title, files: [] as string[] };
+      }
+    }),
+  );
+
+  const fileOwners = new Map<string, Array<{ id: string; title: string }>>();
+  for (const item of inspected) {
+    for (const file of item.files) {
+      const list = fileOwners.get(file);
+      if (list) list.push({ id: item.id, title: item.title });
+      else fileOwners.set(file, [{ id: item.id, title: item.title }]);
+    }
+  }
+
+  const perTask = new Map<string, Map<string, { taskTitle: string; files: string[] }>>();
+  for (const [file, owners] of fileOwners.entries()) {
+    if (owners.length < 2) continue;
+    for (const owner of owners) {
+      let peerMap = perTask.get(owner.id);
+      if (!peerMap) {
+        peerMap = new Map();
+        perTask.set(owner.id, peerMap);
+      }
+      for (const peer of owners) {
+        if (peer.id === owner.id) continue;
+        let rec = peerMap.get(peer.id);
+        if (!rec) {
+          rec = { taskTitle: peer.title, files: [] };
+          peerMap.set(peer.id, rec);
+        }
+        rec.files.push(file);
+      }
+    }
+  }
+
+  const result: Record<string, WorktreeFileOverlap[]> = {};
+  for (const [taskId, peerMap] of perTask.entries()) {
+    result[taskId] = Array.from(peerMap.entries()).map(([peerId, info]) => ({
+      taskId: peerId,
+      taskTitle: info.taskTitle,
+      files: info.files.sort(),
+    }));
+  }
+  return result;
 }
 
 /**
@@ -621,7 +799,8 @@ export async function rollbackTaskToWipCheckpoint(
       throw new WorkbenchError("execution_failed", `回滚检查点失败: ${err instanceof Error ? err.message : String(err)}`);
     }
     const head = gitRun(wt, ["rev-parse", "HEAD"]);
-    const diffStats = parseGitNumstat(wt, taskComparisonBase(wt, state.worktree));
+    const baseHead = await taskComparisonBaseAsync(wt, state.worktree);
+    const { diffStats } = await parseGitNumstatAsync(wt, baseHead);
     await updateTaskIndexDiffStats(base, taskId, diffStats);
     return { head, diffStats };
   });

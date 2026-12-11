@@ -9,6 +9,7 @@ import type { GitHubCommandDeps } from "../core/github.ts";
 import { hubBindUrl } from "../core/net.ts";
 import { WORKBENCH_DIR } from "../core/types.ts";
 import { HubExecutor } from "../hub/executor.ts";
+import { sendWebhookNotification, type AttentionNotificationKind } from "../hub/notifications.ts";
 import { PreviewManager } from "../hub/preview.ts";
 import {
   findHubProjectIdByRoot,
@@ -170,6 +171,27 @@ export async function startWorkbenchServer(options: {
 
   const unsubExecutor = executor.subscribe((ev) => {
     broadcastUi(ev);
+    if (ev.type === "task.attention" && typeof ev.taskId === "string" && typeof ev.title === "string") {
+      const cfg = readHubConfig();
+      if (cfg.notifications?.webhookEnabled && cfg.notifications.webhookUrl) {
+        const rootStr = typeof ev.root === "string" ? ev.root : "";
+        const project = hubMode && rootStr ? cfg.projects.find((p) => p.root === rootStr) : undefined;
+        void sendWebhookNotification(cfg.notifications, {
+          kind: (ev.kind as AttentionNotificationKind) ?? "attention",
+          projectId: project?.id ?? null,
+          projectName: project?.name,
+          taskId: ev.taskId,
+          taskTitle: typeof ev.taskTitle === "string" ? ev.taskTitle : ev.taskId,
+          title: ev.title,
+          body: typeof ev.body === "string" ? ev.body : "",
+          at: typeof ev.at === "number" ? ev.at : Date.now(),
+        }).then((res) => {
+          if (!res.sent && res.error) {
+            console.error(`[workbench] webhook notification failed: ${res.error}`);
+          }
+        });
+      }
+    }
   });
 
   const ensureWatcherFor = (projectRoot: string) => {

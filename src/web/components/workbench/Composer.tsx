@@ -22,6 +22,7 @@ import {
   type AgentRunRecord,
 } from "../../../core/types.ts";
 import { hasActiveModelVisibilityFilter } from "../../../hub/model_visibility.ts";
+import { resolveQuotaPool } from "../../../hub/pricing.ts";
 import { resolveConversationTarget } from "../../../hub/routing.ts";
 import { api, type LiveRunInfo } from "../../api.ts";
 import {
@@ -41,7 +42,7 @@ import { getIncompatibleSlashCommand, serializePlanQuotes } from "../../lib/plan
 import { EMPTY_DRAFT, useDraftStore, type ClearAfterSendSnapshot } from "../../stores/draftStore.ts";
 import { useLastModelStore } from "../../stores/lastModelStore.ts";
 import { usePlanAutoOpenStore } from "../../stores/planAutoOpenStore.ts";
-import { pipelinePhaseKey } from "../../stores/streamStore.ts";
+import { pipelinePhaseKey, useStreamStore } from "../../stores/streamStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
 import { Button } from "../ui/button.tsx";
 import {
@@ -201,6 +202,27 @@ export function Composer({
     () => collectModelOptions(harnesses, modelVisibility, preserveKey),
     [harnesses, modelVisibility, preserveKey],
   );
+  const allActiveRuns = useStreamStore((s) => s.activeRuns);
+  const activePoolCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const run of Object.values(allActiveRuns)) {
+      if (run.action === "summarize") continue;
+      const pool = resolveQuotaPool(run.harness, run.model).quotaPool;
+      counts[pool] = (counts[pool] ?? 0) + 1;
+    }
+    return counts;
+  }, [allActiveRuns]);
+  const activeCountByOptionKey = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const option of modelOptions) {
+      const pool = resolveQuotaPool(option.harnessId, option.modelId).quotaPool;
+      const count = activePoolCounts[pool] ?? 0;
+      if (count > 0) map[option.key] = count;
+    }
+    return map;
+  }, [modelOptions, activePoolCounts]);
+  const activeTargetPool = resolveQuotaPool(activeTarget.harness, activeTarget.model);
+  const activeTargetPoolCount = activePoolCounts[activeTargetPool.quotaPool] ?? 0;
   const effortCap = getModelEffortCapability(harnesses, activeTarget.harness, activeTarget.model);
   const currentEffort = activeTarget.reasoningEffort;
 
@@ -666,6 +688,15 @@ export function Composer({
                     >
                       <ModelVendorIcon vendor={activeModelVendor} className="size-3.5" />
                       <span className="truncate">{modelLabel}</span>
+                      {activeTargetPoolCount >= 2 && (
+                        <span
+                          data-testid="composer-pool-concurrency-badge"
+                          title={`${activeTargetPool.label} 订阅池已有 ${activeTargetPoolCount} 个任务并发运行，建议错开到其他引擎/订阅池以降低限速`}
+                          className="shrink-0 rounded bg-amber-500/15 px-1 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300"
+                        >
+                          {activeTargetPoolCount} 并发
+                        </span>
+                      )}
                       <ChevronDown className="size-3 shrink-0 opacity-70" />
                     </Button>
                   }
@@ -682,6 +713,7 @@ export function Composer({
                     selectedKey={`${activeTarget.harness}::${activeTarget.model}`}
                     testIdPrefix="composer-model"
                     filtered={hasVisibilityFilter}
+                    activeCountByOptionKey={activeCountByOptionKey}
                     onManageModels={() => {
                       setModelPopoverOpen(false);
                       setGlobalSettingsOpen(true, "cli");

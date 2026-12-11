@@ -53,6 +53,76 @@ import { sanitizeOutput } from "./validate.ts";
 
 const DEFAULT_CHECK_TIMEOUT_MS = 5 * 60_000;
 
+function resolveMaxConcurrentChecks(): number {
+  const raw = Number(process.env.WORKBENCH_CHECK_CONCURRENCY ?? "");
+  if (Number.isFinite(raw) && raw >= 1) return Math.floor(raw);
+  return 1;
+}
+
+let activeCheckSlots = 0;
+const pendingCheckWaiters: Array<() => void> = [];
+
+async function withGlobalCheckSlot<T>(onWait: (() => void) | undefined, fn: () => Promise<T>): Promise<T> {
+  const limit = resolveMaxConcurrentChecks();
+  if (activeCheckSlots >= limit) {
+    onWait?.();
+    await new Promise<void>((resolve) => {
+      pendingCheckWaiters.push(resolve);
+    });
+  }
+  activeCheckSlots += 1;
+  try {
+    return await fn();
+  } finally {
+    activeCheckSlots = Math.max(0, activeCheckSlots - 1);
+    const next = pendingCheckWaiters.shift();
+    if (next) next();
+  }
+}
+
+function globToRegExp(rawPattern: string): RegExp {
+  const normalized = rawPattern.trim().replace(/\\/g, "/").replace(/^\.\//, "");
+  let pattern = normalized;
+  if (pattern.endsWith("/")) pattern += "**";
+  let regex = "^";
+  for (let i = 0; i < pattern.length; i++) {
+    const ch = pattern[i]!;
+    if (ch === "*") {
+      if (pattern[i + 1] === "*") {
+        if (pattern[i + 2] === "/") {
+          regex += "(?:.*/)?";
+          i += 2;
+        } else {
+          regex += ".*";
+          i += 1;
+        }
+      } else {
+        regex += "[^/]*";
+      }
+    } else if (ch === "?") {
+      regex += "[^/]";
+    } else if (/[.+^${}()|[\]\\]/.test(ch)) {
+      regex += `\\${ch}`;
+    } else {
+      regex += ch;
+    }
+  }
+  regex += "$";
+  return new RegExp(regex);
+}
+
+/** Returns true if any changed relative path matches any configured glob pattern. */
+export function matchesCheckPathPatterns(changedFiles: readonly string[], patterns: readonly string[]): boolean {
+  const cleaned = patterns.map((p) => p.trim()).filter(Boolean);
+  if (cleaned.length === 0) return true;
+  if (changedFiles.length === 0) return false;
+  const regexes = cleaned.map(globToRegExp);
+  return changedFiles.some((file) => {
+    const normalized = file.replace(/\\/g, "/").replace(/^\.\//, "");
+    return regexes.some((re) => re.test(normalized));
+  });
+}
+
 export interface TaskDiffResponse {
   taskId: string;
   codeRoot: string;
@@ -253,28 +323,74 @@ export async function runTaskChecks(
   const results: TaskCheckResult[] = [];
   const gitSnap = await observeGitSnapshot(codeRoot);
   const codeTreeHash = gitSnap?.fingerprint ?? null;
+  const forceAllSelected = Boolean(opts.checkIds && opts.checkIds.length > 0);
+  const needsPathFilter =
+    !forceAllSelected && selected.some((cmd) => Array.isArray(cmd.matchPaths) && cmd.matchPaths.length > 0);
+  const preInspection = needsPathFilter ? await inspectTaskWorktree(base, taskId, { syncIndex: false }) : null;
+  const changedFilesForFilter = preInspection?.changedFiles ?? [];
 
-  for (const cmd of selected) {
-    opts.onCheckStart?.({ id: cmd.id, name: cmd.name, command: cmd.command });
-    const res = await execCheckCommand(codeRoot, cmd.command);
-    const sanitized = sanitizeOutput(res.rawOutput, MAX_CHECK_LOG_BYTES).text;
-    const resultId = `${snapId}-${cmd.id}`;
-    const logRelPath = `checks/${resultId}.log`;
-    atomicWriteFile(path.join(checksDir, `${resultId}.log`), sanitized);
-    const preview = sanitized.length > 2000 ? `${sanitized.slice(0, 600)}\n…\n${sanitized.slice(-1200)}` : sanitized;
-    results.push({
-      id: resultId,
-      checkId: cmd.id,
-      name: cmd.name,
-      command: cmd.command,
-      passed: !res.timedOut && res.exitCode === 0,
-      exitCode: res.exitCode,
-      timedOut: res.timedOut,
-      durationMs: res.durationMs,
-      outputPreview: preview,
-      logPath: logRelPath,
-      ranAt: Date.now(),
-    });
+  const commandsToExecute: Array<{ cmd: ProjectCheckCommand; skip: boolean }> = selected.map((cmd) => {
+    const patterns = (cmd.matchPaths ?? []).map((p) => p.trim()).filter(Boolean);
+    const skip = !forceAllSelected && patterns.length > 0 && !matchesCheckPathPatterns(changedFilesForFilter, patterns);
+    return { cmd, skip };
+  });
+
+  const hasRunnableCommand = commandsToExecute.some((item) => !item.skip);
+
+  const runSelectedCommands = async () => {
+    for (const { cmd, skip } of commandsToExecute) {
+      const resultId = `${snapId}-${cmd.id}`;
+      const logRelPath = `checks/${resultId}.log`;
+      if (skip) {
+        const patterns = (cmd.matchPaths ?? []).map((p) => p.trim()).filter(Boolean);
+        const skipReason = "未命中触发路径";
+        const skipText = `已跳过：当前任务变更未涉及匹配路径（${patterns.join(", ")}）`;
+        atomicWriteFile(path.join(checksDir, `${resultId}.log`), `${skipText}\n`);
+        results.push({
+          id: resultId,
+          checkId: cmd.id,
+          name: cmd.name,
+          command: cmd.command,
+          passed: true,
+          skipped: true,
+          skipReason,
+          exitCode: 0,
+          timedOut: false,
+          durationMs: 0,
+          outputPreview: skipText,
+          logPath: logRelPath,
+          ranAt: Date.now(),
+        });
+        continue;
+      }
+      opts.onCheckStart?.({ id: cmd.id, name: cmd.name, command: cmd.command });
+      const res = await execCheckCommand(codeRoot, cmd.command);
+      const sanitized = sanitizeOutput(res.rawOutput, MAX_CHECK_LOG_BYTES).text;
+      atomicWriteFile(path.join(checksDir, `${resultId}.log`), sanitized);
+      const preview = sanitized.length > 2000 ? `${sanitized.slice(0, 600)}\n…\n${sanitized.slice(-1200)}` : sanitized;
+      results.push({
+        id: resultId,
+        checkId: cmd.id,
+        name: cmd.name,
+        command: cmd.command,
+        passed: !res.timedOut && res.exitCode === 0,
+        exitCode: res.exitCode,
+        timedOut: res.timedOut,
+        durationMs: res.durationMs,
+        outputPreview: preview,
+        logPath: logRelPath,
+        ranAt: Date.now(),
+      });
+    }
+  };
+
+  if (hasRunnableCommand) {
+    await withGlobalCheckSlot(
+      () => opts.onCheckStart?.({ id: "__queue__", name: "等待检查槽位", command: "" }),
+      runSelectedCommands,
+    );
+  } else {
+    await runSelectedCommands();
   }
 
   const snapshot: TaskChecksSnapshot = {
@@ -292,11 +408,12 @@ export async function runTaskChecks(
     const summaryLines =
       results.length === 0
         ? ["项目未配置任何 Check 命令，可在项目设置中添加 `typecheck` / `test` 等检查项。"]
-        : results.map(
-            (r) =>
-              `- ${r.passed ? "✓" : "✗"} **${r.name}** (\`${r.command}\`) · ${(r.durationMs / 1000).toFixed(1)}s${
-                r.passed ? "" : r.timedOut ? "（超时）" : `（退出码 ${r.exitCode ?? "?"}）`
-              }`,
+        : results.map((r) =>
+            r.skipped
+              ? `- ⊘ **${r.name}** (\`${r.command}\`) · 已跳过（${r.skipReason ?? "未命中触发路径"}）`
+              : `- ${r.passed ? "✓" : "✗"} **${r.name}** (\`${r.command}\`) · ${(r.durationMs / 1000).toFixed(1)}s${
+                  r.passed ? "" : r.timedOut ? "（超时）" : `（退出码 ${r.exitCode ?? "?"}）`
+                }`,
           );
     await appendTaskMessage(base, taskId, {
       role: "system",

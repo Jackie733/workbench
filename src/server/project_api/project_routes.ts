@@ -1,13 +1,18 @@
 import {
+  detectWorktreeFileOverlaps,
   discoverProjectSkills,
   getProjectStatus,
   initProject,
   recycleIdleCleanWorktrees,
   updateProjectConfig,
+  type WorktreeFileOverlap,
 } from "../../core/engine.ts";
 import { normalizeOutputLanguage } from "../../core/language.ts";
 import { type PrivacyMode, type ProjectAutomationConfig, type ProjectChecksConfig, type ProjectGitHubConfig, type ProjectGiteeConfig, type ProjectWorktreeConfig } from "../../core/types.ts";
 import { jsonResponse, readBody, type ProjectApiContext } from "./shared.ts";
+
+const OVERLAP_CACHE_TTL_MS = 2_500;
+const overlapCache = new Map<string, { at: number; overlaps: Record<string, WorktreeFileOverlap[]> }>();
 
 export async function handleProjectRoutes(
   req: Request,
@@ -75,6 +80,17 @@ export async function handleProjectRoutes(
 
   if (method === "GET" && pathname === "/api/skills") {
     return jsonResponse({ skills: discoverProjectSkills(base) });
+  }
+
+  if (method === "GET" && pathname === "/api/worktrees/overlaps") {
+    const cached = overlapCache.get(base);
+    const now = Date.now();
+    if (cached && now - cached.at < OVERLAP_CACHE_TTL_MS) {
+      return jsonResponse({ overlaps: cached.overlaps });
+    }
+    const overlaps = await detectWorktreeFileOverlaps(base);
+    overlapCache.set(base, { at: now, overlaps });
+    return jsonResponse({ overlaps });
   }
 
   if (method === "POST" && pathname === "/api/worktrees/recycle") {

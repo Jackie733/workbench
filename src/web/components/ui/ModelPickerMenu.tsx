@@ -32,6 +32,7 @@ function ModelPickerRow({
   selected,
   favorite,
   showHarness,
+  activeCount = 0,
   testIdPrefix,
   onSelect,
   onToggleFavorite,
@@ -40,6 +41,7 @@ function ModelPickerRow({
   selected: boolean;
   favorite: boolean;
   showHarness: boolean;
+  activeCount?: number;
   testIdPrefix: string;
   onSelect: () => void;
   onToggleFavorite: () => void;
@@ -75,6 +77,15 @@ function ModelPickerRow({
           )}
         </div>
         <span className="flex shrink-0 items-center gap-1">
+          {activeCount > 0 && (
+            <Badge
+              size="sm"
+              variant={activeCount >= 2 ? "warning" : "secondary"}
+              title={`同订阅池当前已有 ${activeCount} 个任务运行中`}
+            >
+              {activeCount} 运行中
+            </Badge>
+          )}
           {option.visibilityBadge ? (
             <Badge size="sm" variant="warning">{option.visibilityBadge}</Badge>
           ) : (
@@ -123,6 +134,7 @@ export function ModelPickerMenu({
   testIdPrefix,
   emptyText = "未找到匹配的模型",
   filtered = false,
+  activeCountByOptionKey,
   onManageModels,
 }: {
   options: RunnerModelOption[];
@@ -131,6 +143,7 @@ export function ModelPickerMenu({
   testIdPrefix: string;
   emptyText?: string;
   filtered?: boolean;
+  activeCountByOptionKey?: Record<string, number>;
   onManageModels?: () => void;
 }) {
   const favorites = useModelFavoritesStore((state) => state.favorites);
@@ -208,6 +221,7 @@ export function ModelPickerMenu({
                   selected={selectedKey === option.key}
                   favorite
                   showHarness
+                  activeCount={activeCountByOptionKey?.[option.key] ?? 0}
                   testIdPrefix={testIdPrefix}
                   onSelect={() => onSelect(option)}
                   onToggleFavorite={() => toggleAndKeepFocus(option.key)}
@@ -227,6 +241,7 @@ export function ModelPickerMenu({
                   selected={selectedKey === option.key}
                   favorite={favoriteSet.has(option.key)}
                   showHarness={false}
+                  activeCount={activeCountByOptionKey?.[option.key] ?? 0}
                   testIdPrefix={testIdPrefix}
                   onSelect={() => onSelect(option)}
                   onToggleFavorite={() => toggleAndKeepFocus(option.key)}

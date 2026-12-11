@@ -7,13 +7,15 @@ import {
   Globe,
   Moon,
   RefreshCw,
+  Send,
   Settings,
   SlidersHorizontal,
   Sun,
+  Webhook,
 } from "lucide-react";
 import type { OutputLanguage } from "../../../core/types.ts";
 import { areModelVisibilityConfigsEqual, normalizeModelVisibilityConfig } from "../../../hub/model_visibility.ts";
-import type { HubModelVisibilityConfig } from "../../../hub/types.ts";
+import type { HubModelVisibilityConfig, HubNotificationsConfig } from "../../../hub/types.ts";
 import { api } from "../../api.ts";
 import { getBrowserNotificationPermission } from "../../lib/desktopNotifications.ts";
 import { queryClient, qk, useHubStateQuery } from "../../queries.ts";
@@ -21,6 +23,7 @@ import { useUiStore, type GlobalSettingsSection, type ThemeMode } from "../../st
 import { Badge } from "../ui/badge.tsx";
 import { Button } from "../ui/button.tsx";
 import { Checkbox } from "../ui/checkbox.tsx";
+import { Input } from "../ui/input.tsx";
 import { Label } from "../ui/label.tsx";
 import { SimpleSelect } from "../ui/select.tsx";
 import { CliModelSettingsSection } from "./CliModelSettingsSection.tsx";
@@ -44,6 +47,10 @@ export function GlobalSettingsModal() {
   const { data: hub } = useHubStateQuery(open);
   const [outputLanguage, setOutputLanguage] = useState<OutputLanguage>("zh-CN");
   const [modelVisibilityDraft, setModelVisibilityDraft] = useState<HubModelVisibilityConfig>({});
+  const [webhookEnabled, setWebhookEnabled] = useState(false);
+  const [webhookUrl, setWebhookUrl] = useState("");
+  const [publicBaseUrl, setPublicBaseUrl] = useState("");
+  const [testingWebhook, setTestingWebhook] = useState(false);
   const [saving, setSaving] = useState(false);
   const [refreshingCli, setRefreshingCli] = useState(false);
   const [clearingCooldown, setClearingCooldown] = useState(false);
@@ -53,9 +60,16 @@ export function GlobalSettingsModal() {
 
   const savedLanguage: OutputLanguage = hub?.outputLanguage ?? "zh-CN";
   const savedModelVisibility: HubModelVisibilityConfig = hub?.modelVisibility ?? {};
+  const savedNotifications: HubNotificationsConfig = hub?.notifications ?? {};
   const langDirty = Boolean(hub && outputLanguage !== savedLanguage);
   const cliDirty = Boolean(hub && !areModelVisibilityConfigsEqual(modelVisibilityDraft, savedModelVisibility));
-  const anyDirty = langDirty || cliDirty;
+  const notifDirty = Boolean(
+    hub &&
+      (webhookEnabled !== Boolean(savedNotifications.webhookEnabled) ||
+        webhookUrl.trim() !== (savedNotifications.webhookUrl ?? "") ||
+        publicBaseUrl.trim().replace(/\/+$/, "") !== (savedNotifications.publicBaseUrl ?? "")),
+  );
+  const anyDirty = langDirty || cliDirty || notifDirty;
 
   useEffect(() => {
     if (!open) return;
@@ -73,6 +87,13 @@ export function GlobalSettingsModal() {
     if (!open || !hub) return;
     setModelVisibilityDraft(normalizeModelVisibilityConfig(hub.modelVisibility) ?? {});
   }, [hub?.modelVisibility, open]);
+
+  useEffect(() => {
+    if (!open || !hub) return;
+    setWebhookEnabled(Boolean(hub.notifications?.webhookEnabled));
+    setWebhookUrl(hub.notifications?.webhookUrl ?? "");
+    setPublicBaseUrl(hub.notifications?.publicBaseUrl ?? "");
+  }, [hub?.notifications, open]);
 
   const harnesses = hub?.harnesses ?? [];
 
@@ -128,12 +149,33 @@ export function GlobalSettingsModal() {
     }
   };
 
+  const handleTestWebhook = async () => {
+    setTestingWebhook(true);
+    try {
+      await api.testWebhookNotification({
+        webhookUrl: webhookUrl.trim(),
+        publicBaseUrl: publicBaseUrl.trim() || undefined,
+      });
+      showToast("测试通知已发送成功", "success");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "测试通知发送失败", "error");
+    } finally {
+      setTestingWebhook(false);
+    }
+  };
+
   const handleSavePreferences = async () => {
     setSaving(true);
     try {
+      const nextNotifications: HubNotificationsConfig = {
+        webhookEnabled,
+        ...(webhookUrl.trim() ? { webhookUrl: webhookUrl.trim() } : {}),
+        ...(publicBaseUrl.trim() ? { publicBaseUrl: publicBaseUrl.trim().replace(/\/+$/, "") } : {}),
+      };
       await api.updateHubPreferences({
         ...(langDirty ? { outputLanguage } : {}),
         ...(cliDirty ? { modelVisibility: normalizeModelVisibilityConfig(modelVisibilityDraft) ?? null } : {}),
+        ...(notifDirty ? { notifications: nextNotifications } : {}),
       });
       await queryClient.invalidateQueries({ queryKey: qk.hub });
       showToast("全局默认设置已保存", "success");
@@ -148,6 +190,9 @@ export function GlobalSettingsModal() {
   const handleDiscardChanges = () => {
     setOutputLanguage(savedLanguage);
     setModelVisibilityDraft(normalizeModelVisibilityConfig(savedModelVisibility) ?? {});
+    setWebhookEnabled(Boolean(savedNotifications.webhookEnabled));
+    setWebhookUrl(savedNotifications.webhookUrl ?? "");
+    setPublicBaseUrl(savedNotifications.publicBaseUrl ?? "");
   };
 
   const groups: SettingsNavGroup<GlobalSettingsSection>[] = [
@@ -157,9 +202,9 @@ export function GlobalSettingsModal() {
         {
           id: "general",
           label: "常规与外观",
-          description: "管理工作台明暗主题、后台桌面提醒与全局默认输出语言。",
+          description: "管理工作台明暗主题、后台桌面与 Webhook 提醒、以及全局默认输出语言。",
           icon: SlidersHorizontal,
-          dirty: langDirty,
+          dirty: langDirty || notifDirty,
         },
         {
           id: "cli",
@@ -320,9 +365,71 @@ export function GlobalSettingsModal() {
                 className="mt-0.5"
               />
               <span className="leading-relaxed text-foreground/90">
-                切走浏览器标签页后，在任务执行完成、失败或需要确认信息时弹出系统桌面通知（点击通知自动跳回对应任务）。
+                切走浏览器标签页后，在任务执行完成、失败、审查阻塞或需要确认信息时弹出系统桌面通知（点击通知自动跳回对应任务）。
               </span>
             </label>
+          </section>
+
+          <section className={SECTION_CARD} data-testid="global-webhook-section">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Webhook className="size-3.5 text-muted-foreground" />
+                <h4 className="font-semibold text-foreground">远端 Webhook 推送（Anywhere ADE）</h4>
+              </div>
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                data-testid="global-webhook-test-btn"
+                disabled={!webhookUrl.trim() || testingWebhook}
+                loading={testingWebhook}
+                onClick={() => void handleTestWebhook()}
+              >
+                <Send className="size-3" />
+                <span>测试推送</span>
+              </Button>
+            </div>
+            <p className="text-muted-foreground">
+              自动兼容飞书 / 钉钉 / 企业微信 / Slack / Discord / 通用 JSON Webhook。仅在需要人类介入时推送（提问确认、自愈耗尽、审查阻塞、检查通过待交付）。
+            </p>
+            <label className="flex cursor-pointer items-center gap-2.5">
+              <Checkbox
+                data-testid="global-webhook-enabled"
+                checked={webhookEnabled}
+                onCheckedChange={(v) => setWebhookEnabled(Boolean(v))}
+              />
+              <span className="text-foreground/90">启用 Webhook 推送</span>
+            </label>
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              <div className="space-y-1">
+                <Label htmlFor="global-webhook-url" className="text-xs text-muted-foreground">
+                  Webhook URL
+                </Label>
+                <Input
+                  id="global-webhook-url"
+                  data-testid="global-webhook-url"
+                  size="sm"
+                  value={webhookUrl}
+                  onChange={(e) => setWebhookUrl(e.target.value)}
+                  placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/..."
+                  className="font-mono text-xs"
+                />
+              </div>
+              <div className="space-y-1">
+                <Label htmlFor="global-public-base-url" className="text-xs text-muted-foreground">
+                  工作台访问地址（可选，生成直达任务链接）
+                </Label>
+                <Input
+                  id="global-public-base-url"
+                  data-testid="global-public-base-url"
+                  size="sm"
+                  value={publicBaseUrl}
+                  onChange={(e) => setPublicBaseUrl(e.target.value)}
+                  placeholder="http://192.168.1.10:4318"
+                  className="font-mono text-xs"
+                />
+              </div>
+            </div>
           </section>
 
           <section className={SECTION_CARD}>

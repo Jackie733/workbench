@@ -1,119 +1,108 @@
 **English** | [简体中文](README.zh-CN.md)
 
-# Workbench — Resident Multi-Project Hub & Multi-Model Routing Workbench (v5.0)
+# Workbench — Local-First Agentic Development Environment (v7.0)
 
-A single-machine, always-on, agent-agnostic **Spec & Verification Workbench Hub** built on **Lightweight SDD + VDD**. It lets you coordinate **multiple local Git projects** and **multiple AI subscription quotas (ChatGPT Plus / Google AI Pro / QoderCN / OpenCode Go / omp)** inside one resident three-column web command center — humans keep the two decisive checkpoints (design approval and real-evidence acceptance), while the hub routes each stage to the most suitable model for execution, discussion, and cross-review.
+A single-machine, resident, agent-agnostic **Conversational Async Worktree Control Plane (ADE)** for coordinating multiple local Git repositories and multiple Coding Agent CLIs (`codex`, `qodercn`, `opencode`, `agy`, `omp`) from one clean three-column web workspace.
 
-`omp` is only one optional coding-agent CLI, not a host and not a required dependency: any installed coding agent CLI (`codex` / `qodercn` / `opencode` / `agy` / `omp`) can be dispatched.
+Instead of juggling terminal windows or heavy ticket state machines, every **Task** owns one isolated **Git Worktree**, one unified **conversation stream**, optional `plan.md`, transparent Checks signals, heterogeneous review cards, and one-click local merge or GitHub/Gitee PR delivery.
 
-Repository: [Jackie733/workbench](https://github.com/Jackie733/workbench).
+Repository: [Jackie733/workbench](https://github.com/Jackie733/workbench)
 
 ---
 
-## Core Features (v5.0 Hub)
+## Core Capabilities (v7.0)
 
-1. **Resident multi-project control center (`wb start` / `wb open`)**
-   - The global `wb` CLI installs onto `$PATH` via `bun link`; a user-level service is the recommended way to host the hub (default port `4318`, data in `~/.workbench-hub/`).
-   - The three-column web command center gives you **live project switching**, a **local directory browser with guided initialization**, and agent-run breathing indicators in the left rail.
-2. **Multi-harness auto-discovery and stage-based routing**
-   - Automatically discovers local `codex`, `qodercn`, `opencode`, `agy` (Antigravity / Gemini CLI), and `omp` installations plus their model catalogs, and lets you append paid models such as OpenCode Go.
-   - Ships with `balanced` (recommended default), `sota_first`, and `quota_saver` presets: scarce SOTA quota goes to the low-token, high-leverage `design` and `review` stages, while high-frequency `implement` / `fix` work routes to high-throughput or free models.
-   - **Stage actions with a live terminal**: select a model in the action banner, start the agent through an explicit stage action such as generating a design or starting implementation, stream child-process logs into the console, terminate runs at any time, or retry on a fallback model after a rate limit or failure.
-3. **Two-tier cross-harness handoff and PR-style co-design**
-   - **Two-tier handoff**: same-harness continuation reuses each CLI's native session mechanism; after a harness switch or an abnormal interruption, the hub synthesizes a bounded `handoff.md` (contract facts, agent notes and dead ends, the `git diff` scene, and the tail of the failing log).
-   - **Non-linear co-design**: hover any section of `spec.md`, `design.md`, or an acceptance criterion to add an inline **`[💬 annotate / ask]`** note; the discussion rail separates **Ask** (read-only) from **Refine** (which re-proposes the design and opens a `vN-1 → vN` diff). Humans can also edit `design.md` directly.
-4. **Verification-driven with human sovereignty**
-   - No agent (CLI, MCP, or hub child process) can forge a `passed` status or replace a human clicking `approve`, `fast_track`, or `accept`. Cross-model review verdicts (`pass / concern / block`) and verification evidence are bound to the current `specHash` and workspace Git snapshot fingerprint, and are marked `stale` as soon as code changes.
-5. **Password-protected LAN access**
-   - The hub listens on `127.0.0.1` only by default; LAN access requires an explicit `wb service install --host 0.0.0.0`, and every non-loopback client must authenticate with the access password (browser login or `Authorization: Bearer <password>`).
-   - `wb service password` generates or resets that LAN password. The Hub executes all project operations on its own machine; WSL2 or other hosts run their own independent multi-project Hub.
-6. **Self-evolution, GitHub integration, and output language**
-   - **Playbook**: acceptance notes, rejections, and human annotations settle into a project-level `.workbench/playbook.md` and are injected into later handoffs so agents stop repeating known dead ends.
-   - **Pain-point inbox**: `wb issue "<description>"` records defects in Workbench itself into `~/.workbench-hub/evolution/inbox.jsonl` (fingerprint-deduplicated) for human triage, then evolves it in an isolated Git worktree sandbox.
-   - **GitHub integration**: `wb github status | import <issueRef> | link-issue <REQ-ID> [issueRef]` reuses your local authenticated `gh` session to import or link issues; `wb config --github-repo <owner/repo>` pins the project repository, and standard PR delivery is available after human acceptance.
-   - **Output language**: `wb init --lang zh-CN|en|auto` and `wb config --output-language ...` control the language of specs, designs, review reports, and handoff packs (project-level overrides the global default).
+1. **Conversational L1 Control Plane (Zero-Form Task Orchestration)**
+   - One-click `+` spawns a Task with a dedicated Git Worktree (`task/<id>`), supporting `.worktreeinclude`, `copyFiles`, and `setupScript`.
+   - Stay in `Auto` mode for natural discussion-to-coding flow, or switch to `Plan` (`/plan` or `Shift+Tab`) to research and author `plan.md` in a read-only workspace.
+   - Unified cross-engine slash commands (`/plan`, `/review`, `/check`, `/compact`) plus automatic repo/user `SKILL.md` discovery, live `@file` search, large-paste attachment offloading (>32 KB), persistent **Queue**, and real-time **Steer** (`Cmd/Ctrl+Enter`).
+
+2. **Multi-CLI Dispatch & Cross-Harness Continuity**
+   - Automatically discovers local `codex`, `qodercn`, `opencode`, `agy`, and `omp` CLIs and catalogs, with global model visibility controls and per-project remembered model selection.
+   - **Quota-Pool Concurrency Awareness**: Composer surfaces live concurrent run counts per subscription pool so you can spread parallel tasks across providers and avoid rate-limit contention.
+   - **WB-26 Seamless Handoff**: reuses native CLI sessions on same-harness turns and synthesizes a bounded `handoff.md` when switching harnesses or recovering from failures.
+
+3. **Safe 4-Level Worktree Lifecycle & Conflict Radar**
+   - **Instant cleanup on delivery** (with automatic fast-forward of clean sibling worktrees), **clean/dirty close protection**, **idle zero-change auto-recycle** (default 24h) with transparent remount on next message, and **WIP checkpoints + one-click rollback**.
+   - **Multi-Worktree Conflict Radar**: detects overlapping modified files across concurrent open tasks and surfaces gentle warnings in both the sidebar and Diff panel before merge collisions happen.
+
+4. **Layered Transparent Checks & Global Check Queue**
+   - Checks and heterogeneous reviews surface objective green/red/stale/skipped signals without blocking developer merge sovereignty.
+   - Supports **L1 fast auto-checks** (`runOnAutoCheck: true`) vs. **L2 heavy delivery checks** (`runOnAutoCheck: false`), optional glob **`matchPaths`** (skip UI/browser suites automatically when untouched), and a **Hub-wide Check concurrency queue** (default `WORKBENCH_CHECK_CONCURRENCY=1`) to prevent parallel worktrees from thrashing CPU/Chromium.
+   - Bounded **Auto-Heal** (up to 2 rounds, fresh session on round 2) plus **on-demand Sandbox Preview** with dynamic port allocation and idle reaping.
+
+5. **Low-Friction Code Review & Delivery**
+   - **Inline Diff Line Comments**: click any line in the Diff viewer to add review notes across files, then insert them into Composer or dispatch a structured **one-click fix** directly to the coding agent.
+   - **Heterogeneous Code Review**: trigger an independent reviewer model (`/review` or right panel); structured findings appear inline in the conversation stream with one-click fix actions.
+   - **One-Click Delivery**: Squash merge to main, create/sync GitHub or Gitee PRs, sync latest main, or rollback to any WIP checkpoint.
+
+6. **Anywhere ADE: Resident Hub, LAN Auth & Precision Notifications**
+   - Runs as a resident user service (`wb start` / `wb open`, default `127.0.0.1:4318`) with optional password-protected LAN access (`wb service install --host 0.0.0.0` + `wb service password`).
+   - **Precision Human-Attention Notifications**: background browser desktop notifications + outgoing **Webhooks** (Feishu / DingTalk / WeCom / Slack / Discord / generic JSON) with clickable deep links (`/?project=...&task=...`), firing only when human action is needed (elicitation prompts, exhausted auto-heal/failures, review `block` findings, or checks-green ready to deliver).
 
 ---
 
 ## Quick Start
 
-### 1. User-level service deployment (recommended)
+### 1. User-Level Service Deployment (Recommended)
 
-Install Git, a current stable Bun, and keep the source at a fixed location. Then run from the source root:
+Requires Git and a current stable Bun from a fixed source checkout:
 
 ```sh
 bun run deploy --port 4318
 wb service status
-# Initialize new projects as needed; existing projects need no rebuild
+# Initialize local Git repositories as needed
 wb --root /absolute/path/to/project init
 bun run deploy:check --url http://127.0.0.1:4318 --root /absolute/path/to/project
 wb open
 ```
 
-macOS uses a LaunchAgent; Linux/WSL2 uses a systemd user service, and WSL2 requires systemd plus a working user session. By default the service listens on loopback only and reuses the current user's agent CLIs and credentials without modifying any login state.
+macOS uses a LaunchAgent; Linux/WSL2 uses a systemd user service. By default the Hub binds to `127.0.0.1` only and reuses your local CLI credentials without modifying login state.
 
-To reach the hub from other devices on the LAN, reinstall with an explicit `0.0.0.0` bind and generate an access password:
+To access the Hub from other devices on your LAN or Tailnet:
 
 ```sh
 wb service install --port 4318 --host 0.0.0.0
 wb service password
 ```
 
-Non-loopback clients must log in with that password. Only a scrypt hash is stored in `<hubDir>/auth.json` (mode `0600`, directory `0700`); the plaintext never enters service definitions or logs. **Do not** bind `0.0.0.0` as a fallback for local access problems.
+Non-loopback clients must authenticate with that password (stored as a scrypt hash in `~/.workbench-hub/auth.json` with mode `0600`).
 
-Each Hub manages only projects on its own machine. Run a separate Hub inside WSL2 or on another host when its local repositories and agent CLIs are needed.
-
-Full installation, start/stop, update, log, backup, uninstall, and Windows MCP configuration details live in the [deployment guide](docs/DEPLOYMENT.md). Once installed, `wb start/open/stop/restart` are executed by the service manager, and `wb status` reports both manager and hub health.
-
-Without the service installed you can still start the original unmanaged background hub via `wb start` / `wb open`, or choose foreground serving explicitly (never alongside a managed hub for the same installation):
-
-```sh
-bun run src/cli/index.ts serve --hub --host 127.0.0.1 --port 4318 --root "$HOME"
-```
-
-Inside the web workbench, use **`+ Add`** in the left rail to browse and register local Git repositories, or **`⚙ Routing`** to tune per-subscription model allocation.
-
-### 2. Optional integration: any MCP client
-
-- **Other MCP clients (Claude Code / Codex / Cursor / OpenCode, etc.)**: MCP is a stdio child process started by the client — there is no `/mcp` network endpoint. Use real absolute paths and an initialized project:
-
-```json
-{
-  "mcpServers": {
-    "workbench": {
-      "command": "/absolute/path/to/bun",
-      "args": ["run", "/absolute/path/to/workbench/src/cli/index.ts", "mcp", "--root", "/absolute/path/to/project"]
-    }
-  }
-}
-```
-
-### 3. Local development, tests, and type checking
+### 2. Local Foreground Development
 
 ```sh
 bun install
-bun test
-bun run typecheck
+WORKBENCH_DEV_WEB=1 bun run serve --hub --host 127.0.0.1 --port 4318 --root "$PWD"
+```
+
+Do not start a foreground Hub alongside a managed service Hub for the same installation.
+
+### 3. Typecheck & Tests
+
+```sh
+bun run typecheck       # strict tsc --noEmit
+bun run test:fast       # isolated non-browser test suite
+bun run test:browser    # Chromium browser E2E suite
+bun run test            # full isolated regression
 ```
 
 ---
 
-## Documentation
+## Architecture & Documentation
 
 | Document | Purpose |
 | :--- | :--- |
-| [Chinese README](README.zh-CN.md) | Fully equivalent Chinese version of this document |
-| [Design specification](docs/DESIGN.md) | v5.0 hub positioning, multi-harness routing matrix, two-tier handoff, co-design loop, and command-center UI |
-| [Deployment guide](docs/DEPLOYMENT.md) | macOS/Linux/WSL2 user services, LAN access, real HTTP/WS/MCP checks, Windows clients, and recovery boundaries |
-| [Domain contract](docs/DOMAIN_CONTRACT.md) | `.workbench/` and `~/.workbench-hub/` storage layers, invariants, and verification/sovereignty gates |
-| [Implementation tasks](docs/TASKS.md) | Phase 1 (`WB-01`–`WB-07`) and Phase 2 (`WB-08`–`WB-12`) progress and measured evidence |
-| [Historical archive](docs/archive/README.md) | Legacy Tern-Luau design (archived 2026-11-16) kept for reference only |
+| [简体中文 README](README.zh-CN.md) | Chinese overview and quick start |
+| [docs/DESIGN.md](docs/DESIGN.md) | Authoritative v7 architecture, UI layout, and design principles |
+| [docs/FLOW.md](docs/FLOW.md) | L1 execution loop, Check layering/queue, and 4-level Worktree lifecycle |
+| [docs/DOMAIN_CONTRACT.md](docs/DOMAIN_CONTRACT.md) | Schema v7 disk layout, invariants, and storage contracts |
+| [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | macOS/Linux/WSL2 user services, LAN auth, upgrades, and recovery |
+| [docs/APPROVAL_BROKER.md](docs/APPROVAL_BROKER.md) | Tool-layer permission boundary for Plan/Review read-only safety |
 
 ---
 
 ## Runtime & Security Boundaries
 
-- **Local data policy**: business data lives per project under each repository's `.workbench/` (excluded through `.git/info/exclude` by default); the global project list and routing policy live in `~/.workbench-hub/`.
-- **Access boundary**: loopback only by default; explicit LAN access is password-protected (scrypt hash on disk, mode `0600`), and credentials never enter service definitions or logs.
-- **One-way approvals**: the MCP server and `wb` CLI expose no `approve`, `fast_track`, `accept`, or PR-push interface to agents, and zero required criteria can never pass acceptance.
-- **Controllable subprocesses and honest limits**: the hub binds every external CLI child process to its own process group (one-click kill without orphans), never modifies external CLI global authentication, and only performs controlled `git commit`, `git push`, and `gh` issue/PR sync after human acceptance and explicit confirmation.
+- **Local-first storage**: project state lives in `<repo>/.workbench/` (ignored locally via `.git/info/exclude` by default); cross-project registry, worktrees, uploads, and telemetry live in `~/.workbench-hub/`.
+- **Process group isolation**: every external CLI child process runs in its own process group (`-pgid`) for clean cancellation without orphan processes.
+- **Git safety guardrails**: never overwrites a dirty main checkout during merge, aborts cleanly on merge conflicts, refuses path traversal or escaping symlinks, and never deletes dirty worktrees without explicit confirmation.

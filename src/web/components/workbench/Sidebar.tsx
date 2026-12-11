@@ -8,6 +8,7 @@ import {
   ChevronRight,
   FolderGit2,
   FolderPlus,
+  GitCompareArrows,
   Moon,
   MoreHorizontal,
   PanelLeftClose,
@@ -24,7 +25,7 @@ import type { TaskDerivedStatus, TaskSummary } from "../../../core/types.ts";
 import { api, type HubProjectSummary } from "../../api.ts";
 import { ApiError } from "../../api_error.ts";
 import { getBrowserNotificationPermission } from "../../lib/desktopNotifications.ts";
-import { invalidateProjectTasks, queryClient, qk, useHubStateQuery, useProjectQuery, useTasksQuery } from "../../queries.ts";
+import { invalidateProjectTasks, queryClient, qk, useHubStateQuery, useProjectQuery, useTasksQuery, useWorktreeOverlapsQuery } from "../../queries.ts";
 import { useUiStore, type TaskListFilter } from "../../stores/uiStore.ts";
 import { BrandMark } from "../BrandMark.tsx";
 import {
@@ -112,6 +113,8 @@ function ProjectTaskRows({
 
   const apiScope = filter === "closed" ? "closed" : "open";
   const { data, isLoading, isError, error, refetch } = useTasksQuery(projectId, apiScope, searchQuery, true);
+  const { data: overlapData } = useWorktreeOverlapsQuery(projectId, apiScope === "open" && (data?.items?.length ?? 0) >= 2);
+  const overlapsByTask = overlapData?.overlaps ?? {};
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameText, setRenameText] = useState("");
 
@@ -204,6 +207,13 @@ function ProjectTaskRows({
       {items.map((task) => {
         const isSelected = selectedTaskId === task.id && (activeProjectId ?? null) === (projectId ?? null);
         const hasDiff = task.diffStats.additions > 0 || task.diffStats.deletions > 0 || task.diffStats.filesChanged > 0;
+        const overlaps = overlapsByTask[task.id];
+        const overlapCount = overlaps?.length ?? 0;
+        const overlapTooltip = overlapCount
+          ? `与 ${overlapCount} 个并行任务共享修改文件：\n${overlaps!
+              .map((o) => `• ${o.taskTitle}（${o.files.slice(0, 3).join(", ")}${o.files.length > 3 ? ` 等 ${o.files.length} 个文件` : ""}）`)
+              .join("\n")}`
+          : undefined;
 
         if (renamingId === task.id) {
           return (
@@ -247,6 +257,15 @@ function ProjectTaskRows({
               title={statusTooltip(task.derivedStatus)}
             />
             <span className="min-w-0 flex-1 truncate">{task.title}</span>
+            {overlapCount > 0 && (
+              <span
+                className="shrink-0 text-amber-500"
+                title={overlapTooltip}
+                data-testid={`sidebar-overlap-${task.id}`}
+              >
+                <GitCompareArrows className="size-3.5" />
+              </span>
+            )}
             <div className="grid shrink-0 items-center">
               {hasDiff && (
                 <span className="col-start-1 row-start-1 justify-self-end font-mono text-[11px] tabular-nums opacity-85 group-hover:invisible group-focus-within:invisible group-has-[[data-popup-open]]:invisible">
