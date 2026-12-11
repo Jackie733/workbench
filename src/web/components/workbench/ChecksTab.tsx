@@ -89,7 +89,7 @@ export function ChecksTab({
 
       {state.latestChecks && state.latestChecks.results.length > 0 ? (
         <div className="flex flex-col gap-2">
-          {detail.checksStale && (
+          {!isClosed && detail.checksStale && (
             <Alert variant="warning" className="text-xs">
               <AlertTriangle />
               <AlertDescription>上次检查后代码已有新变更，可点击上方按钮重跑。</AlertDescription>
@@ -156,7 +156,7 @@ export function ChecksTab({
                       : "建议修复"}
                 </Badge>
               )}
-              {state.latestReview && detail.reviewStale && (
+              {!isClosed && state.latestReview && detail.reviewStale && (
                 <Badge size="sm" variant="secondary">已过期</Badge>
               )}
             </div>

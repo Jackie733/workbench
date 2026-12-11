@@ -464,12 +464,17 @@ export async function inspectTaskWorktree(
   const state = readTaskState(base, taskId);
   const wt = state.worktree;
   const exists = Boolean(wt.enabled && wt.path && fs.existsSync(wt.path));
+  const hasOwnCodeTree = exists || !wt.enabled;
   const codeRoot = exists ? canonicalRoot(wt.path!) : base;
   const gitRepo = isGitRepoDir(codeRoot);
-  if (!gitRepo) {
+  if (!gitRepo || !hasOwnCodeTree) {
+    const diffStats = { additions: 0, deletions: 0, filesChanged: 0 };
+    if (gitRepo && opts.syncIndex !== false) {
+      await updateTaskIndexDiffStats(base, taskId, diffStats).catch(() => {});
+    }
     return {
       exists,
-      isGitRepo: false,
+      isGitRepo: gitRepo,
       codeRoot,
       branch: wt.branch,
       head: null,
@@ -478,7 +483,7 @@ export async function inspectTaskWorktree(
       dirty: false,
       aheadCommits: 0,
       hasUnsavedWork: false,
-      diffStats: { additions: 0, deletions: 0, filesChanged: 0 },
+      diffStats,
     };
   }
 
@@ -493,7 +498,7 @@ export async function inspectTaskWorktree(
       aheadCommits = 0;
     }
   }
-  const diffStats = exists || !wt.enabled ? parseGitNumstat(codeRoot, baseHead) : { additions: 0, deletions: 0, filesChanged: 0 };
+  const diffStats = parseGitNumstat(codeRoot, baseHead);
   const dirty = Boolean(snap?.dirty);
   const hasUnsavedWork = dirty || aheadCommits > 0;
 

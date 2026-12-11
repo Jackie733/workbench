@@ -271,15 +271,18 @@ export function computeTaskDetail(
 ): TaskDetail {
   const planMarkdown = readTaskPlanMarkdown(root, state.id);
   const diffStats = opts.diffStats ?? { additions: 0, deletions: 0, filesChanged: 0 };
-  const currentCodeTreeHash = opts.currentCodeTreeHash ?? null;
+  const isClosed = state.status === "closed";
+  const currentCodeTreeHash = isClosed ? null : (opts.currentCodeTreeHash ?? null);
   const checksStale = Boolean(
-    state.latestChecks &&
+    !isClosed &&
+      state.latestChecks &&
       currentCodeTreeHash &&
       state.latestChecks.codeTreeHash &&
       state.latestChecks.codeTreeHash !== currentCodeTreeHash,
   );
   const reviewStale = Boolean(
-    state.latestReview &&
+    !isClosed &&
+      state.latestReview &&
       currentCodeTreeHash &&
       state.latestReview.reviewedCodeTreeHash &&
       state.latestReview.reviewedCodeTreeHash !== currentCodeTreeHash,

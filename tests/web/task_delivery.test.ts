@@ -427,4 +427,61 @@ describe("deriveTaskDeliveryView", () => {
     expect(draft.prBody).toContain("typecheck：通过");
     expect(draft.prBody).toContain("代码审查：pass（ok）");
   });
+
+  test("never marks closed historical task checks or review as stale even when diff fingerprint differs", () => {
+    const detail = makeDetail({
+      currentCodeTreeHash: null,
+      checksStale: false,
+      reviewStale: false,
+      state: {
+        status: "closed",
+        worktree: {
+          enabled: true,
+          path: null,
+          branch: null,
+          baseBranch: "main",
+          baseHead: "11111111",
+        },
+        latestChecks: {
+          id: "chk-1",
+          ranAt: 2000,
+          codeTreeHash: "hash-old",
+          allPassed: true,
+          results: [],
+        },
+        latestReview: {
+          id: "rev-1",
+          reviewerHarness: "codex",
+          reviewerModel: "gpt",
+          verdict: "pass",
+          summary: "LGTM",
+          markdown: "LGTM",
+          reviewedCodeTreeHash: "hash-old",
+          reviewedAt: 2100,
+        },
+        delivery: {
+          deliveredAt: 2200,
+          mode: "local_merge",
+          commitHash: "abcdef123456",
+          shortHash: "abcdef12",
+          targetBranch: "main",
+        },
+      },
+    });
+    const diff = makeDiff();
+    diff.observation.fingerprint = "hash-main-after-more-commits";
+    const view = deriveTaskDeliveryView({
+      detail,
+      detailUpdatedAt: 3000,
+      diffData: diff,
+      diffUpdatedAt: 3500,
+      diffFailed: false,
+      isRunning: false,
+      waitingForUser: false,
+    });
+    expect(view.isClosed).toBe(true);
+    expect(view.currentCodeTreeHash).toBeNull();
+    expect(view.checksStale).toBe(false);
+    expect(view.reviewStatus).toBe("passed");
+  });
 });

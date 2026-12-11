@@ -348,4 +348,84 @@ describe("Workbench v7 Core Task Engine & Worktree Lifecycle", () => {
     const files = listCodeRootFiles(repoRoot, "src");
     expect(files).toContain("src.ts");
   });
+
+  test("does not mark historical closed task checks or review as stale after subsequent main repo edits", async () => {
+    const { repoRoot } = makeTempGitRepo();
+    await initProject(repoRoot);
+    await updateProjectConfig(repoRoot, {
+      checks: {
+        commands: [{ id: "okcheck", name: "Pass Check", command: "exit 0", runOnAutoCheck: true }],
+      },
+    });
+
+    const task = await createTask(repoRoot, { title: "Historical merged task" });
+    const wt = await createTaskWorktree(repoRoot, task.id);
+    fs.writeFileSync(path.join(wt.path!, "src.ts"), "export const value = 100;\n", "utf8");
+
+    const checkSnap = await runTaskChecks(repoRoot, task.id);
+    expect(checkSnap.allPassed).toBe(true);
+    expect(checkSnap.codeTreeHash).toBeTruthy();
+
+    await recordTaskReview(repoRoot, task.id, {
+      id: "rev-hist",
+      reviewerHarness: "codex",
+      reviewerModel: "gpt-5",
+      verdict: "pass",
+      summary: "LGTM",
+      markdown: "LGTM",
+      reviewedCodeTreeHash: checkSnap.codeTreeHash,
+      reviewedAt: Date.now(),
+    });
+
+    await mergeTaskToMain(repoRoot, task.id, { commitMessage: "feat: set value to 100" });
+
+    // Modify main repo after task completion.
+    fs.writeFileSync(path.join(repoRoot, "src.ts"), "export const value = 200;\n", "utf8");
+
+    const inspection = await inspectTaskWorktree(repoRoot, task.id, { syncIndex: false });
+    expect(inspection.exists).toBe(false);
+    expect(inspection.codeTreeHash).toBeNull();
+    expect(inspection.dirty).toBe(false);
+    expect(inspection.hasUnsavedWork).toBe(false);
+
+    const detail = getTask(repoRoot, task.id, {
+      diffStats: inspection.diffStats,
+      currentCodeTreeHash: inspection.codeTreeHash,
+    });
+    expect(detail.state.status).toBe("closed");
+    expect(detail.checksStale).toBe(false);
+    expect(detail.reviewStale).toBe(false);
+    expect(detail.currentCodeTreeHash).toBeNull();
+
+    // Even for a closed non-worktree task whose codeRoot is the main repo, checks/review stay non-stale.
+    const noWtTask = await createTask(repoRoot, {
+      title: "Closed non-worktree task",
+      worktree: { enabled: false },
+    });
+    const noWtCheck = await runTaskChecks(repoRoot, noWtTask.id);
+    await recordTaskReview(repoRoot, noWtTask.id, {
+      id: "rev-nowt",
+      reviewerHarness: "codex",
+      reviewerModel: "gpt-5",
+      verdict: "pass",
+      summary: "LGTM",
+      markdown: "LGTM",
+      reviewedCodeTreeHash: noWtCheck.codeTreeHash,
+      reviewedAt: Date.now(),
+    });
+    await closeTask(repoRoot, noWtTask.id);
+
+    fs.writeFileSync(path.join(repoRoot, "src.ts"), "export const value = 300;\n", "utf8");
+    const noWtInspection = await inspectTaskWorktree(repoRoot, noWtTask.id, { syncIndex: false });
+    expect(noWtInspection.codeTreeHash).toBeTruthy();
+    expect(noWtInspection.codeTreeHash).not.toBe(noWtCheck.codeTreeHash);
+
+    const noWtDetail = getTask(repoRoot, noWtTask.id, {
+      diffStats: noWtInspection.diffStats,
+      currentCodeTreeHash: noWtInspection.codeTreeHash,
+    });
+    expect(noWtDetail.checksStale).toBe(false);
+    expect(noWtDetail.reviewStale).toBe(false);
+    expect(noWtDetail.currentCodeTreeHash).toBeNull();
+  });
 });

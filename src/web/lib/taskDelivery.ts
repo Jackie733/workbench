@@ -117,18 +117,22 @@ export function deriveTaskDeliveryView(input: TaskDeliveryViewInput): TaskDelive
 
   const detailHash = detail.currentCodeTreeHash ?? null;
   const diffHash = diffData?.observation.fingerprint ?? null;
-  const currentCodeTreeHash = diffIsFresher && diffHash ? diffHash : (detailHash ?? diffHash);
+  const currentCodeTreeHash = isClosed
+    ? null
+    : diffIsFresher && diffHash
+      ? diffHash
+      : (detailHash ?? diffHash);
 
   const latestReview = state.latestReview;
   const reviewedHash = latestReview?.reviewedCodeTreeHash ?? null;
   let reviewStatus: DeliveryReviewStatus = "none";
   if (latestReview) {
-    const hashMismatch = Boolean(currentCodeTreeHash && reviewedHash && reviewedHash !== currentCodeTreeHash);
+    const hashMismatch = Boolean(!isClosed && currentCodeTreeHash && reviewedHash && reviewedHash !== currentCodeTreeHash);
     const diffConfirmsCurrentMatch = Boolean(diffIsFresher && diffHash && reviewedHash && diffHash === reviewedHash);
-    const stale = hashMismatch || (detail.reviewStale && !diffConfirmsCurrentMatch);
+    const stale = !isClosed && (hashMismatch || (detail.reviewStale && !diffConfirmsCurrentMatch));
     if (stale) {
       reviewStatus = "stale";
-    } else if (!reviewedHash || !currentCodeTreeHash) {
+    } else if (!isClosed && (!reviewedHash || !currentCodeTreeHash)) {
       reviewStatus = "unverified";
     } else if (latestReview.verdict === "pass") {
       reviewStatus = "passed";
@@ -141,10 +145,10 @@ export function deriveTaskDeliveryView(input: TaskDeliveryViewInput): TaskDelive
 
   const latestChecks = state.latestChecks;
   const checksHash = latestChecks?.codeTreeHash ?? null;
-  const checksHashMismatch = Boolean(latestChecks && currentCodeTreeHash && checksHash && checksHash !== currentCodeTreeHash);
+  const checksHashMismatch = Boolean(!isClosed && latestChecks && currentCodeTreeHash && checksHash && checksHash !== currentCodeTreeHash);
   const diffConfirmsChecksMatch = Boolean(diffIsFresher && diffHash && checksHash && diffHash === checksHash);
   const checksStale = Boolean(
-    latestChecks && (checksHashMismatch || (detail.checksStale && !diffConfirmsChecksMatch)),
+    !isClosed && latestChecks && (checksHashMismatch || (detail.checksStale && !diffConfirmsChecksMatch)),
   );
   const checksFailed = Boolean(latestChecks && !latestChecks.allPassed);
 
