@@ -1,11 +1,18 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { canonicalRoot } from "../fs.ts";
-import { type ChangedFile, type CommitInfo, type DiffEvidenceStatus, type GitObservation } from "../types.ts";
+import {
+  type ChangedFile,
+  type CommitInfo,
+  type DiffEvidenceStatus,
+  type GitObservation,
+  type TaskDiffStats,
+} from "../types.ts";
 import { EXCLUDE_PATHSPECS, execGit, parsePorcelainZ, resolveGitToplevel } from "./commands.ts";
 import { observeGitSnapshotWithEntries } from "./snapshot.ts";
 
 const DEFAULT_MAX_DIFF_BYTES = 512 * 1024;
+const EMPTY_TREE_HASH = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
 export function truncateUtf8(text: string, maxBytes: number): { text: string; truncated: boolean } {
   const buf = Buffer.from(text, "utf8");
@@ -59,6 +66,71 @@ function parseNameStatusZ(buf: Buffer): Array<{ status: string; path: string }> 
     if (filePath) out.push({ status: code, path: filePath });
   }
   return out;
+}
+
+/** Parses `git diff --numstat -z` output, including rename/copy records (`add\tdel\t\0old\0new\0`). */
+function parseNumstatZ(buf: Buffer): {
+  totals: { additions: number; deletions: number };
+  perFile: Map<string, { additions?: number; deletions?: number }>;
+} {
+  const tokens = buf.toString("utf8").split("\0");
+  const perFile = new Map<string, { additions?: number; deletions?: number }>();
+  let additions = 0;
+  let deletions = 0;
+  let i = 0;
+  while (i < tokens.length) {
+    const token = tokens[i] ?? "";
+    i += 1;
+    if (!token) continue;
+    const firstTab = token.indexOf("\t");
+    if (firstTab < 0) continue;
+    const secondTab = token.indexOf("\t", firstTab + 1);
+    if (secondTab < 0) continue;
+    const addStr = token.slice(0, firstTab);
+    const delStr = token.slice(firstTab + 1, secondTab);
+    let filePath = token.slice(secondTab + 1);
+    if (!filePath) {
+      // Rename/copy format: `add\tdel\t\0oldPath\0newPath\0`
+      filePath = tokens[i + 1] ?? "";
+      i += 2;
+    }
+    if (!filePath) continue;
+    const addNum = addStr !== "-" ? Number(addStr) : Number.NaN;
+    const delNum = delStr !== "-" ? Number(delStr) : Number.NaN;
+    const hasAdd = Number.isFinite(addNum);
+    const hasDel = Number.isFinite(delNum);
+    if (hasAdd) additions += addNum;
+    if (hasDel) deletions += delNum;
+    perFile.set(filePath, {
+      ...(hasAdd ? { additions: addNum } : {}),
+      ...(hasDel ? { deletions: delNum } : {}),
+    });
+  }
+  return { totals: { additions, deletions }, perFile };
+}
+
+export function createEmptyGitObservation(overrides: Partial<GitObservation> = {}): GitObservation {
+  return {
+    isGitRepo: true,
+    head: "",
+    fingerprint: null,
+    dirty: false,
+    files: [],
+    filesScope: "none",
+    diff: "",
+    diffBytes: 0,
+    diffTruncated: false,
+    diffStatus: "empty",
+    diffReason: null,
+    binaryFiles: [],
+    omittedFiles: [],
+    baselineRequested: null,
+    baselineHead: null,
+    baselineAvailable: true,
+    commits: [],
+    capturedAt: Date.now(),
+    ...overrides,
+  };
 }
 
 function formatUntrackedDiff(base: string, relPath: string): string {
@@ -312,5 +384,160 @@ export async function observeIncrementalDiff(
     files: Array.from(files).sort(),
     diff: bounded.text,
     truncated: bounded.truncated,
+  };
+}
+
+/**
+ * Observes the immutable first-parent diff (`commit^1..commit`) of a specific landed commit
+ * without reading the live working tree or index.
+ */
+export async function observeCommitChanges(
+  root: string,
+  commitHash: string,
+  options: { maxDiffBytes?: number; includeDiff?: boolean; includeCommits?: boolean } = {},
+): Promise<{ found: boolean; observation: GitObservation; diffStats: TaskDiffStats }> {
+  const base = canonicalRoot(root);
+  const capturedAt = Date.now();
+  const maxDiffBytes = options.maxDiffBytes ?? DEFAULT_MAX_DIFF_BYTES;
+  const includeDiff = options.includeDiff !== false;
+  const includeCommits = options.includeCommits !== false;
+  const zeroStats: TaskDiffStats = { additions: 0, deletions: 0, filesChanged: 0 };
+
+  const repoCheck = await execGit(base, ["rev-parse", "--is-inside-work-tree"]);
+  if (repoCheck.code !== 0) {
+    return {
+      found: false,
+      observation: createEmptyGitObservation({
+        isGitRepo: false,
+        diffStatus: "unavailable",
+        diffReason: "代码根目录不是 Git 仓库，无法采集 Diff",
+        baselineAvailable: false,
+        capturedAt,
+      }),
+      diffStats: zeroStats,
+    };
+  }
+
+  const normalized = commitHash.trim();
+  if (!normalized || !/^[0-9a-f]{7,64}$/i.test(normalized)) {
+    return {
+      found: false,
+      observation: createEmptyGitObservation({
+        diffStatus: "unavailable",
+        diffReason: "无效的交付提交哈希，无法还原历史 Diff",
+        baselineAvailable: false,
+        capturedAt,
+      }),
+      diffStats: zeroStats,
+    };
+  }
+
+  const verifyRes = await execGit(base, ["rev-parse", "--verify", `${normalized}^{commit}`]);
+  if (verifyRes.code !== 0) {
+    return {
+      found: false,
+      observation: createEmptyGitObservation({
+        diffStatus: "unavailable",
+        diffReason: `已交付提交 ${normalized.slice(0, 8)} 在当前仓库中不可用，无法还原历史 Diff`,
+        baselineAvailable: false,
+        capturedAt,
+      }),
+      diffStats: zeroStats,
+    };
+  }
+  const resolvedHash = verifyRes.stdout.toString("utf8").trim();
+
+  // Compare against first parent (`^1`) so merge commits show only the changes
+  // introduced into the target branch, excluding unrelated upstream commits.
+  const parentRes = await execGit(base, ["rev-parse", "--verify", `${resolvedHash}^1^{commit}`]);
+  const parentHash = parentRes.code === 0 ? parentRes.stdout.toString("utf8").trim() : null;
+  const fromTree = parentHash ?? EMPTY_TREE_HASH;
+
+  const [nameRes, numstatRes, diffRes, logRes] = await Promise.all([
+    execGit(base, ["diff", "--name-status", "-z", fromTree, resolvedHash, "--", ".", ...EXCLUDE_PATHSPECS]),
+    execGit(base, ["diff", "--numstat", "-z", fromTree, resolvedHash, "--", ".", ...EXCLUDE_PATHSPECS]),
+    includeDiff
+      ? execGit(base, ["diff", fromTree, resolvedHash, "--", ".", ...EXCLUDE_PATHSPECS])
+      : Promise.resolve(null),
+    includeCommits
+      ? execGit(base, ["log", "-1", "--format=%H%x00%h%x00%an%x00%ct%x00%s", resolvedHash])
+      : Promise.resolve(null),
+  ]);
+
+  const numstat = numstatRes.code === 0 ? parseNumstatZ(numstatRes.stdout) : { totals: { additions: 0, deletions: 0 }, perFile: new Map() };
+  const files = new Map<string, ChangedFile>();
+  if (nameRes.code === 0) {
+    for (const entry of parseNameStatusZ(nameRes.stdout)) {
+      const counts = numstat.perFile.get(entry.path);
+      files.set(entry.path, {
+        path: entry.path,
+        status: entry.status,
+        staged: false,
+        unstaged: false,
+        ...(counts?.additions !== undefined ? { additions: counts.additions } : {}),
+        ...(counts?.deletions !== undefined ? { deletions: counts.deletions } : {}),
+      });
+    }
+  }
+  const fileList = [...files.values()].sort((a, b) => a.path.localeCompare(b.path));
+
+  let diffReason: string | null = null;
+  let rawDiff = "";
+  if (includeDiff && diffRes) {
+    if (diffRes.code === 0) {
+      rawDiff = diffRes.stdout.toString("utf8");
+    } else {
+      diffReason = "历史交付提交 diff 生成失败";
+    }
+  }
+
+  const boundedDiff = includeDiff ? truncateUtf8(rawDiff, maxDiffBytes) : { text: "", truncated: false };
+  const omitted = includeDiff ? detectOmittedDiffContent(boundedDiff.text) : { binaryFiles: [], omittedFiles: [] };
+
+  const commits: CommitInfo[] = [];
+  if (logRes && logRes.code === 0) {
+    for (const line of logRes.stdout.toString("utf8").split("\n")) {
+      if (!line.trim()) continue;
+      const [hash = "", shortHash = "", author = "", ts = "0", ...subjectParts] = line.split("\0");
+      commits.push({
+        hash,
+        shortHash,
+        author,
+        at: Number(ts) * 1000,
+        subject: subjectParts.join("\0"),
+      });
+    }
+  }
+
+  const diffText = diffReason ? "" : boundedDiff.text;
+  const diffStatus: DiffEvidenceStatus = !includeDiff ? "empty" : diffReason ? "unavailable" : diffText ? "captured" : "empty";
+
+  return {
+    found: true,
+    observation: {
+      isGitRepo: true,
+      head: resolvedHash,
+      fingerprint: null,
+      dirty: false,
+      files: fileList,
+      filesScope: "baseline-relative",
+      diff: diffText,
+      diffBytes: Buffer.byteLength(diffText, "utf8"),
+      diffTruncated: diffStatus === "captured" ? boundedDiff.truncated : false,
+      diffStatus,
+      diffReason,
+      binaryFiles: diffStatus === "captured" ? omitted.binaryFiles : [],
+      omittedFiles: diffStatus === "captured" ? omitted.omittedFiles : [],
+      baselineRequested: parentHash,
+      baselineHead: parentHash,
+      baselineAvailable: true,
+      commits,
+      capturedAt,
+    },
+    diffStats: {
+      additions: numstat.totals.additions,
+      deletions: numstat.totals.deletions,
+      filesChanged: fileList.length,
+    },
   };
 }

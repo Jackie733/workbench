@@ -428,4 +428,148 @@ describe("Workbench v7 Core Task Engine & Worktree Lifecycle", () => {
     expect(noWtDetail.reviewStale).toBe(false);
     expect(noWtDetail.currentCodeTreeHash).toBeNull();
   });
+
+  test("scopes post-merge task diff to the delivered commit even after upstream divergence and subsequent main edits", async () => {
+    const { repoRoot } = makeTempGitRepo();
+    await initProject(repoRoot);
+
+    const task = await createTask(repoRoot, { title: "Fix sidebar resize flicker" });
+    const wt = await createTaskWorktree(repoRoot, task.id);
+
+    // Task edits two files (plus a rename case in a second task below).
+    fs.writeFileSync(path.join(wt.path!, "src.ts"), "export const value = 2;\n", "utf8");
+    fs.writeFileSync(path.join(wt.path!, "task-only.ts"), "export const taskOnly = true;\n", "utf8");
+    await commitTaskWipCheckpoint(repoRoot, task.id, "fix");
+
+    // Advance main with unrelated commits after worktree creation (forces --no-ff merge).
+    fs.writeFileSync(path.join(repoRoot, "README.md"), "# Updated Upstream\n", "utf8");
+    fs.writeFileSync(path.join(repoRoot, "upstream.ts"), "export const upstream = 1;\n", "utf8");
+    execFileSync("git", ["add", "README.md", "upstream.ts"], { cwd: repoRoot, stdio: "ignore" });
+    execFileSync("git", ["commit", "-m", "feat: unrelated upstream work"], { cwd: repoRoot, stdio: "ignore" });
+    const mainBeforeMerge = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repoRoot, encoding: "utf8" }).trim();
+
+    const { delivery } = await mergeTaskToMain(repoRoot, task.id, {
+      commitMessage: "fix: only task files",
+    });
+    expect(delivery.commitHash).toBeTruthy();
+
+    // Add another commit AND uncommitted + untracked edits on main after delivery.
+    fs.writeFileSync(path.join(repoRoot, "post-merge.ts"), "export const after = 1;\n", "utf8");
+    execFileSync("git", ["add", "post-merge.ts"], { cwd: repoRoot, stdio: "ignore" });
+    execFileSync("git", ["commit", "-m", "chore: post-merge commit"], { cwd: repoRoot, stdio: "ignore" });
+    fs.writeFileSync(path.join(repoRoot, "README.md"), "# Dirty Main Working Tree\n", "utf8");
+    fs.writeFileSync(path.join(repoRoot, "untracked-main.ts"), "export const untracked = 1;\n", "utf8");
+
+    const diff = await getTaskDiff(repoRoot, task.id);
+    expect(diff.isWorktree).toBe(false);
+    expect(diff.baseBranch).toBe("main");
+    expect(diff.baseHead).toBe(mainBeforeMerge);
+    expect(diff.observation.diffStatus).toBe("captured");
+    expect(diff.observation.dirty).toBe(false);
+    expect(diff.observation.head).toBe(delivery.commitHash!);
+    expect(diff.observation.files.map((f) => f.path)).toEqual(["src.ts", "task-only.ts"]);
+    expect(diff.observation.diff).toContain("+export const value = 2;");
+    expect(diff.observation.diff).toContain("+export const taskOnly = true;");
+    expect(diff.observation.diff).not.toContain("upstream.ts");
+    expect(diff.observation.diff).not.toContain("README.md");
+    expect(diff.observation.diff).not.toContain("post-merge.ts");
+    expect(diff.observation.diff).not.toContain("untracked-main.ts");
+    expect(diff.observation.commits.map((c) => c.hash)).toEqual([delivery.commitHash!]);
+    expect(diff.diffStats).toEqual({ additions: 2, deletions: 1, filesChanged: 2 });
+  });
+
+  test("returns empty or unavailable diff without leaking main repo edits when worktree is absent", async () => {
+    const { repoRoot } = makeTempGitRepo();
+    await initProject(repoRoot);
+
+    // 1. Cleanly closed & cleaned worktree task with no delivery.
+    const cleanTask = await createTask(repoRoot, { title: "Pure Q&A task" });
+    await createTaskWorktree(repoRoot, cleanTask.id);
+    await closeTask(repoRoot, cleanTask.id);
+    await cleanupTaskWorktree(repoRoot, cleanTask.id, { force: false });
+
+    // 2. Closed non-worktree task with no delivery.
+    const noWtTask = await createTask(repoRoot, { title: "No worktree closed", worktree: { enabled: false } });
+    await closeTask(repoRoot, noWtTask.id);
+
+    // 3. Delivered PR task whose mergeCommit is not fetched locally, falling back to local commitHash.
+    const prTask = await createTask(repoRoot, { title: "Merged PR task" });
+    const prWt = await createTaskWorktree(repoRoot, prTask.id);
+    fs.writeFileSync(path.join(prWt.path!, "src.ts"), "export const value = 99;\n", "utf8");
+    const wip = await commitTaskWipCheckpoint(repoRoot, prTask.id, "pr-change");
+    await cleanupTaskWorktree(repoRoot, prTask.id, { force: true, deleteBranch: false });
+    await mutateTask(repoRoot, prTask.id, undefined, (state) => ({
+      state: {
+        ...state,
+        status: "closed",
+        delivery: {
+          deliveredAt: Date.now(),
+          mode: "pr",
+          commitHash: wip.commitHash,
+          shortHash: wip.commitHash?.slice(0, 8),
+          targetBranch: "main",
+          pr: {
+            provider: "github",
+            repo: "org/repo",
+            number: 12,
+            url: "https://github.com/org/repo/pull/12",
+            title: "PR 12",
+            headBranch: "task/pr",
+            baseBranch: "main",
+            state: "merged",
+            mergeCommit: "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
+            lastSyncedAt: Date.now(),
+          },
+        },
+      },
+    }));
+
+    // 4. Delivered task whose commit no longer exists locally.
+    const missingCommitTask = await createTask(repoRoot, { title: "GCd commit task" });
+    await createTaskWorktree(repoRoot, missingCommitTask.id);
+    await cleanupTaskWorktree(repoRoot, missingCommitTask.id, { force: true });
+    await mutateTask(repoRoot, missingCommitTask.id, undefined, (state) => ({
+      state: {
+        ...state,
+        status: "closed",
+        delivery: {
+          deliveredAt: Date.now(),
+          mode: "local_merge",
+          commitHash: "1111111111111111111111111111111111111111",
+          shortHash: "11111111",
+          targetBranch: "main",
+        },
+      },
+    }));
+
+    // Mutate main repo heavily (commit + dirty + untracked).
+    fs.writeFileSync(path.join(repoRoot, "README.md"), "# Main Changed\n", "utf8");
+    execFileSync("git", ["add", "README.md"], { cwd: repoRoot, stdio: "ignore" });
+    execFileSync("git", ["commit", "-m", "main change"], { cwd: repoRoot, stdio: "ignore" });
+    fs.writeFileSync(path.join(repoRoot, "dirty-main.ts"), "export const dirty = 1;\n", "utf8");
+
+    const cleanDiff = await getTaskDiff(repoRoot, cleanTask.id);
+    expect(cleanDiff.observation.files).toEqual([]);
+    expect(cleanDiff.observation.diff).toBe("");
+    expect(cleanDiff.observation.diffStatus).toBe("empty");
+    expect(cleanDiff.diffStats).toEqual({ additions: 0, deletions: 0, filesChanged: 0 });
+
+    const noWtDiff = await getTaskDiff(repoRoot, noWtTask.id);
+    expect(noWtDiff.observation.files).toEqual([]);
+    expect(noWtDiff.observation.diff).toBe("");
+    expect(noWtDiff.observation.diffStatus).toBe("empty");
+
+    const prDiff = await getTaskDiff(repoRoot, prTask.id);
+    expect(prDiff.observation.diffStatus).toBe("captured");
+    expect(prDiff.observation.files.map((f) => f.path)).toEqual(["src.ts"]);
+    expect(prDiff.observation.diff).toContain("+export const value = 99;");
+    expect(prDiff.observation.diff).not.toContain("README.md");
+    expect(prDiff.diffStats).toEqual({ additions: 1, deletions: 1, filesChanged: 1 });
+
+    const missingDiff = await getTaskDiff(repoRoot, missingCommitTask.id);
+    expect(missingDiff.observation.diffStatus).toBe("unavailable");
+    expect(missingDiff.observation.files).toEqual([]);
+    expect(missingDiff.observation.diff).toBe("");
+    expect(missingDiff.diffStats).toEqual({ additions: 0, deletions: 0, filesChanged: 0 });
+  });
 });

@@ -6,7 +6,13 @@ export {
   computeSelectedFilesContentTreeFingerprint,
   captureWorkingTreeTreeOid,
 } from "./git/snapshot.ts";
-export { detectOmittedDiffContent, observeGitChanges, observeIncrementalDiff } from "./git/diff.ts";
+export {
+  createEmptyGitObservation,
+  detectOmittedDiffContent,
+  observeCommitChanges,
+  observeGitChanges,
+  observeIncrementalDiff,
+} from "./git/diff.ts";
 export {
   commitFilesInGit,
   countWipCommitsBetween,

@@ -6,7 +6,9 @@ import { withCodeRootLock } from "./code_lock.ts";
 import { WorkbenchError } from "./errors.ts";
 import { atomicWriteFile, canonicalRoot } from "./fs.ts";
 import {
+  createEmptyGitObservation,
   getGitRemoteUrl,
+  observeCommitChanges,
   observeGitChanges,
   observeGitSnapshot,
   pushBranchToRemote,
@@ -154,16 +156,76 @@ async function detectRemoteProvider(
   return { provider: null, repo: null };
 }
 
+function resolveDeliveredCommitCandidates(delivery: TaskDeliveryState | null): string[] {
+  if (!delivery) return [];
+  const candidates: string[] = [];
+  if (delivery.pr?.state === "merged" && delivery.pr.mergeCommit?.trim()) {
+    candidates.push(delivery.pr.mergeCommit.trim());
+  }
+  if (delivery.commitHash?.trim()) {
+    const hash = delivery.commitHash.trim();
+    if (!candidates.includes(hash)) candidates.push(hash);
+  }
+  return candidates;
+}
+
 export async function getTaskDiff(projectRoot: string, taskId: string): Promise<TaskDiffResponse> {
   const base = canonicalRoot(projectRoot);
   const projectMeta = readProjectMeta(base);
   const state = readTaskState(base, taskId);
   const inspection = await inspectTaskWorktree(base, taskId, { syncIndex: true });
-  const observation = await observeGitChanges(inspection.codeRoot, {
-    sinceHead: inspection.baseHead,
-    includeDiff: true,
-    includeCommits: true,
-  });
+  const hasActiveWorktree = inspection.exists;
+  const usesLiveWorkingTree = hasActiveWorktree || (!state.worktree.enabled && state.status !== "closed");
+
+  let observation: GitObservation;
+  let diffStats: TaskDiffStats;
+  let baseHead: string | null;
+  let baseBranch: string | null = state.worktree.baseBranch;
+
+  if (usesLiveWorkingTree) {
+    observation = await observeGitChanges(inspection.codeRoot, {
+      sinceHead: inspection.baseHead,
+      includeDiff: true,
+      includeCommits: true,
+    });
+    diffStats = inspection.diffStats;
+    baseHead = inspection.baseHead;
+  } else {
+    baseBranch = state.delivery?.targetBranch ?? state.delivery?.pr?.baseBranch ?? state.worktree.baseBranch;
+    const candidates = resolveDeliveredCommitCandidates(state.delivery);
+    let resolved: Awaited<ReturnType<typeof observeCommitChanges>> | null = null;
+    for (const candidate of candidates) {
+      const attempt = await observeCommitChanges(base, candidate, {
+        includeDiff: true,
+        includeCommits: true,
+      });
+      resolved = attempt;
+      if (attempt.found) break;
+    }
+    if (resolved) {
+      observation = resolved.observation;
+      diffStats = resolved.diffStats;
+      baseHead = resolved.observation.baselineHead;
+    } else if (state.delivery) {
+      observation = createEmptyGitObservation({
+        isGitRepo: inspection.isGitRepo,
+        diffStatus: "unavailable",
+        diffReason: "该任务缺少可还原的交付提交记录",
+        baselineAvailable: false,
+      });
+      diffStats = { additions: 0, deletions: 0, filesChanged: 0 };
+      baseHead = null;
+    } else {
+      observation = createEmptyGitObservation({
+        isGitRepo: inspection.isGitRepo,
+        diffStatus: inspection.isGitRepo ? "empty" : "unavailable",
+        diffReason: inspection.isGitRepo ? null : "代码根目录不是 Git 仓库，无法采集 Diff",
+      });
+      diffStats = { additions: 0, deletions: 0, filesChanged: 0 };
+      baseHead = null;
+    }
+  }
+
   const wipCheckpoints = listTaskWipCheckpoints(base, taskId);
   const remote = await detectRemoteProvider(base, projectMeta);
   const suggestedCommitMessage = state.title.trim() || `Update from ${state.id}`;
@@ -171,12 +233,12 @@ export async function getTaskDiff(projectRoot: string, taskId: string): Promise<
   return {
     taskId,
     codeRoot: inspection.codeRoot,
-    isWorktree: Boolean(state.worktree.enabled && state.worktree.path),
+    isWorktree: hasActiveWorktree,
     branch: state.worktree.branch,
-    baseBranch: state.worktree.baseBranch,
-    baseHead: inspection.baseHead,
+    baseBranch,
+    baseHead,
     observation,
-    diffStats: inspection.diffStats,
+    diffStats,
     wipCheckpoints,
     remoteProvider: remote.provider,
     remoteRepo: remote.repo,
