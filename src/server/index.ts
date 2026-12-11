@@ -25,10 +25,12 @@ import {
   createSessionVerifier,
   ensureAuthCredentials,
   expiredSessionCookieHeader,
+  isCrossOriginRequest,
   isLocalRequest,
   isLoopbackBind,
   issueSessionToken,
   loginLockRemainingMs,
+  parseAllowedOrigins,
   recordLoginFailure,
   sessionCookieHeader,
   verifyLoginPassword,
@@ -57,6 +59,8 @@ export async function startWorkbenchServer(options: {
   executor?: HubExecutor;
   githubDeps?: GitHubCommandDeps;
   giteeDeps?: GiteeApiDeps;
+  /** Extra browser origins allowed to call the API (defaults to `WORKBENCH_ALLOW_ORIGINS`). */
+  allowedOrigins?: string[];
 }): Promise<WorkbenchServerHandle> {
   const defaultRoot = canonicalRoot(options.root);
   const hubMode = options.hubMode === true;
@@ -64,6 +68,9 @@ export async function startWorkbenchServer(options: {
   const hubDir = resolveHubDir();
   if (!isLoopbackBind(hostname)) ensureAuthCredentials(hubDir);
   const isAuthenticated = createSessionVerifier(hubDir);
+  const allowedOrigins = options.allowedOrigins
+    ? parseAllowedOrigins(options.allowedOrigins.join(","))
+    : parseAllowedOrigins(process.env.WORKBENCH_ALLOW_ORIGINS);
   const webDir = options.webDir ?? path.resolve(import.meta.dir, "../web");
   const isDevWeb = process.env.WORKBENCH_DEV_WEB === "1";
 
@@ -280,6 +287,10 @@ export async function startWorkbenchServer(options: {
     idleTimeout: 255,
     async fetch(req, bunServer) {
       const url = new URL(req.url);
+      if ((url.pathname === "/ws" || url.pathname.startsWith("/api/")) && isCrossOriginRequest(req, allowedOrigins)) {
+        if (url.pathname === "/ws") return new Response("Forbidden", { status: 403 });
+        return jsonResponse({ error: { code: "forbidden", message: "拒绝来自其他来源的跨站请求" } }, 403);
+      }
       const remoteAddress = bunServer.requestIP(req)?.address ?? null;
       const local = isLocalRequest(remoteAddress, req.headers.get("host"), hostname);
       const authed = local || isAuthenticated(req);

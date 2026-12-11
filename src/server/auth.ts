@@ -193,6 +193,61 @@ export function isLocalRequest(
   return host === "localhost" || host === "127.0.0.1" || host === "::1" || host === bind;
 }
 
+const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
+
+function normalizeOrigin(raw: string): string | null {
+  try {
+    const url = new URL(raw);
+    if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+    return url.origin.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
+/** Parses `WORKBENCH_ALLOW_ORIGINS` (comma separated) for reverse proxies that rewrite `Host`. */
+export function parseAllowedOrigins(raw: string | undefined): string[] {
+  if (!raw) return [];
+  const origins = raw
+    .split(",")
+    .map((item) => item.trim())
+    .filter(Boolean)
+    .map(normalizeOrigin)
+    .filter((item): item is string => item !== null);
+  return Array.from(new Set(origins));
+}
+
+/** The origin the browser addressed: `Host` plus the scheme a TLS-terminating proxy reports. */
+function requestedOrigin(req: Request): string | null {
+  const url = new URL(req.url);
+  const host = req.headers.get("host")?.trim() || url.host;
+  const scheme = req.headers.get("x-forwarded-proto")?.split(",")[0]?.trim().toLowerCase() || url.protocol.replace(":", "");
+  return normalizeOrigin(`${scheme}://${host}`);
+}
+
+/**
+ * Rejects browser requests issued by another origin before authentication.
+ *
+ * Loopback requests skip the password, and the LAN session cookie is `SameSite=Lax`, which a page on
+ * another port of the same host (e.g. an agent-built dev preview) still counts as same-site. A
+ * `text/plain` POST needs no CORS preflight, so without this check any page opened in the user's
+ * browser could drive the Hub API or subscribe to the event stream. Browsers always send `Origin`
+ * on WebSocket handshakes and on non-GET fetches; non-browser clients (CLI, scripts) send neither
+ * `Origin` nor `Sec-Fetch-Site` and pass.
+ */
+export function isCrossOriginRequest(req: Request, allowedOrigins: readonly string[] = []): boolean {
+  const rawOrigin = req.headers.get("origin");
+  if (rawOrigin !== null) {
+    const origin = normalizeOrigin(rawOrigin);
+    if (!origin) return true;
+    if (origin === requestedOrigin(req)) return false;
+    return !allowedOrigins.includes(origin);
+  }
+  if (SAFE_METHODS.has(req.method.toUpperCase())) return false;
+  const site = req.headers.get("sec-fetch-site")?.toLowerCase();
+  return site === "cross-site" || site === "same-site";
+}
+
 const loginFailures = new Map<string, { count: number; lockedUntil: number }>();
 
 export function loginLockRemainingMs(remoteAddress: string | null | undefined): number {

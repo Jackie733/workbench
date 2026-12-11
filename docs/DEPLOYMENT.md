@@ -85,6 +85,7 @@ wb service status
 - 凭据保存在 `<hubDir>/auth.json`（文件 `0600`，目录 `0700`），只存 scrypt 哈希与 session secret，绝不写入服务定义、日志或项目数据。
 - 浏览器访问 `http://<Hub 地址>:4318`，在登录页输入密码；会话 Cookie 有效期 30 天。脚本使用 `Authorization: Bearer <密码>`。非 loopback 请求缺少凭据返回未授权，连续 5 次登录失败锁定 60 秒。
 - 修改 host/port 会停止并重写托管配置再启动，可能中断正在执行的任务。
+- 无论是否 loopback，Hub 都拒绝来自其他来源的浏览器请求：`/ws` 握手与带 `Origin` 的 `/api` 请求必须与访问地址同源（同一主机的其他端口也算其他来源，例如 Agent 启动的开发预览页）；缺少 `Origin` 的非 GET 请求若带 `Sec-Fetch-Site: cross-site/same-site` 同样拒绝，返回 `403 forbidden`。CLI 与脚本不发送这些头，不受影响。反向代理改写了 `Host` 时，用 `WORKBENCH_ALLOW_ORIGINS=https://wb.example.com`（逗号分隔）放行对外地址。
 - 不要以绑定 `0.0.0.0` 作为本地访问故障的回退；共享网络中应同时用系统防火墙限制来源。
 
 ## 4. 生命周期、日志与命名空间
