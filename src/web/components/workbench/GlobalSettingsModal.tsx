@@ -7,30 +7,32 @@ import {
   Globe,
   Moon,
   RefreshCw,
-  RotateCcw,
   Settings,
   SlidersHorizontal,
   Sun,
 } from "lucide-react";
 import type { OutputLanguage } from "../../../core/types.ts";
+import { areModelVisibilityConfigsEqual, normalizeModelVisibilityConfig } from "../../../hub/model_visibility.ts";
+import type { HubModelVisibilityConfig } from "../../../hub/types.ts";
 import { api } from "../../api.ts";
 import { getBrowserNotificationPermission } from "../../lib/desktopNotifications.ts";
 import { queryClient, qk, useHubStateQuery } from "../../queries.ts";
-import { useUiStore, type ThemeMode } from "../../stores/uiStore.ts";
+import { useUiStore, type GlobalSettingsSection, type ThemeMode } from "../../stores/uiStore.ts";
 import { Badge } from "../ui/badge.tsx";
 import { Button } from "../ui/button.tsx";
 import { Checkbox } from "../ui/checkbox.tsx";
 import { Label } from "../ui/label.tsx";
 import { SimpleSelect } from "../ui/select.tsx";
+import { CliModelSettingsSection } from "./CliModelSettingsSection.tsx";
 import { SettingsDialogLayout, type SettingsNavGroup } from "./SettingsDialogLayout.tsx";
-
-type GlobalSection = "general" | "cli" | "workspace";
 
 const SECTION_CARD = "min-w-0 space-y-3.5 rounded-xl border bg-background p-4";
 
 export function GlobalSettingsModal() {
   const open = useUiStore((s) => s.globalSettingsOpen);
+  const section = useUiStore((s) => s.globalSettingsSection);
   const setGlobalSettingsOpen = useUiStore((s) => s.setGlobalSettingsOpen);
+  const setSection = useUiStore((s) => s.setGlobalSettingsSection);
   const setSettingsOpen = useUiStore((s) => s.setSettingsOpen);
   const setAddProjectOpen = useUiStore((s) => s.setAddProjectOpen);
   const theme = useUiStore((s) => s.theme);
@@ -40,8 +42,8 @@ export function GlobalSettingsModal() {
   const showToast = useUiStore((s) => s.showToast);
 
   const { data: hub } = useHubStateQuery(open);
-  const [section, setSection] = useState<GlobalSection>("general");
   const [outputLanguage, setOutputLanguage] = useState<OutputLanguage>("zh-CN");
+  const [modelVisibilityDraft, setModelVisibilityDraft] = useState<HubModelVisibilityConfig>({});
   const [saving, setSaving] = useState(false);
   const [refreshingCli, setRefreshingCli] = useState(false);
   const [clearingCooldown, setClearingCooldown] = useState(false);
@@ -50,23 +52,29 @@ export function GlobalSettingsModal() {
   );
 
   const savedLanguage: OutputLanguage = hub?.outputLanguage ?? "zh-CN";
+  const savedModelVisibility: HubModelVisibilityConfig = hub?.modelVisibility ?? {};
   const langDirty = Boolean(hub && outputLanguage !== savedLanguage);
+  const cliDirty = Boolean(hub && !areModelVisibilityConfigsEqual(modelVisibilityDraft, savedModelVisibility));
+  const anyDirty = langDirty || cliDirty;
 
   useEffect(() => {
     if (!open) return;
-    setSection("general");
     setNotifPermission(getBrowserNotificationPermission());
   }, [open]);
 
   useEffect(() => {
+    if (!open) return;
     if (hub?.outputLanguage) {
       setOutputLanguage(hub.outputLanguage);
     }
   }, [hub?.outputLanguage, open]);
 
+  useEffect(() => {
+    if (!open || !hub) return;
+    setModelVisibilityDraft(normalizeModelVisibilityConfig(hub.modelVisibility) ?? {});
+  }, [hub?.modelVisibility, open]);
+
   const harnesses = hub?.harnesses ?? [];
-  const installedCount = harnesses.filter((h) => h.installed).length;
-  const totalModels = harnesses.reduce((acc, h) => acc + (h.installed ? h.models.length : 0), 0);
 
   const handleToggleDesktopNotifications = async (checked: boolean) => {
     if (!checked) {
@@ -123,7 +131,10 @@ export function GlobalSettingsModal() {
   const handleSavePreferences = async () => {
     setSaving(true);
     try {
-      await api.updateHubPreferences({ outputLanguage });
+      await api.updateHubPreferences({
+        ...(langDirty ? { outputLanguage } : {}),
+        ...(cliDirty ? { modelVisibility: normalizeModelVisibilityConfig(modelVisibilityDraft) ?? null } : {}),
+      });
       await queryClient.invalidateQueries({ queryKey: qk.hub });
       showToast("全局默认设置已保存", "success");
       setGlobalSettingsOpen(false);
@@ -134,7 +145,12 @@ export function GlobalSettingsModal() {
     }
   };
 
-  const groups: SettingsNavGroup<GlobalSection>[] = [
+  const handleDiscardChanges = () => {
+    setOutputLanguage(savedLanguage);
+    setModelVisibilityDraft(normalizeModelVisibilityConfig(savedModelVisibility) ?? {});
+  };
+
+  const groups: SettingsNavGroup<GlobalSettingsSection>[] = [
     {
       title: "全局偏好",
       items: [
@@ -148,8 +164,9 @@ export function GlobalSettingsModal() {
         {
           id: "cli",
           label: "CLI 与模型",
-          description: "查看并重新探测本机可用的 Coding Agent CLI 与冷却状态。",
+          description: "管理启用的 Coding Agent CLI / Provider、模型选择框可见范围与限流冷却状态。",
           icon: Cpu,
+          dirty: cliDirty,
         },
         {
           id: "workspace",
@@ -209,6 +226,7 @@ export function GlobalSettingsModal() {
       testId="global-settings-modal"
       title="全局设置"
       icon={Settings}
+      dialogClassName="sm:max-w-4xl"
       headerBadge={
         <Badge variant="secondary" size="sm" className="font-normal">
           Workbench Hub
@@ -220,10 +238,21 @@ export function GlobalSettingsModal() {
       sectionAction={sectionAction}
       footer={
         <>
+          {anyDirty && (
+            <Button
+              type="button"
+              variant="ghost"
+              data-testid="global-settings-discard"
+              disabled={saving}
+              onClick={handleDiscardChanges}
+            >
+              放弃更改
+            </Button>
+          )}
           <Button type="button" variant="ghost" onClick={() => setGlobalSettingsOpen(false)}>
             关闭
           </Button>
-          {langDirty && (
+          {anyDirty && (
             <Button
               type="button"
               data-testid="global-settings-save"
@@ -326,85 +355,14 @@ export function GlobalSettingsModal() {
       )}
 
       {section === "cli" && (
-        <div className="space-y-3 text-xs" data-testid="global-pane-cli">
-          <div className="grid grid-cols-3 gap-2">
-            <div className="rounded-xl border bg-background px-3 py-2.5">
-              <div className="text-[11px] text-muted-foreground">已安装 CLI</div>
-              <div className="mt-0.5 text-sm font-semibold text-foreground tabular-nums">
-                {installedCount} / {harnesses.length}
-              </div>
-            </div>
-            <div className="rounded-xl border bg-background px-3 py-2.5">
-              <div className="text-[11px] text-muted-foreground">可用模型总数</div>
-              <div className="mt-0.5 text-sm font-semibold text-foreground tabular-nums">{totalModels}</div>
-            </div>
-            <div className="rounded-xl border bg-background px-3 py-2.5">
-              <div className="text-[11px] text-muted-foreground">限流冷却池</div>
-              <div className="mt-0.5 text-sm font-semibold text-foreground tabular-nums">
-                {hub?.cooldownCount ?? 0}
-              </div>
-            </div>
-          </div>
-
-          <section className={SECTION_CARD}>
-            <div className="space-y-0.5">
-              <h4 className="font-semibold text-foreground">本机 Coding Agent CLI</h4>
-              <p className="text-muted-foreground">
-                对话、手动代码审查与交付总结均可在执行时按需选用任意已探测到的模型。
-              </p>
-            </div>
-            <div className="divide-y divide-border/60 rounded-lg border border-border/70">
-              {harnesses.length === 0 ? (
-                <div className="p-4 text-center text-muted-foreground">正在加载本机 CLI 探测结果…</div>
-              ) : (
-                harnesses.map((h) => (
-                  <div key={h.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5">
-                    <div className="min-w-0 space-y-0.5">
-                      <div className="flex items-center gap-2">
-                        <span className="font-mono font-semibold text-foreground">{h.id}</span>
-                        <Badge size="sm" variant={h.installed ? "success" : "secondary"}>
-                          {h.installed ? `已安装 · ${h.models.length} 模型` : "未安装"}
-                        </Badge>
-                      </div>
-                      {h.installed && (
-                        <div className="truncate font-mono text-[11px] text-muted-foreground">
-                          {h.executable || h.defaultModel || "可用"}
-                        </div>
-                      )}
-                    </div>
-                    {h.installed && h.defaultModel && (
-                      <span className="shrink-0 rounded-md bg-muted px-2 py-0.5 font-mono text-[11px] text-muted-foreground">
-                        默认: {h.defaultModel}
-                      </span>
-                    )}
-                  </div>
-                ))
-              )}
-            </div>
-          </section>
-
-          <section className={SECTION_CARD}>
-            <div className="flex items-center justify-between gap-3">
-              <div className="min-w-0 space-y-0.5">
-                <h4 className="font-semibold text-foreground">模型限流冷却管理</h4>
-                <p className="text-muted-foreground">
-                  当某个模型触发上游速率限制时会进入短暂冷却；若已恢复额度，可手动立即解除。
-                </p>
-              </div>
-              <Button
-                type="button"
-                size="xs"
-                variant="outline"
-                disabled={(hub?.cooldownCount ?? 0) === 0 || clearingCooldown}
-                loading={clearingCooldown}
-                onClick={() => void handleClearCooldown()}
-              >
-                <RotateCcw className="size-3" />
-                <span>清除冷却</span>
-              </Button>
-            </div>
-          </section>
-        </div>
+        <CliModelSettingsSection
+          harnesses={harnesses}
+          value={modelVisibilityDraft}
+          onChange={setModelVisibilityDraft}
+          cooldownCount={hub?.cooldownCount ?? 0}
+          clearingCooldown={clearingCooldown}
+          onClearCooldown={() => void handleClearCooldown()}
+        />
       )}
 
       {section === "workspace" && (

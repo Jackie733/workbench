@@ -1,8 +1,14 @@
+import {
+  getModelVisibilityStatus,
+  isHarnessDisabled,
+  isModelVisible,
+} from "../../hub/model_visibility.ts";
 import { resolveTargetVariant } from "../../hub/routing.ts";
 import {
   REASONING_EFFORTS,
   type DiscoveredModel,
   type HarnessInfo,
+  type HubModelVisibilityConfig,
   type ModelTarget,
   type ReasoningEffort,
 } from "../../hub/types.ts";
@@ -99,12 +105,23 @@ export function getModelEffortCapability(
   return { mode: "configurable", efforts: [...REASONING_EFFORTS] };
 }
 
-/** Preserve the explicit choice even when the catalog has not seen it. */
+/** Preserve the explicit choice unless global visibility hides or disables it. */
 export function resolveRememberedModelTarget(
   harnesses: HarnessInfo[],
   target: ModelTarget | null | undefined,
+  visibility?: HubModelVisibilityConfig | null,
 ): ModelTarget | null {
-  return target ? resolveTargetVariant(target, harnesses) : null;
+  if (!target) return null;
+  const resolved = resolveTargetVariant(target, harnesses);
+  if (!visibility) return resolved;
+  const harness = harnesses.find((item) => item.id === resolved.harness);
+  if (harness && !harness.installed) return null;
+  if (isHarnessDisabled(visibility, resolved.harness)) return null;
+  const matched = harness?.models.find((item) => item.id === resolved.model);
+  if (!isModelVisible(visibility, resolved.harness, matched ?? { id: resolved.model })) {
+    return null;
+  }
+  return resolved;
 }
 
 export interface RunnerModelOption {
@@ -120,6 +137,7 @@ export interface RunnerModelOption {
   isLegacy?: boolean;
   unverified?: boolean;
   preserved?: boolean;
+  visibilityBadge?: "已隐藏" | "已关闭";
 }
 
 export interface RunnerModelGroup {
@@ -171,11 +189,28 @@ export function filterRunnerModelOptions(
   return options.filter((option) => matchesModelQuery(runnerModelSearchText(option), trimmed));
 }
 
-export function collectModelOptions(harnesses: HarnessInfo[]): RunnerModelOption[] {
+function visibilityBadgeFor(
+  visibility: HubModelVisibilityConfig | null | undefined,
+  harnessId: string,
+  model: Pick<DiscoveredModel, "id" | "provider">,
+): "已隐藏" | "已关闭" | undefined {
+  const status = getModelVisibilityStatus(visibility, harnessId, model);
+  if (status === "harness_disabled" || status === "provider_disabled") return "已关闭";
+  if (status === "model_hidden") return "已隐藏";
+  return undefined;
+}
+
+export function collectModelOptions(
+  harnesses: HarnessInfo[],
+  visibility?: HubModelVisibilityConfig | null,
+  preserveKey?: string,
+): RunnerModelOption[] {
   const opts: RunnerModelOption[] = [];
   for (const h of harnesses) {
     if (!h.installed) continue;
+    if (isHarnessDisabled(visibility, h.id)) continue;
     for (const m of h.models) {
+      if (!isModelVisible(visibility, h.id, m)) continue;
       opts.push({
         key: `${h.id}::${m.id}`,
         label: `${h.label} · ${m.id}`,
@@ -190,17 +225,42 @@ export function collectModelOptions(harnesses: HarnessInfo[]): RunnerModelOption
       });
     }
   }
+  if (preserveKey && !opts.some((option) => option.key === preserveKey)) {
+    const parsed = parseRunnerKey(preserveKey);
+    if (parsed) {
+      const h = harnesses.find((item) => item.id === parsed.harness);
+      const m = h?.models.find((item) => item.id === parsed.model);
+      const badge = visibilityBadgeFor(visibility, parsed.harness, m ?? { id: parsed.model });
+      if (badge || m) {
+        opts.push({
+          key: preserveKey,
+          label: `${h?.label ?? parsed.harness} · ${parsed.model}`,
+          harnessId: parsed.harness,
+          harnessLabel: h ? `${h.label}${badge ? ` (${badge})` : ""}` : `${parsed.harness} (已保留配置)`,
+          modelId: parsed.model,
+          displayLabel: m?.label ?? parsed.model,
+          tier: m?.tier ?? "custom",
+          ...(m?.provider ? { provider: m.provider } : {}),
+          preserved: true,
+          ...(badge ? { visibilityBadge: badge } : {}),
+        });
+      }
+    }
+  }
   return opts;
 }
 
 export function collectRoutingModelOptions(
   harnesses: HarnessInfo[],
   currentKey?: string,
+  visibility?: HubModelVisibilityConfig | null,
 ): RunnerModelOption[] {
   const opts: RunnerModelOption[] = [];
   for (const h of harnesses) {
+    if (isHarnessDisabled(visibility, h.id)) continue;
     const harnessLabel = `${h.label} (${h.installed ? h.subscription : "未安装"})`;
     for (const m of h.models) {
+      if (!isModelVisible(visibility, h.id, m)) continue;
       opts.push({
         key: `${h.id}::${m.id}`,
         label: `${h.id} · ${m.id}`,
@@ -217,15 +277,20 @@ export function collectRoutingModelOptions(
   if (currentKey && !opts.some((option) => option.key === currentKey)) {
     const parsed = parseRunnerKey(currentKey);
     if (parsed) {
+      const h = harnesses.find((item) => item.id === parsed.harness);
+      const m = h?.models.find((item) => item.id === parsed.model);
+      const badge = visibilityBadgeFor(visibility, parsed.harness, m ?? { id: parsed.model });
       opts.push({
         key: currentKey,
         label: `${parsed.harness} · ${parsed.model}`,
         harnessId: parsed.harness,
-        harnessLabel: `${parsed.harness} (已保留配置)`,
+        harnessLabel: `${h?.label ?? parsed.harness} (${badge ?? "已保留配置"})`,
         modelId: parsed.model,
-        displayLabel: parsed.model,
-        tier: "custom",
+        displayLabel: m?.label ?? parsed.model,
+        tier: m?.tier ?? "custom",
+        ...(m?.provider ? { provider: m.provider } : {}),
         preserved: true,
+        ...(badge ? { visibilityBadge: badge } : {}),
       });
     }
   }

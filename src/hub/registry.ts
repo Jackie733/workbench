@@ -11,10 +11,12 @@ import {
   type BrowseEntry,
   type DaemonInfo,
   type HubConfig,
+  type HubModelVisibilityConfig,
   type HubObservabilityConfig,
   type HubProjectEntry,
   type ModelPriceOverride,
 } from "./types.ts";
+import { normalizeModelVisibilityConfig } from "./model_visibility.ts";
 
 export function resolveHubDir(): string {
   const custom = process.env.WORKBENCH_HUB_DIR?.trim();
@@ -70,6 +72,7 @@ function cloneHubConfig(config: HubConfig): HubConfig {
     activeProjectId: config.activeProjectId,
     projects: config.projects.map((p) => ({ ...p })),
     outputLanguage: config.outputLanguage,
+    ...(config.modelVisibility ? { modelVisibility: structuredClone(config.modelVisibility) } : {}),
     ...(config.observability ? { observability: structuredClone(config.observability) } : {}),
   };
 }
@@ -130,6 +133,7 @@ function readHubConfigEntry(): HubConfigCacheEntry {
         : (projects[0]?.id ?? null);
 
     const outputLanguage = normalizeOutputLanguage(raw.outputLanguage) ?? DEFAULT_OUTPUT_LANGUAGE;
+    const modelVisibility = normalizeModelVisibilityConfig(raw.modelVisibility);
     const observability = normalizeObservabilityConfig(raw.observability);
 
     const config: HubConfig = {
@@ -137,6 +141,7 @@ function readHubConfigEntry(): HubConfigCacheEntry {
       activeProjectId: activeId,
       projects,
       outputLanguage,
+      ...(modelVisibility ? { modelVisibility } : {}),
       ...(observability ? { observability } : {}),
     };
     hubConfigCache = buildHubConfigCacheEntry(filePath, sig, config);
@@ -328,7 +333,10 @@ export function updateHubProjectMeta(
   return cfg;
 }
 
-export function updateHubPreferences(patch: { outputLanguage?: OutputLanguage }): HubConfig {
+export function updateHubPreferences(patch: {
+  outputLanguage?: OutputLanguage;
+  modelVisibility?: HubModelVisibilityConfig | null;
+}): HubConfig {
   const config = readHubConfig();
   if (patch.outputLanguage !== undefined) {
     const valid = normalizeOutputLanguage(patch.outputLanguage);
@@ -336,6 +344,11 @@ export function updateHubPreferences(patch: { outputLanguage?: OutputLanguage })
       throw new WorkbenchError("invalid_input", `不支持的输出语言配置: ${String(patch.outputLanguage)}`);
     }
     config.outputLanguage = valid;
+  }
+  if (patch.modelVisibility !== undefined) {
+    const normalized = patch.modelVisibility === null ? undefined : normalizeModelVisibilityConfig(patch.modelVisibility);
+    if (normalized) config.modelVisibility = normalized;
+    else delete config.modelVisibility;
   }
   return writeHubConfig(config);
 }

@@ -8,6 +8,7 @@ interface HarnessCatalogOptions {
   initialHarnesses?: HarnessInfo[];
   harnessProbe?: () => Promise<HarnessInfo[]>;
   discoveryDeps?: ProbeDependencies;
+  isHarnessDisabled?: (id: HarnessId) => boolean;
   onChange: () => void;
 }
 
@@ -84,6 +85,12 @@ export class HarnessCatalog {
     });
   }
 
+  /** Trigger a non-forced refresh (e.g. after re-enabling a previously disabled CLI). */
+  checkNow(): void {
+    if (!this.started || !this.discovery || this.controller.signal.aborted) return;
+    void this.update(false, this.controller.signal);
+  }
+
   stop(): void {
     this.started = false;
     clearInterval(this.timer);
@@ -101,6 +108,7 @@ export class HarnessCatalog {
     const now = Date.now();
     const pending: Promise<void>[] = [];
     for (const probe of probes) {
+      if (!force && this.options.isHarnessDisabled?.(probe.id)) continue;
       if (force || needsRefresh(probe, now)) pending.push(this.runProbe(probe, signal));
     }
     await Promise.all(pending);

@@ -5717,4 +5717,159 @@ describe("Workbench v7 Browser E2E", () => {
       await browser.close();
     }
   }, 60_000);
+
+  runTest("manages visible models and disabled CLI/sub-providers from Global Settings and filters model pickers", async () => {
+    const repoRoot = makeTempGitRepo();
+    await initProject(repoRoot, {
+      automation: { autoCheck: false, autoHeal: false },
+      checks: { commands: [] },
+    });
+
+    const mockHarnesses: HarnessInfo[] = [
+      {
+        id: "codex",
+        label: "Codex CLI",
+        subscription: "ChatGPT Plus",
+        installed: true,
+        executable: "/usr/local/bin/codex",
+        defaultModel: "gpt-6.2-sol",
+        detectedAt: Date.now(),
+        models: [
+          { id: "gpt-6.2-sol", provider: "openai-codex", tier: "sota", source: "detected" },
+          { id: "gpt-6.1-terra", provider: "openai-codex", tier: "balanced", source: "detected", isLegacy: true },
+        ],
+      },
+      {
+        id: "agy",
+        label: "Antigravity (agy)",
+        subscription: "Google AI Pro",
+        installed: true,
+        executable: "/usr/local/bin/agy",
+        defaultModel: "gemini-4-argon",
+        detectedAt: Date.now(),
+        models: [
+          { id: "gemini-4-argon", provider: "google-antigravity", tier: "sota", source: "detected" },
+        ],
+      },
+      {
+        id: "omp",
+        label: "oh-my-pi (omp)",
+        subscription: "OMP Multi-Provider",
+        installed: true,
+        executable: "/usr/local/bin/omp",
+        defaultModel: "anthropic/claude-opus-5-5",
+        detectedAt: Date.now(),
+        models: [
+          { id: "anthropic/claude-opus-5-5", provider: "anthropic", tier: "sota", source: "detected" },
+          { id: "qoder-cn/Qwen4-Max", provider: "qoder-cn", tier: "sota", source: "detected" },
+        ],
+      },
+    ];
+
+    const server = await startWorkbenchServer({
+      root: repoRoot,
+      port: 0,
+      hubMode: false,
+      writeDiscovery: false,
+      executor: new HubExecutor({
+        initialHarnesses: mockHarnesses,
+      }),
+    });
+    handles.push(server);
+
+    const puppeteer = (await import(browserEnv!.puppeteerPath)).default;
+    const browser = await puppeteer.launch({
+      executablePath: browserEnv!.chromePath,
+      headless: browserEnv!.headless,
+      args: ["--no-sandbox", "--disable-setuid-sandbox"],
+    });
+    const pageErrors: string[] = [];
+    const page: Page = await browser.newPage();
+
+    try {
+      await page.setViewport({ width: 1360, height: 860 });
+      page.on("pageerror", (err) => {
+        pageErrors.push(err instanceof Error ? err.message : String(err));
+      });
+
+      await page.goto(server.url, { waitUntil: "networkidle0" });
+      await page.waitForSelector('[data-testid="composer-model-btn"]', { timeout: 10_000 });
+
+      // 1. Open Composer model picker and jump directly into Global Settings -> CLI & Models via footer link.
+      await page.click('[data-testid="composer-model-btn"]');
+      await page.waitForSelector('[data-testid="composer-model-option-agy::gemini-4-argon"]', { timeout: 5_000 });
+      await page.waitForSelector('[data-testid="composer-model-option-codex::gpt-6.1-terra"]', { timeout: 5_000 });
+      await page.waitForSelector('[data-testid="composer-model-option-omp::qoder-cn/Qwen4-Max"]', { timeout: 5_000 });
+      await page.click('[data-testid="composer-model-manage-models"]');
+
+      await page.waitForSelector('[data-testid="global-pane-cli"]', { timeout: 5_000 });
+
+      // 2. Disable the entire agy CLI via its switch.
+      await page.click('[data-testid="cli-toggle-agy"]');
+      await page.waitForFunction(
+        () => document.querySelector('[data-testid="cli-summary-agy"]')?.textContent?.includes("已关闭"),
+        { timeout: 5_000 },
+      );
+
+      // 3. Expand codex and uncheck gpt-6.1-terra (switches codex into allowlist mode automatically).
+      await page.click('[data-testid="cli-expand-codex"]');
+      await page.waitForSelector('[data-testid="cli-model-check-codex::gpt-6.1-terra"]', { timeout: 5_000 });
+      await page.click('[data-testid="cli-model-check-codex::gpt-6.1-terra"]');
+      await page.waitForFunction(
+        () => document.querySelector('[data-testid="cli-summary-codex"]')?.textContent?.includes("仅显示 1 / 2"),
+        { timeout: 5_000 },
+      );
+
+      // 4. Expand multi-provider omp and disable its qoder-cn sub-provider.
+      await page.click('[data-testid="cli-expand-omp"]');
+      await page.waitForSelector('[data-testid="cli-provider-toggle-omp-qoder-cn"]', { timeout: 5_000 });
+      await page.click('[data-testid="cli-provider-toggle-omp-qoder-cn"]');
+      await page.waitForFunction(
+        () => document.querySelector('[data-testid="cli-summary-omp"]')?.textContent?.includes("1/2 Provider"),
+        { timeout: 5_000 },
+      );
+
+      // 5. Save global preferences and verify persistence + immediate Composer filtering.
+      const [saveRes] = await Promise.all([
+        page.waitForResponse(
+          (res: HTTPResponse) => res.request().method() === "PUT" && res.url().includes("/api/hub/preferences"),
+          { timeout: 5_000 },
+        ),
+        page.click('[data-testid="global-settings-save"]'),
+      ]);
+      expect(saveRes.status()).toBe(200);
+      await page.waitForSelector('[data-testid="global-settings-modal"]', { hidden: true });
+
+      await page.click('[data-testid="composer-model-btn"]');
+      await page.waitForSelector('[data-testid="composer-model-option-codex::gpt-6.2-sol"]', { timeout: 5_000 });
+      await page.waitForSelector('[data-testid="composer-model-option-omp::anthropic/claude-opus-5-5"]', {
+        timeout: 5_000,
+      });
+      expect(await page.$('[data-testid="composer-model-option-agy::gemini-4-argon"]')).toBeNull();
+      expect(await page.$('[data-testid="composer-model-option-codex::gpt-6.1-terra"]')).toBeNull();
+      expect(await page.$('[data-testid="composer-model-option-omp::qoder-cn/Qwen4-Max"]')).toBeNull();
+
+      // 6. Re-open Global Settings via footer link, reset all, save, and verify models are restored.
+      await page.click('[data-testid="composer-model-manage-models"]');
+      await page.waitForSelector('[data-testid="cli-visibility-reset-all"]', { timeout: 5_000 });
+      await page.click('[data-testid="cli-visibility-reset-all"]');
+      await Promise.all([
+        page.waitForResponse(
+          (res: HTTPResponse) => res.request().method() === "PUT" && res.url().includes("/api/hub/preferences"),
+          { timeout: 5_000 },
+        ),
+        page.click('[data-testid="global-settings-save"]'),
+      ]);
+      await page.waitForSelector('[data-testid="global-settings-modal"]', { hidden: true });
+
+      await page.click('[data-testid="composer-model-btn"]');
+      await page.waitForSelector('[data-testid="composer-model-option-agy::gemini-4-argon"]', { timeout: 5_000 });
+      await page.waitForSelector('[data-testid="composer-model-option-codex::gpt-6.1-terra"]', { timeout: 5_000 });
+      await page.waitForSelector('[data-testid="composer-model-option-omp::qoder-cn/Qwen4-Max"]', { timeout: 5_000 });
+
+      expect(pageErrors).toEqual([]);
+    } finally {
+      await browser.close();
+    }
+  }, 60_000);
 });

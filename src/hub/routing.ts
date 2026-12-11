@@ -5,7 +5,8 @@ import {
   type ModelTarget,
   type ReasoningEffort,
 } from "../core/types.ts";
-import type { DiscoveredModel, HarnessInfo } from "./types.ts";
+import { pickDefaultVisibleModel } from "./model_visibility.ts";
+import type { DiscoveredModel, HarnessInfo, HubModelVisibilityConfig } from "./types.ts";
 
 function supportedEffortsFor(model: DiscoveredModel): ReasoningEffort[] | undefined {
   if (model.supportedEfforts) return model.supportedEfforts;
@@ -154,6 +155,7 @@ export function providerSessionBucketKeys(
 export function resolveConversationTarget(
   harnesses: HarnessInfo[],
   runs: AgentRunRecord[] = [],
+  visibility?: HubModelVisibilityConfig | null,
 ): ModelTarget {
   for (let i = runs.length - 1; i >= 0; i--) {
     const run = runs[i]!;
@@ -167,6 +169,13 @@ export function resolveConversationTarget(
       { harness, model: run.model, ...(reasoningEffort ? { reasoningEffort } : {}) },
       harnesses,
     );
+  }
+  if (visibility) {
+    for (const item of harnesses) {
+      if (!item.installed) continue;
+      const model = pickDefaultVisibleModel(item, visibility);
+      if (model) return { harness: item.id, model };
+    }
   }
   const harness = harnesses.find((item) => item.installed && (item.defaultModel || item.models.length));
   return harness

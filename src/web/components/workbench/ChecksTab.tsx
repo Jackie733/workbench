@@ -10,7 +10,7 @@ import {
   XCircle,
 } from "lucide-react";
 import type { ModelTarget, TaskDetail } from "../../../core/types.ts";
-import type { HarnessInfo } from "../../../hub/types.ts";
+import type { HarnessInfo, HubModelVisibilityConfig } from "../../../hub/types.ts";
 import { api, type SandboxPreviewInfo } from "../../api.ts";
 import { Alert, AlertDescription } from "../ui/alert.tsx";
 import { Badge } from "../ui/badge.tsx";
@@ -25,6 +25,7 @@ export function ChecksTab({
   preview,
   previewCommand,
   harnesses,
+  modelVisibility,
   reviewerTarget,
   isClosed,
   busyAction,
@@ -40,6 +41,7 @@ export function ChecksTab({
   preview: SandboxPreviewInfo;
   previewCommand: string | undefined;
   harnesses: HarnessInfo[];
+  modelVisibility?: HubModelVisibilityConfig | null;
   reviewerTarget: ModelTarget | null;
   isClosed: boolean;
   busyAction: string | null;
@@ -175,6 +177,7 @@ export function ChecksTab({
             <ModelTargetSettings
               value={reviewerTarget}
               harnesses={harnesses}
+              modelVisibility={modelVisibility}
               onChange={onChangeReviewer}
               selectTestId="manual-review-select"
               effortTestId="manual-review-effort"

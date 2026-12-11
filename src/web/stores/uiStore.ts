@@ -7,6 +7,7 @@ import {
 } from "../lib/taskRoute.ts";
 
 export type RightPanelTab = "diff" | "checks" | "plan" | "runs";
+export type GlobalSettingsSection = "general" | "cli" | "workspace";
 export type TaskListFilter = "open" | "attention" | "closed";
 export type ThemeMode = "light" | "dark";
 
@@ -33,6 +34,7 @@ interface UiState {
   taskFilter: TaskListFilter;
   searchQuery: string;
   globalSettingsOpen: boolean;
+  globalSettingsSection: GlobalSettingsSection;
   settingsOpen: boolean;
   settingsProjectId: string | null;
   addProjectOpen: boolean;
@@ -57,7 +59,8 @@ interface UiState {
   ) => void;
   setTaskFilter: (filter: TaskListFilter) => void;
   setSearchQuery: (q: string) => void;
-  setGlobalSettingsOpen: (open: boolean) => void;
+  setGlobalSettingsOpen: (open: boolean, section?: GlobalSettingsSection) => void;
+  setGlobalSettingsSection: (section: GlobalSettingsSection) => void;
   setSettingsOpen: (open: boolean, projectId?: string | null) => void;
   setAddProjectOpen: (open: boolean) => void;
   showToast: (text: string, tone?: ToastTone) => void;
@@ -101,6 +104,7 @@ export const useUiStore = create<UiState>((set, get) => ({
   taskFilter: "open",
   searchQuery: "",
   globalSettingsOpen: false,
+  globalSettingsSection: "general",
   settingsOpen: false,
   settingsProjectId: null,
   addProjectOpen: false,
@@ -171,7 +175,12 @@ export const useUiStore = create<UiState>((set, get) => ({
   },
   setTaskFilter: (taskFilter) => set({ taskFilter }),
   setSearchQuery: (searchQuery) => set({ searchQuery }),
-  setGlobalSettingsOpen: (globalSettingsOpen) => set({ globalSettingsOpen }),
+  setGlobalSettingsOpen: (globalSettingsOpen, section) =>
+    set({
+      globalSettingsOpen,
+      ...(globalSettingsOpen ? { globalSettingsSection: section ?? "general" } : {}),
+    }),
+  setGlobalSettingsSection: (globalSettingsSection) => set({ globalSettingsSection }),
   setSettingsOpen: (settingsOpen, projectId) =>
     set((prev) => ({
       settingsOpen,

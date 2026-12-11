@@ -234,9 +234,10 @@ export function WorkbenchWorkspace() {
     if (dialogMode === null || !detail || userChangedSummarizerRef.current) return;
     if (hubData === undefined && detail.state.runs.length === 0 && !rememberedSummarizer) return;
     const harnesses = hubData?.harnesses ?? [];
+    const modelVisibility = hubData?.modelVisibility;
     const resolved =
-      resolveRememberedModelTarget(harnesses, rememberedSummarizer) ??
-      resolveConversationTarget(harnesses, detail.state.runs);
+      resolveRememberedModelTarget(harnesses, rememberedSummarizer, modelVisibility) ??
+      resolveConversationTarget(harnesses, detail.state.runs, modelVisibility);
     if (resolved) setSummarizerTarget(resolved);
   }, [dialogMode, detail, hubData, rememberedSummarizer]);
 
@@ -325,9 +326,10 @@ export function WorkbenchWorkspace() {
     diffAppliedRef.current = Boolean(diffQuery.data);
 
     const harnesses = hubData?.harnesses ?? [];
+    const modelVisibility = hubData?.modelVisibility;
     setSummarizerTarget(
-      resolveRememberedModelTarget(harnesses, rememberedSummarizer) ??
-        resolveConversationTarget(harnesses, detail.state.runs),
+      resolveRememberedModelTarget(harnesses, rememberedSummarizer, modelVisibility) ??
+        resolveConversationTarget(harnesses, detail.state.runs, modelVisibility),
     );
     setDialogMode(mode);
 
@@ -691,6 +693,7 @@ export function WorkbenchWorkspace() {
         releaseAfterPr={releaseAfterPr}
         summarizerTarget={summarizerTarget}
         harnesses={hubData?.harnesses ?? []}
+        modelVisibility={hubData?.modelVisibility}
         suggesting={suggesting}
         suggestDone={suggestDone}
         submitting={currentBusyAction === "merge" || currentBusyAction === "pr"}

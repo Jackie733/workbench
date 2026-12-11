@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Check, Star } from "lucide-react";
+import { Check, SlidersHorizontal, Star } from "lucide-react";
 import {
   filterRunnerModelOptions,
   runnerModelSearchText,
@@ -75,7 +75,11 @@ function ModelPickerRow({
           )}
         </div>
         <span className="flex shrink-0 items-center gap-1">
-          {option.preserved && <Badge size="sm" variant="warning">已保留</Badge>}
+          {option.visibilityBadge ? (
+            <Badge size="sm" variant="warning">{option.visibilityBadge}</Badge>
+          ) : (
+            option.preserved && <Badge size="sm" variant="warning">已保留</Badge>
+          )}
           {option.unverified && <Badge size="sm" variant="secondary">未验证</Badge>}
           <span className={cn("rounded px-1.5 py-0.5 text-[10px] uppercase", tierTone(option.tier))}>
             {option.tier}
@@ -118,12 +122,16 @@ export function ModelPickerMenu({
   onSelect,
   testIdPrefix,
   emptyText = "未找到匹配的模型",
+  filtered = false,
+  onManageModels,
 }: {
   options: RunnerModelOption[];
   selectedKey: string;
   onSelect: (option: RunnerModelOption) => void;
   testIdPrefix: string;
   emptyText?: string;
+  filtered?: boolean;
+  onManageModels?: () => void;
 }) {
   const favorites = useModelFavoritesStore((state) => state.favorites);
   const toggleFavorite = useModelFavoritesStore((state) => state.toggleFavorite);
@@ -173,8 +181,19 @@ export function ModelPickerMenu({
         />
         <CommandList className="p-1.5" viewportProps={{ className: "max-h-[310px]" }}>
           {visibleOptions.length === 0 && (
-            <div data-testid={`${testIdPrefix}-empty`} className="py-6 text-center text-xs text-muted-foreground">
-              {emptyText}
+            <div data-testid={`${testIdPrefix}-empty`} className="space-y-2 py-6 text-center text-xs text-muted-foreground">
+              <div>{options.length === 0 && filtered ? "当前没有可见模型" : emptyText}</div>
+              {options.length === 0 && onManageModels && (
+                <button
+                  type="button"
+                  data-testid={`${testIdPrefix}-manage-models-empty`}
+                  onClick={onManageModels}
+                  className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-border bg-background px-2.5 py-1 text-[11px] font-medium text-foreground hover:bg-muted"
+                >
+                  <SlidersHorizontal className="size-3" />
+                  <span>前往全局设置开启模型</span>
+                </button>
+              )}
             </div>
           )}
           {sections.favorites.length > 0 && (
@@ -217,6 +236,20 @@ export function ModelPickerMenu({
           ))}
         </CommandList>
       </Command>
+      {onManageModels && (
+        <div className="flex items-center justify-between gap-2 border-t border-border/70 bg-muted/25 px-2.5 py-1.5 text-[11px] text-muted-foreground">
+          <span className="truncate">{filtered ? "已按全局设置过滤" : "显示全部可用模型"}</span>
+          <button
+            type="button"
+            data-testid={`${testIdPrefix}-manage-models`}
+            onClick={onManageModels}
+            className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 font-medium text-foreground/85 hover:bg-muted hover:text-foreground"
+          >
+            <SlidersHorizontal className="size-3" />
+            <span>管理显示模型</span>
+          </button>
+        </div>
+      )}
     </div>
   );
 }

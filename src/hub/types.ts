@@ -73,11 +73,33 @@ export interface HubObservabilityConfig {
   pricingOverrides?: Record<string, ModelPriceOverride>;
 }
 
+export type HarnessModelVisibilityMode = "all" | "allowlist";
+
+export interface HarnessVisibilityRule {
+  /** Whether this entire CLI harness is disabled in model pickers and fallback routing. */
+  disabled?: boolean;
+  /** Disabled sub-provider ids inside multi-provider CLIs (e.g. "qoder-cn", "openrouter"). */
+  disabledProviders?: string[];
+  /**
+   * Model visibility mode:
+   * - "all" (default): show all models from non-disabled sub-providers.
+   * - "allowlist": show only models explicitly listed in `allowedModels`.
+   */
+  mode?: HarnessModelVisibilityMode;
+  /** Effective when mode === "allowlist": visible model ids for this harness. */
+  allowedModels?: string[];
+}
+
+export interface HubModelVisibilityConfig {
+  harnesses?: Partial<Record<HarnessId, HarnessVisibilityRule>>;
+}
+
 export interface HubConfig {
   schemaVersion: 1;
   activeProjectId: string | null;
   projects: HubProjectEntry[];
   outputLanguage?: OutputLanguage;
+  modelVisibility?: HubModelVisibilityConfig;
 
   observability?: HubObservabilityConfig;
 }

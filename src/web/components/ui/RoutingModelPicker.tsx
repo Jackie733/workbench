@@ -1,8 +1,10 @@
 import { useMemo, useRef, useState } from "react";
 import { ChevronsUpDown } from "lucide-react";
-import type { HarnessInfo } from "../../../hub/types.ts";
+import { hasActiveModelVisibilityFilter } from "../../../hub/model_visibility.ts";
+import type { HarnessInfo, HubModelVisibilityConfig } from "../../../hub/types.ts";
 import { collectRoutingModelOptions } from "../../lib/models.ts";
 import { resolveModelVendor } from "../../lib/modelVendor.ts";
+import { useUiStore } from "../../stores/uiStore.ts";
 import { Button } from "./button.tsx";
 import { ModelPickerMenu } from "./ModelPickerMenu.tsx";
 import { ModelVendorIcon } from "./ModelVendorIcon.tsx";
@@ -14,21 +16,28 @@ import { Popover, PopoverPopup, PopoverTrigger } from "./popover.tsx";
 export function RoutingModelPicker({
   testId,
   harnesses,
+  modelVisibility,
   value,
   onChange,
   ariaLabel = "选择模型",
 }: {
   testId: string;
   harnesses: HarnessInfo[];
+  modelVisibility?: HubModelVisibilityConfig | null;
   value: string;
   onChange: (key: string) => void;
   ariaLabel?: string;
 }) {
+  const setGlobalSettingsOpen = useUiStore((s) => s.setGlobalSettingsOpen);
   const [open, setOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const anchorRef = useRef<HTMLSpanElement | null>(null);
-  const options = useMemo(() => collectRoutingModelOptions(harnesses, value), [harnesses, value]);
+  const options = useMemo(
+    () => collectRoutingModelOptions(harnesses, value, modelVisibility),
+    [harnesses, value, modelVisibility],
+  );
   const selected = options.find((option) => option.key === value);
+  const filtered = hasActiveModelVisibilityFilter(modelVisibility);
 
   return (
     <>
@@ -85,6 +94,11 @@ export function RoutingModelPicker({
             options={options}
             selectedKey={value}
             testIdPrefix={testId}
+            filtered={filtered}
+            onManageModels={() => {
+              setOpen(false);
+              setGlobalSettingsOpen(true, "cli");
+            }}
             onSelect={(option) => {
               if (option.key !== value) onChange(option.key);
               setOpen(false);

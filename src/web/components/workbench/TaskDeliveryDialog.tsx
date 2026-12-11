@@ -1,6 +1,6 @@
 import { AlertTriangle, GitBranch, RefreshCw, Sparkles } from "lucide-react";
 import type { ModelTarget } from "../../../core/types.ts";
-import type { HarnessInfo } from "../../../hub/types.ts";
+import type { HarnessInfo, HubModelVisibilityConfig } from "../../../hub/types.ts";
 import {
   formatDeliveryReviewBadge,
   formatRemoteProviderLabel,
@@ -34,6 +34,7 @@ export interface TaskDeliveryDialogProps {
   releaseAfterPr: boolean;
   summarizerTarget: ModelTarget | null;
   harnesses: HarnessInfo[];
+  modelVisibility?: HubModelVisibilityConfig | null;
   suggesting: boolean;
   suggestDone: boolean;
   submitting: boolean;
@@ -62,6 +63,7 @@ export function TaskDeliveryDialog({
   releaseAfterPr,
   summarizerTarget,
   harnesses,
+  modelVisibility,
   suggesting,
   suggestDone,
   submitting,
@@ -239,6 +241,7 @@ export function TaskDeliveryDialog({
                 <ModelTargetSettings
                   value={summarizerTarget}
                   harnesses={harnesses}
+                  modelVisibility={modelVisibility}
                   onChange={onSummarizerChange}
                   selectTestId="delivery-summarizer-select"
                   effortTestId="delivery-summarizer-effort"

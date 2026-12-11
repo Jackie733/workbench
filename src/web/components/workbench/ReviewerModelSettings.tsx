@@ -1,4 +1,10 @@
-import type { HarnessId, HarnessInfo, ModelTarget, ReasoningEffort } from "../../../hub/types.ts";
+import type {
+  HarnessId,
+  HarnessInfo,
+  HubModelVisibilityConfig,
+  ModelTarget,
+  ReasoningEffort,
+} from "../../../hub/types.ts";
 import { effortLabel, getModelEffortCapability, parseRunnerKey } from "../../lib/models.ts";
 import { RoutingModelPicker } from "../ui/RoutingModelPicker.tsx";
 import { SimpleSelect } from "../ui/select.tsx";
@@ -75,6 +81,7 @@ export function EffortControl({
 export function ModelTargetSettings({
   value,
   harnesses,
+  modelVisibility,
   onChange,
   selectTestId,
   effortTestId,
@@ -84,6 +91,7 @@ export function ModelTargetSettings({
 }: {
   value: ModelTarget;
   harnesses: HarnessInfo[];
+  modelVisibility?: HubModelVisibilityConfig | null;
   onChange: (target: ModelTarget) => void;
   selectTestId: string;
   effortTestId: string;
@@ -99,6 +107,7 @@ export function ModelTargetSettings({
       <RoutingModelPicker
         testId={selectTestId}
         harnesses={harnesses}
+        modelVisibility={modelVisibility}
         value={`${value.harness}::${value.model}`}
         ariaLabel={ariaLabel}
         onChange={(key) => {

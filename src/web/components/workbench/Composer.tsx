@@ -21,6 +21,7 @@ import {
   type ReasoningEffort,
   type AgentRunRecord,
 } from "../../../core/types.ts";
+import { hasActiveModelVisibilityFilter } from "../../../hub/model_visibility.ts";
 import { resolveConversationTarget } from "../../../hub/routing.ts";
 import { api, type LiveRunInfo } from "../../api.ts";
 import {
@@ -121,6 +122,7 @@ export function Composer({
   const removePlanQuote = useDraftStore((s) => s.removePlanQuote);
 
   const selectTask = useUiStore((s) => s.selectTask);
+  const setGlobalSettingsOpen = useUiStore((s) => s.setGlobalSettingsOpen);
   const showToast = useUiStore((s) => s.showToast);
   const registerPlanRun = usePlanAutoOpenStore((s) => s.registerPlanRun);
 
@@ -185,14 +187,20 @@ export function Composer({
   }, [skills, slashQuery]);
 
   const harnesses = hub?.harnesses ?? [];
-  const modelOptions = useMemo(() => collectModelOptions(harnesses), [harnesses]);
+  const modelVisibility = hub?.modelVisibility;
+  const hasVisibilityFilter = hasActiveModelVisibilityFilter(modelVisibility);
 
-  const rememberedRunner = taskId ? null : resolveRememberedModelTarget(harnesses, rememberedTarget);
+  const rememberedRunner = taskId ? null : resolveRememberedModelTarget(harnesses, rememberedTarget, modelVisibility);
   const activeTarget =
     draft.runnerOverride ??
     (taskId
-      ? resolveConversationTarget(harnesses, taskRuns)
-      : rememberedRunner ?? resolveConversationTarget(harnesses, []));
+      ? resolveConversationTarget(harnesses, taskRuns, modelVisibility)
+      : rememberedRunner ?? resolveConversationTarget(harnesses, [], modelVisibility));
+  const preserveKey = taskId || draft.runnerOverride ? `${activeTarget.harness}::${activeTarget.model}` : undefined;
+  const modelOptions = useMemo(
+    () => collectModelOptions(harnesses, modelVisibility, preserveKey),
+    [harnesses, modelVisibility, preserveKey],
+  );
   const effortCap = getModelEffortCapability(harnesses, activeTarget.harness, activeTarget.model);
   const currentEffort = activeTarget.reasoningEffort;
 
@@ -673,6 +681,11 @@ export function Composer({
                     options={modelOptions}
                     selectedKey={`${activeTarget.harness}::${activeTarget.model}`}
                     testIdPrefix="composer-model"
+                    filtered={hasVisibilityFilter}
+                    onManageModels={() => {
+                      setModelPopoverOpen(false);
+                      setGlobalSettingsOpen(true, "cli");
+                    }}
                     onSelect={(option) => {
                       const nextCap = getModelEffortCapability(harnesses, option.harnessId, option.modelId);
                       const keptEffort =

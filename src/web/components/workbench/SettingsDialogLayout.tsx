@@ -34,6 +34,7 @@ export function SettingsDialogLayout<T extends string>({
   activeSection,
   onSelectSection,
   sectionAction,
+  dialogClassName,
   bodyOverride,
   children,
   footer,
@@ -48,6 +49,7 @@ export function SettingsDialogLayout<T extends string>({
   activeSection: T;
   onSelectSection: (section: T) => void;
   sectionAction?: ReactNode;
+  dialogClassName?: string;
   /** Optional full-body replacement (e.g. loading or uninitialized project state). */
   bodyOverride?: ReactNode;
   children?: ReactNode;
@@ -60,7 +62,7 @@ export function SettingsDialogLayout<T extends string>({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogPopup
         data-testid={testId}
-        className="h-[min(640px,84vh)] sm:max-w-3xl"
+        className={cn("h-[min(640px,84vh)] sm:max-w-3xl", dialogClassName)}
       >
         <DialogHeader className="shrink-0 border-b px-4 py-3 sm:px-5">
           <div className="flex min-w-0 items-center gap-2.5 pe-8">

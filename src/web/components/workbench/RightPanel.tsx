@@ -188,8 +188,10 @@ export function RightPanel({
   const { detail, preview, activeRun } = taskData;
   const state = detail.state;
   const harnesses = hubData?.harnesses ?? [];
+  const modelVisibility = hubData?.modelVisibility;
   const reviewerTarget = hubData
-    ? resolveRememberedModelTarget(harnesses, rememberedReviewer) ?? resolveConversationTarget(harnesses, state.runs)
+    ? resolveRememberedModelTarget(harnesses, rememberedReviewer, modelVisibility) ??
+      resolveConversationTarget(harnesses, state.runs, modelVisibility)
     : null;
   const hasPlan = detail.planMarkdown !== null;
   const effectiveTab: RightPanelTab = rightTab === "plan" && !hasPlan && !editingPlan ? "diff" : rightTab;
@@ -461,6 +463,7 @@ export function RightPanel({
               preview={preview}
               previewCommand={projectData?.project?.worktree?.previewCommand}
               harnesses={harnesses}
+              modelVisibility={modelVisibility}
               reviewerTarget={reviewerTarget}
               isClosed={isClosed}
               busyAction={busyAction}

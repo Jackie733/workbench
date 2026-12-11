@@ -17,8 +17,9 @@ import {
   updateHubProject,
   updateHubProjectMeta,
 } from "../hub/registry.ts";
+import { isHarnessDisabled } from "../hub/model_visibility.ts";
 import { clearModelCooldown, summarizeTelemetry } from "../hub/telemetry.ts";
-import { type HubConfig } from "../hub/types.ts";
+import { HARNESS_IDS, type HubConfig, type HubModelVisibilityConfig } from "../hub/types.ts";
 import { buildLocalProjectSnapshot, jsonResponse, readBody, type LocalProjectSnapshot } from "./project_api.ts";
 
 export const findProjectId = (cfg: HubConfig, root: string): string | undefined =>
@@ -196,6 +197,7 @@ export function createHubApiHandler(context: HubApiContext) {
         projects: hubMode ? projects : [],
         harnesses,
         outputLanguage: cfg.outputLanguage ?? DEFAULT_OUTPUT_LANGUAGE,
+        modelVisibility: cfg.modelVisibility ?? {},
         activeRuns,
         pendingElicitations: executor.listPendingElicitations().map((item) => ({
           ...item,
@@ -211,9 +213,29 @@ export function createHubApiHandler(context: HubApiContext) {
       if (body.outputLanguage !== undefined && !outputLanguage) {
         throw new WorkbenchError("invalid_input", `不支持的输出语言: ${String(body.outputLanguage)}`);
       }
-      const cfg = updateHubPreferences({ outputLanguage });
+      let modelVisibility: HubModelVisibilityConfig | null | undefined;
+      if (body.modelVisibility !== undefined) {
+        if (body.modelVisibility === null) {
+          modelVisibility = null;
+        } else if (typeof body.modelVisibility === "object" && !Array.isArray(body.modelVisibility)) {
+          modelVisibility = body.modelVisibility as HubModelVisibilityConfig;
+        } else {
+          throw new WorkbenchError("invalid_input", "modelVisibility 必须为对象或 null");
+        }
+      }
+      const prevVisibility = readHubConfig().modelVisibility;
+      const cfg = updateHubPreferences({ outputLanguage, modelVisibility });
+      const reenabledAny = HARNESS_IDS.some(
+        (id) => isHarnessDisabled(prevVisibility, id) && !isHarnessDisabled(cfg.modelVisibility, id),
+      );
+      if (reenabledAny) {
+        executor.triggerHarnessesCheck();
+      }
       broadcastUi({ type: "hub.updated", reason: "preferences.updated", at: Date.now() });
-      return jsonResponse({ outputLanguage: cfg.outputLanguage ?? DEFAULT_OUTPUT_LANGUAGE });
+      return jsonResponse({
+        outputLanguage: cfg.outputLanguage ?? DEFAULT_OUTPUT_LANGUAGE,
+        modelVisibility: cfg.modelVisibility ?? {},
+      });
     }
 
     if (method === "POST" && pathname === "/api/hub/projects") {

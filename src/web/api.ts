@@ -29,7 +29,7 @@ import type {
   TaskSummary,
   TaskTier,
 } from "../core/types.ts";
-import type { HarnessInfo } from "../hub/types.ts";
+import type { HarnessInfo, HubModelVisibilityConfig } from "../hub/types.ts";
 import { ApiError } from "./api_error.ts";
 
 export interface HubProjectSummary {
@@ -74,6 +74,7 @@ export interface HubStateResponse {
   projects: HubProjectSummary[];
   harnesses: HarnessInfo[];
   outputLanguage: OutputLanguage;
+  modelVisibility?: HubModelVisibilityConfig;
   activeRuns: LiveRunInfo[];
   pendingElicitations: PendingElicitationItem[];
   cooldownCount: number;
@@ -192,8 +193,11 @@ export const api = {
 
   // Hub
   hubState: (stats = false) => reqJson<HubStateResponse>(`/api/hub/state${stats ? "?stats=1" : ""}`),
-  updateHubPreferences: (payload: { outputLanguage?: OutputLanguage }) =>
-    reqJson<{ outputLanguage: OutputLanguage }>("/api/hub/preferences", {
+  updateHubPreferences: (payload: {
+    outputLanguage?: OutputLanguage;
+    modelVisibility?: HubModelVisibilityConfig | null;
+  }) =>
+    reqJson<{ outputLanguage: OutputLanguage; modelVisibility?: HubModelVisibilityConfig }>("/api/hub/preferences", {
       method: "PUT",
       body: JSON.stringify(payload),
     }),

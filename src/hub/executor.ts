@@ -79,6 +79,7 @@ import {
   parseReviewReportFromReply,
   summarizeTraceSteps,
 } from "./prompt.ts";
+import { isHarnessDisabled } from "./model_visibility.ts";
 import { readHubConfig } from "./registry.ts";
 import {
   detectRateLimitOrQuotaError,
@@ -88,7 +89,7 @@ import {
 } from "./routing.ts";
 import { recordModelRunOutcome } from "./telemetry.ts";
 import { RunTraceCollector } from "./trace_collector.ts";
-import type { HarnessInfo } from "./types.ts";
+import type { HarnessInfo, HubModelVisibilityConfig } from "./types.ts";
 
 export interface LiveRunHandle {
   runId: string;
@@ -146,6 +147,7 @@ export interface DispatchTurnResult {
 export interface HubExecutorOptions {
   getHubPreferences?: () => {
     outputLanguage?: OutputLanguage;
+    modelVisibility?: HubModelVisibilityConfig;
     observability?: unknown;
   };
   initialHarnesses?: HarnessInfo[];
@@ -256,11 +258,16 @@ export class HubExecutor {
       options.getHubPreferences ??
       (() => {
         const cfg = readHubConfig();
-        return { outputLanguage: cfg.outputLanguage, observability: cfg.observability };
+        return {
+          outputLanguage: cfg.outputLanguage,
+          modelVisibility: cfg.modelVisibility,
+          observability: cfg.observability,
+        };
       });
     this.harnessCatalog = new HarnessCatalog({
       initialHarnesses: options.initialHarnesses,
       harnessProbe: options.harnessProbe,
+      isHarnessDisabled: (id) => isHarnessDisabled(this.getHubPreferences().modelVisibility, id),
       onChange: () => this.emit({ type: "hub.updated", reason: "harnesses" }),
     });
     if (options.onBroadcast) {
@@ -361,6 +368,10 @@ export class HubExecutor {
 
   refreshHarnesses(): Promise<HarnessInfo[]> {
     return this.harnessCatalog.refresh();
+  }
+
+  triggerHarnessesCheck(): void {
+    this.harnessCatalog.checkNow();
   }
 
   getInstalledHarnessIds(): Promise<Set<HarnessId>> {
@@ -781,7 +792,8 @@ export class HubExecutor {
 
     // Model resolution chain: explicit target -> recent conversation model.
     const harnesses = this.getHarnessesSnapshot();
-    const requestedTarget = opts.target ?? resolveConversationTarget(harnesses, state.runs);
+    const requestedTarget =
+      opts.target ?? resolveConversationTarget(harnesses, state.runs, this.getHubPreferences().modelVisibility);
     const resolvedTarget = resolveTargetVariant(requestedTarget, harnesses);
     const targetKey = `${resolvedTarget.harness}::${resolvedTarget.model}::${resolvedTarget.reasoningEffort ?? ""}`;
     const cacheKey = `${base}::${taskId}`;
@@ -963,7 +975,8 @@ export class HubExecutor {
     opts.summarySignal?.throwIfAborted();
     const task = readTaskState(base, opts.taskId);
 
-    const requestedTarget = opts.runnerOverride ?? resolveConversationTarget(harnesses, task.runs);
+    const requestedTarget =
+      opts.runnerOverride ?? resolveConversationTarget(harnesses, task.runs, this.getHubPreferences().modelVisibility);
     // Normalize AGY effort-variant ids and clamp unsupported depths for every route (reviewer,
     // resumed conversation, or explicit override) so the recorded target matches the launched one.
     const target = resolveTargetVariant(requestedTarget, harnesses);
