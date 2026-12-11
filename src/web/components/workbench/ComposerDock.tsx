@@ -146,7 +146,7 @@ function PlanQuoteCard({
   );
 }
 
-function ElicitationCard({
+export function ElicitationCard({
   item,
   projectId,
 }: {

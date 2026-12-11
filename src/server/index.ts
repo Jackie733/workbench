@@ -12,6 +12,7 @@ import { appendHubLifecycleEvent, isPidAlive } from "../hub/diagnostics.ts";
 import { HubExecutor } from "../hub/executor.ts";
 import { sendWebhookNotification, type AttentionNotificationKind } from "../hub/notifications.ts";
 import { PreviewManager } from "../hub/preview.ts";
+import { PrWatcher } from "../hub/pr_watcher.ts";
 import { TerminalManager } from "../hub/terminal.ts";
 import {
   findHubProjectIdByRoot,
@@ -543,6 +544,31 @@ export async function startWorkbenchServer(options: {
     });
   }
 
+  const prWatcher = new PrWatcher({
+    getRoots: getManagedRoots,
+    githubDeps: options.githubDeps,
+    giteeDeps: options.giteeDeps,
+    onTaskUpdated: (root, taskId) => {
+      broadcastUi({ type: "task.updated", root, taskId });
+    },
+    onWorktreeCleaned: (root, taskId) => {
+      previewManager.stopPreview(root, taskId, "cleanup");
+      terminalManager.closeByTask(root, taskId);
+    },
+    onAttention: (ev) => {
+      broadcastUi({
+        type: "task.attention",
+        root: ev.root,
+        taskId: ev.taskId,
+        kind: ev.kind,
+        title: ev.title,
+        body: ev.body,
+        at: Date.now(),
+      });
+    },
+  });
+  prWatcher.start();
+
   executor.startHarnessDiscovery();
 
   return {
@@ -552,6 +578,7 @@ export async function startWorkbenchServer(options: {
     stop() {
       handleApi.stop();
       unsubExecutor();
+      prWatcher.stop();
       void executor.shutdownAll();
       previewManager.stopAll();
       terminalManager.closeAll();

@@ -675,7 +675,7 @@ export async function viewGitHubPr(
       "--repo",
       repo,
       "--json",
-      "number,url,title,state,mergedAt,mergeCommit,baseRefName,headRefName",
+      "number,url,title,state,mergedAt,mergeCommit,baseRefName,headRefName,headRefOid,statusCheckRollup",
     ],
     { cwd: base },
   );
@@ -695,6 +695,14 @@ export async function viewGitHubPr(
     mergeCommit?: { oid?: string } | null;
     baseRefName?: string;
     headRefName?: string;
+    headRefOid?: string | null;
+    statusCheckRollup?: Array<{
+      name?: string;
+      context?: string;
+      status?: string;
+      conclusion?: string | null;
+      state?: string;
+    }> | null;
   };
   try {
     parsed = JSON.parse(res.stdout) as typeof parsed;
@@ -708,6 +716,50 @@ export async function viewGitHubPr(
   const state: "open" | "merged" | "closed" =
     rawState === "MERGED" ? "merged" : rawState === "CLOSED" ? "closed" : "open";
   const mergedAt = parsed.mergedAt ? Date.parse(parsed.mergedAt) || Date.now() : null;
+  const headRefOid =
+    typeof parsed.headRefOid === "string" && /^[0-9a-f]{40,64}$/i.test(parsed.headRefOid)
+      ? parsed.headRefOid
+      : null;
+
+  let ciStatus: RemotePrLink["ciStatus"] = null;
+  const ciFailedNames: string[] = [];
+  if (Array.isArray(parsed.statusCheckRollup) && parsed.statusCheckRollup.length > 0) {
+    let hasPending = false;
+    let hasSuccess = false;
+    for (const item of parsed.statusCheckRollup) {
+      if (!item || typeof item !== "object") continue;
+      const checkName = String(item.name || item.context || "CI").trim();
+      const conclusion = String(item.conclusion ?? "").toUpperCase();
+      const checkStatus = String(item.status ?? "").toUpperCase();
+      const ctxState = String(item.state ?? "").toUpperCase();
+
+      if (
+        conclusion === "FAILURE" ||
+        conclusion === "TIMED_OUT" ||
+        conclusion === "STARTUP_FAILURE" ||
+        conclusion === "ACTION_REQUIRED" ||
+        ctxState === "FAILURE" ||
+        ctxState === "ERROR"
+      ) {
+        if (!ciFailedNames.includes(checkName)) ciFailedNames.push(checkName);
+      } else if (
+        checkStatus === "QUEUED" ||
+        checkStatus === "IN_PROGRESS" ||
+        checkStatus === "PENDING" ||
+        checkStatus === "WAITING" ||
+        ctxState === "PENDING" ||
+        ctxState === "EXPECTED"
+      ) {
+        hasPending = true;
+      } else if (conclusion === "SUCCESS" || ctxState === "SUCCESS") {
+        hasSuccess = true;
+      }
+    }
+    if (ciFailedNames.length > 0) ciStatus = "failure";
+    else if (hasPending) ciStatus = "pending";
+    else if (hasSuccess) ciStatus = "success";
+    else ciStatus = "neutral";
+  }
 
   return {
     number: parsed.number ?? input.prNumber,
@@ -722,6 +774,9 @@ export async function viewGitHubPr(
     mergedAt,
     mergeCommit: typeof parsed.mergeCommit?.oid === "string" && /^[0-9a-f]{40,64}$/i.test(parsed.mergeCommit.oid)
       ? parsed.mergeCommit.oid : null,
+    ...(headRefOid ? { headRefOid } : {}),
+    ...(ciStatus ? { ciStatus } : {}),
+    ...(ciFailedNames.length > 0 ? { ciFailedNames: ciFailedNames.slice(0, 12) } : {}),
     lastSyncedAt: Date.now(),
   };
 }

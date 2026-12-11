@@ -21,6 +21,7 @@ import {
 import { useLastModelStore } from "../../stores/lastModelStore.ts";
 import { pipelinePhaseKey, useStreamStore } from "../../stores/streamStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
+import { AttentionQueueDialog } from "./AttentionQueueDialog.tsx";
 import { CenterStage } from "./CenterStage.tsx";
 import { FileLinkProvider } from "./FileLinkContext.tsx";
 import { RightPanel } from "./RightPanel.tsx";
@@ -110,6 +111,19 @@ export function WorkbenchWorkspace() {
   );
 
   const [dialogMode, setDialogMode] = useState<"merge" | "pr" | null>(null);
+  const [attentionQueueOpen, setAttentionQueueOpen] = useState(false);
+
+  // Global shortcut Mod+Shift+J (via e.code === "KeyJ", avoiding macOS Option+R '®')
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey && e.code === "KeyJ") {
+        e.preventDefault();
+        setAttentionQueueOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
   const [deliverySubject, setDeliverySubject] = useState("");
   const [deliveryBody, setDeliveryBody] = useState("");
   const [deliveryPrBody, setDeliveryPrBody] = useState("");
@@ -720,6 +734,10 @@ export function WorkbenchWorkspace() {
         onSubmit={() => void handleSubmitDialog()}
         onCancel={closeDeliveryFormCancel}
           resolveFinalFocus={resolveFinalFocus}
+        />
+        <AttentionQueueDialog
+          open={attentionQueueOpen}
+          onOpenChange={setAttentionQueueOpen}
         />
       </div>
     </FileLinkProvider>

@@ -747,8 +747,21 @@ export async function createTaskPr(
 export async function syncTaskPrStatus(
   projectRoot: string,
   taskId: string,
-  opts: { githubDeps?: GitHubCommandDeps; giteeDeps?: GiteeApiDeps } = {},
-): Promise<{ pr: TaskPrLink; merged: boolean; cleanedWorktree: boolean }> {
+  opts: {
+    githubDeps?: GitHubCommandDeps;
+    giteeDeps?: GiteeApiDeps;
+    /**
+     * When true (background PR watcher), NEVER force-delete a dirty or diverged local worktree.
+     * Only cleans when worktree has no dirty edits and HEAD still matches delivery.commitHash.
+     */
+    safeAutoCleanup?: boolean;
+  } = {},
+): Promise<{
+  pr: TaskPrLink;
+  merged: boolean;
+  cleanedWorktree: boolean;
+  retainedWorktree?: boolean;
+}> {
   const base = canonicalRoot(projectRoot);
   const state = readTaskState(base, taskId);
   const existingPr = state.delivery?.pr;
@@ -764,6 +777,9 @@ export async function syncTaskPrStatus(
       state: view.state,
       mergedAt: view.mergedAt ?? null,
       mergeCommit: view.mergeCommit ?? null,
+      ...(view.headRefOid ? { headRefOid: view.headRefOid } : {}),
+      ...(view.ciStatus !== undefined ? { ciStatus: view.ciStatus } : {}),
+      ...(view.ciFailedNames ? { ciFailedNames: view.ciFailedNames } : { ciFailedNames: undefined }),
       lastSyncedAt: Date.now(),
     };
   } else {
@@ -787,9 +803,28 @@ export async function syncTaskPrStatus(
 
   const merged = updatedPr.state === "merged";
   let cleanedWorktree = false;
+  let retainedWorktree = false;
   if (merged) {
-    const cleanup = await cleanupTaskWorktree(base, taskId, { force: true, deleteBranch: true });
-    cleanedWorktree = cleanup.cleaned;
+    if (opts.safeAutoCleanup) {
+      const insp = await inspectTaskWorktree(base, taskId, { syncIndex: false }).catch(() => null);
+      const hasWorktree = Boolean(state.worktree.path || state.worktree.branch);
+      const deliveredSha = state.delivery?.commitHash ?? null;
+      const headMatchesDelivered = !deliveredSha || !insp?.head || insp.head === deliveredSha;
+      const safeToAutoClean = Boolean(insp && !insp.dirty && headMatchesDelivered);
+      if (hasWorktree && safeToAutoClean) {
+        const cleanup = await cleanupTaskWorktree(base, taskId, { force: true, deleteBranch: true });
+        cleanedWorktree = cleanup.cleaned;
+      } else if (hasWorktree) {
+        retainedWorktree = true;
+        await appendTaskMessage(base, taskId, {
+          role: "system",
+          text: `远端 PR #${updatedPr.number} 已合并，但本地 Worktree 存在未提交改动或新提交，已为你保留工作区供确认。`,
+        });
+      }
+    } else {
+      const cleanup = await cleanupTaskWorktree(base, taskId, { force: true, deleteBranch: true });
+      cleanedWorktree = cleanup.cleaned;
+    }
   }
 
   await recordTaskDelivery(
@@ -799,8 +834,13 @@ export async function syncTaskPrStatus(
       ...state.delivery!,
       pr: updatedPr,
     },
-    { closeTask: merged, clearWorktree: merged },
+    { closeTask: merged && !retainedWorktree, clearWorktree: merged && cleanedWorktree },
   );
 
-  return { pr: updatedPr, merged, cleanedWorktree };
+  return {
+    pr: updatedPr,
+    merged,
+    cleanedWorktree,
+    ...(retainedWorktree ? { retainedWorktree: true } : {}),
+  };
 }

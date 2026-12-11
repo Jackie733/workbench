@@ -65,6 +65,9 @@ export interface RemotePrLink {
   state: "open" | "merged" | "closed";
   mergedAt?: number | null;
   mergeCommit?: string | null;
+  headRefOid?: string | null;
+  ciStatus?: "pending" | "success" | "failure" | "neutral" | null;
+  ciFailedNames?: string[];
   lastSyncedAt: number;
 }
 

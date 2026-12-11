@@ -39,5 +39,6 @@ export {
   hasMergeCommitsBetween,
   inspectMergeTreeConflict,
   extractMergeConflictContext,
+  isBranchContentLanded,
   type MergeTreeConflictResult,
 } from "./git/merge.ts";

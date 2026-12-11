@@ -100,3 +100,43 @@ export async function extractMergeConflictContext(wtDir: string, maxBytes = 6144
     return "";
   }
 }
+
+/**
+ * Checks whether all committed changes on `taskRef` have already landed in `targetRef`
+ * (including squash-merged or cherry-picked PRs where commit SHAs differ) using in-memory
+ * `git merge-tree --write-tree` without touching any working tree or index.
+ */
+export async function isBranchContentLanded(
+  repoDir: string,
+  targetRef: string,
+  taskRef: string,
+): Promise<boolean> {
+  if (
+    !targetRef ||
+    !taskRef ||
+    targetRef.startsWith("-") ||
+    taskRef.startsWith("-") ||
+    !GIT_REF_RE.test(targetRef) ||
+    !GIT_REF_RE.test(taskRef)
+  ) {
+    return false;
+  }
+  const base = canonicalRoot(repoDir);
+  try {
+    const targetTreeRes = await execGit(base, ["rev-parse", `${targetRef}^{tree}`], 8_000);
+    if (targetTreeRes.code !== 0) return false;
+    const targetTree = targetTreeRes.stdout.toString("utf8").trim();
+    if (!/^[0-9a-f]{40,64}$/i.test(targetTree)) return false;
+
+    const mergeRes = await execGit(
+      base,
+      ["merge-tree", "--write-tree", "--no-messages", targetRef, taskRef],
+      15_000,
+    );
+    if (mergeRes.code !== 0) return false;
+    const mergedTree = mergeRes.stdout.toString("utf8").trim().split(/\r?\n/)[0]?.trim() ?? "";
+    return mergedTree === targetTree;
+  } catch {
+    return false;
+  }
+}

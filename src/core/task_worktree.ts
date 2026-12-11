@@ -8,6 +8,7 @@ import { WorkbenchError } from "./errors.ts";
 import { atomicWriteBuffer, atomicWriteFile, canonicalRoot, readBoundedText, resolveSafePath } from "./fs.ts";
 import {
   countCommitsBetween,
+  isBranchContentLanded,
   observeGitSnapshot,
   resolveDefaultBaseBranch,
   resolveGitCommitEnv,
@@ -814,7 +815,7 @@ export async function cleanupTaskWorktree(
   projectRoot: string,
   taskId: string,
   opts: { force?: boolean; deleteBranch?: boolean; markRecycled?: boolean } = {},
-): Promise<{ cleaned: boolean; hadUnsavedWork: boolean; reason?: string }> {
+): Promise<{ cleaned: boolean; hadUnsavedWork: boolean; contentAlreadyLanded?: boolean; reason?: string }> {
   const base = canonicalRoot(projectRoot);
   const state = readTaskState(base, taskId);
   const wt = state.worktree;
@@ -823,12 +824,21 @@ export async function cleanupTaskWorktree(
   }
 
   const inspection = await inspectTaskWorktree(base, taskId, { syncIndex: false });
+  let contentAlreadyLanded = false;
   if (inspection.hasUnsavedWork && !opts.force) {
-    return {
-      cleaned: false,
-      hadUnsavedWork: true,
-      reason: "unsaved_work",
-    };
+    // If working tree is completely clean (no dirty uncommitted edits), check via in-memory
+    // merge-tree whether the branch's content has already landed in baseBranch (e.g. squash merge).
+    if (!inspection.dirty && wt.branch && wt.baseBranch) {
+      contentAlreadyLanded = await isBranchContentLanded(base, wt.baseBranch, wt.branch);
+    }
+    if (!contentAlreadyLanded) {
+      return {
+        cleaned: false,
+        hadUnsavedWork: true,
+        contentAlreadyLanded: false,
+        reason: "unsaved_work",
+      };
+    }
   }
 
   await withCodeRootLock(base, "write", { kind: "worktree:cleanup", taskId }, () => {
@@ -864,7 +874,11 @@ export async function cleanupTaskWorktree(
     },
   });
   await updateTaskIndexDiffStats(base, taskId, { additions: 0, deletions: 0, filesChanged: 0 }).catch(() => {});
-  return { cleaned: true, hadUnsavedWork: inspection.hasUnsavedWork };
+  return {
+    cleaned: true,
+    hadUnsavedWork: contentAlreadyLanded ? false : inspection.hasUnsavedWork,
+    ...(contentAlreadyLanded ? { contentAlreadyLanded: true } : {}),
+  };
 }
 
 /**
