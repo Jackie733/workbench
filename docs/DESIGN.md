@@ -8,7 +8,7 @@
 
 **定位**：本地优先、常驻运行、Agent 无关的**对话驱动异步多 Worktree 指挥台（Conversational Async Worktree Control Plane）**。
 
-开发者通过统一会话入口指挥多个本地 Git 项目与多份 AI CLI 订阅算力（Codex、QoderCN、OpenCode、AGY、OMP），每个任务默认在独立 Git Worktree 沙箱中并行执行，后台自动完成 WIP 检查点与透明 Checks 自愈，人类按需手动触发代码审查、随时查看 Diff 一键交付。
+开发者通过统一会话入口指挥多个本地 Git 项目与多份 AI CLI 订阅算力（Codex、QoderCN、OpenCode、AGY、OMP 以及通过 `~/.workbench-hub/acp.json` 动态接入的自定义 ACP Agent），每个任务默认在独立 Git Worktree 沙箱中并行执行，后台自动完成 WIP 检查点与透明 Checks 自愈，人类按需手动触发代码审查、随时查看 Diff 一键交付。
 
 ### 核心设计原则
 1. **L1 对话即执行（方案 A）**：消除重型工单状态机与顶部固定阶段按钮栏。默认 `Auto` 模式下由自然对话决定讨论还是写码；切换 `Plan` 或输入 `/plan` 可在源码只读的环境下调研和产出可选的 `plan.md`。
@@ -23,10 +23,10 @@
 
 1. **左栏（极简异步任务指挥台）**：`项目分组 → Task 列表`，零表单一键 `+` 开新任务；每行展示状态指示灯、单行标题、多 Worktree 共享修改文件冲突预警图标与 `+add -del` 变更行数；支持「活跃 / 待处理 / 已关闭」轻筛选。
 2. **中栏（居中沉浸文档流 + 3 层极简 Composer）**：
-   - 模型回复采用无框舒展 Markdown，上方紧贴默认折叠的紧凑工具/思考摘要行（点击按需加载 Trace 明细）；
-   - 异构审查结果直接以结构化卡片回插对话流，每条 finding 支持一键「让主程修复」；
-   - 3 层 Composer：`ComposerDock`（空闲完全隐藏，仅浮出提问卡 / 排队条 / 附件与 `@文件` 芯片）+ `ComposerEditor`（`/` 核心指令与 Skills、`@` Worktree 文件模糊搜索、>32KB 粘贴自动转附件）+ `ComposerFooter`（`Auto/Plan`、模型/思考深度含同订阅池并发提醒、模型上报时的上下文窗口占用指示器、`>=85%` 一键插入 `/compact `、单一发送/停止/Queue+Steer 按钮）。普通执行统一使用 Full Access，不设审批选项。
-3. **右栏（默认收起的工程交付抽屉）**：中栏顶栏 `Diff +X -Y` / `Checks` / `Plan` 药丸一键展开。`Diff` 默认左列选文件、右列读单文件补丁并支持代码行内批注（汇总后一键放入输入框或发给主程修复）；窄栏通过顶部「变更文件」搜索切换，长行可手动换行。Checks、审查警告与多 Worktree 冲突雷达留在 Diff 工具栏下方；「交付」菜单包含 Squash 合入主干、创建/同步 PR、同步主干、WIP 回滚与清理 Worktree。其他页签为 `Checks`（含一键沙箱预览）、按需出现的 `Plan` 与低频 `Runs` 审计。Plan 模式运行成功生成或更新 `plan.md` 后，右栏自动展开到 `Plan` 页签展示该文档（手动收起后不重复弹出）。
+   - 模型回复采用无框舒展 Markdown，上方紧贴默认折叠的紧凑工具/思考摘要行（流式期固定容器防跳动，支持命令退出码/补丁 Diff/写入/清单结构化 `ToolShape` 展示，点击按需加载 Trace 明细）；
+   - 异构审查结果直接以结构化卡片回插对话流，每条 finding 支持一键「让主程修复」；全局快捷键 `Mod+Shift+J` 可打开「待处理速审队列」汇总提问确认、失败、审查建议与待交付任务；
+   - 3 层 Composer：`ComposerDock`（空闲完全隐藏，仅浮出提问卡 / 排队条 / 中段折叠粘贴芯片 / 附件与 `@文件` 芯片）+ `ComposerEditor`（`/` 核心指令与 Skills、`@` Worktree 文件模糊搜索、`>=4 行 || >=1000 字` 中段粘贴自动折叠、>32KB 粘贴自动转附件）+ `ComposerFooter`（`Auto/Plan`、模型/思考深度含同订阅池并发提醒、模型上报时的上下文窗口占用指示器、`>=85%` 一键插入 `/compact `、单一发送/停止/Queue+Steer 按钮）。普通执行统一使用 Full Access，不设审批选项。
+3. **右栏（默认收起的工程交付抽屉）**：中栏顶栏 `Diff +X -Y` / `Checks` / `Plan` 药丸一键展开。`Diff` 默认左列选文件、右列读单文件补丁并支持代码行内批注（汇总后一键放入输入框或发给主程修复）；窄栏通过顶部「变更文件」搜索切换，长行可手动换行。Checks、审查警告与多 Worktree 冲突雷达留在 Diff 工具栏下方；「交付」菜单包含 Squash 合入主干、创建/同步 PR、同步主干、WIP 回滚与清理 Worktree。其他页签为 `Checks`（含一键沙箱预览）、按需出现的 `Plan`、按需懒加载的 Worktree 持久化 `终端`（Bun PTY + `/ws/terminal` 本机默认隔离）与低频 `Runs` 审计。Plan 模式运行成功生成或更新 `plan.md` 后，右栏自动展开到 `Plan` 页签展示该文档（手动收起后不重复弹出）。
    - 桌面端初次展开时，右栏与中栏等宽；拖动分隔线可缩窄右栏，最大只能拖到与中栏等宽。窄屏下右栏覆盖中栏。
 
 ---
@@ -34,7 +34,7 @@
 ## 3. 分层技术架构
 
 - **`src/core/`**：Schema v7 领域模型与原子存储（`task_store.ts`、`task_engine.ts`、`task_worktree.ts`、`task_delivery.ts`、`skills.ts`、`git/`、`github.ts`、`gitee.ts`、`attachments.ts`）。
-- **`src/hub/`**：统一 L1 执行器（`executor.ts`）、上下文简报与常活交接档案（`context_brief.ts`）、精简 Prompt 与 Review 解析（`prompt.ts`）、多 CLI 双向驱动（`drivers/`、`codex_app_server.ts`）、`ElicitationBroker`、精准人类介入通知与 Webhook 分发（`notifications.ts`）、`routing.ts`、`discovery/`、`pricing.ts`、`telemetry.ts`、`preview.ts`。
+- **`src/hub/`**：统一 L1 执行器（`executor.ts`）、上下文简报与常活交接档案（`context_brief.ts`）、精简 Prompt 与 Review 解析（`prompt.ts`）、多 CLI 双向驱动（`drivers/`、`codex_app_server.ts`）、自定义 ACP 配置（`acp_config.ts`）、持久化终端管理（`terminal.ts`）、后台 PR Watcher（`pr_watcher.ts`）、离线脱敏诊断打包（`diagnostics.ts`）、`ElicitationBroker`、精准人类介入通知与 Webhook 分发（`notifications.ts`）、`routing.ts`、`discovery/`、`pricing.ts`、`telemetry.ts`、`preview.ts`。
 - **`src/server/`**：HTTP/WS Hub 服务与项目级 Task API（`project_routes.ts`、`task_routes.ts`、`task_delivery_routes.ts`、`run_elicitation_routes.ts`），移除旧 MCP 服务。
-- **`src/cli/`**：精简 `wb` CLI（`start/stop/restart/status/open/serve/init/tasks/service`）。
+- **`src/cli/`**：精简 `wb` CLI（`start/stop/restart/status/open/serve/init/tasks/diagnose/service`）。
 - **`src/web/`**：React 19 + TanStack Query + Zustand + coss UI (`src/web/components/workbench/`)。

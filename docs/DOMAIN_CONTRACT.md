@@ -28,8 +28,9 @@ Schema v7 采用干净切断策略，统一将任务持久化在 `.workbench/tas
 
 ### 1.2 全局 Hub 存储（`~/.workbench-hub/`）
 
-- `hub.json`：本地项目注册表、全局输出语言、CLI/模型可见性与远端 Webhook 通知配置；
-- `daemon.json` / `service.json` / `hub.log`：守护进程与用户级服务元数据；
+- `hub.json`：本地项目注册表、全局输出语言、CLI/模型可见性、远端 Webhook 通知配置与远程终端开关（`terminal.allowRemote`，默认 `false`）；
+- `acp.json`：可选自定义 ACP stdio Agent 列表（权限 `0600`，全文件 fail-closed 严格校验，映射至单一 `"acp"` Harness 与 `<agentId>/<model>` 模型标识）；
+- `daemon.json` / `service.json` / `hub.log`：守护进程与用户级服务元数据（启动时检测残余死 PID 自动记录 `unclean_shutdown`，支持 `wb diagnose --bundle` 离线脱敏导出）；
 - `worktrees/<projHash>/<taskId>/`：隔离 Git Worktree 沙箱目录；
 - `uploads/<attId>/`：附件暂存区（TTL 24h）；
 - `telemetry/`：模型耗时、限流冷却与执行统计账本。
