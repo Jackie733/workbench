@@ -28,6 +28,7 @@ const BOOLEAN_FLAGS: Record<string, true> = {
   sota: true,
   global: true,
   hub: true,
+  "keep-home": true,
 };
 
 export function parseCliArgs(argv: string[]): ParsedArgs {

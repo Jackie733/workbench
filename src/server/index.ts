@@ -8,12 +8,14 @@ import type { GiteeApiDeps } from "../core/gitee.ts";
 import type { GitHubCommandDeps } from "../core/github.ts";
 import { hubBindUrl } from "../core/net.ts";
 import { WORKBENCH_DIR } from "../core/types.ts";
+import { appendHubLifecycleEvent, isPidAlive } from "../hub/diagnostics.ts";
 import { HubExecutor } from "../hub/executor.ts";
 import { sendWebhookNotification, type AttentionNotificationKind } from "../hub/notifications.ts";
 import { PreviewManager } from "../hub/preview.ts";
 import {
   findHubProjectIdByRoot,
   isAutoRegistrableProjectRoot,
+  readDaemonInfo,
   readHubConfig,
   registerHubProject,
   removeDaemonInfo,
@@ -414,6 +416,15 @@ export async function startWorkbenchServer(options: {
     writeServerDiscovery(info);
   }
   if (hubMode) {
+    const staleDaemon = readDaemonInfo();
+    if (staleDaemon && staleDaemon.pid !== process.pid && !isPidAlive(staleDaemon.pid)) {
+      appendHubLifecycleEvent("unclean_shutdown", {
+        stalePid: staleDaemon.pid,
+        stalePort: staleDaemon.port,
+        staleStartedAt: staleDaemon.startedAt,
+        detectedByPid: process.pid,
+      });
+    }
     const managedService = Boolean(process.env.INVOCATION_ID || process.env.XPC_SERVICE_NAME);
     writeDaemonInfo({
       pid: process.pid,

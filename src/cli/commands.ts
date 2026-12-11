@@ -1,6 +1,7 @@
 import { WorkbenchError } from "../core/errors.ts";
 import { initProject, listTasks } from "../core/engine.ts";
 import { normalizeOutputLanguage } from "../core/language.ts";
+import { collectDiagnostics, writeDiagnosticsBundle } from "../hub/diagnostics.ts";
 import { isAutoRegistrableProjectRoot, registerHubProject } from "../hub/registry.ts";
 import { ensureAuthCredentials, isLoopbackBind, resetAuthPassword } from "../server/auth.ts";
 import { startWorkbenchServer } from "../server/index.ts";
@@ -232,6 +233,70 @@ export async function executeCliCommand(
       process.once("SIGINT", shutdown);
       process.once("SIGTERM", shutdown);
       await new Promise(() => {});
+      return 0;
+    }
+
+    case "diagnose": {
+      const daysFlag = flags.get("days");
+      let days = 7;
+      if (daysFlag !== undefined) {
+        if (typeof daysFlag !== "string" || !/^\d+$/.test(daysFlag) || Number(daysFlag) < 1 || Number(daysFlag) > 90) {
+          throw new WorkbenchError("invalid_input", `无效天数参数 --days: ${String(daysFlag)}（需为 1..90 的整数）`);
+        }
+        days = Number(daysFlag);
+      }
+      const taskFlag = flags.get("task");
+      const taskId = typeof taskFlag === "string" && taskFlag.trim() ? taskFlag.trim() : undefined;
+      const keepHome = flags.get("keep-home") === true;
+      const bundleFlag = flags.get("bundle");
+      const rootFlag = flags.get("root");
+      const diagRoot = typeof rootFlag === "string" ? root : isAutoRegistrableProjectRoot(root) ? root : undefined;
+
+      if (bundleFlag !== undefined && bundleFlag !== false) {
+        const outPath = typeof bundleFlag === "string" ? bundleFlag : undefined;
+        const written = await writeDiagnosticsBundle({
+          root: diagRoot,
+          days,
+          taskId,
+          keepHome,
+          outPath,
+        });
+        if (asJson) {
+          printJson({
+            path: written.path,
+            bytes: written.bytes,
+            truncated: written.bundle.truncated,
+            failedRunsCount: written.bundle.failedRuns.length,
+            uncleanShutdownCount: written.bundle.uncleanShutdownCount,
+          });
+        } else {
+          process.stdout.write(
+            `已生成脱敏诊断包：${written.path}（${(written.bytes / 1024).toFixed(1)} KiB，失败运行 ${written.bundle.failedRuns.length} 条，异常退出记录 ${written.bundle.uncleanShutdownCount} 次）\n`,
+          );
+        }
+        return 0;
+      }
+
+      const bundle = await collectDiagnostics({
+        root: diagRoot,
+        days,
+        taskId,
+        keepHome,
+      });
+      if (asJson) {
+        printJson(bundle);
+      } else {
+        const installedClis = bundle.harnesses.filter((h) => h.installed).map((h) => h.id);
+        process.stdout.write(
+          [
+            `Workbench v${bundle.meta.workbenchVersion} (Bun ${bundle.meta.bunVersion}, ${bundle.meta.platform}/${bundle.meta.arch})`,
+            `Hub Daemon: ${bundle.daemon.alive ? `运行中 (PID ${bundle.daemon.info?.pid}, ${bundle.daemon.info?.url})` : bundle.daemon.present ? "已停止（存在残余 daemon.json）" : "未运行"}`,
+            `已注册项目: ${bundle.hub.projectCount} 个 · 已检测 CLI: ${installedClis.length > 0 ? installedClis.join(", ") : "无"}`,
+            `异常退出记录: ${bundle.uncleanShutdownCount} 次 · 近 ${bundle.meta.days} 天失败运行样本: ${bundle.failedRuns.length} 条`,
+            `提示：运行 wb diagnose --bundle [路径] 可导出完整脱敏诊断包。`,
+          ].join("\n") + "\n",
+        );
+      }
       return 0;
     }
 

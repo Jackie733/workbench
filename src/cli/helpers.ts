@@ -24,6 +24,7 @@ export function helpText(): string {
     "  wb serve [--hub] [--port 4318] [--host 127.0.0.1]       前台运行服务",
     "  wb init [--name <name>] [--privacy local|tracked]        初始化当前目录为 Workbench v7 项目",
     "  wb tasks [--scope open|closed|all] [--json]              列出当前项目任务",
+    "  wb diagnose [--bundle [path]] [--days N] [--task <id>]   输出或导出脱敏离线诊断包（支持 --keep-home）",
     "  wb service install [--port 4318] [--host 127.0.0.1]      安装并启动本机常驻用户级服务",
     "  wb service status | start | stop | restart | password | uninstall  管理本机常驻用户级服务",
     "",
