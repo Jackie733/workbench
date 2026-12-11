@@ -1,8 +1,9 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   ChevronDown,
   ChevronRight,
+  Plug,
   RotateCcw,
   Search,
   Star,
@@ -28,10 +29,13 @@ import type {
   HarnessVisibilityRule,
   HubModelVisibilityConfig,
 } from "../../../hub/types.ts";
+import { api, type AcpAgentsResponse } from "../../api.ts";
 import { matchesModelQuery } from "../../lib/models.ts";
 import { resolveModelVendor } from "../../lib/modelVendor.ts";
 import { cn } from "../../lib/utils.ts";
 import { useModelFavoritesStore } from "../../stores/modelFavoritesStore.ts";
+import { useUiStore } from "../../stores/uiStore.ts";
+import { Alert, AlertDescription, AlertTitle } from "../ui/alert.tsx";
 import { Badge } from "../ui/badge.tsx";
 import { Button } from "../ui/button.tsx";
 import { Checkbox } from "../ui/checkbox.tsx";
@@ -880,6 +884,9 @@ export function CliModelSettingsSection({
         )}
       </section>
 
+      {/* Custom ACP Agents (~/.workbench-hub/acp.json) */}
+      <CustomAcpAgentsCard />
+
       {/* Rate-limit Cooldown Management */}
       <section className={SECTION_CARD}>
         <div className="flex items-center justify-between gap-3">
@@ -903,5 +910,125 @@ export function CliModelSettingsSection({
         </div>
       </section>
     </div>
+  );
+}
+
+function CustomAcpAgentsCard() {
+  const showToast = useUiStore((s) => s.showToast);
+  const [data, setData] = useState<AcpAgentsResponse | null>(null);
+  const [testingId, setTestingId] = useState<string | null>(null);
+  const [testResults, setTestResults] = useState<Record<string, { ok: boolean; detail: string }>>({});
+
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .getAcpAgents()
+      .then((res) => {
+        if (!cancelled) setData(res);
+      })
+      .catch(() => {
+        // Ignore transient fetch errors when modal is closing
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const handleTest = async (agentId: string) => {
+    setTestingId(agentId);
+    try {
+      const res = await api.testAcpAgent(agentId);
+      const detail = res.ok
+        ? `握手成功 (${res.latencyMs}ms)`
+        : res.error || "握手失败";
+      setTestResults((prev) => ({ ...prev, [agentId]: { ok: res.ok, detail } }));
+      showToast(res.ok ? `ACP Agent ${agentId} 连接成功` : `ACP Agent ${agentId} 测试失败：${detail}`, res.ok ? "success" : "error");
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : "测试失败";
+      setTestResults((prev) => ({ ...prev, [agentId]: { ok: false, detail } }));
+      showToast(detail, "error");
+    } finally {
+      setTestingId(null);
+    }
+  };
+
+  return (
+    <section className={SECTION_CARD} data-testid="custom-acp-agents-section">
+      <div className="space-y-0.5">
+        <div className="flex items-center gap-2">
+          <Plug className="size-3.5 text-muted-foreground" />
+          <h4 className="font-semibold text-foreground">自定义 ACP Agent</h4>
+        </div>
+        <p className="text-muted-foreground">
+          通过 <code className="font-mono text-[11px]">{data?.configPath ?? "~/.workbench-hub/acp.json"}</code> 接入外部 ACP stdio Agent，Plan / Review 仍自动受系统只读沙箱保护。
+        </p>
+      </div>
+
+      {data && !data.ok && (
+        <Alert variant="error" data-testid="custom-acp-corrupt-alert">
+          <AlertTriangle />
+          <AlertTitle>acp.json 配置损坏（Fail-Closed）</AlertTitle>
+          <AlertDescription>{data.error}</AlertDescription>
+        </Alert>
+      )}
+
+      {data && data.ok && data.agents.length === 0 && (
+        <div className="rounded-lg border border-dashed border-border/70 px-3 py-2.5 text-[11px] text-muted-foreground">
+          尚未配置自定义 ACP Agent。可在 <code className="font-mono">acp.json</code> 中添加兼容 ACP 协议的 CLI。
+        </div>
+      )}
+
+      {data && data.ok && data.agents.length > 0 && (
+        <div className="flex flex-col gap-2">
+          {data.agents.map((agent) => {
+            const testRes = testResults[agent.id];
+            return (
+              <div
+                key={agent.id}
+                data-testid={`custom-acp-agent-${agent.id}`}
+                className="flex items-center justify-between gap-2 rounded-lg border border-border/70 bg-muted/20 px-3 py-2"
+              >
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-medium text-foreground">{agent.name}</span>
+                    <Badge size="sm" variant="outline" className="font-mono text-[10px]">
+                      acp/{agent.id}
+                    </Badge>
+                    {!agent.enabled && (
+                      <Badge size="sm" variant="secondary">
+                        已停用
+                      </Badge>
+                    )}
+                  </div>
+                  <div className="truncate font-mono text-[11px] text-muted-foreground">
+                    {[agent.command, ...agent.args].join(" ")}
+                  </div>
+                  {testRes && (
+                    <div
+                      className={`text-[11px] ${
+                        testRes.ok ? "text-emerald-600 dark:text-emerald-400" : "text-destructive"
+                      }`}
+                    >
+                      {testRes.detail}
+                    </div>
+                  )}
+                </div>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  disabled={testingId !== null}
+                  loading={testingId === agent.id}
+                  data-testid={`custom-acp-test-${agent.id}`}
+                  onClick={() => void handleTest(agent.id)}
+                >
+                  测试连接
+                </Button>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </section>
   );
 }

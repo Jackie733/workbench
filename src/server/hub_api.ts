@@ -8,6 +8,14 @@ import { DEFAULT_OUTPUT_LANGUAGE, normalizeOutputLanguage } from "../core/langua
 import { MAX_ATTACHMENT_TOTAL_BYTES, type PrivacyMode } from "../core/types.ts";
 import type { HubExecutor } from "../hub/executor.ts";
 import {
+  deleteCustomAcpAgent,
+  readAcpConfigFile,
+  sanitizeCustomAcpAgent,
+  testCustomAcpAgent,
+  tryReadAcpConfigStatus,
+  upsertCustomAcpAgent,
+} from "../hub/acp_config.ts";
+import {
   browseDirectory,
   readHubConfig,
   registerHubProject,
@@ -390,6 +398,64 @@ export function createHubApiHandler(context: HubApiContext) {
 
     if (method === "GET" && pathname === "/api/hub/harnesses") {
       return jsonResponse({ harnesses: executor.getHarnessesSnapshot() });
+    }
+
+    if (pathname === "/api/hub/acp-agents") {
+      if (method === "GET") {
+        const status = tryReadAcpConfigStatus();
+        if (!status.ok) {
+          return jsonResponse({
+            ok: false,
+            configPath: status.configPath,
+            error: status.error,
+            messageKey: status.messageKey,
+            agents: [],
+          });
+        }
+        return jsonResponse({
+          ok: true,
+          configPath: status.configPath,
+          agents: status.config.agents.map(sanitizeCustomAcpAgent),
+        });
+      }
+      if (method === "PUT") {
+        const body = await readBody(req);
+        const updated = upsertCustomAcpAgent(body);
+        executor.triggerHarnessesCheck();
+        broadcastUi({ type: "hub.updated", reason: "acp_agents.updated", at: Date.now() });
+        return jsonResponse({
+          ok: true,
+          agents: updated.agents.map(sanitizeCustomAcpAgent),
+        });
+      }
+    }
+
+    const acpAgentMatch = /^\/api\/hub\/acp-agents\/([a-z0-9][a-z0-9-]{0,31})(?:\/(test))?$/.exec(pathname);
+    if (acpAgentMatch) {
+      const agentId = acpAgentMatch[1]!;
+      const subAction = acpAgentMatch[2];
+      if (method === "DELETE" && !subAction) {
+        const res = deleteCustomAcpAgent(agentId);
+        if (!res.removed) {
+          throw new WorkbenchError("not_found", `未找到自定义 ACP Agent: ${agentId}`);
+        }
+        executor.triggerHarnessesCheck();
+        broadcastUi({ type: "hub.updated", reason: "acp_agents.updated", at: Date.now() });
+        return jsonResponse({
+          ok: true,
+          removed: true,
+          agents: res.config.agents.map(sanitizeCustomAcpAgent),
+        });
+      }
+      if (method === "POST" && subAction === "test") {
+        const cfg = readAcpConfigFile();
+        const agent = cfg.agents.find((a) => a.id === agentId);
+        if (!agent) {
+          throw new WorkbenchError("not_found", `未找到自定义 ACP Agent: ${agentId}`);
+        }
+        const result = await testCustomAcpAgent(agent, { cwd: defaultRoot });
+        return jsonResponse(result);
+      }
     }
 
     if (method === "POST" && pathname === "/api/hub/harnesses/refresh") {

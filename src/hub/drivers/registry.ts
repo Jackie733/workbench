@@ -1,5 +1,5 @@
 import { WorkbenchError } from "../../core/errors.ts";
-import { createAcpDriver } from "./acp_driver.ts";
+import { createAcpDriver, createCustomAcpDriver } from "./acp_driver.ts";
 import { OPENCODE_ACP_PROFILE, QODERCN_ACP_PROFILE } from "./acp_profiles.ts";
 import { codexAppServerDriver } from "./codex_driver.ts";
 import { rpcEligible } from "./eligibility.ts";
@@ -19,11 +19,12 @@ export interface RunDriverPlan {
   capabilities: DriverCapabilities;
 }
 
-/** 固定解析顺序：Codex 私有协议 → 通用 ACP（opencode / qodercn）→ 命令行兜底。 */
+/** 固定解析顺序：Codex 私有协议 → 通用 ACP（opencode / qodercn / custom acp）→ 命令行兜底。 */
 export const DEFAULT_RUN_DRIVERS: readonly HarnessRunDriver[] = [
   codexAppServerDriver,
   createAcpDriver(OPENCODE_ACP_PROFILE),
   createAcpDriver(QODERCN_ACP_PROFILE),
+  createCustomAcpDriver(),
   headlessCliDriver,
 ];
 

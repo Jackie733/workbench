@@ -50,6 +50,8 @@ export interface DriverSpawn {
   displayCommand: string;
   /** true 表示该驱动通过 stdin/stdout 走 JSON-RPC（ACP / Codex App Server）。 */
   stdioPipe: boolean;
+  /** Optional extra environment variables for this driver (e.g. custom ACP agents). */
+  env?: Record<string, string>;
 }
 
 export interface DriverAuthoritativeTotals {

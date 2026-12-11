@@ -62,6 +62,13 @@ export const HARNESS_ISOLATION_MATRIX: Readonly<Record<HarnessId, HarnessIsolati
     envOverrides: {},
     note: "codex exec reads auth and provider settings from ~/.codex/config.toml and exposes no standalone skill-isolation flag.",
   },
+  acp: {
+    harness: "acp",
+    supported: false,
+    cliFlags: [],
+    envOverrides: {},
+    note: "Custom ACP agents manage their own configuration; Plan and Review runs remain enclosed in the mandatory OS read-only sandbox.",
+  },
 };
 
 export function buildHarnessIsolationEnv(
@@ -401,6 +408,15 @@ export function buildHarnessCommand(
         command: bin,
         args,
         displayCommand: `${bin} -p${structuredJson ? " --mode=json" : ""} --model=${model}`,
+      };
+    }
+
+    case "acp": {
+      const bin = exe || "acp";
+      return {
+        command: bin,
+        args: [],
+        displayCommand: `${bin} (acp ${model})`,
       };
     }
   }

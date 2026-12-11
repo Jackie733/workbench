@@ -1,5 +1,7 @@
 import type { ChildProcess } from "node:child_process";
+import * as path from "node:path";
 import { StringDecoder } from "node:string_decoder";
+import { WorkbenchError } from "../../core/errors.ts";
 import type {
   ApprovalKind,
   ElicitationResponsePayload,
@@ -8,6 +10,11 @@ import type {
 } from "../../core/types.ts";
 import { createReplySegmentTracker } from "../../core/reply_segments.ts";
 import { sanitizeOutput } from "../../core/validate.ts";
+import {
+  parseCustomAcpModelId,
+  readAcpConfigFile,
+  type CustomAcpAgentConfig,
+} from "../acp_config.ts";
 import type { RunApprovalHandler } from "../approval_policy.ts";
 import type { ElicitationRequestInput } from "../elicitation_broker.ts";
 import { buildHarnessIsolationArgs } from "../harness_cmd.ts";
@@ -1089,6 +1096,80 @@ export function createAcpDriver(profile: AcpHarnessProfile): HarnessRunDriver {
         readReplyTail: () => "",
       };
       return session;
+    },
+  };
+}
+
+export function createCustomAcpDriver(options: { hubDir?: string } = {}): HarnessRunDriver {
+  const resolveAgentForModel = (modelId: string): { agent: CustomAcpAgentConfig; bareModel?: string } => {
+    const parsed = parseCustomAcpModelId(modelId);
+    if (!parsed) {
+      throw new WorkbenchError("invalid_input", `无效的自定义 ACP 模型标识：${modelId}`);
+    }
+    const cfg = readAcpConfigFile(options.hubDir);
+    const agent = cfg.agents.find((a) => a.id === parsed.agentId);
+    if (!agent || agent.enabled === false) {
+      throw new WorkbenchError(
+        "not_found",
+        `未找到已启用的自定义 ACP Agent：${parsed.agentId}（请检查 ~/.workbench-hub/acp.json）`,
+      );
+    }
+    return { agent, bareModel: parsed.model ?? agent.defaultModel };
+  };
+
+  return {
+    id: "acp",
+    canHandle: (ctx) =>
+      ctx.target.harness === "acp" &&
+      ["turn", "plan", "heal", "review"].includes(ctx.action) &&
+      !ctx.disableRpcStdio,
+    resolveSpawn: (ctx) => {
+      const { agent } = resolveAgentForModel(ctx.target.model);
+      const bin = path.isAbsolute(agent.command)
+        ? agent.command
+        : (Bun.which(agent.command) ?? agent.command);
+      const args = agent.args ? [...agent.args] : [];
+      return {
+        command: bin,
+        args,
+        displayCommand:
+          [bin, ...args].join(" ") + (ctx.resumedSessionId ? ` --resume ${ctx.resumedSessionId}` : ""),
+        stdioPipe: true,
+        ...(agent.env && Object.keys(agent.env).length > 0 ? { env: { ...agent.env } } : {}),
+      };
+    },
+    capabilities: () => ACP_CAPABILITIES,
+    attach: (child, attachOptions) => {
+      const { agent, bareModel } = resolveAgentForModel(attachOptions.model);
+      const dynamicProfile: AcpHarnessProfile = {
+        harness: "acp",
+        displayName: agent.name,
+        logName: `acp:${agent.id}`,
+        defaultExecutable: agent.command,
+        spawnArgs: agent.args ?? [],
+        supportedActions: ["turn", "plan", "heal", "review"],
+        resolveConfigSelection: (target) => ({
+          ...(bareModel ? { model: bareModel } : {}),
+          ...(target.reasoningEffort ? { reasoningEffort: target.reasoningEffort } : {}),
+        }),
+      };
+      const handle = driveAcpProcess(
+        child,
+        mapAcpAttachOptions({
+          ...attachOptions,
+          model: bareModel ?? attachOptions.model,
+        }),
+        dynamicProfile,
+      );
+      return {
+        driverId: "acp",
+        capabilities: ACP_CAPABILITIES,
+        done: handle.done,
+        cancel: handle.cancel,
+        steer: handle.steer,
+        flush: () => {},
+        readReplyTail: () => "",
+      };
     },
   };
 }

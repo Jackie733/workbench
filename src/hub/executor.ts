@@ -1378,6 +1378,7 @@ export class HubExecutor {
       stdio: spawnSpec.stdioPipe ? ["pipe", "pipe", "pipe"] : ["ignore", "pipe", "pipe"],
       env: {
         ...process.env,
+        ...(driverPlan.spawn.env ?? {}),
         ...buildAgentGitGuardEnv(process.env),
         WORKBENCH_TASK_ID: opts.taskId,
         WORKBENCH_RUN_ID: runId,

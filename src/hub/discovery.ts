@@ -5,7 +5,12 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { atomicWriteJson, readJsonStrict, withNamedAdvisoryLock } from "../core/fs.ts";
 import { resolveHubDir } from "./registry.ts";
-import { HARNESS_IDS, type HarnessId, type HarnessInfo } from "./types.ts";
+import {
+  acpConfigPath,
+  formatCustomAcpModelId,
+  tryReadAcpConfigStatus,
+} from "./acp_config.ts";
+import { HARNESS_IDS, type DiscoveredModel, type HarnessId, type HarnessInfo } from "./types.ts";
 import {
   enrichCodexIndex, mergeModels, normalizeAgyModels, qoderSpecsFromIds,
   type CapabilityIndex, type RawModelSpec,
@@ -215,6 +220,71 @@ function resolveExecutables(which: NonNullable<ProbeDependencies["which"]>): Exe
     opencode: which("opencode"),
     agy: which("agy"),
     omp: which("omp"),
+    acp: null,
+  };
+}
+
+function buildCustomAcpHarness(
+  hubDir: string | null,
+  which: NonNullable<ProbeDependencies["which"]>,
+  now: number,
+): HarnessInfo | null {
+  const effectiveHubDir = hubDir ?? undefined;
+  const status = tryReadAcpConfigStatus(effectiveHubDir);
+  if (!status.ok) {
+    return {
+      id: "acp",
+      label: "Custom ACP",
+      subscription: "Custom ACP",
+      installed: false,
+      executable: null,
+      models: [],
+      defaultModel: null,
+      detectedAt: now,
+      note: status.error,
+    };
+  }
+  const enabledAgents = status.config.agents.filter((a) => a.enabled !== false);
+  if (enabledAgents.length === 0) return null;
+
+  const models: DiscoveredModel[] = [];
+  let firstExecutable: string | null = null;
+  for (const agent of enabledAgents) {
+    const resolvedCmd = path.isAbsolute(agent.command)
+      ? fs.existsSync(agent.command)
+        ? agent.command
+        : null
+      : which(agent.command);
+    if (!resolvedCmd) continue;
+    if (!firstExecutable) firstExecutable = resolvedCmd;
+    const rawModels =
+      agent.models && agent.models.length > 0
+        ? agent.models
+        : agent.defaultModel
+          ? [agent.defaultModel]
+          : ["default"];
+    for (const m of rawModels) {
+      models.push({
+        id: formatCustomAcpModelId(agent.id, m),
+        label: m === "default" ? agent.name : `${agent.name} · ${m}`,
+        provider: agent.id,
+        tier: "balanced",
+        source: "detected",
+      });
+    }
+  }
+  return {
+    id: "acp",
+    label: "Custom ACP",
+    subscription: "Custom ACP",
+    installed: Boolean(firstExecutable && models.length > 0),
+    executable: firstExecutable,
+    models,
+    defaultModel: models[0]?.id ?? null,
+    detectedAt: now,
+    ...(models.length === 0
+      ? { note: "已配置自定义 ACP Agent，但未找到可执行命令，请检查 ~/.workbench-hub/acp.json" }
+      : {}),
   };
 }
 
@@ -250,7 +320,12 @@ function executionIdentity(id: RemoteHarnessId, executable: string, home: string
   ])).digest("hex");
 }
 
-function readLocalHarnesses(homeDir: string, executables: Executables): LocalCatalog {
+function readLocalHarnesses(
+  homeDir: string,
+  executables: Executables,
+  hubDir: string | null,
+  which: NonNullable<ProbeDependencies["which"]>,
+): LocalCatalog {
   const codexParsed = parseCodexModels(homeDir);
   const sqliteCatalog = readOmpSqliteCatalog(homeDir);
   const capIndex = sqliteCatalog.capabilityIndex;
@@ -318,6 +393,10 @@ function readLocalHarnesses(homeDir: string, executables: Executables): LocalCat
       detectedAt: now,
     },
   ];
+  const customAcp = buildCustomAcpHarness(hubDir, which, now);
+  if (customAcp) {
+    harnesses.push(customAcp);
+  }
   return { harnesses, capIndex };
 }
 
@@ -357,28 +436,39 @@ export interface HarnessProbe {
 /** Shared local and remote discovery for the foreground CLI and the hub catalog. */
 export class HarnessDiscovery {
   private readonly which: NonNullable<ProbeDependencies["which"]>;
+  private readonly hubDir: string | null;
   private readonly snapshotPath: string | null;
   private readonly cached: Map<RemoteHarnessId, CachedProbe>;
   private local?: LocalCatalog & { key: string };
 
   constructor(private readonly deps: ProbeDependencies = {}) {
     this.which = deps.which ?? defaultWhich;
-    const hubDir = resolveSnapshotHubDir(deps);
-    this.snapshotPath = hubDir ? harnessesSnapshotPath(hubDir) : null;
+    this.hubDir = resolveSnapshotHubDir(deps);
+    this.snapshotPath = this.hubDir ? harnessesSnapshotPath(this.hubDir) : null;
     this.cached = this.snapshotPath ? readHarnessesSnapshot(this.snapshotPath) : new Map();
   }
 
   installedIds(): Set<HarnessId> {
-    return new Set(HARNESS_IDS.filter((id) => this.which(id)));
+    const ids = new Set<HarnessId>();
+    for (const id of HARNESS_IDS) {
+      if (id === "acp") {
+        const custom = buildCustomAcpHarness(this.hubDir, this.which, Date.now());
+        if (custom?.installed) ids.add("acp");
+      } else if (this.which(id)) {
+        ids.add(id);
+      }
+    }
+    return ids;
   }
 
   observe(): { harnesses: HarnessInfo[]; probes: HarnessProbe[] } {
     const home = this.deps.homeDir ?? os.homedir();
     const executables = resolveExecutables(this.which);
-    const key = JSON.stringify([home, executables, getLocalCatalogFingerprint(home)]);
+    const acpIdentity = fileIdentity(acpConfigPath(this.hubDir ?? undefined));
+    const key = JSON.stringify([home, executables, getLocalCatalogFingerprint(home), acpIdentity]);
     const { harnesses, capIndex } = this.local?.key === key
       ? this.local
-      : (this.local = { ...readLocalHarnesses(home, executables), key });
+      : (this.local = { ...readLocalHarnesses(home, executables, this.hubDir, this.which), key });
     const probes: HarnessProbe[] = [];
     const current = harnesses.map((fallback) => {
       const { id, executable } = fallback;

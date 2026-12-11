@@ -101,6 +101,32 @@ export interface TerminalSessionInfo {
   cursor: number;
 }
 
+export interface SanitizedCustomAcpAgent {
+  id: string;
+  name: string;
+  command: string;
+  args: string[];
+  envKeys: string[];
+  models: string[];
+  defaultModel?: string;
+  enabled: boolean;
+}
+
+export interface AcpAgentsResponse {
+  ok: boolean;
+  configPath: string;
+  agents: SanitizedCustomAcpAgent[];
+  error?: string;
+  messageKey?: string;
+}
+
+export interface CustomAcpTestResult {
+  ok: boolean;
+  latencyMs: number;
+  serverInfo?: Record<string, unknown>;
+  error?: string;
+}
+
 export interface ProjectStatusResponse {
   initialized: boolean;
   root: string;
@@ -253,6 +279,9 @@ export const api = {
   browseFs: (dirPath?: string) =>
     reqJson<BrowseDirResponse>(`/api/fs/browse${dirPath ? `?path=${encodeURIComponent(dirPath)}` : ""}`),
   refreshHarnesses: () => reqJson<{ harnesses: HarnessInfo[] }>("/api/hub/harnesses/refresh", { method: "POST" }),
+  getAcpAgents: () => reqJson<AcpAgentsResponse>("/api/hub/acp-agents"),
+  testAcpAgent: (agentId: string) =>
+    reqJson<CustomAcpTestResult>(`/api/hub/acp-agents/${encodeURIComponent(agentId)}/test`, { method: "POST" }),
   clearCooldown: () => reqJson<{ ok?: boolean }>("/api/hub/telemetry/clear-cooldown", { method: "POST", body: JSON.stringify({}) }),
 
   // Uploads (staged)

@@ -43,5 +43,7 @@ export function createHarnessStreamAdapter(
       return new AgyStreamAdapter(requestedModel);
     case "omp":
       return new OmpStreamAdapter();
+    case "acp":
+      return new PlainTextStreamAdapter();
   }
 }
