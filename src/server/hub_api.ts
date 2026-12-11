@@ -20,7 +20,13 @@ import {
 import { isHarnessDisabled } from "../hub/model_visibility.ts";
 import { sendWebhookNotification } from "../hub/notifications.ts";
 import { clearModelCooldown, summarizeTelemetry } from "../hub/telemetry.ts";
-import { HARNESS_IDS, type HubConfig, type HubModelVisibilityConfig, type HubNotificationsConfig } from "../hub/types.ts";
+import {
+  HARNESS_IDS,
+  type HubConfig,
+  type HubModelVisibilityConfig,
+  type HubNotificationsConfig,
+  type HubTerminalConfig,
+} from "../hub/types.ts";
 import { buildLocalProjectSnapshot, jsonResponse, readBody, type LocalProjectSnapshot } from "./project_api.ts";
 
 export const findProjectId = (cfg: HubConfig, root: string): string | undefined =>
@@ -200,6 +206,7 @@ export function createHubApiHandler(context: HubApiContext) {
         outputLanguage: cfg.outputLanguage ?? DEFAULT_OUTPUT_LANGUAGE,
         modelVisibility: cfg.modelVisibility ?? {},
         notifications: cfg.notifications ?? {},
+        terminal: cfg.terminal ?? {},
         activeRuns,
         pendingElicitations: executor.listPendingElicitations().map((item) => ({
           ...item,
@@ -235,8 +242,18 @@ export function createHubApiHandler(context: HubApiContext) {
           throw new WorkbenchError("invalid_input", "notifications 必须为对象或 null");
         }
       }
+      let terminal: HubTerminalConfig | null | undefined;
+      if (body.terminal !== undefined) {
+        if (body.terminal === null) {
+          terminal = null;
+        } else if (typeof body.terminal === "object" && !Array.isArray(body.terminal)) {
+          terminal = body.terminal as HubTerminalConfig;
+        } else {
+          throw new WorkbenchError("invalid_input", "terminal 必须为对象或 null");
+        }
+      }
       const prevVisibility = readHubConfig().modelVisibility;
-      const cfg = updateHubPreferences({ outputLanguage, modelVisibility, notifications });
+      const cfg = updateHubPreferences({ outputLanguage, modelVisibility, notifications, terminal });
       const reenabledAny = HARNESS_IDS.some(
         (id) => isHarnessDisabled(prevVisibility, id) && !isHarnessDisabled(cfg.modelVisibility, id),
       );
@@ -248,6 +265,7 @@ export function createHubApiHandler(context: HubApiContext) {
         outputLanguage: cfg.outputLanguage ?? DEFAULT_OUTPUT_LANGUAGE,
         modelVisibility: cfg.modelVisibility ?? {},
         notifications: cfg.notifications ?? {},
+        terminal: cfg.terminal ?? {},
       });
     }
 

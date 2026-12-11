@@ -7,6 +7,7 @@ import {
   deleteTask,
   deleteTaskAttachment,
   deleteTaskPlan,
+  ensureTaskWorktreeMounted,
   getTask,
   initProject,
   inspectTaskWorktree,
@@ -235,6 +236,9 @@ export async function handleTaskRoutes(
       force: body.discardWorktree === true,
       deleteBranch: true,
     });
+    if (cleanup.cleaned) {
+      ctx.terminalManager?.closeByTask(base, taskId);
+    }
     // If worktree had unsaved changes and user hasn't explicitly chosen discard or keep:
     if (cleanup.hadUnsavedWork && body.discardWorktree === undefined) {
       return jsonResponse(
@@ -260,6 +264,7 @@ export async function handleTaskRoutes(
     const force = url.searchParams.get("force") === "1";
     await ctx.executor.cancelTaskRun(base, taskId);
     ctx.previewManager.stopPreview(base, taskId, "cleanup");
+    ctx.terminalManager?.closeByTask(base, taskId);
     const cleanup = await cleanupTaskWorktree(base, taskId, { force, deleteBranch: true });
     if (cleanup.hadUnsavedWork && !force) {
       throw new WorkbenchError("conflict", "沙箱内存在未合并代码改动，请确认后再强制删除任务");
@@ -305,6 +310,39 @@ export async function handleTaskRoutes(
       return jsonResponse({ log: ctx.executor.readRunLog(base, taskId, runId) });
     }
     return jsonResponse(ctx.executor.readRunTrace(base, taskId, runId));
+  }
+
+  // Worktree persistent terminals (loopback-default guard is enforced in server/index.ts)
+  if (sub === "terminals" && ctx.terminalManager) {
+    if (method === "GET") {
+      return jsonResponse({ terminals: ctx.terminalManager.listByTask(base, taskId) });
+    }
+    if (method === "POST") {
+      const body = await readBody<{ cols?: number; rows?: number; reuseExisting?: boolean }>(req);
+      const state = readTaskState(base, taskId);
+      const cwd = state.worktree.enabled
+        ? (await ensureTaskWorktreeMounted(base, taskId)).codeRoot
+        : resolveTaskCodeRoot(base, state.worktree);
+      const terminal = ctx.terminalManager.createOrGet({
+        projectRoot: base,
+        taskId,
+        cwd,
+        cols: body.cols,
+        rows: body.rows,
+        reuseExisting: body.reuseExisting !== false,
+      });
+      return jsonResponse({ terminal }, 201);
+    }
+  }
+
+  const termMatch = /^terminals\/(term-[a-z0-9]{6,24})$/.exec(sub);
+  if (termMatch && method === "DELETE" && ctx.terminalManager) {
+    const termId = termMatch[1]!;
+    const info = ctx.terminalManager.getInfo(termId);
+    if (!info || info.taskId !== taskId || info.projectRoot !== base) {
+      return jsonResponse({ closed: false }, 404);
+    }
+    return jsonResponse({ closed: ctx.terminalManager.close(termId) });
   }
 
   // Attachments

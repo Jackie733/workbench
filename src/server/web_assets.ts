@@ -259,6 +259,23 @@ export async function createWebAssets(
     return { reloaded: true };
   };
 
+  let cachedXtermCss: WebAsset | null | undefined;
+  const loadXtermCss = (): WebAsset | null => {
+    if (cachedXtermCss !== undefined) return cachedXtermCss;
+    const candidates = [
+      path.resolve(webDir, "../../node_modules/@xterm/xterm/css/xterm.css"),
+      path.resolve(process.cwd(), "node_modules/@xterm/xterm/css/xterm.css"),
+    ];
+    for (const candidate of candidates) {
+      if (fs.existsSync(candidate)) {
+        cachedXtermCss = prepareWebAsset(fs.readFileSync(candidate, "utf8"));
+        return cachedXtermCss;
+      }
+    }
+    cachedXtermCss = null;
+    return null;
+  };
+
   return {
     reloadWebBundle,
     async fetch(req: Request, url: URL): Promise<Response> {
@@ -312,15 +329,23 @@ export async function createWebAssets(
       if (url.pathname === "/styles.css") {
         return serveWebAsset(req, cachedWeb.css, "text/css; charset=utf-8");
       }
+      if (url.pathname === "/xterm.css") {
+        const xtermAsset = loadXtermCss();
+        if (!xtermAsset) return new Response("Not Found", { status: 404 });
+        return serveWebAsset(req, xtermAsset, "text/css; charset=utf-8", "public, max-age=86400");
+      }
       if (url.pathname === "/app.js") {
         return serveWebAsset(req, cachedWeb.js, "application/javascript; charset=utf-8");
       }
       const chunkAsset = cachedWeb.chunks.get(url.pathname);
       if (chunkAsset) {
+        const contentType = url.pathname.endsWith(".css")
+          ? "text/css; charset=utf-8"
+          : "application/javascript; charset=utf-8";
         return serveWebAsset(
           req,
           chunkAsset,
-          "application/javascript; charset=utf-8",
+          contentType,
           "public, max-age=31536000, immutable",
         );
       }

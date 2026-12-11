@@ -1,0 +1,347 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { RotateCw, Terminal as TerminalIcon, Trash2, X } from "lucide-react";
+import { FitAddon } from "@xterm/addon-fit";
+import { Terminal } from "@xterm/xterm";
+import { api, type TerminalSessionInfo } from "../../api.ts";
+import { useUiStore } from "../../stores/uiStore.ts";
+import { Alert, AlertDescription, AlertTitle } from "../ui/alert.tsx";
+import { Badge } from "../ui/badge.tsx";
+import { Button } from "../ui/button.tsx";
+import { Spinner } from "../ui/spinner.tsx";
+
+function ensureXtermStylesheet(): void {
+  if (typeof document === "undefined") return;
+  if (document.querySelector('link[data-wb-xterm-css="1"]')) return;
+  const link = document.createElement("link");
+  link.rel = "stylesheet";
+  link.href = "/xterm.css";
+  link.setAttribute("data-wb-xterm-css", "1");
+  document.head.appendChild(link);
+}
+
+function buildXtermTheme(theme: "light" | "dark") {
+  if (theme === "dark") {
+    return {
+      background: "#0d1117",
+      foreground: "#e6edf3",
+      cursor: "#58a6ff",
+      selectionBackground: "#264f78",
+    };
+  }
+  return {
+    background: "#f8fafc",
+    foreground: "#0f172a",
+    cursor: "#2563eb",
+    selectionBackground: "#bfdbfe",
+  };
+}
+
+export default function TerminalTab({
+  projectId,
+  taskId,
+}: {
+  projectId: string | null;
+  taskId: string;
+}) {
+  const theme = useUiStore((s) => s.theme);
+  const showToast = useUiStore((s) => s.showToast);
+
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const termRef = useRef<Terminal | null>(null);
+  const fitRef = useRef<FitAddon | null>(null);
+  const wsRef = useRef<WebSocket | null>(null);
+  const sessionIdRef = useRef<string | null>(null);
+
+  const [session, setSession] = useState<TerminalSessionInfo | null>(null);
+  const [connecting, setConnecting] = useState(true);
+  const [connected, setConnected] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [status, setStatus] = useState<"running" | "exited">("running");
+  const [exitCode, setExitCode] = useState<number | null>(null);
+  const [bootNonce, setBootNonce] = useState(0);
+
+  const sendJson = useCallback((payload: Record<string, unknown>) => {
+    const ws = wsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify(payload));
+    }
+  }, []);
+
+  // Inject xterm CSS lazily once on first mount
+  useEffect(() => {
+    ensureXtermStylesheet();
+  }, []);
+
+  // Sync xterm theme when user switches light/dark mode
+  useEffect(() => {
+    if (termRef.current) {
+      termRef.current.options.theme = buildXtermTheme(theme);
+    }
+  }, [theme]);
+
+  // Mount xterm + create/attach persistent PTY session
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+
+    let disposed = false;
+    setConnecting(true);
+    setConnected(false);
+    setErrorMsg(null);
+
+    const term = new Terminal({
+      cursorBlink: true,
+      fontSize: 12.5,
+      lineHeight: 1.35,
+      fontFamily:
+        'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace',
+      theme: buildXtermTheme(useUiStore.getState().theme),
+      scrollback: 3000,
+    });
+    const fitAddon = new FitAddon();
+    term.loadAddon(fitAddon);
+    term.open(container);
+    try {
+      fitAddon.fit();
+    } catch {
+      // Container might still be measuring on initial paint
+    }
+    termRef.current = term;
+    fitRef.current = fitAddon;
+
+    const dataDisp = term.onData((data) => {
+      sendJson({ type: "input", data });
+    });
+
+    const resizeObserver = new ResizeObserver(() => {
+      if (disposed) return;
+      try {
+        fitAddon.fit();
+        if (term.cols > 0 && term.rows > 0) {
+          sendJson({ type: "resize", cols: term.cols, rows: term.rows });
+        }
+      } catch {
+        // Ignore transient resize errors while collapsed
+      }
+    });
+    resizeObserver.observe(container);
+
+    const attach = async () => {
+      try {
+        const res = await api.createTaskTerminal(
+          taskId,
+          {
+            cols: Math.max(20, term.cols || 100),
+            rows: Math.max(8, term.rows || 30),
+            reuseExisting: bootNonce === 0,
+          },
+          projectId,
+        );
+        if (disposed) return;
+        const info = res.terminal;
+        sessionIdRef.current = info.id;
+        setSession(info);
+        setStatus(info.status);
+        setExitCode(info.exitCode);
+
+        const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+        const wsUrl = `${proto}//${window.location.host}/ws/terminal?termId=${encodeURIComponent(info.id)}`;
+        const ws = new WebSocket(wsUrl);
+        wsRef.current = ws;
+
+        ws.onopen = () => {
+          if (disposed) {
+            ws.close();
+            return;
+          }
+          setConnecting(false);
+          setConnected(true);
+          try {
+            fitAddon.fit();
+            ws.send(JSON.stringify({ type: "resize", cols: term.cols, rows: term.rows }));
+          } catch {
+            // ignore
+          }
+          term.focus();
+        };
+
+        ws.onmessage = (ev) => {
+          if (disposed) return;
+          try {
+            const msg = JSON.parse(String(ev.data)) as Record<string, unknown>;
+            if (msg.type === "replay") {
+              term.reset();
+              if (typeof msg.data === "string" && msg.data.length > 0) {
+                term.write(msg.data);
+              }
+              if (msg.status === "exited") {
+                setStatus("exited");
+                setExitCode(typeof msg.exitCode === "number" ? msg.exitCode : null);
+              } else {
+                setStatus("running");
+              }
+            } else if (msg.type === "output" && typeof msg.data === "string") {
+              term.write(msg.data);
+            } else if (msg.type === "exit") {
+              setStatus("exited");
+              setExitCode(typeof msg.exitCode === "number" ? msg.exitCode : null);
+            } else if (msg.type === "error" && typeof msg.message === "string") {
+              showToast(msg.message, "error");
+            }
+          } catch {
+            // ignore malformed frame
+          }
+        };
+
+        ws.onclose = () => {
+          if (!disposed) {
+            setConnected(false);
+            setConnecting(false);
+          }
+        };
+
+        ws.onerror = () => {
+          if (!disposed) {
+            setConnected(false);
+            setConnecting(false);
+          }
+        };
+      } catch (err) {
+        if (!disposed) {
+          setConnecting(false);
+          setConnected(false);
+          setErrorMsg(err instanceof Error ? err.message : "启动终端失败");
+        }
+      }
+    };
+
+    void attach();
+
+    return () => {
+      disposed = true;
+      resizeObserver.disconnect();
+      dataDisp.dispose();
+      if (wsRef.current) {
+        wsRef.current.close();
+        wsRef.current = null;
+      }
+      term.dispose();
+      termRef.current = null;
+      fitRef.current = null;
+    };
+  }, [bootNonce, projectId, sendJson, showToast, taskId]);
+
+  const handleRestart = async () => {
+    const prevId = sessionIdRef.current;
+    if (prevId) {
+      await api.closeTaskTerminal(taskId, prevId, projectId).catch(() => {});
+      sessionIdRef.current = null;
+    }
+    setBootNonce((n) => n + 1);
+  };
+
+  const handleClose = async () => {
+    const prevId = sessionIdRef.current;
+    if (!prevId) return;
+    try {
+      await api.closeTaskTerminal(taskId, prevId, projectId);
+      sessionIdRef.current = null;
+      setStatus("exited");
+      setConnected(false);
+      showToast("已关闭终端会话", "info");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "关闭终端失败", "error");
+    }
+  };
+
+  const cwdLabel = session?.cwd
+    ? session.cwd.split(/[\\/]/).filter(Boolean).slice(-2).join("/")
+    : "";
+
+  return (
+    <div
+      data-testid="terminal-tab-pane"
+      className="flex min-h-0 flex-1 flex-col overflow-hidden"
+    >
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/60 bg-muted/20 px-3 py-1.5 text-xs">
+        <div className="flex min-w-0 items-center gap-2">
+          <TerminalIcon className="size-3.5 shrink-0 text-muted-foreground" />
+          <Badge
+            size="sm"
+            variant={status === "running" && connected ? "success" : status === "exited" ? "secondary" : "warning"}
+            data-testid="terminal-status-badge"
+          >
+            {connecting
+              ? "连接中…"
+              : status === "exited"
+                ? `已退出${exitCode !== null ? ` (${exitCode})` : ""}`
+                : connected
+                  ? "运行中"
+                  : "已断开"}
+          </Badge>
+          {cwdLabel && (
+            <span className="min-w-0 truncate font-mono text-[11px] text-muted-foreground" title={session?.cwd}>
+              {cwdLabel}
+            </span>
+          )}
+        </div>
+        <div className="flex shrink-0 items-center gap-1">
+          <Button
+            type="button"
+            size="icon-xs"
+            variant="ghost"
+            title="清屏"
+            onClick={() => termRef.current?.clear()}
+          >
+            <Trash2 className="size-3.5" />
+          </Button>
+          <Button
+            type="button"
+            size="icon-xs"
+            variant="ghost"
+            title="重启新终端"
+            data-testid="terminal-restart-btn"
+            onClick={() => void handleRestart()}
+          >
+            <RotateCw className="size-3.5" />
+          </Button>
+          {status === "running" && session && (
+            <Button
+              type="button"
+              size="icon-xs"
+              variant="ghost"
+              title="关闭终端进程"
+              data-testid="terminal-close-btn"
+              onClick={() => void handleClose()}
+            >
+              <X className="size-3.5" />
+            </Button>
+          )}
+        </div>
+      </div>
+
+      {errorMsg ? (
+        <div className="p-4">
+          <Alert variant="error" data-testid="terminal-error-alert">
+            <AlertTitle>无法打开终端</AlertTitle>
+            <AlertDescription>{errorMsg}</AlertDescription>
+          </Alert>
+        </div>
+      ) : (
+        <div className="relative min-h-0 flex-1 overflow-hidden p-1.5" style={{ background: buildXtermTheme(theme).background }}>
+          {connecting && (
+            <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center gap-2 bg-background/50 text-xs text-muted-foreground backdrop-blur-[1px]">
+              <Spinner className="size-3.5" />
+              <span>正在连接 Worktree 终端…</span>
+            </div>
+          )}
+          <div
+            ref={containerRef}
+            data-testid="terminal-xterm-host"
+            className="h-full w-full overflow-hidden"
+          />
+        </div>
+      )}
+    </div>
+  );
+}

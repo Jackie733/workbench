@@ -15,6 +15,7 @@ import {
   type HubNotificationsConfig,
   type HubObservabilityConfig,
   type HubProjectEntry,
+  type HubTerminalConfig,
   type ModelPriceOverride,
 } from "./types.ts";
 import { normalizeModelVisibilityConfig } from "./model_visibility.ts";
@@ -75,6 +76,7 @@ function cloneHubConfig(config: HubConfig): HubConfig {
     outputLanguage: config.outputLanguage,
     ...(config.modelVisibility ? { modelVisibility: structuredClone(config.modelVisibility) } : {}),
     ...(config.notifications ? { notifications: { ...config.notifications } } : {}),
+    ...(config.terminal ? { terminal: { ...config.terminal } } : {}),
     ...(config.observability ? { observability: structuredClone(config.observability) } : {}),
   };
 }
@@ -137,6 +139,7 @@ function readHubConfigEntry(): HubConfigCacheEntry {
     const outputLanguage = normalizeOutputLanguage(raw.outputLanguage) ?? DEFAULT_OUTPUT_LANGUAGE;
     const modelVisibility = normalizeModelVisibilityConfig(raw.modelVisibility);
     const notifications = normalizeNotificationsConfig(raw.notifications);
+    const terminal = normalizeTerminalConfig(raw.terminal);
     const observability = normalizeObservabilityConfig(raw.observability);
 
     const config: HubConfig = {
@@ -146,6 +149,7 @@ function readHubConfigEntry(): HubConfigCacheEntry {
       outputLanguage,
       ...(modelVisibility ? { modelVisibility } : {}),
       ...(notifications ? { notifications } : {}),
+      ...(terminal ? { terminal } : {}),
       ...(observability ? { observability } : {}),
     };
     hubConfigCache = buildHubConfigCacheEntry(filePath, sig, config);
@@ -341,6 +345,7 @@ export function updateHubPreferences(patch: {
   outputLanguage?: OutputLanguage;
   modelVisibility?: HubModelVisibilityConfig | null;
   notifications?: HubNotificationsConfig | null;
+  terminal?: HubTerminalConfig | null;
 }): HubConfig {
   const config = readHubConfig();
   if (patch.outputLanguage !== undefined) {
@@ -360,7 +365,21 @@ export function updateHubPreferences(patch: {
     if (normalized) config.notifications = normalized;
     else delete config.notifications;
   }
+  if (patch.terminal !== undefined) {
+    const normalized = patch.terminal === null ? undefined : normalizeTerminalConfig(patch.terminal);
+    if (normalized) config.terminal = normalized;
+    else delete config.terminal;
+  }
   return writeHubConfig(config);
+}
+
+function normalizeTerminalConfig(raw: unknown): HubTerminalConfig | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.allowRemote === "boolean") {
+    return { allowRemote: obj.allowRemote };
+  }
+  return undefined;
 }
 
 function normalizeNotificationsConfig(raw: unknown): HubNotificationsConfig | undefined {

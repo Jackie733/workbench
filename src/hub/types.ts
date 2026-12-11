@@ -103,6 +103,11 @@ export interface HubNotificationsConfig {
   publicBaseUrl?: string;
 }
 
+export interface HubTerminalConfig {
+  /** Allow non-loopback LAN clients to open Worktree PTY terminals (disabled by default for security). */
+  allowRemote?: boolean;
+}
+
 export interface HubConfig {
   schemaVersion: 1;
   activeProjectId: string | null;
@@ -110,6 +115,7 @@ export interface HubConfig {
   outputLanguage?: OutputLanguage;
   modelVisibility?: HubModelVisibilityConfig;
   notifications?: HubNotificationsConfig;
+  terminal?: HubTerminalConfig;
 
   observability?: HubObservabilityConfig;
 }

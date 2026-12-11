@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import {
   Activity,
   CheckCircle2,
@@ -13,6 +13,7 @@ import {
   History,
   RefreshCw,
   RotateCcw,
+  TerminalSquare,
   Trash2,
   X,
   XCircle,
@@ -38,6 +39,7 @@ import { Badge } from "../ui/badge.tsx";
 import { Button } from "../ui/button.tsx";
 import { Menu, MenuGroup, MenuGroupLabel, MenuItem, MenuPopup, MenuSeparator, MenuSub, MenuSubPopup, MenuSubTrigger, MenuTrigger } from "../ui/menu.tsx";
 import { ScrollArea } from "../ui/scroll-area.tsx";
+import { Spinner } from "../ui/spinner.tsx";
 import { Tabs, TabsList, TabsTab } from "../ui/tabs.tsx";
 import { Textarea } from "../ui/textarea.tsx";
 import { ChecksTab } from "./ChecksTab.tsx";
@@ -46,6 +48,8 @@ import { RunsTab } from "./RunsTab.tsx";
 import { TaskDiffView } from "./TaskDiffView.tsx";
 import { WorkbenchPanel } from "./WorkbenchPanel.tsx";
 import type { DiffFileTarget, WorkspaceDeliveryController, WorkspaceDiffQueryState } from "./WorkbenchWorkspace.tsx";
+
+const LazyTerminalTab = lazy(() => import("./TerminalTab.tsx"));
 
 function resizeLimit(panel: HTMLElement): number {
   return Number.parseFloat(getComputedStyle(panel).maxWidth);
@@ -327,6 +331,10 @@ export function RightPanel({
                 <span>Plan</span>
               </TabsTab>
             )}
+            <TabsTab value="terminal" data-testid="right-tab-terminal" className="text-xs">
+              <TerminalSquare className="size-3.5" />
+              <span>终端</span>
+            </TabsTab>
             <TabsTab value="runs" data-testid="right-tab-runs" className="text-xs">
               <Activity className="size-3.5" />
               <span>Runs</span>
@@ -541,7 +549,24 @@ export function RightPanel({
         />
       )}
 
-      {effectiveTab !== "diff" && (
+      {effectiveTab === "terminal" && (
+        <Suspense
+          fallback={
+            <div className="flex flex-1 items-center justify-center gap-2 text-xs text-muted-foreground">
+              <Spinner className="size-3.5" />
+              <span>正在加载终端组件…</span>
+            </div>
+          }
+        >
+          <LazyTerminalTab
+            key={`${activeProjectId ?? "__local__"}:${selectedTaskId}`}
+            projectId={activeProjectId}
+            taskId={selectedTaskId}
+          />
+        </Suspense>
+      )}
+
+      {effectiveTab !== "diff" && effectiveTab !== "terminal" && (
         <ScrollArea className="min-h-0 flex-1" contentProps={{ className: "p-4" }} scrollFade>
           {effectiveTab === "checks" && (
             <ChecksTab

@@ -12,6 +12,7 @@ import { appendHubLifecycleEvent, isPidAlive } from "../hub/diagnostics.ts";
 import { HubExecutor } from "../hub/executor.ts";
 import { sendWebhookNotification, type AttentionNotificationKind } from "../hub/notifications.ts";
 import { PreviewManager } from "../hub/preview.ts";
+import { TerminalManager } from "../hub/terminal.ts";
 import {
   findHubProjectIdByRoot,
   isAutoRegistrableProjectRoot,
@@ -42,7 +43,9 @@ import { createProjectApiHandler, httpStatusForError, jsonResponse, readBody } f
 import { removeServerDiscovery, writeServerDiscovery, type ServerRuntimeInfo } from "./runtime.ts";
 import { createWebAssets } from "./web_assets.ts";
 
-interface WsClientData {}
+type WsClientData =
+  | { kind: "ui" }
+  | { kind: "terminal"; termId: string; cursor?: number; unsubscribe?: () => void };
 
 export interface WorkbenchServerHandle {
   port: number;
@@ -262,9 +265,14 @@ export async function startWorkbenchServer(options: {
     },
   });
 
+  const terminalManager = new TerminalManager();
+  const isTerminalPath = (pathname: string) =>
+    pathname === "/ws/terminal" || /^\/api\/tasks\/[^/]+\/terminals(?:\/.*)?$/.test(pathname);
+
   const handleProjectApi = createProjectApiHandler({
     executor,
     previewManager,
+    terminalManager,
     broadcastUi,
     ensureWatcherFor,
     githubDeps: options.githubDeps,
@@ -279,7 +287,10 @@ export async function startWorkbenchServer(options: {
     broadcastUi,
     ensureWatcherFor,
     closeWatcherFor,
-    stopProjectPreviews: (projectRoot) => previewManager.stopProjectPreviews(projectRoot),
+    stopProjectPreviews: (projectRoot) => {
+      previewManager.stopProjectPreviews(projectRoot);
+      terminalManager.closeByProject(projectRoot);
+    },
     handleProjectApi,
   });
 
@@ -289,8 +300,11 @@ export async function startWorkbenchServer(options: {
     idleTimeout: 255,
     async fetch(req, bunServer) {
       const url = new URL(req.url);
-      if ((url.pathname === "/ws" || url.pathname.startsWith("/api/")) && isCrossOriginRequest(req, allowedOrigins)) {
-        if (url.pathname === "/ws") return new Response("Forbidden", { status: 403 });
+      if (
+        (url.pathname === "/ws" || url.pathname === "/ws/terminal" || url.pathname.startsWith("/api/")) &&
+        isCrossOriginRequest(req, allowedOrigins)
+      ) {
+        if (url.pathname === "/ws" || url.pathname === "/ws/terminal") return new Response("Forbidden", { status: 403 });
         return jsonResponse({ error: { code: "forbidden", message: "拒绝来自其他来源的跨站请求" } }, 403);
       }
       const remoteAddress = bunServer.requestIP(req)?.address ?? null;
@@ -339,13 +353,45 @@ export async function startWorkbenchServer(options: {
         if (url.pathname.startsWith("/api/")) {
           return jsonResponse({ error: { code: "unauthorized", message: "需要登录；请在登录页输入访问密码" } }, 401);
         }
-        if (url.pathname === "/ws") {
+        if (url.pathname === "/ws" || url.pathname === "/ws/terminal") {
           return new Response("Unauthorized", { status: 401 });
         }
       }
 
+      // Loopback-default security boundary for Worktree PTY terminals (remote access requires explicit opt-in).
+      if (isTerminalPath(url.pathname) && !local && !readHubConfig().terminal?.allowRemote) {
+        if (url.pathname === "/ws/terminal") {
+          return new Response("Forbidden: remote terminal disabled", { status: 403 });
+        }
+        return jsonResponse(
+          {
+            error: {
+              code: "forbidden",
+              message: "远程终端默认关闭；如需在局域网使用，请在本机全局设置中显式开启远程终端",
+            },
+          },
+          403,
+        );
+      }
+
       if (url.pathname === "/ws") {
-        const upgraded = bunServer.upgrade(req, { data: {} });
+        const upgraded = bunServer.upgrade(req, { data: { kind: "ui" } });
+        if (upgraded) return undefined;
+        return new Response("WebSocket upgrade failed", { status: 400 });
+      }
+
+      if (url.pathname === "/ws/terminal") {
+        const termId = url.searchParams.get("termId")?.trim() ?? "";
+        if (!termId || !terminalManager.getInfo(termId)) {
+          return new Response("Terminal session not found", { status: 404 });
+        }
+        const cursorRaw = url.searchParams.get("cursor");
+        const cursorParsed = cursorRaw !== null ? Number(cursorRaw) : undefined;
+        const cursor =
+          cursorParsed !== undefined && Number.isFinite(cursorParsed) && cursorParsed >= 0
+            ? Math.floor(cursorParsed)
+            : undefined;
+        const upgraded = bunServer.upgrade(req, { data: { kind: "terminal", termId, cursor } });
         if (upgraded) return undefined;
         return new Response("WebSocket upgrade failed", { status: 400 });
       }
@@ -394,10 +440,70 @@ export async function startWorkbenchServer(options: {
     },
     websocket: {
       open(ws) {
+        if (ws.data.kind === "terminal") {
+          const termId = ws.data.termId;
+          const replayed = terminalManager.replay(termId, ws.data.cursor);
+          if (!replayed) {
+            ws.close(1008, "terminal not found");
+            return;
+          }
+          ws.send(
+            JSON.stringify({
+              type: "replay",
+              data: replayed.data,
+              cursor: replayed.cursor,
+              truncated: replayed.truncated,
+              status: replayed.info.status,
+              exitCode: replayed.info.exitCode,
+              cols: replayed.info.cols,
+              rows: replayed.info.rows,
+            }),
+          );
+          ws.data.unsubscribe = terminalManager.subscribe(termId, (event) => {
+            try {
+              ws.send(JSON.stringify(event));
+            } catch {
+              // ignore broken socket
+            }
+          });
+          return;
+        }
         uiSockets.add(ws);
       },
-      message() {},
+      message(ws, message) {
+        if (ws.data.kind !== "terminal") return;
+        const raw = typeof message === "string" ? message : Buffer.from(message).toString("utf8");
+        let parsed: Record<string, unknown>;
+        try {
+          parsed = JSON.parse(raw) as Record<string, unknown>;
+        } catch {
+          return;
+        }
+        try {
+          if (parsed.type === "input" && typeof parsed.data === "string") {
+            terminalManager.write(ws.data.termId, parsed.data);
+          } else if (parsed.type === "resize") {
+            terminalManager.resize(ws.data.termId, Number(parsed.cols), Number(parsed.rows));
+          }
+        } catch (err) {
+          try {
+            ws.send(
+              JSON.stringify({
+                type: "error",
+                message: err instanceof Error ? err.message : String(err),
+              }),
+            );
+          } catch {
+            // ignore
+          }
+        }
+      },
       close(ws) {
+        if (ws.data.kind === "terminal") {
+          ws.data.unsubscribe?.();
+          ws.data.unsubscribe = undefined;
+          return;
+        }
         uiSockets.delete(ws);
       },
     },
@@ -448,6 +554,7 @@ export async function startWorkbenchServer(options: {
       unsubExecutor();
       void executor.shutdownAll();
       previewManager.stopAll();
+      terminalManager.closeAll();
       for (const timer of watchDebounces.values()) clearTimeout(timer);
       watchDebounces.clear();
       if (streamFlushTimer) {

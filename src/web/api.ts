@@ -30,7 +30,12 @@ import type {
   TaskSummary,
   TaskTier,
 } from "../core/types.ts";
-import type { HarnessInfo, HubModelVisibilityConfig, HubNotificationsConfig } from "../hub/types.ts";
+import type {
+  HarnessInfo,
+  HubModelVisibilityConfig,
+  HubNotificationsConfig,
+  HubTerminalConfig,
+} from "../hub/types.ts";
 import { ApiError } from "./api_error.ts";
 
 export interface HubProjectSummary {
@@ -77,9 +82,23 @@ export interface HubStateResponse {
   outputLanguage: OutputLanguage;
   modelVisibility?: HubModelVisibilityConfig;
   notifications?: HubNotificationsConfig;
+  terminal?: HubTerminalConfig;
   activeRuns: LiveRunInfo[];
   pendingElicitations: PendingElicitationItem[];
   cooldownCount: number;
+}
+
+export interface TerminalSessionInfo {
+  id: string;
+  projectRoot: string;
+  taskId: string;
+  cwd: string;
+  cols: number;
+  rows: number;
+  status: "running" | "exited";
+  exitCode: number | null;
+  createdAt: number;
+  cursor: number;
 }
 
 export interface ProjectStatusResponse {
@@ -201,11 +220,13 @@ export const api = {
     outputLanguage?: OutputLanguage;
     modelVisibility?: HubModelVisibilityConfig | null;
     notifications?: HubNotificationsConfig | null;
+    terminal?: HubTerminalConfig | null;
   }) =>
     reqJson<{
       outputLanguage: OutputLanguage;
       modelVisibility?: HubModelVisibilityConfig;
       notifications?: HubNotificationsConfig;
+      terminal?: HubTerminalConfig;
     }>("/api/hub/preferences", {
       method: "PUT",
       body: JSON.stringify(payload),
@@ -443,6 +464,24 @@ export const api = {
     reqJson<{ preview: SandboxPreviewInfo }>(
       projectUrl(`/api/tasks/${encodeURIComponent(taskId)}/preview`, projectId),
       { method: "POST" },
+    ),
+  listTaskTerminals: (taskId: string, projectId?: string | null) =>
+    reqJson<{ terminals: TerminalSessionInfo[] }>(
+      projectUrl(`/api/tasks/${encodeURIComponent(taskId)}/terminals`, projectId),
+    ),
+  createTaskTerminal: (
+    taskId: string,
+    input: { cols?: number; rows?: number; reuseExisting?: boolean } = {},
+    projectId?: string | null,
+  ) =>
+    reqJson<{ terminal: TerminalSessionInfo }>(
+      projectUrl(`/api/tasks/${encodeURIComponent(taskId)}/terminals`, projectId),
+      { method: "POST", body: JSON.stringify(input) },
+    ),
+  closeTaskTerminal: (taskId: string, termId: string, projectId?: string | null) =>
+    reqJson<{ closed: boolean }>(
+      projectUrl(`/api/tasks/${encodeURIComponent(taskId)}/terminals/${encodeURIComponent(termId)}`, projectId),
+      { method: "DELETE" },
     ),
   stopPreview: (taskId: string, projectId?: string | null) =>
     reqJson<{ preview: SandboxPreviewInfo }>(

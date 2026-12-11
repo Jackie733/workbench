@@ -11,6 +11,7 @@ import {
   Settings,
   SlidersHorizontal,
   Sun,
+  TerminalSquare,
   Webhook,
 } from "lucide-react";
 import type { OutputLanguage } from "../../../core/types.ts";
@@ -50,6 +51,7 @@ export function GlobalSettingsModal() {
   const [webhookEnabled, setWebhookEnabled] = useState(false);
   const [webhookUrl, setWebhookUrl] = useState("");
   const [publicBaseUrl, setPublicBaseUrl] = useState("");
+  const [allowRemoteTerminal, setAllowRemoteTerminal] = useState(false);
   const [testingWebhook, setTestingWebhook] = useState(false);
   const [saving, setSaving] = useState(false);
   const [refreshingCli, setRefreshingCli] = useState(false);
@@ -61,6 +63,7 @@ export function GlobalSettingsModal() {
   const savedLanguage: OutputLanguage = hub?.outputLanguage ?? "zh-CN";
   const savedModelVisibility: HubModelVisibilityConfig = hub?.modelVisibility ?? {};
   const savedNotifications: HubNotificationsConfig = hub?.notifications ?? {};
+  const savedAllowRemoteTerminal = Boolean(hub?.terminal?.allowRemote);
   const langDirty = Boolean(hub && outputLanguage !== savedLanguage);
   const cliDirty = Boolean(hub && !areModelVisibilityConfigsEqual(modelVisibilityDraft, savedModelVisibility));
   const notifDirty = Boolean(
@@ -69,7 +72,8 @@ export function GlobalSettingsModal() {
         webhookUrl.trim() !== (savedNotifications.webhookUrl ?? "") ||
         publicBaseUrl.trim().replace(/\/+$/, "") !== (savedNotifications.publicBaseUrl ?? "")),
   );
-  const anyDirty = langDirty || cliDirty || notifDirty;
+  const terminalDirty = Boolean(hub && allowRemoteTerminal !== savedAllowRemoteTerminal);
+  const anyDirty = langDirty || cliDirty || notifDirty || terminalDirty;
 
   useEffect(() => {
     if (!open) return;
@@ -93,7 +97,8 @@ export function GlobalSettingsModal() {
     setWebhookEnabled(Boolean(hub.notifications?.webhookEnabled));
     setWebhookUrl(hub.notifications?.webhookUrl ?? "");
     setPublicBaseUrl(hub.notifications?.publicBaseUrl ?? "");
-  }, [hub?.notifications, open]);
+    setAllowRemoteTerminal(Boolean(hub.terminal?.allowRemote));
+  }, [hub?.notifications, hub?.terminal, open]);
 
   const harnesses = hub?.harnesses ?? [];
 
@@ -176,6 +181,7 @@ export function GlobalSettingsModal() {
         ...(langDirty ? { outputLanguage } : {}),
         ...(cliDirty ? { modelVisibility: normalizeModelVisibilityConfig(modelVisibilityDraft) ?? null } : {}),
         ...(notifDirty ? { notifications: nextNotifications } : {}),
+        ...(terminalDirty ? { terminal: { allowRemote: allowRemoteTerminal } } : {}),
       });
       await queryClient.invalidateQueries({ queryKey: qk.hub });
       showToast("全局默认设置已保存", "success");
@@ -193,6 +199,7 @@ export function GlobalSettingsModal() {
     setWebhookEnabled(Boolean(savedNotifications.webhookEnabled));
     setWebhookUrl(savedNotifications.webhookUrl ?? "");
     setPublicBaseUrl(savedNotifications.publicBaseUrl ?? "");
+    setAllowRemoteTerminal(savedAllowRemoteTerminal);
   };
 
   const groups: SettingsNavGroup<GlobalSettingsSection>[] = [
@@ -204,7 +211,7 @@ export function GlobalSettingsModal() {
           label: "常规与外观",
           description: "管理工作台明暗主题、后台桌面与 Webhook 提醒、以及全局默认输出语言。",
           icon: SlidersHorizontal,
-          dirty: langDirty || notifDirty,
+          dirty: langDirty || notifDirty || terminalDirty,
         },
         {
           id: "cli",
@@ -457,6 +464,24 @@ export function GlobalSettingsModal() {
                 ]}
               />
             </div>
+          </section>
+
+          <section className={SECTION_CARD} data-testid="global-terminal-section">
+            <div className="flex items-center gap-2">
+              <TerminalSquare className="size-3.5 text-muted-foreground" />
+              <h4 className="font-semibold text-foreground">Worktree 终端安全边界</h4>
+            </div>
+            <label className="flex cursor-pointer items-start gap-2.5">
+              <Checkbox
+                checked={allowRemoteTerminal}
+                onCheckedChange={(v) => setAllowRemoteTerminal(Boolean(v))}
+                data-testid="global-terminal-allow-remote"
+                className="mt-0.5"
+              />
+              <span className="leading-relaxed text-foreground/90">
+                允许局域网远程客户端打开 Worktree 交互终端（默认关闭，仅允许本机 127.0.0.1 访问）。开启后局域网已登录设备可获得本机 Shell 权限，请仅在可信内网开启。
+              </span>
+            </label>
           </section>
         </div>
       )}

@@ -74,6 +74,7 @@ export async function handleTaskDeliveryRoutes(
   if (method === "POST" && sub === "deliver/merge") {
     const body = await readBody<{ commitMessage?: string }>(req);
     ctx.previewManager.stopPreview(base, taskId, "cleanup");
+    ctx.terminalManager?.closeByTask(base, taskId);
     const activeIds = ctx.executor.getActiveTaskIdsForRoot(base);
     const res = await mergeTaskToMain(base, taskId, {
       commitMessage: body.commitMessage,
@@ -94,6 +95,7 @@ export async function handleTaskDeliveryRoutes(
     }>(req);
     if (body.releaseLocalWorktree) {
       ctx.previewManager.stopPreview(base, taskId, "cleanup");
+      ctx.terminalManager?.closeByTask(base, taskId);
     }
     const res = await createTaskPr(base, taskId, {
       commitMessage: body.commitMessage,
@@ -115,6 +117,7 @@ export async function handleTaskDeliveryRoutes(
     });
     if (res.merged) {
       ctx.previewManager.stopPreview(base, taskId, "cleanup");
+      ctx.terminalManager?.closeByTask(base, taskId);
     }
     ctx.broadcastUi({ type: "task.updated", root: base, taskId });
     return jsonResponse({ ...res, detail: getTask(base, taskId) });
@@ -137,6 +140,7 @@ export async function handleTaskDeliveryRoutes(
   if (method === "POST" && sub === "worktree/cleanup") {
     const body = await readBody<{ force?: boolean }>(req);
     ctx.previewManager.stopPreview(base, taskId, "cleanup");
+    ctx.terminalManager?.closeByTask(base, taskId);
     const res = await cleanupTaskWorktree(base, taskId, {
       force: body.force === true,
       deleteBranch: true,

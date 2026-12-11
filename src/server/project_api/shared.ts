@@ -8,10 +8,12 @@ import type { GiteeApiDeps } from "../../core/gitee.ts";
 import type { GitHubCommandDeps } from "../../core/github.ts";
 import type { HubExecutor } from "../../hub/executor.ts";
 import type { PreviewManager } from "../../hub/preview.ts";
+import type { TerminalManager } from "../../hub/terminal.ts";
 
 export interface ProjectApiDeps {
   executor: HubExecutor;
   previewManager: PreviewManager;
+  terminalManager?: TerminalManager;
   broadcastUi: (event: Record<string, unknown>) => void;
   ensureWatcherFor?: (root: string) => void;
   githubDeps?: GitHubCommandDeps;
@@ -72,6 +74,8 @@ export function httpStatusForError(error: unknown): number {
       case "invalid_path":
       case "symlink_not_allowed":
         return 400;
+      case "forbidden":
+        return 403;
       case "not_found":
       case "not_initialized":
         return 404;
