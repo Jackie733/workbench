@@ -16,6 +16,7 @@ import {
   type AttachmentMeta,
 } from "../types/shared.ts";
 import {
+  MAX_PASTE_BLOCKS,
   SLASH_COMMANDS,
   TASK_INTERACTION_MODES,
   TASK_STATUSES,
@@ -27,6 +28,7 @@ import {
   type TaskIndexFile,
   type TaskInteractionMode,
   type TaskMessage,
+  type TaskPasteBlock,
   type TaskState,
   type TaskStatus,
   type TaskTier,
@@ -120,6 +122,29 @@ export function validateTaskChecksSnapshot(raw: unknown): TaskChecksSnapshot {
   return raw as unknown as TaskChecksSnapshot;
 }
 
+function validatePasteBlocks(raw: unknown, textLength: number, label: string): TaskPasteBlock[] {
+  if (!Array.isArray(raw) || raw.length > MAX_PASTE_BLOCKS) {
+    throw new WorkbenchError("corrupt_record", `${label}.pasteBlocks 损坏`);
+  }
+  let prevEnd = 0;
+  for (const item of raw) {
+    if (
+      !isRecord(item) ||
+      !isSafeInt(item.start, 0) ||
+      !isSafeInt(item.end, 1) ||
+      !isSafeInt(item.lineCount, 1) ||
+      item.start >= item.end ||
+      item.end > textLength ||
+      item.start < prevEnd ||
+      (item.kind !== undefined && item.kind !== "code" && item.kind !== "text")
+    ) {
+      throw new WorkbenchError("corrupt_record", `${label}.pasteBlocks 项损坏`);
+    }
+    prevEnd = item.end;
+  }
+  return raw as unknown as TaskPasteBlock[];
+}
+
 export function validateTaskMessage(raw: unknown): TaskMessage {
   if (!isRecord(raw)) throw new WorkbenchError("corrupt_record", "taskMessage 必须是对象");
   assertSafeExtensionKeys(raw, "taskMessage");
@@ -137,6 +162,9 @@ export function validateTaskMessage(raw: unknown): TaskMessage {
       throw new WorkbenchError("corrupt_record", "taskMessage.attachments 损坏");
     }
     raw.attachments.forEach(validateAttachmentMeta);
+  }
+  if (raw.pasteBlocks !== undefined) {
+    validatePasteBlocks(raw.pasteBlocks, String(raw.text).length, "taskMessage");
   }
   if (raw.reviewReport !== undefined) validateReviewReport(raw.reviewReport);
   if (raw.checksSnapshot !== undefined) validateTaskChecksSnapshot(raw.checksSnapshot);
@@ -157,6 +185,9 @@ export function validateQueuedTurn(raw: unknown): QueuedTurn {
   }
   if (raw.runnerOverride !== undefined) {
     validateModelTarget(raw.runnerOverride, "queuedTurn.runnerOverride");
+  }
+  if (raw.pasteBlocks !== undefined) {
+    validatePasteBlocks(raw.pasteBlocks, String(raw.text).length, "queuedTurn");
   }
   if (raw.slashCommand !== undefined && !(SLASH_COMMANDS as readonly string[]).includes(String(raw.slashCommand))) {
     throw new WorkbenchError("corrupt_record", "queuedTurn.slashCommand 无效");

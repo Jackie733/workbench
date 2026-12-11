@@ -35,6 +35,23 @@ export interface TaskFileMention {
   endLine?: number;
 }
 
+export const MAX_PASTE_BLOCKS = 16;
+
+export interface TaskPasteBlock {
+  start: number;
+  end: number;
+  lineCount: number;
+  kind?: "code" | "text";
+}
+
+export interface TaskPasteBlockHint {
+  length: number;
+  prefix: string;
+  sha256: string;
+  lineCount: number;
+  kind?: "code" | "text";
+}
+
 export interface TaskMessageStepSummary {
   thinkingMs?: number;
   readFiles: number;
@@ -81,6 +98,7 @@ export interface TaskMessage {
   modelFallback?: boolean;
   attachments?: AttachmentMeta[];
   mentions?: TaskFileMention[];
+  pasteBlocks?: TaskPasteBlock[];
   slashCommand?: SlashCommandKind;
   skillName?: string;
   stepsSummary?: TaskMessageStepSummary;
@@ -95,6 +113,7 @@ export interface QueuedTurn {
   mode: TaskInteractionMode;
   attachments?: AttachmentMeta[];
   mentions?: TaskFileMention[];
+  pasteBlocks?: TaskPasteBlock[];
   runnerOverride?: ModelTarget;
   slashCommand?: SlashCommandKind;
   skillName?: string;

@@ -60,6 +60,8 @@ import {
   type SteerMode,
   type TaskFileMention,
   type TaskInteractionMode,
+  type TaskPasteBlock,
+  type TaskPasteBlockHint,
   type TaskState,
 } from "../core/types.ts";
 import { clipHeadTailUtf8, sanitizeOutput } from "../core/validate.ts";
@@ -140,6 +142,8 @@ export interface DispatchTurnInput {
   mode?: TaskInteractionMode;
   attachments?: AttachmentMeta[];
   mentions?: TaskFileMention[];
+  pasteBlocks?: TaskPasteBlock[];
+  pasteBlockHints?: TaskPasteBlockHint[];
   runnerOverride?: ModelTarget;
   skillName?: string;
   dispatch?: "send" | "steer" | "queue";
@@ -687,6 +691,8 @@ export class HubExecutor {
             mode: effectiveMode,
             attachments: input.attachments,
             mentions: input.mentions,
+            pasteBlocks: input.pasteBlocks,
+            pasteBlockHints: input.pasteBlockHints,
           });
           this.emit({ type: "task.updated", root: base, taskId });
           return { kind: "steered", runId: activeHandle.runId, steerMode: steerRes.mode };
@@ -698,6 +704,8 @@ export class HubExecutor {
         mode: effectiveMode,
         attachments: input.attachments,
         mentions: input.mentions,
+        pasteBlocks: input.pasteBlocks,
+        pasteBlockHints: input.pasteBlockHints,
         runnerOverride: input.runnerOverride,
         slashCommand: command ?? undefined,
         skillName: input.skillName,
@@ -793,6 +801,8 @@ export class HubExecutor {
           mode: effectiveMode,
           attachments: input.attachments,
           mentions: input.mentions,
+          pasteBlocks: input.pasteBlocks,
+          pasteBlockHints: input.pasteBlockHints,
           slashCommand: command ?? undefined,
           skillName: input.skillName,
         });
@@ -1996,6 +2006,7 @@ export class HubExecutor {
       mode: turn.mode,
       attachments: turn.attachments,
       mentions: turn.mentions,
+      pasteBlocks: turn.pasteBlocks,
       runnerOverride: turn.runnerOverride,
       skillName: turn.skillName,
       dispatch: "send",

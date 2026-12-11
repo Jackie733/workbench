@@ -1,6 +1,7 @@
 import { useState } from "react";
 import {
   ChevronDown,
+  ClipboardType,
   CornerDownRight,
   FileCode2,
   HelpCircle,
@@ -24,8 +25,71 @@ import { Button } from "../ui/button.tsx";
 import { ComposerHeader } from "../ui/composer.tsx";
 import { Input } from "../ui/input.tsx";
 import { Label } from "../ui/label.tsx";
-import type { PlanQuoteDraft } from "../../stores/draftStore.ts";
+import type { PasteBlockDraft, PlanQuoteDraft } from "../../stores/draftStore.ts";
 import { AttachmentPreview } from "./AttachmentPreview.tsx";
+
+function PasteBlockCard({
+  block,
+  expanded,
+  onToggle,
+  onRemove,
+}: {
+  block: PasteBlockDraft;
+  expanded: boolean;
+  onToggle: () => void;
+  onRemove: () => void;
+}) {
+  const firstLine = block.text.split("\n").find((l) => l.trim().length > 0)?.trim() ?? "";
+  return (
+    <div
+      data-testid="paste-block-card"
+      className="rounded-lg border border-border/60 bg-muted/50 px-2.5 py-1.5 text-xs"
+    >
+      <div className="flex items-center gap-1.5">
+        {block.kind === "code" ? (
+          <FileCode2 className="size-3.5 shrink-0 text-muted-foreground" />
+        ) : (
+          <ClipboardType className="size-3.5 shrink-0 text-muted-foreground" />
+        )}
+        <button
+          type="button"
+          onClick={onToggle}
+          aria-expanded={expanded}
+          className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+          title={expanded ? "收起粘贴内容" : "展开查看粘贴内容"}
+        >
+          <span className="shrink-0 font-medium text-foreground/90">
+            {block.kind === "code" ? "粘贴代码" : "粘贴文本"} · {block.lineCount} 行
+          </span>
+          {!expanded && firstLine && (
+            <span className="min-w-0 truncate font-mono text-[11px] text-muted-foreground">
+              {firstLine}
+            </span>
+          )}
+          <ChevronDown
+            className={`size-3.5 shrink-0 text-muted-foreground transition-transform ${expanded ? "rotate-180" : ""}`}
+            aria-hidden="true"
+          />
+        </button>
+        <Button
+          type="button"
+          size="icon-xs"
+          variant="ghost"
+          title="移除粘贴块"
+          aria-label="移除粘贴块"
+          onClick={onRemove}
+        >
+          <X className="size-3.5" />
+        </Button>
+      </div>
+      {expanded && (
+        <pre className="mt-1.5 max-h-44 overflow-auto rounded bg-background/80 p-2 font-mono text-[11px] leading-relaxed text-foreground/90 whitespace-pre-wrap break-all">
+          {block.text}
+        </pre>
+      )}
+    </div>
+  );
+}
 
 function PlanQuoteCard({
   quote,
@@ -171,10 +235,12 @@ export function ComposerDock({
   mentions,
   skillName,
   planQuotes = [],
+  pasteBlocks = [],
   onRemoveAttachment,
   onRemoveMention,
   onClearSkill,
   onRemovePlanQuote,
+  onRemovePasteBlock,
 }: {
   projectId: string | null;
   taskId: string | null;
@@ -188,13 +254,16 @@ export function ComposerDock({
   mentions: TaskFileMention[];
   skillName: string | null;
   planQuotes?: PlanQuoteDraft[];
+  pasteBlocks?: PasteBlockDraft[];
   onRemoveAttachment: (id: string) => void;
   onRemoveMention: (path: string) => void;
   onClearSkill: () => void;
   onRemovePlanQuote?: (id: string) => void;
+  onRemovePasteBlock?: (id: string) => void;
 }) {
   const showToast = useUiStore((s) => s.showToast);
   const [expandedQuoteIds, setExpandedQuoteIds] = useState<ReadonlySet<string>>(new Set());
+  const [expandedPasteIds, setExpandedPasteIds] = useState<ReadonlySet<string>>(new Set());
 
   const hasContent =
     pendingElicitations.length > 0 ||
@@ -202,7 +271,8 @@ export function ComposerDock({
     attachments.length > 0 ||
     mentions.length > 0 ||
     Boolean(skillName) ||
-    planQuotes.length > 0;
+    planQuotes.length > 0 ||
+    pasteBlocks.length > 0;
 
   // Renders NOTHING when idle — zero visual clutter.
   if (!hasContent) return null;
@@ -289,6 +359,27 @@ export function ComposerDock({
                 })
               }
               onRemove={() => onRemovePlanQuote?.(quote.id)}
+            />
+          ))}
+        </div>
+      )}
+
+      {pasteBlocks.length > 0 && (
+        <div className="flex flex-col gap-1.5" data-testid="paste-blocks">
+          {pasteBlocks.map((block) => (
+            <PasteBlockCard
+              key={block.id}
+              block={block}
+              expanded={expandedPasteIds.has(block.id)}
+              onToggle={() =>
+                setExpandedPasteIds((prev) => {
+                  const next = new Set(prev);
+                  if (next.has(block.id)) next.delete(block.id);
+                  else next.add(block.id);
+                  return next;
+                })
+              }
+              onRemove={() => onRemovePasteBlock?.(block.id)}
             />
           ))}
         </div>

@@ -28,6 +28,7 @@ import type {
   ModelTarget,
   TaskFileMention,
   TaskInteractionMode,
+  TaskPasteBlockHint,
   TaskTier,
 } from "../../core/types.ts";
 import { jsonResponse, readBody, readStringArray, type ProjectApiContext } from "./shared.ts";
@@ -59,6 +60,7 @@ export async function handleTaskRoutes(
       useWorktree?: boolean;
       stagedAttachmentIds?: string[];
       mentions?: TaskFileMention[];
+      pasteBlockHints?: TaskPasteBlockHint[];
       runnerOverride?: ModelTarget;
       skillName?: string;
     }>(req);
@@ -94,6 +96,7 @@ export async function handleTaskRoutes(
         mode: body.mode,
         attachments: claimed,
         mentions: body.mentions,
+        pasteBlockHints: body.pasteBlockHints,
         runnerOverride: body.runnerOverride,
         skillName: body.skillName,
         dispatch: "send",
@@ -154,6 +157,7 @@ export async function handleTaskRoutes(
       mode?: TaskInteractionMode;
       stagedAttachmentIds?: string[];
       mentions?: TaskFileMention[];
+      pasteBlockHints?: TaskPasteBlockHint[];
       runnerOverride?: ModelTarget;
       skillName?: string;
       dispatch?: "send" | "steer" | "queue";
@@ -169,6 +173,7 @@ export async function handleTaskRoutes(
       mode: body.mode,
       attachments: claimed,
       mentions: body.mentions,
+      pasteBlockHints: body.pasteBlockHints,
       runnerOverride: body.runnerOverride,
       skillName: body.skillName,
       dispatch: body.dispatch ?? "send",

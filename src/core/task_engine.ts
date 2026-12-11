@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import {
@@ -13,6 +13,7 @@ import { canonicalRoot, withProjectWriteLock } from "./fs.ts";
 import {
   DEFAULT_PROJECT_AUTOMATION,
   MAX_AGENT_RUNS,
+  MAX_PASTE_BLOCKS,
   MAX_QUEUED_TURNS,
   MAX_TASK_MESSAGES,
   SCHEMA_VERSION,
@@ -42,6 +43,8 @@ import {
   type TaskIndexEntry,
   type TaskInteractionMode,
   type TaskMessage,
+  type TaskPasteBlock,
+  type TaskPasteBlockHint,
   type TaskState,
   type TaskStatus,
   type TaskSummary,
@@ -435,12 +438,117 @@ export async function updateTaskMeta(
   }));
 }
 
+const PASTE_SHA256_RE = /^[a-f0-9]{64}$/i;
+
+/**
+ * Resolve client paste-block hints against the normalized message text on the server.
+ * Locates each pasted snippet by prefix + exact UTF-16 length + SHA-256 verification.
+ * Any hint that cannot be located cleanly (e.g., user edited or trimmed) is dropped silently
+ * so message submission never fails due to presentation hints.
+ */
+export function resolvePasteBlocksFromHints(
+  text: string,
+  hints?: readonly TaskPasteBlockHint[] | null,
+): TaskPasteBlock[] {
+  if (!text || !Array.isArray(hints) || hints.length === 0) return [];
+  const blocks: TaskPasteBlock[] = [];
+  let cursor = 0;
+  for (const hint of hints) {
+    if (blocks.length >= MAX_PASTE_BLOCKS) break;
+    if (!hint || typeof hint !== "object") continue;
+    const len = hint.length;
+    const prefix = hint.prefix;
+    const sha256 = hint.sha256;
+    const lineCount = hint.lineCount;
+    if (
+      typeof len !== "number" ||
+      !Number.isInteger(len) ||
+      len <= 0 ||
+      len > text.length ||
+      typeof prefix !== "string" ||
+      prefix.length === 0 ||
+      prefix.length > len ||
+      typeof sha256 !== "string" ||
+      !PASTE_SHA256_RE.test(sha256) ||
+      typeof lineCount !== "number" ||
+      !Number.isInteger(lineCount) ||
+      lineCount < 1
+    ) {
+      continue;
+    }
+    const targetSha = sha256.toLowerCase();
+    let searchFrom = cursor;
+    while (searchFrom <= text.length - len) {
+      const idx = text.indexOf(prefix, searchFrom);
+      if (idx === -1 || idx + len > text.length) break;
+      const candidate = text.slice(idx, idx + len);
+      const actualSha = createHash("sha256").update(candidate, "utf8").digest("hex");
+      if (actualSha === targetSha) {
+        blocks.push({
+          start: idx,
+          end: idx + len,
+          lineCount,
+          ...(hint.kind === "code" || hint.kind === "text" ? { kind: hint.kind } : {}),
+        });
+        cursor = idx + len;
+        break;
+      }
+      searchFrom = idx + 1;
+    }
+  }
+  return blocks;
+}
+
+function sanitizeExplicitPasteBlocks(
+  text: string,
+  blocks?: readonly TaskPasteBlock[] | null,
+): TaskPasteBlock[] {
+  if (!text || !Array.isArray(blocks) || blocks.length === 0) return [];
+  const out: TaskPasteBlock[] = [];
+  let prevEnd = 0;
+  for (const b of blocks) {
+    if (out.length >= MAX_PASTE_BLOCKS) break;
+    if (
+      !b ||
+      typeof b !== "object" ||
+      !Number.isInteger(b.start) ||
+      !Number.isInteger(b.end) ||
+      !Number.isInteger(b.lineCount) ||
+      b.start < prevEnd ||
+      b.start >= b.end ||
+      b.end > text.length ||
+      b.lineCount < 1
+    ) {
+      continue;
+    }
+    out.push({
+      start: b.start,
+      end: b.end,
+      lineCount: b.lineCount,
+      ...(b.kind === "code" || b.kind === "text" ? { kind: b.kind } : {}),
+    });
+    prevEnd = b.end;
+  }
+  return out;
+}
+
 export async function appendTaskMessage(
   root: string,
   taskId: string,
-  input: Omit<TaskMessage, "id" | "at"> & { id?: string; at?: number; autoTitle?: boolean },
+  input: Omit<TaskMessage, "id" | "at"> & {
+    id?: string;
+    at?: number;
+    autoTitle?: boolean;
+    pasteBlockHints?: TaskPasteBlockHint[];
+  },
 ): Promise<{ state: TaskState; message: TaskMessage }> {
   let createdMessage!: TaskMessage;
+  const resolvedPasteBlocks =
+    input.pasteBlocks && input.pasteBlocks.length > 0
+      ? sanitizeExplicitPasteBlocks(input.text, input.pasteBlocks)
+      : input.pasteBlockHints && input.pasteBlockHints.length > 0
+        ? resolvePasteBlocksFromHints(input.text, input.pasteBlockHints)
+        : [];
   const state = await mutateTask(root, taskId, undefined, (current, now) => {
     createdMessage = {
       id: input.id ?? `msg-${randomBytes(5).toString("hex")}`,
@@ -455,6 +563,7 @@ export async function appendTaskMessage(
       ...(input.modelFallback ? { modelFallback: input.modelFallback } : {}),
       ...(input.attachments && input.attachments.length > 0 ? { attachments: input.attachments } : {}),
       ...(input.mentions && input.mentions.length > 0 ? { mentions: input.mentions } : {}),
+      ...(resolvedPasteBlocks.length > 0 ? { pasteBlocks: resolvedPasteBlocks } : {}),
       ...(input.slashCommand ? { slashCommand: input.slashCommand } : {}),
       ...(input.skillName ? { skillName: input.skillName } : {}),
       ...(input.stepsSummary ? { stepsSummary: input.stepsSummary } : {}),
@@ -494,12 +603,20 @@ export async function enqueueTurn(
     mode: TaskInteractionMode;
     attachments?: AttachmentMeta[];
     mentions?: TaskFileMention[];
+    pasteBlocks?: TaskPasteBlock[];
+    pasteBlockHints?: TaskPasteBlockHint[];
     runnerOverride?: ModelTarget;
     slashCommand?: SlashCommandKind;
     skillName?: string;
   },
 ): Promise<{ state: TaskState; queued: QueuedTurn }> {
   let queued!: QueuedTurn;
+  const resolvedPasteBlocks =
+    input.pasteBlocks && input.pasteBlocks.length > 0
+      ? sanitizeExplicitPasteBlocks(input.text, input.pasteBlocks)
+      : input.pasteBlockHints && input.pasteBlockHints.length > 0
+        ? resolvePasteBlocksFromHints(input.text, input.pasteBlockHints)
+        : [];
   const state = await mutateTask(root, taskId, undefined, (current, now) => {
     if (current.queuedTurns.length >= MAX_QUEUED_TURNS) {
       throw new WorkbenchError("invalid_input", `排队消息已达上限（${MAX_QUEUED_TURNS} 条）`);
@@ -511,6 +628,7 @@ export async function enqueueTurn(
       mode: input.mode,
       ...(input.attachments && input.attachments.length > 0 ? { attachments: input.attachments } : {}),
       ...(input.mentions && input.mentions.length > 0 ? { mentions: input.mentions } : {}),
+      ...(resolvedPasteBlocks.length > 0 ? { pasteBlocks: resolvedPasteBlocks } : {}),
       ...(input.runnerOverride ? { runnerOverride: input.runnerOverride } : {}),
       ...(input.slashCommand ? { slashCommand: input.slashCommand } : {}),
       ...(input.skillName ? { skillName: input.skillName } : {}),

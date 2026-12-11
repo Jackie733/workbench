@@ -12,6 +12,13 @@ export interface PlanQuoteDraft {
   text: string;
 }
 
+export interface PasteBlockDraft {
+  id: string;
+  text: string;
+  lineCount: number;
+  kind: "code" | "text";
+}
+
 export interface TaskComposerDraft {
   text: string;
   useWorktree: boolean;
@@ -20,6 +27,7 @@ export interface TaskComposerDraft {
   mentions: TaskFileMention[];
   skillName: string | null;
   planQuotes: PlanQuoteDraft[];
+  pasteBlocks: PasteBlockDraft[];
   diffComments: DiffLineComment[];
 }
 
@@ -31,6 +39,7 @@ export const EMPTY_DRAFT: TaskComposerDraft = {
   mentions: [],
   skillName: null,
   planQuotes: [],
+  pasteBlocks: [],
   diffComments: [],
 };
 
@@ -39,6 +48,7 @@ export interface ClearAfterSendSnapshot {
   attachmentIds: string[];
   mentions: TaskFileMention[];
   planQuoteIds: string[];
+  pasteBlockIds?: string[];
   skillName: string | null;
 }
 
@@ -54,6 +64,8 @@ interface DraftStoreState {
   removeAttachment: (key: string, id: string) => void;
   addPlanQuote: (key: string, text: string) => AddPlanQuoteResult;
   removePlanQuote: (key: string, id: string) => void;
+  addPasteBlock: (key: string, input: Omit<PasteBlockDraft, "id">) => PasteBlockDraft;
+  removePasteBlock: (key: string, id: string) => void;
   addDiffComment: (key: string, comment: Omit<DiffLineComment, "id">) => DiffLineComment;
   removeDiffComment: (key: string, id: string) => void;
   clearDiffComments: (key: string) => void;
@@ -150,6 +162,31 @@ export const useDraftStore = create<DraftStoreState>((set, get) => ({
         },
       };
     }),
+  addPasteBlock: (key, input) => {
+    const item: PasteBlockDraft = { ...input, id: newQuoteId() };
+    set((s) => {
+      const prev = s.draftsByKey[key] ?? EMPTY_DRAFT;
+      const existing = prev.pasteBlocks ?? [];
+      if (existing.length >= 16) return s;
+      return {
+        draftsByKey: {
+          ...s.draftsByKey,
+          [key]: { ...prev, pasteBlocks: [...existing, item] },
+        },
+      };
+    });
+    return item;
+  },
+  removePasteBlock: (key, id) =>
+    set((s) => {
+      const prev = s.draftsByKey[key] ?? EMPTY_DRAFT;
+      return {
+        draftsByKey: {
+          ...s.draftsByKey,
+          [key]: { ...prev, pasteBlocks: (prev.pasteBlocks ?? []).filter((b) => b.id !== id) },
+        },
+      };
+    }),
   addDiffComment: (key, input) => {
     const item: DiffLineComment = { ...input, id: newQuoteId() };
     set((s) => {
@@ -197,6 +234,7 @@ export const useDraftStore = create<DraftStoreState>((set, get) => ({
               mentions: [],
               skillName: null,
               planQuotes: [],
+              pasteBlocks: [],
             },
           },
         };
@@ -204,6 +242,7 @@ export const useDraftStore = create<DraftStoreState>((set, get) => ({
       const sentAttachmentIds = new Set(snapshot.attachmentIds);
       const sentMentionKeys = new Set(snapshot.mentions.map((m) => `${m.path}:${m.startLine ?? ""}`));
       const sentQuoteIds = new Set(snapshot.planQuoteIds);
+      const sentPasteIds = new Set(snapshot.pasteBlockIds ?? []);
       return {
         draftsByKey: {
           ...s.draftsByKey,
@@ -215,6 +254,7 @@ export const useDraftStore = create<DraftStoreState>((set, get) => ({
             mentions: prev.mentions.filter((m) => !sentMentionKeys.has(`${m.path}:${m.startLine ?? ""}`)),
             skillName: prev.skillName === snapshot.skillName ? null : prev.skillName,
             planQuotes: (prev.planQuotes ?? []).filter((q) => !sentQuoteIds.has(q.id)),
+            pasteBlocks: (prev.pasteBlocks ?? []).filter((b) => !sentPasteIds.has(b.id)),
           },
         },
       };

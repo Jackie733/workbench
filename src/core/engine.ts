@@ -41,6 +41,7 @@ export {
   getTask,
   createTask,
   updateTaskMeta,
+  resolvePasteBlocksFromHints,
   appendTaskMessage,
   enqueueTurn,
   dequeueTurn,

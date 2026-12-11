@@ -111,6 +111,7 @@ export type {
 } from "./types/git.ts";
 
 export {
+  MAX_PASTE_BLOCKS,
   TASK_STATUSES,
   TASK_INTERACTION_MODES,
   TASK_TIERS,
@@ -126,6 +127,8 @@ export type {
   SlashCommandKind,
   TaskMessageRole,
   TaskFileMention,
+  TaskPasteBlock,
+  TaskPasteBlockHint,
   TaskMessageStepSummary,
   TaskCheckResult,
   TaskChecksSnapshot,

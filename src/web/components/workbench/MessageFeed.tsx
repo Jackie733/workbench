@@ -3,6 +3,8 @@ import {
   AlertTriangle,
   ArrowDown,
   CheckCircle2,
+  ChevronDown,
+  ClipboardType,
   FileCode2,
   ShieldAlert,
   XCircle,
@@ -10,9 +12,11 @@ import {
 import type {
   ReviewFinding,
   TaskMessage,
+  TaskPasteBlock,
 } from "../../../core/types.ts";
 import { taskAttachmentUrl, type LiveRunInfo } from "../../api.ts";
 import { useChatScroll } from "../../hooks/useChatScroll.ts";
+import { splitMessageWithPasteBlocks } from "../../lib/composerPaste.ts";
 import { resolveLiveReplyText } from "../../lib/toolShape.ts";
 import { useStreamStore, type PipelinePhaseInfo } from "../../stores/streamStore.ts";
 import { Alert, AlertDescription, AlertTitle } from "../ui/alert.tsx";
@@ -26,6 +30,70 @@ import { ChatTypingIndicator } from "./ChatTypingIndicator.tsx";
 import { ExecutionSteps } from "./ExecutionSteps.tsx";
 import { MarkdownContent } from "./MarkdownContent.tsx";
 import { ReviewFindingsList } from "./ReviewFindingsList.tsx";
+
+function FoldedPasteChip({ block, text }: { block: TaskPasteBlock; text: string }) {
+  const [expanded, setExpanded] = useState(false);
+  const firstLine = text.split("\n").find((l) => l.trim().length > 0)?.trim() ?? "";
+  return (
+    <div
+      data-testid="msg-paste-block"
+      className="my-1.5 rounded-xl border border-border/60 bg-background/70 px-2.5 py-1.5 text-xs"
+    >
+      <button
+        type="button"
+        onClick={() => setExpanded((v) => !v)}
+        aria-expanded={expanded}
+        className="flex w-full min-w-0 cursor-pointer items-center gap-1.5 text-left"
+      >
+        {block.kind === "code" ? (
+          <FileCode2 className="size-3.5 shrink-0 text-muted-foreground" />
+        ) : (
+          <ClipboardType className="size-3.5 shrink-0 text-muted-foreground" />
+        )}
+        <span className="shrink-0 font-medium text-foreground/90">
+          {block.kind === "code" ? "粘贴代码" : "粘贴文本"} · {block.lineCount} 行
+        </span>
+        {!expanded && firstLine && (
+          <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground">
+            {firstLine}
+          </span>
+        )}
+        <ChevronDown
+          className={`size-3.5 shrink-0 text-muted-foreground transition-transform ${expanded ? "rotate-180" : ""}`}
+          aria-hidden="true"
+        />
+      </button>
+      {expanded && (
+        <pre className="mt-1.5 max-h-60 overflow-auto rounded bg-muted/40 p-2 font-mono text-[11.5px] leading-relaxed text-foreground/90 whitespace-pre-wrap break-all">
+          {text}
+        </pre>
+      )}
+    </div>
+  );
+}
+
+function UserMessageContent({ text, pasteBlocks }: { text: string; pasteBlocks?: TaskPasteBlock[] }) {
+  const segments = useMemo(
+    () => splitMessageWithPasteBlocks(text, pasteBlocks),
+    [text, pasteBlocks],
+  );
+  if (!pasteBlocks || pasteBlocks.length === 0) {
+    return <div className="whitespace-pre-wrap break-words">{text}</div>;
+  }
+  return (
+    <div className="flex flex-col gap-1">
+      {segments.map((seg, idx) =>
+        seg.type === "paste" ? (
+          <FoldedPasteChip key={`${seg.block.start}-${seg.block.end}`} block={seg.block} text={seg.text} />
+        ) : (
+          <div key={`txt-${idx}`} className="whitespace-pre-wrap break-words">
+            {seg.text}
+          </div>
+        ),
+      )}
+    </div>
+  );
+}
 
 const EMPTY_TRACE_EVENTS: never[] = [];
 
@@ -225,7 +293,7 @@ export function MessageFeed({
                           )}
                         </div>
                       )}
-                      {msg.text && <div className="whitespace-pre-wrap break-words">{msg.text}</div>}
+                      {msg.text && <UserMessageContent text={msg.text} pasteBlocks={msg.pasteBlocks} />}
                       {(hasMentions || fileAttachments.length > 0) && (
                         <div className={`${msg.text || hasBadges ? "mt-2" : ""} flex flex-col gap-1.5`}>
                           {hasMentions && (

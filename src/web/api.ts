@@ -25,6 +25,7 @@ import type {
   TaskDiffStats,
   TaskFileMention,
   TaskInteractionMode,
+  TaskPasteBlockHint,
   TaskPrLink,
   TaskSummary,
   TaskTier,
@@ -289,6 +290,7 @@ export const api = {
       useWorktree?: boolean;
       stagedAttachmentIds?: string[];
       mentions?: TaskFileMention[];
+      pasteBlockHints?: TaskPasteBlockHint[];
       runnerOverride?: ModelTarget;
       skillName?: string;
     },
@@ -316,6 +318,7 @@ export const api = {
       mode?: TaskInteractionMode;
       stagedAttachmentIds?: string[];
       mentions?: TaskFileMention[];
+      pasteBlockHints?: TaskPasteBlockHint[];
       runnerOverride?: ModelTarget;
       skillName?: string;
       dispatch?: "send" | "steer" | "queue";

@@ -42,6 +42,13 @@ import {
   togglePlanCommandPrefix,
 } from "../../lib/planAutoOpen.ts";
 import { invalidateProjectTasks, useHubStateQuery, useProjectQuery, useTaskFilesQuery } from "../../queries.ts";
+import {
+  assembleTextWithPasteBlocks,
+  countLines,
+  detectPasteKind,
+  normalizePastedText,
+  shouldFoldPaste,
+} from "../../lib/composerPaste.ts";
 import { getIncompatibleSlashCommand, serializePlanQuotes } from "../../lib/planQuotes.ts";
 import { computeLatestContextUsage, formatCompactTokens } from "../../lib/runUsage.ts";
 import { EMPTY_DRAFT, useDraftStore, type ClearAfterSendSnapshot } from "../../stores/draftStore.ts";
@@ -130,6 +137,8 @@ export function Composer({
   const removeAttachment = useDraftStore((s) => s.removeAttachment);
   const clearAfterSend = useDraftStore((s) => s.clearAfterSend);
   const removePlanQuote = useDraftStore((s) => s.removePlanQuote);
+  const addPasteBlock = useDraftStore((s) => s.addPasteBlock);
+  const removePasteBlock = useDraftStore((s) => s.removePasteBlock);
 
   const selectTask = useUiStore((s) => s.selectTask);
   const setGlobalSettingsOpen = useUiStore((s) => s.setGlobalSettingsOpen);
@@ -276,7 +285,8 @@ export function Composer({
 
   const submitMessage = async (opts: { dispatch?: "send" | "steer" | "queue"; stayNewAfterCreate?: boolean } = {}) => {
     const userText = draft.text.trim();
-    if (!userText || submitting || taskClosed) return;
+    const pasteBlocks = [...(draft.pasteBlocks ?? [])];
+    if ((!userText && pasteBlocks.length === 0) || submitting || taskClosed) return;
     const planQuotes = [...(draft.planQuotes ?? [])];
     const incompatible = planQuotes.length > 0 ? getIncompatibleSlashCommand(userText) : null;
     if (incompatible) {
@@ -286,13 +296,15 @@ export function Composer({
       );
       return;
     }
-    const text = serializePlanQuotes(userText, planQuotes);
+    const { text: assembledText, pasteBlockHints } = assembleTextWithPasteBlocks(userText, pasteBlocks);
+    const text = serializePlanQuotes(assembledText, planQuotes);
     const planIntent = isPlanDispatchIntent({ mode: "auto", text });
     const clearSnapshot: ClearAfterSendSnapshot = {
       text: draft.text,
       attachmentIds: draft.attachments.map((a) => a.id),
       mentions: [...draft.mentions],
       planQuoteIds: planQuotes.map((q) => q.id),
+      pasteBlockIds: pasteBlocks.map((b) => b.id),
       skillName: draft.skillName,
     };
     setSubmitting(true);
@@ -306,6 +318,7 @@ export function Composer({
             useWorktree: draft.useWorktree,
             stagedAttachmentIds,
             mentions: draft.mentions,
+            ...(pasteBlockHints.length > 0 ? { pasteBlockHints } : {}),
             // Keep the dispatched target aligned with what the Composer shows: an explicit pick
             // or the project's remembered model, otherwise the backend falls back to the CLI default.
             runnerOverride: draft.runnerOverride ?? rememberedRunner ?? undefined,
@@ -348,6 +361,7 @@ export function Composer({
             mode: "auto",
             stagedAttachmentIds,
             mentions: draft.mentions,
+            ...(pasteBlockHints.length > 0 ? { pasteBlockHints } : {}),
             runnerOverride: draft.runnerOverride ?? undefined,
             skillName: draft.skillName ?? undefined,
             dispatch: dispatchMode,
@@ -571,10 +585,12 @@ export function Composer({
             mentions={draft.mentions}
             skillName={draft.skillName}
             planQuotes={draft.planQuotes ?? []}
+            pasteBlocks={draft.pasteBlocks ?? []}
             onRemoveAttachment={(id) => removeAttachment(draftKey, id)}
             onRemoveMention={(fp) => removeMention(draftKey, fp)}
             onClearSkill={() => patchDraft(draftKey, { skillName: null })}
             onRemovePlanQuote={(id) => removePlanQuote(draftKey, id)}
+            onRemovePasteBlock={(id) => removePasteBlock(draftKey, id)}
           />
 
           {/* Layer 2: coss ScrollArea Auto-growing Textarea */}
@@ -607,6 +623,17 @@ export function Composer({
                 const file = new File([pasted], `paste-${Date.now().toString(36)}.txt`, { type: "text/plain" });
                 void handleUploadFiles([file]);
                 showToast("超大粘贴内容已自动转为文本附件", "info");
+                return;
+              }
+              if (shouldFoldPaste(pasted)) {
+                e.preventDefault();
+                const normalized = normalizePastedText(pasted);
+                const html = e.clipboardData?.getData("text/html") ?? "";
+                addPasteBlock(draftKey, {
+                  text: normalized,
+                  lineCount: countLines(normalized),
+                  kind: detectPasteKind(normalized, html),
+                });
               }
             }}
             onKeyDown={(e) => {
@@ -922,7 +949,7 @@ export function Composer({
                   </MenuPopup>
                 </Menu>
               )}
-              {isBusy && draft.text.trim() ? (
+              {isBusy && (draft.text.trim() || (draft.pasteBlocks?.length ?? 0) > 0) ? (
                 <>
                   {canSteer && (
                     <Button
@@ -965,7 +992,7 @@ export function Composer({
                 <Button
                   type="button"
                   size="icon-sm"
-                  disabled={submitting || !draft.text.trim() || taskClosed}
+                  disabled={submitting || (!draft.text.trim() && (draft.pasteBlocks?.length ?? 0) === 0) || taskClosed}
                   data-testid="composer-send-btn"
                   title="发送 (Enter)"
                   onClick={() => void submitMessage({ dispatch: "send" })}
