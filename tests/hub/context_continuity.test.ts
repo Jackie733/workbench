@@ -1,0 +1,619 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import {
+  appendTaskMessage,
+  createTask,
+  createTaskWorktree,
+  getTask,
+  initProject,
+  saveTaskPlan,
+  taskHandoffPath,
+} from "../../src/core/engine.ts";
+import type { AgentRunRecord, HarnessId, TaskMessage } from "../../src/core/types.ts";
+import {
+  buildDeterministicCompaction,
+  computePlanHash,
+  extractPlanOutline,
+  maxMinFairAllocations,
+  PLAN_INLINE_MAX_CHARS,
+  PLAN_INLINE_MAX_LINES,
+  shouldInlinePlan,
+} from "../../src/hub/context_brief.ts";
+import { RunDriverRegistry } from "../../src/hub/drivers/registry.ts";
+import type { DriverAttachOptions, HarnessRunDriver } from "../../src/hub/drivers/types.ts";
+import { HubExecutor } from "../../src/hub/executor.ts";
+import { buildHealPrompt, buildTurnPrompt } from "../../src/hub/prompt.ts";
+import type { HarnessInfo } from "../../src/hub/types.ts";
+import { computeLatestContextUsage } from "../../src/web/lib/runUsage.ts";
+
+const tempDirs: string[] = [];
+const prevHubDir = process.env.WORKBENCH_HUB_DIR;
+
+function makeTempGitRepo(): string {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "wb-m0-ctx-"));
+  const repoRoot = path.join(root, "repo");
+  const hubDir = path.join(root, "hub");
+  fs.mkdirSync(repoRoot, { recursive: true });
+  fs.mkdirSync(hubDir, { recursive: true });
+  tempDirs.push(root);
+  process.env.WORKBENCH_HUB_DIR = hubDir;
+
+  execFileSync("git", ["init", "-b", "main"], { cwd: repoRoot, stdio: "ignore" });
+  execFileSync("git", ["config", "user.name", "Tester"], { cwd: repoRoot, stdio: "ignore" });
+  execFileSync("git", ["config", "user.email", "tester@example.com"], { cwd: repoRoot, stdio: "ignore" });
+  fs.writeFileSync(path.join(repoRoot, "foo.ts"), "export const v = 1;\n", "utf8");
+  execFileSync("git", ["add", "."], { cwd: repoRoot, stdio: "ignore" });
+  execFileSync("git", ["commit", "-m", "init"], { cwd: repoRoot, stdio: "ignore" });
+  return repoRoot;
+}
+
+function makeHarnessCatalog(): HarnessInfo[] {
+  return [
+    {
+      id: "codex",
+      label: "Codex",
+      subscription: "test",
+      detectedAt: Date.now(),
+      installed: true,
+      executable: process.execPath,
+      defaultModel: "gpt-6.2-sol",
+      models: [
+        { id: "gpt-6.2-sol", label: "GPT-6.2 Sol", tier: "balanced", source: "detected" },
+        { id: "gpt-6.2-astra", label: "GPT-6.2 Astra", tier: "sota", source: "detected" },
+      ],
+    },
+    {
+      id: "agy",
+      label: "AGY",
+      subscription: "test",
+      detectedAt: Date.now(),
+      installed: true,
+      executable: process.execPath,
+      defaultModel: "gemini-4-hydrogen",
+      models: [{ id: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen", tier: "sota", source: "detected" }],
+    },
+  ];
+}
+
+async function waitForTaskIdle(executor: HubExecutor, root: string, taskId: string, timeoutMs = 6_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (!executor.isTaskBusy(root, taskId)) return;
+    await Bun.sleep(20);
+  }
+  throw new Error(`Timed out waiting for task ${taskId} to settle`);
+}
+
+afterEach(() => {
+  if (prevHubDir === undefined) delete process.env.WORKBENCH_HUB_DIR;
+  else process.env.WORKBENCH_HUB_DIR = prevHubDir;
+  while (tempDirs.length > 0) {
+    try {
+      fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
+    } catch {
+      // Ignore cleanup errors.
+    }
+  }
+});
+
+describe("M0 context_brief pure utilities", () => {
+  test("plan.md dual threshold inlines short plans and switches to outline+pointer beyond 120 lines or 4,000 chars", () => {
+    const shortPlan = "# Short Plan\n\n## Steps\n- Edit foo.ts\n";
+    expect(shouldInlinePlan(shortPlan)).toBe(true);
+
+    const tooManyLines = Array.from({ length: PLAN_INLINE_MAX_LINES + 5 }, (_, i) => `- step ${i + 1}`).join("\n");
+    expect(shouldInlinePlan(tooManyLines)).toBe(false);
+
+    const tooManyChars = `# Long Plan\n\n${"x".repeat(PLAN_INLINE_MAX_CHARS + 50)}`;
+    expect(shouldInlinePlan(tooManyChars)).toBe(false);
+
+    const outline = extractPlanOutline("# Main Title\nIntro summary line.\n\n## Phase 1\n### Sub 1.1\nBody text\n## Phase 2\n");
+    expect(outline).toContain("Main Title");
+    expect(outline).toContain("Phase 1");
+    expect(outline).toContain("Phase 2");
+  });
+
+  test("maxMinFairAllocations protects short messages from being starved by one huge message", () => {
+    const alloc = maxMinFairAllocations([50, 80, 10_000], 500);
+    expect(alloc[0]).toBe(50);
+    expect(alloc[1]).toBe(80);
+    expect(alloc[2]).toBe(370);
+  });
+
+  test("computeLatestContextUsage hides unreported usage and resets after /compact", () => {
+    const runWithCtx: AgentRunRecord = {
+      id: "run-1",
+      taskId: "task-1",
+      action: "turn",
+      harness: "codex",
+      model: "gpt-6.2-sol",
+      status: "succeeded",
+      startedAt: 1000,
+      endedAt: 2000,
+      exitCode: 0,
+      durationMs: 1000,
+      logPath: "runs/run-1.log",
+      peakContextTokens: 175_000,
+      contextWindow: 200_000,
+    };
+    const reading = computeLatestContextUsage([runWithCtx], []);
+    expect(reading).not.toBeNull();
+    expect(reading!.percent).toBe(88);
+    expect(reading!.level).toBe("high");
+
+    const compactMsg: TaskMessage = {
+      id: "msg-c",
+      role: "user",
+      at: 3000,
+      text: "/compact",
+      slashCommand: "compact",
+    };
+    expect(computeLatestContextUsage([runWithCtx], [compactMsg])).toBeNull();
+
+    const unreportedRun: AgentRunRecord = { ...runWithCtx, peakContextTokens: undefined };
+    expect(computeLatestContextUsage([unreportedRun], [])).toBeNull();
+  });
+
+  test("buildHealPrompt attempt #2 includes Hot Brief context instead of flying blind", async () => {
+    const repoRoot = makeTempGitRepo();
+    await initProject(repoRoot, { automation: { autoCheck: false, autoHeal: false } });
+    const task = await createTask(repoRoot, { title: "Fix auth", initialPrompt: "Add origin check to WS upgrade" });
+    await appendTaskMessage(repoRoot, task.id, { role: "user", text: "Add origin check to WS upgrade" });
+    await saveTaskPlan(repoRoot, task.id, "# Auth Plan\n- Check Origin header\n");
+    const state = getTask(repoRoot, task.id).state;
+    const checks = {
+      id: "chk-1",
+      ranAt: Date.now(),
+      codeTreeHash: "abc",
+      allPassed: false,
+      results: [
+        {
+          id: "r1",
+          checkId: "typecheck",
+          name: "typecheck",
+          command: "bun run typecheck",
+          passed: false,
+          exitCode: 2,
+          timedOut: false,
+          durationMs: 200,
+          outputPreview: "TS2304: Cannot find name foo",
+          logPath: "checks/chk-1-typecheck.log",
+          ranAt: Date.now(),
+        },
+      ],
+    };
+
+    const attempt1Prompt = buildHealPrompt({
+      projectRoot: repoRoot,
+      codeRoot: repoRoot,
+      task: state,
+      checks,
+      attempt: 1,
+      handoffMode: "native_resume",
+    });
+    expect(attempt1Prompt).not.toContain("### Original Task Request");
+    expect(attempt1Prompt).toContain("TS2304");
+
+    const attempt2Prompt = buildHealPrompt({
+      projectRoot: repoRoot,
+      codeRoot: repoRoot,
+      task: state,
+      checks,
+      attempt: 2,
+      handoffMode: "fresh_handoff",
+      workspace: { branch: "task/test", baseBranch: "main", changedFiles: ["src/server/auth.ts"] },
+    });
+    expect(attempt2Prompt).toContain("### Original Task Request");
+    expect(attempt2Prompt).toContain("Add origin check to WS upgrade");
+    expect(attempt2Prompt).toContain("Auth Plan");
+    expect(attempt2Prompt).toContain("src/server/auth.ts");
+    expect(attempt2Prompt).toContain("TS2304");
+  });
+
+  test("buildTurnPrompt native_resume handles missing afterMessageId safely without scanning full history", async () => {
+    const repoRoot = makeTempGitRepo();
+    await initProject(repoRoot, { automation: { autoCheck: false, autoHeal: false } });
+    const task = await createTask(repoRoot, { title: "Long task" });
+    for (let i = 1; i <= 20; i++) {
+      await appendTaskMessage(repoRoot, task.id, { role: "user", text: `turn-marker-${i}` });
+    }
+    const state = getTask(repoRoot, task.id).state;
+    const prompt = buildTurnPrompt({
+      projectRoot: repoRoot,
+      codeRoot: repoRoot,
+      task: state,
+      userText: "follow up",
+      mode: "auto",
+      handoffMode: "native_resume",
+      lastSyncedMessageId: "msg-rotated-out-id",
+      cursor: {
+        harness: "codex",
+        model: "gpt-6.2-sol",
+        sessionId: "sess-1",
+        lastSyncedMessageId: "msg-rotated-out-id",
+        lastSyncedAt: Date.now(),
+        lastDispatchId: "run-1",
+        healthy: true,
+        lastSyncedMode: "auto",
+        lastSyncedPlanHash: null,
+        lastSyncedCodeTreeHash: "hash-1",
+      },
+    });
+    expect(prompt).toContain("turn-marker-20");
+    expect(prompt).not.toContain("turn-marker-1\n");
+  });
+});
+
+describe("M0 end-to-end HubExecutor context continuity", () => {
+  test("1-4: 4-watermark native_resume avoids redundant plan/role, detects external plan & code edits, ignores self WIP commits", async () => {
+    const repoRoot = makeTempGitRepo();
+    await initProject(repoRoot, { automation: { autoCheck: false, autoHeal: false } });
+    const task = await createTask(repoRoot, { title: "Continuity" });
+    const wt = await createTaskWorktree(repoRoot, task.id);
+    await saveTaskPlan(repoRoot, task.id, "# Initial Plan\n- Step 1\n");
+
+    const observedPrompts: Array<{ model: string; prompt: string; fallbackFreshPrompt?: string }> = [];
+    let nextBehavior: "noop" | "self_edit" | "other_edit" = "self_edit";
+
+    const fakeDriver: HarnessRunDriver = {
+      id: "codex_app_server",
+      canHandle: () => true,
+      capabilities: () => ({ steerMode: "native_mid_turn", tokenStreaming: true, nativeResume: true, osSandbox: "native" }),
+      resolveSpawn: () => ({ command: process.execPath, args: ["-e", "process.exit(0)"], displayCommand: "mock", stdioPipe: true }),
+      attach: (_child, options: DriverAttachOptions) => {
+        observedPrompts.push({
+          model: options.model,
+          prompt: options.prompt,
+          fallbackFreshPrompt: options.fallbackFreshPrompt,
+        });
+        const sid = options.resumedSessionId ?? `sess-${options.model}`;
+        options.onSessionId(sid);
+        if (nextBehavior === "self_edit") {
+          fs.writeFileSync(path.join(wt.path!, "foo.ts"), "export const v = 2;\n", "utf8");
+        } else if (nextBehavior === "other_edit") {
+          fs.writeFileSync(path.join(wt.path!, "foo.ts"), "export const v = 3;\n", "utf8");
+        }
+        options.onReplyText(`Reply from ${options.model}`);
+        return {
+          driverId: "codex_app_server",
+          capabilities: { steerMode: "native_mid_turn", tokenStreaming: true, nativeResume: true, osSandbox: "native" },
+          done: Promise.resolve({ exitCode: 0, sessionId: sid, ...(options.resumedSessionId ? { resumed: true } : {}) }),
+          cancel: () => {},
+          flush: () => {},
+          readReplyTail: () => "",
+        };
+      },
+    };
+
+    const executor = new HubExecutor({
+      initialHarnesses: makeHarnessCatalog(),
+      driverRegistry: new RunDriverRegistry([fakeDriver]),
+    });
+
+    // Turn 1 (Model A): first_run edits foo.ts -> auto WIP commit recorded in cursor watermarks.
+    nextBehavior = "self_edit";
+    await executor.dispatchTaskTurn(repoRoot, task.id, {
+      text: "Implement step 1",
+      runnerOverride: { harness: "codex", model: "gpt-6.2-sol" },
+    });
+    await waitForTaskIdle(executor, repoRoot, task.id);
+    expect(observedPrompts[0]!.prompt).toContain("# Initial Plan");
+
+    // Turn 2 (Same Model A): native_resume -> NO duplicated plan.md, NO role boilerplate, NO false external edit warning!
+    nextBehavior = "noop";
+    await executor.dispatchTaskTurn(repoRoot, task.id, {
+      text: "Looks good, check edge cases",
+      runnerOverride: { harness: "codex", model: "gpt-6.2-sol" },
+    });
+    await waitForTaskIdle(executor, repoRoot, task.id);
+    expect(observedPrompts[1]!.prompt).toBe("Looks good, check edge cases");
+    expect(observedPrompts[1]!.fallbackFreshPrompt).toContain("# Initial Plan");
+
+    // Turn 3 (User updates plan.md externally, then Model A continues): triggers [Plan Updated].
+    await saveTaskPlan(repoRoot, task.id, "# Updated Plan\n- Step 2\n");
+    await executor.dispatchTaskTurn(repoRoot, task.id, {
+      text: "Proceed with updated plan",
+      runnerOverride: { harness: "codex", model: "gpt-6.2-sol" },
+    });
+    await waitForTaskIdle(executor, repoRoot, task.id);
+    expect(observedPrompts[2]!.prompt).toContain("[Plan Updated]");
+    expect(observedPrompts[2]!.prompt).toContain("# Updated Plan");
+
+    // Turn 4 (Switch to Model B -> edits foo.ts).
+    nextBehavior = "other_edit";
+    await executor.dispatchTaskTurn(repoRoot, task.id, {
+      text: "Refactor foo.ts",
+      runnerOverride: { harness: "codex", model: "gpt-6.2-astra" },
+    });
+    await waitForTaskIdle(executor, repoRoot, task.id);
+    expect(observedPrompts[3]!.prompt).toContain("foo.ts");
+    expect(observedPrompts[3]!.prompt).toContain(taskHandoffPath(repoRoot, task.id));
+
+    // Turn 5 (Switch BACK to Model A -> A gets [Workspace Modified Externally] listing foo.ts + B's message delta!).
+    nextBehavior = "noop";
+    await executor.dispatchTaskTurn(repoRoot, task.id, {
+      text: "Review B's edit and continue",
+      runnerOverride: { harness: "codex", model: "gpt-6.2-sol" },
+    });
+    await waitForTaskIdle(executor, repoRoot, task.id);
+    expect(observedPrompts[4]!.prompt).toContain("[Workspace Modified Externally]");
+    expect(observedPrompts[4]!.prompt).toContain("foo.ts");
+    expect(observedPrompts[4]!.prompt).toContain("Reply from gpt-6.2-astra");
+
+    // Living handoff.md archive exists and contains real structured summary.
+    const handoffText = fs.readFileSync(taskHandoffPath(repoRoot, task.id), "utf8");
+    expect(handoffText).toContain("# Task Handoff Archive:");
+    expect(handoffText).toContain("Implement step 1");
+  });
+
+  test("5: RPC resume fallback (resumed: false) uses fallbackFreshPrompt and updates run.handoffMode to fresh_handoff", async () => {
+    const repoRoot = makeTempGitRepo();
+    await initProject(repoRoot, { automation: { autoCheck: false, autoHeal: false } });
+    const task = await createTask(repoRoot, { title: "Fallback test" });
+    await createTaskWorktree(repoRoot, task.id);
+
+    let callIndex = 0;
+    let promptActuallySentOnSecondCall = "";
+    const fakeDriver: HarnessRunDriver = {
+      id: "codex_app_server",
+      canHandle: () => true,
+      capabilities: () => ({ steerMode: "native_mid_turn", tokenStreaming: true, nativeResume: true, osSandbox: "native" }),
+      resolveSpawn: () => ({ command: process.execPath, args: ["-e", "process.exit(0)"], displayCommand: "mock", stdioPipe: true }),
+      attach: (_child, options) => {
+        callIndex += 1;
+        if (callIndex === 1) {
+          options.onSessionId("sess-old");
+          options.onReplyText("first reply");
+          return {
+            driverId: "codex_app_server",
+            capabilities: { steerMode: "native_mid_turn", tokenStreaming: true, nativeResume: true, osSandbox: "native" },
+            done: Promise.resolve({ exitCode: 0, sessionId: "sess-old" }),
+            cancel: () => {},
+            flush: () => {},
+            readReplyTail: () => "",
+          };
+        }
+        // Simulate protocol resume failing and falling back to session/new with fallbackFreshPrompt.
+        promptActuallySentOnSecondCall = options.fallbackFreshPrompt ?? options.prompt;
+        options.onSessionId("sess-new");
+        options.onReplyText("recovered reply");
+        return {
+          driverId: "codex_app_server",
+          capabilities: { steerMode: "native_mid_turn", tokenStreaming: true, nativeResume: true, osSandbox: "native" },
+          done: Promise.resolve({ exitCode: 0, sessionId: "sess-new", resumed: false }),
+          cancel: () => {},
+          flush: () => {},
+          readReplyTail: () => "",
+        };
+      },
+    };
+
+    const executor = new HubExecutor({
+      initialHarnesses: makeHarnessCatalog(),
+      driverRegistry: new RunDriverRegistry([fakeDriver]),
+    });
+    await executor.dispatchTaskTurn(repoRoot, task.id, {
+      text: "Original big requirement",
+      runnerOverride: { harness: "codex", model: "gpt-6.2-sol" },
+    });
+    await waitForTaskIdle(executor, repoRoot, task.id);
+
+    await executor.dispatchTaskTurn(repoRoot, task.id, {
+      text: "Tweak it",
+      runnerOverride: { harness: "codex", model: "gpt-6.2-sol" },
+    });
+    await waitForTaskIdle(executor, repoRoot, task.id);
+
+    const latest = getTask(repoRoot, task.id).state;
+    expect(promptActuallySentOnSecondCall).toContain("Original big requirement");
+    expect(latest.runs.at(-1)?.handoffMode).toBe("fresh_handoff");
+    expect(latest.providerSessions["lead::codex::gpt-6.2-sol"]?.sessionId).toBe("sess-new");
+  });
+
+  test("6: Headless expired session automatically invalidates cursor and retries once with fresh_handoff", async () => {
+    const repoRoot = makeTempGitRepo();
+    await initProject(repoRoot, { automation: { autoCheck: false, autoHeal: false } });
+    const task = await createTask(repoRoot, { title: "Headless expiry" });
+    await createTaskWorktree(repoRoot, task.id);
+
+    let callCount = 0;
+    const seenResumedIds: Array<string | undefined> = [];
+    const headlessMock: HarnessRunDriver = {
+      id: "headless_cli",
+      canHandle: () => true,
+      capabilities: () => ({ steerMode: "none", tokenStreaming: false, nativeResume: true, osSandbox: "none" }),
+      resolveSpawn: () => ({ command: process.execPath, args: ["-e", "process.exit(0)"], displayCommand: "mock-headless", stdioPipe: false }),
+      attach: (_child, options) => {
+        callCount += 1;
+        seenResumedIds.push(options.resumedSessionId);
+        if (callCount === 1) {
+          options.onSessionId("agy-sess-1");
+          options.onReplyText("turn 1 done");
+          return {
+            driverId: "headless_cli",
+            capabilities: { steerMode: "none", tokenStreaming: false, nativeResume: true, osSandbox: "none" },
+            done: Promise.resolve({ exitCode: 0, sessionId: "agy-sess-1" }),
+            cancel: () => {},
+            flush: () => {},
+            readReplyTail: () => "",
+          };
+        }
+        if (callCount === 2) {
+          options.onDisplayText("Error: conversation not found: agy-sess-1\n");
+          return {
+            driverId: "headless_cli",
+            capabilities: { steerMode: "none", tokenStreaming: false, nativeResume: true, osSandbox: "none" },
+            done: Promise.resolve({ exitCode: 1, errorMessage: "conversation not found" }),
+            cancel: () => {},
+            flush: () => {},
+            readReplyTail: () => "",
+          };
+        }
+        options.onSessionId("agy-sess-2");
+        options.onReplyText("turn 2 recovered");
+        return {
+          driverId: "headless_cli",
+          capabilities: { steerMode: "none", tokenStreaming: false, nativeResume: true, osSandbox: "none" },
+          done: Promise.resolve({ exitCode: 0, sessionId: "agy-sess-2" }),
+          cancel: () => {},
+          flush: () => {},
+          readReplyTail: () => "",
+        };
+      },
+    };
+
+    const executor = new HubExecutor({
+      initialHarnesses: makeHarnessCatalog(),
+      driverRegistry: new RunDriverRegistry([headlessMock]),
+    });
+
+    await executor.dispatchTaskTurn(repoRoot, task.id, {
+      text: "First task prompt",
+      runnerOverride: { harness: "agy", model: "gemini-4-hydrogen" },
+    });
+    await waitForTaskIdle(executor, repoRoot, task.id);
+
+    await executor.dispatchTaskTurn(repoRoot, task.id, {
+      text: "Second prompt after expiry",
+      runnerOverride: { harness: "agy", model: "gemini-4-hydrogen" },
+    });
+    await waitForTaskIdle(executor, repoRoot, task.id);
+
+    expect(callCount).toBe(3);
+    expect(seenResumedIds).toEqual([undefined, "agy-sess-1", undefined]);
+    const state = getTask(repoRoot, task.id).state;
+    expect(state.runs.at(-1)?.status).toBe("succeeded");
+    expect(state.runs.at(-1)?.handoffMode).toBe("fresh_handoff");
+    expect(state.providerSessions["lead::agy::gemini-4-hydrogen"]?.sessionId).toBe("agy-sess-2");
+    expect(state.providerSessions["lead::agy::gemini-4-hydrogen"]?.healthy).toBe(true);
+  });
+
+  test("7: /compact sets compactedUpToMessageId, carries modifiedFiles, and excludes pre-compaction messages from next Hot Brief", async () => {
+    const repoRoot = makeTempGitRepo();
+    await initProject(repoRoot, { automation: { autoCheck: false, autoHeal: false } });
+    const task = await createTask(repoRoot, { title: "Compaction cutoff" });
+    const wt = await createTaskWorktree(repoRoot, task.id);
+    fs.writeFileSync(path.join(wt.path!, "foo.ts"), "export const v = 9;\n", "utf8");
+
+    await appendTaskMessage(repoRoot, task.id, { role: "user", text: "Initial goal: build cache" });
+    await appendTaskMessage(repoRoot, task.id, { role: "user", text: "UNIQUE_OLD_PRE_COMPACT_PHRASE_XYZ" });
+    await appendTaskMessage(repoRoot, task.id, { role: "assistant", text: "Done old step" });
+
+    let nextPrompt = "";
+    const fakeDriver: HarnessRunDriver = {
+      id: "codex_app_server",
+      canHandle: () => true,
+      capabilities: () => ({ steerMode: "native_mid_turn", tokenStreaming: true, nativeResume: true, osSandbox: "native" }),
+      resolveSpawn: () => ({ command: process.execPath, args: ["-e", "process.exit(0)"], displayCommand: "mock", stdioPipe: true }),
+      attach: (_child, options) => {
+        nextPrompt = options.prompt;
+        options.onSessionId("sess-post-compact");
+        options.onReplyText("continuing after compact");
+        return {
+          driverId: "codex_app_server",
+          capabilities: { steerMode: "native_mid_turn", tokenStreaming: true, nativeResume: true, osSandbox: "native" },
+          done: Promise.resolve({ exitCode: 0, sessionId: "sess-post-compact" }),
+          cancel: () => {},
+          flush: () => {},
+          readReplyTail: () => "",
+        };
+      },
+    };
+
+    const executor = new HubExecutor({
+      initialHarnesses: makeHarnessCatalog(),
+      driverRegistry: new RunDriverRegistry([fakeDriver]),
+    });
+
+    const compactRes = await executor.dispatchTaskTurn(repoRoot, task.id, { text: "/compact keep cache key format" });
+    expect(compactRes.kind).toBe("compacted");
+    const afterCompact = getTask(repoRoot, task.id).state;
+    expect(afterCompact.compactedUpToMessageId).toBeTruthy();
+    expect(afterCompact.compactedFiles?.modified).toContain("foo.ts");
+    expect(afterCompact.compactedSummary).toContain("keep cache key format");
+
+    // Second compaction still inherits foo.ts even if worktree changedFiles isn't passed.
+    const secondCompact = buildDeterministicCompaction({ projectRoot: repoRoot, task: afterCompact });
+    expect(secondCompact.compactedFiles.modified).toContain("foo.ts");
+
+    await executor.dispatchTaskTurn(repoRoot, task.id, {
+      text: "Now add TTL support",
+      runnerOverride: { harness: "codex", model: "gpt-6.2-sol" },
+    });
+    await waitForTaskIdle(executor, repoRoot, task.id);
+
+    // Recent Turns section only contains post-compaction messages, NOT the compacted-away old turns.
+    expect(nextPrompt).toContain("Now add TTL support");
+    expect(nextPrompt).toContain("foo.ts");
+    expect(nextPrompt).not.toContain("**User**:\nUNIQUE_OLD_PRE_COMPACT_PHRASE_XYZ");
+  });
+
+  test("8: degraded empty-reply guard fails high-context empty coding turn, but allows Plan turn writing plan.md", async () => {
+    const repoRoot = makeTempGitRepo();
+    await initProject(repoRoot, { automation: { autoCheck: false, autoHeal: false } });
+    const task = await createTask(repoRoot, { title: "Empty reply guard" });
+    await createTaskWorktree(repoRoot, task.id);
+
+    let mode: "empty_turn" | "empty_plan" = "empty_turn";
+    const fakeDriver: HarnessRunDriver = {
+      id: "codex_app_server",
+      canHandle: () => true,
+      capabilities: () => ({ steerMode: "native_mid_turn", tokenStreaming: true, nativeResume: true, osSandbox: "native" }),
+      resolveSpawn: () => ({ command: process.execPath, args: ["-e", "process.exit(0)"], displayCommand: "mock", stdioPipe: true }),
+      attach: (_child, options) => {
+        options.onSessionId(`sess-${mode}`);
+        options.onContextUsage?.({ contextTokens: 360_000 });
+        options.onAuthoritativeTotals({
+          usage: {
+            inputTokens: 360_000,
+            uncachedInputTokens: 360_000,
+            cacheReadTokens: 0,
+            cacheWriteTokens: 0,
+            outputTokens: 1,
+            reasoningTokens: 0,
+            totalTokens: 360_001,
+          },
+          turnsCount: 1,
+        });
+        return {
+          driverId: "codex_app_server",
+          capabilities: { steerMode: "native_mid_turn", tokenStreaming: true, nativeResume: true, osSandbox: "native" },
+          done: Promise.resolve({ exitCode: 0, sessionId: `sess-${mode}` }),
+          cancel: () => {},
+          flush: () => {},
+          readReplyTail: () => "",
+        };
+      },
+    };
+
+    const executor = new HubExecutor({
+      initialHarnesses: makeHarnessCatalog(),
+      driverRegistry: new RunDriverRegistry([fakeDriver]),
+    });
+
+    mode = "empty_turn";
+    await executor.dispatchTaskTurn(repoRoot, task.id, {
+      text: "Refactor module",
+      runnerOverride: { harness: "codex", model: "gpt-6.2-sol" },
+    });
+    await waitForTaskIdle(executor, repoRoot, task.id);
+    const afterEmptyTurn = getTask(repoRoot, task.id).state;
+    expect(afterEmptyTurn.runs.at(-1)?.status).toBe("failed");
+    expect(afterEmptyTurn.runs.at(-1)?.errorSummary).toContain("/compact");
+    expect(afterEmptyTurn.attentionReason).toContain("/compact");
+
+    // Plan run returning empty reply text (e.g. only wrote plan.md) must NOT be misclassified.
+    mode = "empty_plan";
+    await executor.dispatchTaskTurn(repoRoot, task.id, {
+      text: "/plan outline",
+      mode: "plan",
+      runnerOverride: { harness: "codex", model: "gpt-6.2-sol" },
+    });
+    await waitForTaskIdle(executor, repoRoot, task.id);
+    const afterEmptyPlan = getTask(repoRoot, task.id).state;
+    expect(afterEmptyPlan.runs.at(-1)?.status).toBe("succeeded");
+  });
+});

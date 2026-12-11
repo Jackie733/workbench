@@ -502,6 +502,7 @@ export function CenterStage({ delivery }: { delivery: WorkspaceDeliveryControlle
             worktreePath={detail?.state.worktree.path ?? null}
             planMarkdown={detail ? detail.planMarkdown : undefined}
             taskRuns={detail?.state.runs ?? []}
+            taskMessages={detail?.state.messages ?? []}
             taskClosed={detail?.state.status === "closed"}
             activeRun={liveRun}
             taskBusy={Boolean(pipelinePhase || detail?.isRunning)}

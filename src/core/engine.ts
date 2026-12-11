@@ -51,6 +51,7 @@ export {
   upsertTaskRun,
   updateTaskProviderSession,
   clearTaskProviderSessions,
+  markTaskProviderSessionUnhealthy,
   recordTaskChecks,
   recordTaskReview,
   recordTaskDelivery,

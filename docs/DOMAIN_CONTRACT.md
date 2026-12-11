@@ -16,9 +16,9 @@ Schema v7 采用干净切断策略，统一将任务持久化在 `.workbench/tas
 └── tasks/
     ├── index.json                # 轻量任务索引缓存（缺失/损坏时可由各 task.json 自动重建）
     └── task-<id>/
-        ├── task.json             # schemaVersion: 7 完整任务状态（含 messages、queuedTurns、runs、providerSessions、latestChecks、latestReview、delivery）
-        ├── plan.md               # 可选：按需生成的自由 Markdown 方案文档
-        ├── handoff.md            # 有界跨模型交接简报（≤8KB）
+        ├── task.json             # schemaVersion: 7 完整任务状态（含 messages、queuedTurns、runs、providerSessions 四水印游标、compactedUpToMessageId/compactedFiles、latestChecks、latestReview、delivery）
+        ├── plan.md               # 可选：按需生成的自由 Markdown 方案文档（≤120 行且 ≤4000 字符内联，超出注入大纲与路径指针）
+        ├── handoff.md            # 常活跨模型交接档案（≤16KB，每轮成功结束与 /compact 后确定性刷新）
         ├── attachments/          # 附件二进制（含 >32KB 大粘贴自动转存文本附件）
         ├── checks/               # Checks 原始输出日志（check-*.log）
         └── runs/                 # Agent 运行日志与结构化 Trace（run-*.log / .events.jsonl / .context.json）

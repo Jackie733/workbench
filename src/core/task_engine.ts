@@ -33,6 +33,7 @@ import {
   type ReviewReport,
   type SlashCommandKind,
   type TaskChecksSnapshot,
+  type TaskCompactedFileSet,
   type TaskDeliveryState,
   type TaskDerivedStatus,
   type TaskDetail,
@@ -624,14 +625,47 @@ export async function clearTaskProviderSessions(
   root: string,
   taskId: string,
   compactedSummary: string,
+  opts?: {
+    compactedUpToMessageId?: string | null;
+    compactedFiles?: TaskCompactedFileSet | null;
+  },
 ): Promise<TaskState> {
   return mutateTask(root, taskId, undefined, (current) => ({
     state: {
       ...current,
       providerSessions: {},
       compactedSummary,
+      ...(opts?.compactedUpToMessageId !== undefined
+        ? { compactedUpToMessageId: opts.compactedUpToMessageId }
+        : {}),
+      ...(opts?.compactedFiles !== undefined ? { compactedFiles: opts.compactedFiles } : {}),
     },
   }));
+}
+
+export async function markTaskProviderSessionUnhealthy(
+  root: string,
+  taskId: string,
+  bucketKey: string,
+): Promise<TaskState> {
+  return mutateTask(root, taskId, undefined, (current) => {
+    const existing = current.providerSessions[bucketKey];
+    if (!existing || existing.healthy === false) {
+      return { state: current };
+    }
+    return {
+      state: {
+        ...current,
+        providerSessions: {
+          ...current.providerSessions,
+          [bucketKey]: {
+            ...existing,
+            healthy: false,
+          },
+        },
+      },
+    };
+  });
 }
 
 export async function recordTaskChecks(

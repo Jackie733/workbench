@@ -139,7 +139,19 @@ export function validateProviderSessions(raw: unknown): Record<string, ProviderS
       !isSafeText(entry.sessionId, 256) ||
       !isSafeInt(entry.lastSyncedAt, 0) ||
       !isSafeText(entry.lastDispatchId, 128) ||
-      typeof entry.healthy !== "boolean"
+      typeof entry.healthy !== "boolean" ||
+      (entry.lastSyncedPlanHash !== undefined &&
+        entry.lastSyncedPlanHash !== null &&
+        !isSafeText(entry.lastSyncedPlanHash, 128)) ||
+      (entry.lastSyncedCodeTreeHash !== undefined &&
+        entry.lastSyncedCodeTreeHash !== null &&
+        !isSafeText(entry.lastSyncedCodeTreeHash, 128)) ||
+      (entry.lastSyncedHead !== undefined &&
+        entry.lastSyncedHead !== null &&
+        !isSafeText(entry.lastSyncedHead, 128)) ||
+      (entry.lastSyncedMode !== undefined &&
+        entry.lastSyncedMode !== "auto" &&
+        entry.lastSyncedMode !== "plan")
     ) {
       throw new WorkbenchError("corrupt_record", `providerSessions[${key}] 字段损坏`);
     }

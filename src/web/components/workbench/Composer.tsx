@@ -22,6 +22,7 @@ import {
   type PendingElicitationItem,
   type QueuedTurn,
   type ReasoningEffort,
+  type TaskMessage,
   type AgentRunRecord,
 } from "../../../core/types.ts";
 import { hasActiveModelVisibilityFilter } from "../../../hub/model_visibility.ts";
@@ -42,6 +43,7 @@ import {
 } from "../../lib/planAutoOpen.ts";
 import { invalidateProjectTasks, useHubStateQuery, useProjectQuery, useTaskFilesQuery } from "../../queries.ts";
 import { getIncompatibleSlashCommand, serializePlanQuotes } from "../../lib/planQuotes.ts";
+import { computeLatestContextUsage, formatCompactTokens } from "../../lib/runUsage.ts";
 import { EMPTY_DRAFT, useDraftStore, type ClearAfterSendSnapshot } from "../../stores/draftStore.ts";
 import { useLastModelStore } from "../../stores/lastModelStore.ts";
 import { usePlanAutoOpenStore } from "../../stores/planAutoOpenStore.ts";
@@ -94,6 +96,7 @@ export function Composer({
   worktreePath = null,
   planMarkdown,
   taskRuns,
+  taskMessages = [],
   taskClosed,
   activeRun,
   taskBusy = false,
@@ -110,6 +113,7 @@ export function Composer({
    */
   planMarkdown: string | null | undefined;
   taskRuns: AgentRunRecord[];
+  taskMessages?: TaskMessage[];
   taskClosed: boolean;
   activeRun: LiveRunInfo | null;
   taskBusy?: boolean;
@@ -164,6 +168,11 @@ export function Composer({
       mentionMenuViewportRef.current?.querySelector<HTMLElement>(`[data-menu-idx="${menuIdx}"]`) ?? null,
     );
   }, [mentionQuery, menuIdx]);
+
+  const contextUsage = useMemo(
+    () => (taskId ? computeLatestContextUsage(taskRuns, taskMessages) : null),
+    [taskId, taskRuns, taskMessages],
+  );
 
   const isRunning = Boolean(activeRun && activeRun.status === "running");
   const isBusy = isRunning || taskBusy;
@@ -776,8 +785,30 @@ export function Composer({
               )}
             </ComposerActionGroup>
 
-            {/* Right Action Group: Model + Effort + Send / Stop / Steer+Queue */}
+            {/* Right Action Group: Context Usage + Model + Effort + Send / Stop / Steer+Queue */}
             <ComposerActionGroup align="end" className="shrink flex-wrap justify-end gap-1.5">
+              {contextUsage && (
+                <button
+                  type="button"
+                  data-testid="composer-context-usage"
+                  data-level={contextUsage.level}
+                  title={`上下文占用 ${formatCompactTokens(contextUsage.peakContextTokens)} / ${formatCompactTokens(contextUsage.contextWindow)}（${contextUsage.percent}%）${contextUsage.level === "high" ? " · 点击填入 /compact 压缩上下文" : ""}`}
+                  onClick={() => {
+                    if (contextUsage.level === "high" && !taskClosed && !isBusy) {
+                      patchDraft(draftKey, { text: "/compact " });
+                    }
+                  }}
+                  className={
+                    contextUsage.level === "high"
+                      ? "inline-flex h-6 items-center rounded-md bg-destructive/12 px-1.5 font-mono text-[11px] font-medium text-destructive transition-colors hover:bg-destructive/20 cursor-pointer"
+                      : contextUsage.level === "warn"
+                        ? "inline-flex h-6 items-center rounded-md bg-amber-500/12 px-1.5 font-mono text-[11px] font-medium text-amber-700 dark:text-amber-300"
+                        : "inline-flex h-6 items-center rounded-md px-1.5 font-mono text-[11px] text-muted-foreground/80"
+                  }
+                >
+                  {contextUsage.percent}%
+                </button>
+              )}
               {/* Searchable Model Picker (coss Popover + ModelPickerMenu) */}
               <Popover open={modelPopoverOpen} onOpenChange={setModelPopoverOpen}>
                 <PopoverTrigger

@@ -129,6 +129,7 @@ export type {
   TaskMessageStepSummary,
   TaskCheckResult,
   TaskChecksSnapshot,
+  TaskCompactedFileSet,
   TaskMessage,
   QueuedTurn,
   TaskWorktreeState,

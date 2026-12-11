@@ -2,10 +2,11 @@ import { randomBytes } from "node:crypto";
 import * as path from "node:path";
 import { taskAttachmentsDir, attachmentFileName } from "../core/attachments.ts";
 import { loadSkillPromptContent } from "../core/skills.ts";
-import { readTaskPlanMarkdown, taskPlanPath } from "../core/task_store.ts";
+import { readTaskPlanMarkdown, taskChecksDir, taskPlanPath } from "../core/task_store.ts";
 import {
   type AttachmentMeta,
   type OutputLanguage,
+  type ProviderSessionCursor,
   type ReviewFinding,
   type ReviewReport,
   type ReviewVerdict,
@@ -20,6 +21,15 @@ import {
   type TaskDiffStats,
 } from "../core/types.ts";
 import { clipHeadTailUtf8, sanitizeOutput } from "../core/validate.ts";
+import {
+  buildHotBriefSections,
+  computePlanHash,
+  digestMessagesFairly,
+  shouldInlinePlan,
+  sliceMessagesAfterCompaction,
+  type ExternalCodeChangeReport,
+  type WorkspaceSignalSummary,
+} from "./context_brief.ts";
 
 function languageDirective(lang?: OutputLanguage): string {
   if (lang === "en") return "Respond in English.";
@@ -45,32 +55,16 @@ function formatAttachments(projectRoot: string, taskId: string, attachments?: At
 }
 
 function formatRecentHistory(messages: TaskMessage[], afterMessageId?: string, maxChars = 12_000): string {
-  let slice = messages;
+  let slice: TaskMessage[];
   if (afterMessageId) {
     const idx = messages.findIndex((m) => m.id === afterMessageId);
-    if (idx !== -1) {
-      slice = messages.slice(idx + 1);
-    }
+    // Safe fallback if afterMessageId rotated out of MAX_TASK_MESSAGES: only take the last 6 messages.
+    slice = idx !== -1 ? messages.slice(idx + 1) : messages.slice(-6);
   } else {
     slice = messages.slice(-14);
   }
   if (slice.length === 0) return "";
-
-  const parts: string[] = [];
-  for (const m of slice) {
-    const speaker =
-      m.role === "user"
-        ? "User"
-        : m.role === "reviewer"
-          ? `Reviewer (${m.harness ?? "reviewer"}/${m.model ?? ""})`
-          : m.role === "system"
-            ? "System"
-            : `Assistant (${m.harness ?? "lead"}/${m.model ?? ""})`;
-    const body = m.text.length > 2400 ? `${m.text.slice(0, 1400)}\n…[truncated]…\n${m.text.slice(-800)}` : m.text;
-    parts.push(`**${speaker}**:\n${body}`);
-  }
-  const combined = parts.join("\n\n---\n\n");
-  return combined.length <= maxChars ? combined : combined.slice(combined.length - maxChars);
+  return digestMessagesFairly(slice, afterMessageId && messages.findIndex((m) => m.id === afterMessageId) === -1 ? Math.min(maxChars, 4_000) : maxChars);
 }
 
 function isUserRequest(message: TaskMessage): boolean {
@@ -81,6 +75,31 @@ function formatOriginalRequest(request: TaskMessage): string {
   return `### Original Task Request\n${clipHeadTailUtf8(request.text, 6000, 4000).text}`;
 }
 
+function buildRolePrefix(input: {
+  taskId: string;
+  codeRoot: string;
+  planFile: string;
+  mode: "auto" | "plan";
+  outputLanguage?: OutputLanguage;
+}): string {
+  if (input.mode === "plan") {
+    return [
+      `You are working inside Workbench task \`${input.taskId}\` in **Plan Mode**.`,
+      `- Working directory: \`${input.codeRoot}\``,
+      `- Project source and Git metadata are read-only. Do not modify source, run destructive commands, or run \`git push\`.`,
+      `- Inspect the codebase as needed, align on requirements/architecture with the user, and write or update the optional plan document at \`${input.planFile}\` when producing a concrete plan.`,
+      `- ${languageDirective(input.outputLanguage)}`,
+    ].join("\n");
+  }
+  return [
+    `You are working inside Workbench task \`${input.taskId}\` in an isolated workspace.`,
+    `- Working directory: \`${input.codeRoot}\``,
+    `- Follow the user's intent naturally: if they ask to discuss or analyze without editing, do not edit files; if they ask to implement, refactor, or fix, make the code changes cleanly and run relevant checks/tests.`,
+    `- Never run \`git push\`, never modify branches outside this worktree, and never touch \`.git/\` metadata directly.`,
+    `- ${languageDirective(input.outputLanguage)}`,
+  ].join("\n");
+}
+
 export function buildTurnPrompt(input: {
   projectRoot: string;
   codeRoot: string;
@@ -89,6 +108,12 @@ export function buildTurnPrompt(input: {
   mode: "auto" | "plan";
   handoffMode: RunHandoffMode;
   lastSyncedMessageId?: string;
+  /** Resumed provider session cursor for 4-watermark delta calculation. */
+  cursor?: ProviderSessionCursor;
+  /** Current worktree & verification snapshot for fresh handoff / external diff detection. */
+  workspace?: WorkspaceSignalSummary;
+  /** External workspace file changes detected since cursor's last synced codeTreeHash. */
+  externalCodeChanges?: ExternalCodeChangeReport;
   mentions?: TaskFileMention[];
   attachments?: AttachmentMeta[];
   skillName?: string;
@@ -100,30 +125,75 @@ export function buildTurnPrompt(input: {
   const planFile = taskPlanPath(input.projectRoot, input.task.id);
   const planContent = readTaskPlanMarkdown(input.projectRoot, input.task.id);
 
-  // 1. Static role prefix (cache-friendly).
-  if (input.mode === "plan") {
-    sections.push(
-      [
-        `You are working inside Workbench task \`${input.task.id}\` in **Plan Mode**.`,
-        `- Working directory: \`${input.codeRoot}\``,
-        `- Project source and Git metadata are read-only. Do not modify source, run destructive commands, or run \`git push\`.`,
-        `- Inspect the codebase as needed, align on requirements/architecture with the user, and write or update the optional plan document at \`${planFile}\` when producing a concrete plan.`,
-        `- ${languageDirective(input.outputLanguage)}`,
-      ].join("\n"),
-    );
+  const priorMessages = input.excludeMessageId
+    ? input.task.messages.filter((m) => m.id !== input.excludeMessageId)
+    : input.task.messages;
+
+  if (input.handoffMode === "native_resume") {
+    const cursor = input.cursor;
+    // 1. Mode transition delta (0 bytes when unchanged).
+    if (!cursor?.lastSyncedMode || cursor.lastSyncedMode !== input.mode) {
+      sections.push(
+        input.mode === "plan"
+          ? `[Mode Switched -> Plan] Repository source and Git metadata are now read-only; write any plan updates to \`${planFile}\`. ${languageDirective(input.outputLanguage)}`
+          : `[Mode Switched -> Auto] Full worktree write access is now enabled in \`${input.codeRoot}\`; implement cleanly and never run \`git push\`. ${languageDirective(input.outputLanguage)}`,
+      );
+    }
+
+    // 2. Plan delta (0 bytes when planHash matches lastSyncedPlanHash).
+    const currentPlanHash = computePlanHash(planContent);
+    const hasTrackedPlanHash = cursor !== undefined && cursor.lastSyncedPlanHash !== undefined;
+    if (hasTrackedPlanHash && currentPlanHash !== cursor.lastSyncedPlanHash) {
+      if (currentPlanHash === null) {
+        sections.push(`[Plan Removed] \`${planFile}\` was removed since your last turn.`);
+      } else if (planContent && shouldInlinePlan(planContent)) {
+        sections.push(`[Plan Updated] \`${planFile}\` changed since your last turn:\n\n${planContent.trim()}`);
+      } else {
+        sections.push(`[Plan Updated] \`${planFile}\` changed since your last turn. Re-read it before editing.`);
+      }
+    }
+
+    // 3. External workspace code change delta (protects A -> B(edit) -> A against stale file memory).
+    if (input.externalCodeChanges?.changed) {
+      const fileList = input.externalCodeChanges.files;
+      sections.push(
+        fileList.length > 0
+          ? `[Workspace Modified Externally] Files changed outside your session since your last turn (re-read before editing): ${fileList.join(", ")}`
+          : `[Workspace Modified Externally] Files in \`${input.codeRoot}\` changed outside your session since your last turn; re-check modified files before editing.`,
+      );
+    }
+
+    // 4. External conversation delta strictly after lastSyncedMessageId & compactedUpToMessageId.
+    const postCompact = sliceMessagesAfterCompaction(priorMessages, input.task.compactedUpToMessageId);
+    const afterId = input.lastSyncedMessageId ?? cursor?.lastSyncedMessageId;
+    const delta = formatRecentHistory(postCompact, afterId, 6_000);
+    if (delta) {
+      sections.push(`### New Conversation Context Since Your Last Turn\n${delta}`);
+    }
   } else {
+    // first_run / fresh_handoff: static role prefix + thin Hot Brief (~1.5KB-3KB).
     sections.push(
-      [
-        `You are working inside Workbench task \`${input.task.id}\` in an isolated workspace.`,
-        `- Working directory: \`${input.codeRoot}\``,
-        `- Follow the user's intent naturally: if they ask to discuss or analyze without editing, do not edit files; if they ask to implement, refactor, or fix, make the code changes cleanly and run relevant checks/tests.`,
-        `- Never run \`git push\`, never modify branches outside this worktree, and never touch \`.git/\` metadata directly.`,
-        `- ${languageDirective(input.outputLanguage)}`,
-      ].join("\n"),
+      buildRolePrefix({
+        taskId: input.task.id,
+        codeRoot: input.codeRoot,
+        planFile,
+        mode: input.mode,
+        outputLanguage: input.outputLanguage,
+      }),
+    );
+
+    sections.push(
+      ...buildHotBriefSections({
+        projectRoot: input.projectRoot,
+        task: input.task,
+        handoffMode: input.handoffMode,
+        excludeMessageId: input.excludeMessageId,
+        workspace: input.workspace,
+      }),
     );
   }
 
-  // 2. Portable SKILL.md injection (cross-harness uniform).
+  // Active Skill injection (explicitly invoked for this turn).
   if (input.skillName) {
     const loaded = loadSkillPromptContent(input.projectRoot, input.skillName);
     if (loaded) {
@@ -131,45 +201,16 @@ export function buildTurnPrompt(input: {
     }
   }
 
-  // 3. Optional plan.md pointer + excerpt.
-  if (planContent && planContent.trim()) {
-    const clipped = clipHeadTailUtf8(planContent.trim(), 4000, 2000).text;
-    sections.push(`### Current Task Plan (\`${planFile}\`)\n${clipped}`);
-  }
-
-  // 4. Context continuity (WB-26 dual-layer delta or fresh handoff summary).
-  const priorMessages = input.excludeMessageId
-    ? input.task.messages.filter((m) => m.id !== input.excludeMessageId)
-    : input.task.messages;
-
-  if (input.handoffMode === "native_resume") {
-    const delta = formatRecentHistory(priorMessages, input.lastSyncedMessageId, 8000);
-    if (delta) {
-      sections.push(`### New Conversation Context Since Your Last Turn\n${delta}`);
-    }
-  } else {
-    if (input.task.compactedSummary) {
-      sections.push(`### Compacted Prior Context\n${input.task.compactedSummary}`);
-    }
-    const originalRequest = priorMessages.find(isUserRequest);
-    if (originalRequest) sections.push(formatOriginalRequest(originalRequest));
-    const history = formatRecentHistory(
-      originalRequest ? priorMessages.filter((message) => message !== originalRequest) : priorMessages,
-      undefined,
-      10_000,
-    );
-    if (history) {
-      sections.push(`### Recent Conversation History\n${history}`);
-    }
-  }
-
-  // 5. References & Attachments.
+  // References & Attachments.
   const mentionBlock = formatMentions(input.mentions);
   if (mentionBlock) sections.push(mentionBlock);
   const attachBlock = formatAttachments(input.projectRoot, input.task.id, input.attachments);
   if (attachBlock) sections.push(attachBlock);
 
-  // 6. Dynamic user message at the tail (maximizes prompt prefix caching).
+  // Dynamic user message at the tail.
+  if (sections.length === 0) {
+    return input.userText;
+  }
   sections.push(`### User Message\n${input.userText}`);
 
   return sections.join("\n\n");
@@ -182,15 +223,18 @@ export function buildHealPrompt(input: {
   checks: TaskChecksSnapshot;
   attempt: number;
   handoffMode: RunHandoffMode;
+  workspace?: WorkspaceSignalSummary;
   outputLanguage?: OutputLanguage;
 }): string {
-  const failed = input.checks.results.filter((r) => !r.passed);
+  const failed = input.checks.results.filter((r) => !r.passed && !r.skipped);
+  const checksDir = taskChecksDir(input.projectRoot, input.task.id);
   const failureBlocks = failed
     .map((r) => {
       const clipped = clipHeadTailUtf8(r.outputPreview, 1500, 2500).text;
+      const fullLogPath = r.logPath ? path.join(checksDir, path.basename(r.logPath)) : null;
       return [
         `#### Failed Check: ${r.name} (\`${r.command}\`)`,
-        `- Exit code: ${r.timedOut ? "TIMEOUT" : String(r.exitCode ?? "unknown")}`,
+        `- Exit code: ${r.timedOut ? "TIMEOUT" : String(r.exitCode ?? "unknown")}${fullLogPath ? ` · Full log: \`${fullLogPath}\`` : ""}`,
         "```text",
         clipped || "(no output)",
         "```",
@@ -203,12 +247,26 @@ export function buildHealPrompt(input: {
       ? "This is retry attempt #2 in a fresh session. Step back, re-examine root causes from scratch, and avoid repeating the previous fix."
       : "Fix the root cause cleanly without weakening or skipping assertions, then re-verify.";
 
-  return [
-    `Automatic project checks failed after your recent edits in task \`${input.task.id}\` (\`${input.codeRoot}\`).`,
+  const sections: string[] = [
+    `Automatic project checks failed after recent edits in task \`${input.task.id}\` (\`${input.codeRoot}\`).`,
     strategyNote,
     languageDirective(input.outputLanguage),
-    failureBlocks,
-  ].join("\n\n");
+  ];
+
+  // Attempt #2 (or any fresh_handoff heal) gets the thin Hot Brief so it never flies blind.
+  if (input.handoffMode !== "native_resume") {
+    sections.push(
+      ...buildHotBriefSections({
+        projectRoot: input.projectRoot,
+        task: input.task,
+        handoffMode: "fresh_handoff",
+        workspace: input.workspace,
+      }),
+    );
+  }
+
+  sections.push(failureBlocks);
+  return sections.filter(Boolean).join("\n\n");
 }
 
 export function buildReviewPrompt(input: {

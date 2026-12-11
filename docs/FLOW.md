@@ -10,10 +10,10 @@
 flowchart TD
   U["Composer 发消息 / 斜杠命令"] --> R{"统一 Turn 分发"}
   R -->|"/check"| CK["执行项目 Checks（零 LLM）"]
-  R -->|"/compact"| CP["收敛上下文并重置原生会话游标"]
+  R -->|"/compact"| CP["确定性收敛交接摘要、推进 compactedUpToMessageId 并重置原生会话游标"]
   R -->|"/review"| RV["按所选模型独立审查 → 结果插入对话流"]
   R -->|"普通消息 / /plan / Skill"| WT["确保 Worktree 已挂载（已回收则无缝重建）"]
-  WT --> LEAD["按 Composer 选择的模型执行（支持 Steer / Queue / WB-26 交接）"]
+  WT --> LEAD["按 Composer 选择的模型执行（支持 Steer / Queue / 四水印续聊与跨模型 Hot Brief 交接）"]
   LEAD --> DIFF{"本轮是否修改代码？"}
   DIFF -->|"否"| Q{"队列有待发消息？"}
   DIFF -->|"是"| WIP["Worktree 自动提交 WIP 检查点"]
@@ -21,7 +21,7 @@ flowchart TD
   AC -->|"是"| RUNCK["自动运行 Checks"]
   AC -->|"否"| Q
   RUNCK -->|"通过"| Q
-  RUNCK -->|"断言/编译失败 & autoHeal ≤ 2"| HEAL["主程自动修复（第 2 轮新会话破局）"]
+  RUNCK -->|"断言/编译失败 & autoHeal ≤ 2"| HEAL["主程自动修复（第 1 轮增量续聊，第 2 轮新会话 + Hot Brief 破局）"]
   HEAL --> WIP
   RUNCK -->|"环境异常或自愈耗尽"| ATT["左栏亮红点提醒人类"]
   RV -->|"pass / concern / block（均不自动修）"| Q

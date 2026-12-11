@@ -20,6 +20,7 @@ import {
 export interface CodexAppServerOptions {
   cwd: string;
   prompt: string;
+  fallbackFreshPrompt?: string;
   model?: string;
   reasoningEffort?: string;
   resumedSessionId?: string;
@@ -38,7 +39,7 @@ export interface CodexAppServerOptions {
 }
 
 export interface CodexAppServerHandle {
-  done: Promise<{ exitCode: number; sessionId?: string; errorMessage?: string; handshakeFailed?: boolean }>;
+  done: Promise<{ exitCode: number; sessionId?: string; errorMessage?: string; handshakeFailed?: boolean; resumed?: boolean }>;
   cancel: () => void;
   steer: (input: { text: string; steerId: string }) => Promise<SteerResult>;
 }
@@ -690,7 +691,9 @@ export function driveCodexAppServerProcess(
     sessionId?: string;
     errorMessage?: string;
     handshakeFailed?: boolean;
+    resumed?: boolean;
   }> => {
+    let actuallyResumed: boolean | undefined = options.resumedSessionId ? false : undefined;
     try {
       await sendRequest("initialize", {
         clientInfo: { name: "workbench", title: "Workbench", version: "5.0.0" },
@@ -717,6 +720,7 @@ export function driveCodexAppServerProcess(
           });
           if (resumed?.thread && typeof (resumed.thread as Record<string, unknown>).id === "string") {
             threadResult = resumed;
+            actuallyResumed = true;
           }
         } catch (err) {
           // 仅“会话不存在/过期”可透明新建；传输中断必须向上抛出并标记握手失败。
@@ -725,6 +729,10 @@ export function driveCodexAppServerProcess(
       }
 
       if (!threadResult) {
+        if (options.resumedSessionId) {
+          actuallyResumed = false;
+          options.onWarning?.("[workbench] ⚠️ Codex 原生会话已失效，已自动切换为完整交接上下文重建会话\n");
+        }
         threadResult = await sendRequest<Record<string, unknown>>("thread/start", {
           cwd: options.cwd,
           approvalPolicy,
@@ -748,6 +756,8 @@ export function driveCodexAppServerProcess(
       );
 
       turnDispatched = true;
+      const effectivePrompt =
+        actuallyResumed === false && options.fallbackFreshPrompt ? options.fallbackFreshPrompt : options.prompt;
       const turnRes = await sendRequest<Record<string, unknown>>("turn/start", {
         threadId,
         cwd: options.cwd,
@@ -755,7 +765,7 @@ export function driveCodexAppServerProcess(
         sandboxPolicy,
         ...(resolvedModel ? { model: resolvedModel } : {}),
         ...(options.reasoningEffort ? { effort: options.reasoningEffort } : {}),
-        input: [{ type: "text", text: options.prompt }],
+        input: [{ type: "text", text: effectivePrompt }],
       });
       const startedTurnObj = (turnRes?.turn && typeof turnRes.turn === "object"
         ? turnRes.turn
@@ -830,14 +840,28 @@ export function driveCodexAppServerProcess(
         ).text;
         options.onTraceEvent?.({ type: "run.error", message: errMsg });
         options.onDisplayText?.(`❌ ${errMsg}\n`);
-        return { exitCode: 1, sessionId: threadId, errorMessage: errMsg };
+        return {
+          exitCode: 1,
+          sessionId: threadId,
+          errorMessage: errMsg,
+          ...(actuallyResumed !== undefined ? { resumed: actuallyResumed } : {}),
+        };
       }
 
       if (status === "interrupted") {
-        return { exitCode: 130, sessionId: threadId, errorMessage: "Codex turn interrupted" };
+        return {
+          exitCode: 130,
+          sessionId: threadId,
+          errorMessage: "Codex turn interrupted",
+          ...(actuallyResumed !== undefined ? { resumed: actuallyResumed } : {}),
+        };
       }
 
-      return { exitCode: 0, sessionId: threadId };
+      return {
+        exitCode: 0,
+        sessionId: threadId,
+        ...(actuallyResumed !== undefined ? { resumed: actuallyResumed } : {}),
+      };
     } catch (err) {
       const errMsg = sanitizeOutput(err instanceof Error ? err.message : String(err), 1500).text;
       if (!cancelled) {
@@ -850,6 +874,7 @@ export function driveCodexAppServerProcess(
         sessionId: threadId,
         errorMessage: errMsg,
         handshakeFailed: !turnDispatched && !cancelled,
+        ...(actuallyResumed !== undefined ? { resumed: actuallyResumed } : {}),
       };
     }
   };

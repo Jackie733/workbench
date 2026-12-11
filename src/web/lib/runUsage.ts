@@ -1,4 +1,54 @@
-import type { AgentRunRecord } from "../../core/types.ts";
+import type { AgentRunRecord, TaskMessage } from "../../core/types.ts";
+
+export interface LatestContextUsage {
+  peakContextTokens: number;
+  contextWindow: number;
+  ratio: number;
+  percent: number;
+  level: "normal" | "warn" | "high";
+}
+
+/**
+ * Resolves the latest reported context saturation for conversational runs (`turn` / `plan` / `heal`).
+ * Returns `null` when no run has reported `peakContextTokens` + `contextWindow`, or when `/compact`
+ * ran more recently than the last conversational run.
+ */
+export function computeLatestContextUsage(
+  runs: readonly AgentRunRecord[],
+  messages: readonly TaskMessage[] = [],
+): LatestContextUsage | null {
+  let latestCompactAt = 0;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i]!.slashCommand === "compact") {
+      latestCompactAt = messages[i]!.at;
+      break;
+    }
+  }
+  for (let i = runs.length - 1; i >= 0; i--) {
+    const run = runs[i]!;
+    if (run.action !== "turn" && run.action !== "plan" && run.action !== "heal") continue;
+    const runTs = run.endedAt ?? run.startedAt;
+    if (latestCompactAt > 0 && runTs <= latestCompactAt) return null;
+    if (
+      typeof run.peakContextTokens === "number" &&
+      run.peakContextTokens > 0 &&
+      typeof run.contextWindow === "number" &&
+      run.contextWindow > 0
+    ) {
+      const ratio = Math.max(0, run.peakContextTokens / run.contextWindow);
+      const percent = Math.min(999, Math.round(ratio * 100));
+      const level = ratio >= 0.85 ? "high" : ratio >= 0.7 ? "warn" : "normal";
+      return {
+        peakContextTokens: run.peakContextTokens,
+        contextWindow: run.contextWindow,
+        ratio,
+        percent,
+        level,
+      };
+    }
+  }
+  return null;
+}
 
 export interface TaskRunsUsageSummary {
   runCount: number;

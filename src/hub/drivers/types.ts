@@ -62,6 +62,8 @@ export interface DriverAttachOptions {
   harness: HarnessId;
   cwd: string;
   prompt: string;
+  /** Complete fresh-handoff prompt to send if protocol resume fails and transparently starts a new session. */
+  fallbackFreshPrompt?: string;
   model: string;
   reasoningEffort?: ModelTarget["reasoningEffort"];
   resumedSessionId?: string;
@@ -92,6 +94,8 @@ export interface DriverRunResult {
   sessionId?: string;
   errorMessage?: string;
   handshakeFailed?: boolean;
+  /** When `resumedSessionId` was requested, indicates whether the driver actually resumed it (`false` = fell back to new session). */
+  resumed?: boolean;
 }
 
 export interface RunDriverSession {

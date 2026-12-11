@@ -200,6 +200,26 @@ export function validateTaskState(raw: unknown): TaskState {
   raw.runs.forEach(validateAgentRunRecord);
   raw.attachments.forEach(validateAttachmentMeta);
   validateProviderSessions(raw.providerSessions ?? {});
+  if (
+    raw.compactedUpToMessageId !== undefined &&
+    raw.compactedUpToMessageId !== null &&
+    !isSafeText(raw.compactedUpToMessageId, 128)
+  ) {
+    throw new WorkbenchError("corrupt_record", "task.json compactedUpToMessageId 字段损坏");
+  }
+  if (raw.compactedFiles !== undefined && raw.compactedFiles !== null) {
+    if (
+      !isRecord(raw.compactedFiles) ||
+      !Array.isArray(raw.compactedFiles.modified) ||
+      !Array.isArray(raw.compactedFiles.read) ||
+      raw.compactedFiles.modified.length > 200 ||
+      raw.compactedFiles.read.length > 200 ||
+      !raw.compactedFiles.modified.every((p) => isSafeText(p, 512)) ||
+      !raw.compactedFiles.read.every((p) => isSafeText(p, 512))
+    ) {
+      throw new WorkbenchError("corrupt_record", "task.json compactedFiles 字段损坏");
+    }
+  }
   if (raw.latestChecks !== null && raw.latestChecks !== undefined) {
     validateTaskChecksSnapshot(raw.latestChecks);
   }

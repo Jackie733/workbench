@@ -390,4 +390,12 @@ export interface ProviderSessionCursor {
   lastDispatchId: string;
   dispatchSeq?: number;
   healthy: boolean;
+  /** SHA-256 of plan.md at last sync (null when absent); avoids re-injecting unchanged plans on native_resume. */
+  lastSyncedPlanHash?: string | null;
+  /** Worktree content fingerprint after last sync/WIP commit; detects external edits between turns. */
+  lastSyncedCodeTreeHash?: string | null;
+  /** Git HEAD commit OID after last sync/WIP commit; enables exact `git diff --name-status` of external changes. */
+  lastSyncedHead?: string | null;
+  /** Interaction mode of the last synced run; emits mode-switch notice only on actual auto <-> plan transitions. */
+  lastSyncedMode?: "auto" | "plan";
 }

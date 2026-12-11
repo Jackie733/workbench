@@ -37,6 +37,7 @@ import type {
 export interface AcpSessionOptions {
   cwd: string;
   prompt: string;
+  fallbackFreshPrompt?: string;
   model?: string;
   reasoningEffort?: ReasoningEffort;
   resumedSessionId?: string;
@@ -57,7 +58,7 @@ export interface AcpSessionOptions {
 }
 
 export interface AcpHandle {
-  done: Promise<{ exitCode: number; sessionId?: string; errorMessage?: string; handshakeFailed?: boolean }>;
+  done: Promise<{ exitCode: number; sessionId?: string; errorMessage?: string; handshakeFailed?: boolean; resumed?: boolean }>;
   cancel: () => void;
   steer: (input: { text: string; steerId: string }) => Promise<SteerResult>;
 }
@@ -691,7 +692,9 @@ export function driveAcpProcess(
     sessionId?: string;
     errorMessage?: string;
     handshakeFailed?: boolean;
+    resumed?: boolean;
   }> => {
+    let actuallyResumed: boolean | undefined = options.resumedSessionId ? false : undefined;
     try {
       await sendRequest("initialize", {
         protocolVersion: 1,
@@ -709,6 +712,7 @@ export function driveAcpProcess(
           });
           if (resumed && typeof resumed.sessionId === "string" && resumed.sessionId) {
             sessionResult = resumed;
+            actuallyResumed = true;
           }
         } catch (err) {
           // 仅“会话不存在/过期”可透明新建；传输中断必须向上抛出并标记握手失败。
@@ -717,6 +721,10 @@ export function driveAcpProcess(
       }
 
       if (!sessionResult) {
+        if (options.resumedSessionId) {
+          actuallyResumed = false;
+          options.onWarning?.(`[workbench] ⚠️ ${profile.logName} 原生会话已失效，已自动切换为完整交接上下文重建会话\n`);
+        }
         sessionResult = await sendRequest<Record<string, unknown>>("session/new", {
           cwd: options.cwd,
           mcpServers: [],
@@ -844,7 +852,8 @@ export function driveAcpProcess(
       );
 
       promptDispatched = true;
-      let currentPromptText = options.prompt;
+      let currentPromptText =
+        actuallyResumed === false && options.fallbackFreshPrompt ? options.fallbackFreshPrompt : options.prompt;
 
       while (true) {
         roundUsage = undefined;
@@ -952,7 +961,11 @@ export function driveAcpProcess(
       }
 
       cleanupChild();
-      return { exitCode: 0, sessionId };
+      return {
+        exitCode: 0,
+        sessionId,
+        ...(actuallyResumed !== undefined ? { resumed: actuallyResumed } : {}),
+      };
     } catch (err) {
       flushBuffers();
       const errMsg = sanitizeOutput(err instanceof Error ? err.message : String(err), 1500).text;
@@ -966,6 +979,7 @@ export function driveAcpProcess(
         sessionId,
         errorMessage: errMsg,
         handshakeFailed: !promptDispatched && !cancelled,
+        ...(actuallyResumed !== undefined ? { resumed: actuallyResumed } : {}),
       };
     }
   };
@@ -1083,6 +1097,7 @@ function mapAcpAttachOptions(options: DriverAttachOptions): AcpSessionOptions {
   return {
     cwd: options.cwd,
     prompt: options.prompt,
+    ...(options.fallbackFreshPrompt ? { fallbackFreshPrompt: options.fallbackFreshPrompt } : {}),
     model: options.model,
     reasoningEffort: options.reasoningEffort,
     resumedSessionId: options.resumedSessionId,

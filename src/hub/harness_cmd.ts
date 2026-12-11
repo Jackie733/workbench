@@ -173,7 +173,7 @@ const QODER_PRINT_MODE_GUARD =
 export const NON_FATAL_FORM_CANCEL_RE = /Cancelled a request for input this run cannot answer:/i;
 
 const SESSION_EXPIRED_RE =
-  /(session[_\s-]?(not[_\s-]?found|expired|invalid|missing)|conversation[_\s-]?(not[_\s-]?found|expired|invalid)|unknown[_\s-]?session|cannot resume session|会话不存在|会话已过期)/i;
+  /(session[_\s-]?(not[_\s-]?found|expired|invalid|missing|does not exist)|conversation[_\s-]?(not[_\s-]?found|expired|invalid|missing)|thread[_\s-]?(not[_\s-]?found|expired|invalid)|unknown[_\s-]?(session|thread|conversation)|no such (session|thread|conversation)|cannot resume (session|conversation|thread)|会话不存在|会话已过期)/i;
 
 export function isSessionExpiredError(rawLog: string, exitCode: number | null): boolean {
   if (exitCode === 0) return false;

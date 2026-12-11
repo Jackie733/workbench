@@ -48,6 +48,7 @@ function mapCodexAttachOptions(options: DriverAttachOptions): CodexAppServerOpti
   return {
     cwd: options.cwd,
     prompt: options.prompt,
+    ...(options.fallbackFreshPrompt ? { fallbackFreshPrompt: options.fallbackFreshPrompt } : {}),
     model: options.model,
     reasoningEffort: options.reasoningEffort,
     resumedSessionId: options.resumedSessionId,

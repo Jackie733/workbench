@@ -1,0 +1,630 @@
+import { createHash } from "node:crypto";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { execGit } from "../core/git/commands.ts";
+import { readTaskPlanMarkdown, taskChecksDir, taskHandoffPath, taskPlanPath, taskRunsDir } from "../core/task_store.ts";
+import type { TaskWorktreeInspection } from "../core/task_worktree.ts";
+import type {
+  ProviderSessionCursor,
+  RunTraceEvent,
+  TaskCompactedFileSet,
+  TaskDiffStats,
+  TaskMessage,
+  TaskState,
+} from "../core/types.ts";
+import { clipHeadTailUtf8 } from "../core/validate.ts";
+
+/** Industry dual-threshold for plan.md inline vs outline+pointer (~1,000 tokens). */
+export const PLAN_INLINE_MAX_LINES = 120;
+export const PLAN_INLINE_MAX_CHARS = 4_000;
+export const PLAN_OUTLINE_MAX_CHARS = 600;
+
+export const LIVING_HANDOFF_MAX_BYTES = 16 * 1024;
+export const HOT_BRIEF_RECENT_MESSAGES = 4;
+export const HOT_BRIEF_RECENT_BUDGET_CHARS = 2_400;
+export const COMPACT_SUMMARY_BUDGET_CHARS = 4_000;
+export const MAX_MODIFIED_FILES_LISTED = 25;
+const MAX_COMPACTED_MODIFIED_FILES = 80;
+const MAX_COMPACTED_READ_FILES = 40;
+const MIN_FAIR_MSG_CHARS = 120;
+
+export function computePlanHash(planContent: string | null | undefined): string | null {
+  if (!planContent || !planContent.trim()) return null;
+  return createHash("sha256").update(planContent, "utf8").digest("hex");
+}
+
+export function shouldInlinePlan(planContent: string): boolean {
+  const trimmed = planContent.trim();
+  if (!trimmed) return false;
+  const lineCount = trimmed.split(/\r?\n/).length;
+  return lineCount <= PLAN_INLINE_MAX_LINES && trimmed.length <= PLAN_INLINE_MAX_CHARS;
+}
+
+export function extractPlanOutline(planContent: string, maxChars = PLAN_OUTLINE_MAX_CHARS): string {
+  const lines = planContent.replace(/\r\n?/g, "\n").split("\n");
+  const headings: string[] = [];
+  const introLines: string[] = [];
+  let inFence = false;
+  let sawHeading = false;
+
+  for (const raw of lines) {
+    const trimmed = raw.trim();
+    if (/^(?:`{3,}|~{3,})/.test(trimmed)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) continue;
+    const hMatch = /^(#{1,3})\s+(.+)$/.exec(trimmed);
+    if (hMatch) {
+      sawHeading = true;
+      headings.push(`${"  ".repeat(hMatch[1]!.length - 1)}- ${hMatch[2]!.trim()}`);
+      continue;
+    }
+    if (introLines.length < 3 && trimmed.length > 0 && !trimmed.startsWith("<!--") && (sawHeading || headings.length === 0)) {
+      introLines.push(trimmed);
+    }
+  }
+
+  const parts: string[] = [];
+  if (introLines.length > 0) {
+    parts.push(introLines.join(" ").slice(0, 220));
+  }
+  if (headings.length > 0) {
+    parts.push(headings.join("\n"));
+  }
+  const combined = parts.join("\n").trim() || planContent.trim().slice(0, maxChars);
+  return combined.length <= maxChars ? combined : `${combined.slice(0, maxChars - 1)}…`;
+}
+
+export function formatPlanBriefSection(planPath: string, planContent: string | null): string {
+  if (!planContent || !planContent.trim()) return "";
+  const trimmed = planContent.trim();
+  if (shouldInlinePlan(trimmed)) {
+    return `### Task Plan (\`${planPath}\`)\n${trimmed}`;
+  }
+  const lineCount = trimmed.split(/\r?\n/).length;
+  const outline = extractPlanOutline(trimmed);
+  return [
+    `### Task Plan (\`${planPath}\`, ${lineCount} lines / ${trimmed.length} chars)`,
+    outline,
+    `> Read \`${planPath}\` before implementing or verifying detailed plan sections.`,
+  ].join("\n");
+}
+
+/**
+ * Max-min-fair character budget allocator: short messages keep their full length,
+ * and unused budget redistributes evenly to longer messages so one huge log never
+ * starves short user clarifications.
+ */
+export function maxMinFairAllocations(sizes: readonly number[], budget: number): number[] {
+  const n = sizes.length;
+  if (n === 0 || budget <= 0) return Array.from<number>({ length: n }).fill(0);
+  const allocations = Array.from<number>({ length: n }).fill(0);
+  const indices = Array.from({ length: n }, (_, i) => i).sort((a, b) => sizes[a]! - sizes[b]!);
+  let remaining = budget;
+  let count = n;
+  for (const idx of indices) {
+    const fair = Math.floor(remaining / count);
+    const take = Math.min(fair, sizes[idx]!);
+    allocations[idx] = take;
+    remaining -= take;
+    count -= 1;
+  }
+  return allocations;
+}
+
+export function speakerLabelForMessage(m: TaskMessage): string {
+  if (m.role === "user") return "User";
+  if (m.role === "reviewer") return `Reviewer (${m.harness ?? "reviewer"}/${m.model ?? ""})`;
+  if (m.role === "system") return "System";
+  return `Assistant (${m.harness ?? "lead"}/${m.model ?? ""})`;
+}
+
+export function isOriginalUserRequest(message: TaskMessage): boolean {
+  return message.role === "user" && (!message.slashCommand || message.slashCommand === "plan");
+}
+
+/**
+ * Returns messages strictly after `compactedUpToMessageId` (when found).
+ * If `compactedUpToMessageId` is absent or no longer in the array (rotated out), returns all messages.
+ */
+export function sliceMessagesAfterCompaction(
+  messages: readonly TaskMessage[],
+  compactedUpToMessageId?: string | null,
+): TaskMessage[] {
+  if (!compactedUpToMessageId) return [...messages];
+  const idx = messages.findIndex((m) => m.id === compactedUpToMessageId);
+  if (idx === -1) return [...messages];
+  return messages.slice(idx + 1);
+}
+
+/**
+ * Formats a sequence of messages under a strict total character budget using max-min-fair allocation.
+ */
+export function digestMessagesFairly(messages: readonly TaskMessage[], budgetChars: number): string {
+  if (messages.length === 0 || budgetChars <= 0) return "";
+  const formatted = messages.map((m) => {
+    const body = m.text.trim();
+    const stepHint =
+      m.stepsSummary && (m.stepsSummary.editedFiles.length > 0 || m.stepsSummary.commandsRun > 0)
+        ? `\n_[steps: edited=${m.stepsSummary.editedFiles.slice(0, 6).join(", ") || "none"}, cmds=${m.stepsSummary.commandsRun}]_`
+        : "";
+    return `**${speakerLabelForMessage(m)}**:\n${body}${stepHint}`;
+  });
+  const sizes = formatted.map((s) => s.length);
+  const totalRaw = sizes.reduce((a, b) => a + b, 0);
+  if (totalRaw <= budgetChars) {
+    return formatted.join("\n\n---\n\n");
+  }
+
+  const separatorReserve = Math.max(0, (messages.length - 1) * 7);
+  const bodyBudget = Math.max(MIN_FAIR_MSG_CHARS, budgetChars - separatorReserve);
+  const allocations = maxMinFairAllocations(sizes, bodyBudget);
+  const parts: string[] = [];
+
+  for (let i = 0; i < formatted.length; i++) {
+    const raw = formatted[i]!;
+    const alloc = allocations[i]!;
+    if (alloc >= raw.length) {
+      parts.push(raw);
+    } else if (alloc < MIN_FAIR_MSG_CHARS) {
+      parts.push(`**${speakerLabelForMessage(messages[i]!)}**: [omitted, ${raw.length} chars]`);
+    } else {
+      const head = Math.floor(alloc * 0.65);
+      const tail = Math.max(24, alloc - head - 20);
+      parts.push(`${raw.slice(0, head)}\n…[truncated]…\n${raw.slice(-tail)}`);
+    }
+  }
+  return parts.join("\n\n---\n\n");
+}
+
+function normalizeTrackedPath(rawPath: string): string | null {
+  const cleaned = rawPath.trim().replace(/\\/g, "/").replace(/^\.\//, "");
+  if (!cleaned || cleaned.startsWith(".git/") || cleaned === ".git" || cleaned.length > 512) return null;
+  return cleaned;
+}
+
+/**
+ * Deterministically extracts modified and read file paths from task trace JSONL files,
+ * merging with any previously inherited compacted file set.
+ */
+export function extractTraceFileOps(
+  projectRoot: string,
+  taskId: string,
+  previous?: TaskCompactedFileSet | null,
+): TaskCompactedFileSet {
+  const modified = new Set<string>();
+  const read = new Set<string>();
+  for (const p of previous?.modified ?? []) {
+    const n = normalizeTrackedPath(p);
+    if (n) modified.add(n);
+  }
+  for (const p of previous?.read ?? []) {
+    const n = normalizeTrackedPath(p);
+    if (n) read.add(n);
+  }
+
+  const runsDir = taskRunsDir(projectRoot, taskId);
+  if (fs.existsSync(runsDir)) {
+    try {
+      const files = fs
+        .readdirSync(runsDir)
+        .filter((name) => name.endsWith(".events.jsonl"))
+        .sort()
+        .slice(-24);
+      for (const name of files) {
+        const full = path.join(runsDir, name);
+        let content: string;
+        try {
+          const stat = fs.statSync(full);
+          if (stat.size > 4 * 1024 * 1024) continue;
+          content = fs.readFileSync(full, "utf8");
+        } catch {
+          continue;
+        }
+        for (const line of content.split("\n")) {
+          if (!line.trim()) continue;
+          let ev: RunTraceEvent;
+          try {
+            ev = JSON.parse(line) as RunTraceEvent;
+          } catch {
+            continue;
+          }
+          if (ev.type !== "tool.start" && ev.type !== "tool.end") continue;
+          if (!Array.isArray(ev.filesTouched) || ev.filesTouched.length === 0) continue;
+          for (const raw of ev.filesTouched) {
+            if (typeof raw !== "string") continue;
+            const norm = normalizeTrackedPath(raw);
+            if (!norm) continue;
+            if (ev.category === "write") {
+              modified.add(norm);
+            } else if (ev.category === "read") {
+              read.add(norm);
+            }
+          }
+        }
+      }
+    } catch {
+      // Best-effort trace extraction.
+    }
+  }
+
+  // Modified files take precedence over read-only list.
+  for (const m of modified) read.delete(m);
+
+  return {
+    modified: Array.from(modified).slice(-MAX_COMPACTED_MODIFIED_FILES),
+    read: Array.from(read).slice(-MAX_COMPACTED_READ_FILES),
+  };
+}
+
+export interface ExternalCodeChangeReport {
+  changed: boolean;
+  files: string[];
+}
+
+/**
+ * Detects whether the worktree changed outside the resumed session since its last synced turn
+ * (e.g. another model edited files, user made manual edits, WIP rollback, or main sync).
+ */
+export async function detectExternalCodeChanges(
+  codeRoot: string,
+  cursor: ProviderSessionCursor | undefined,
+  insp: Pick<TaskWorktreeInspection, "codeTreeHash" | "changedFiles" | "isGitRepo">,
+): Promise<ExternalCodeChangeReport> {
+  if (!cursor?.lastSyncedCodeTreeHash || !insp.codeTreeHash) {
+    return { changed: false, files: [] };
+  }
+  if (cursor.lastSyncedCodeTreeHash === insp.codeTreeHash) {
+    return { changed: false, files: [] };
+  }
+
+  const fallbackFiles = (insp.changedFiles ?? []).slice(0, MAX_MODIFIED_FILES_LISTED);
+  if (!insp.isGitRepo || !cursor.lastSyncedHead) {
+    return { changed: true, files: fallbackFiles };
+  }
+
+  try {
+    const validCommit = await execGit(codeRoot, ["cat-file", "-e", `${cursor.lastSyncedHead}^{commit}`]);
+    if (validCommit.code !== 0) {
+      return { changed: true, files: fallbackFiles };
+    }
+    const [diffRes, untrackedRes] = await Promise.all([
+      execGit(codeRoot, ["diff", "--name-status", cursor.lastSyncedHead, "--"]),
+      execGit(codeRoot, ["ls-files", "--others", "--exclude-standard"]),
+    ]);
+    const items: string[] = [];
+    const seen = new Set<string>();
+    if (diffRes.code === 0) {
+      for (const rawLine of diffRes.stdout.toString("utf8").split(/\r?\n/)) {
+        const line = rawLine.trim();
+        if (!line) continue;
+        const parts = line.split("\t");
+        const status = parts[0]?.trim() || "M";
+        const filePath = parts.length >= 3 ? `${parts[1]} -> ${parts[2]}` : (parts[1] ?? "");
+        if (!filePath || seen.has(filePath)) continue;
+        seen.add(filePath);
+        items.push(`${status} ${filePath}`);
+        if (items.length >= MAX_MODIFIED_FILES_LISTED) break;
+      }
+    }
+    if (untrackedRes.code === 0 && items.length < MAX_MODIFIED_FILES_LISTED) {
+      for (const rawLine of untrackedRes.stdout.toString("utf8").split(/\r?\n/)) {
+        const filePath = rawLine.trim();
+        if (!filePath || seen.has(filePath)) continue;
+        seen.add(filePath);
+        items.push(`? ${filePath}`);
+        if (items.length >= MAX_MODIFIED_FILES_LISTED) break;
+      }
+    }
+    return { changed: true, files: items.length > 0 ? items : fallbackFiles };
+  } catch {
+    return { changed: true, files: fallbackFiles };
+  }
+}
+
+export interface CompactBuildResult {
+  summary: string;
+  compactedUpToMessageId: string | null;
+  compactedFiles: TaskCompactedFileSet;
+}
+
+/**
+ * Deterministic, zero-LLM `/compact [focus]` generator:
+ * - Preserves original request anchor & user focus
+ * - Carries forward modified/read file lists across compactions
+ * - Uses max-min-fair allocation over post-previous-compaction messages
+ */
+export function buildDeterministicCompaction(input: {
+  projectRoot: string;
+  task: TaskState;
+  focus?: string;
+  changedFiles?: readonly string[];
+}): CompactBuildResult {
+  const { projectRoot, task } = input;
+  const extracted = extractTraceFileOps(projectRoot, task.id, task.compactedFiles);
+  const modifiedSet = new Set(extracted.modified);
+  for (const f of input.changedFiles ?? []) {
+    const n = normalizeTrackedPath(f);
+    if (n) modifiedSet.add(n);
+  }
+  const compactedFiles: TaskCompactedFileSet = {
+    modified: Array.from(modifiedSet).slice(-MAX_COMPACTED_MODIFIED_FILES),
+    read: extracted.read.filter((p) => !modifiedSet.has(p)).slice(-MAX_COMPACTED_READ_FILES),
+  };
+
+  // Messages eligible to be folded (exclude the trailing /compact command message itself if already appended).
+  const nonCompactMessages = task.messages.filter((m) => m.slashCommand !== "compact");
+  const latestMsg = nonCompactMessages.at(-1) ?? task.messages.at(-1) ?? null;
+  const newSincePrev = sliceMessagesAfterCompaction(nonCompactMessages, task.compactedUpToMessageId);
+
+  const sections: string[] = [];
+  sections.push(`Compacted ${task.messages.length} messages at ${new Date().toISOString()}.`);
+  if (input.focus?.trim()) {
+    sections.push(`### Focus\n${input.focus.trim().slice(0, 600)}`);
+  }
+
+  const original = nonCompactMessages.find(isOriginalUserRequest);
+  if (original) {
+    sections.push(`### Goal Anchor\n${clipHeadTailUtf8(original.text.trim(), 900, 400).text}`);
+  }
+
+  if (compactedFiles.modified.length > 0) {
+    sections.push(
+      `### Modified Files (${compactedFiles.modified.length})\n${compactedFiles.modified
+        .slice(0, 40)
+        .map((f) => `- \`${f}\``)
+        .join("\n")}`,
+    );
+  }
+  if (compactedFiles.read.length > 0) {
+    sections.push(
+      `### Key Read Files (${compactedFiles.read.length})\n${compactedFiles.read
+        .slice(0, 20)
+        .map((f) => `- \`${f}\``)
+        .join("\n")}`,
+    );
+  }
+
+  if (task.latestChecks) {
+    const checkSummary = task.latestChecks.results
+      .map((r) => `- ${r.name}: ${r.skipped ? "skipped" : r.passed ? "passed" : `failed (exit ${r.exitCode ?? "?"})`}`)
+      .join("\n");
+    if (checkSummary) sections.push(`### Latest Checks\n${checkSummary}`);
+  }
+
+  if (task.latestReview) {
+    const revLines = [`- Verdict: ${task.latestReview.verdict} — ${task.latestReview.summary}`];
+    for (const f of (task.latestReview.findings ?? []).slice(0, 8)) {
+      revLines.push(`  - [${f.severity}] ${f.title}`);
+    }
+    sections.push(`### Latest Review\n${revLines.join("\n")}`);
+  }
+
+  const fixedLen = sections.join("\n\n").length;
+  const prevSummaryBudget = task.compactedSummary ? Math.min(1_200, Math.max(400, COMPACT_SUMMARY_BUDGET_CHARS - fixedLen)) : 0;
+  if (task.compactedSummary && prevSummaryBudget > 200) {
+    sections.push(`### Earlier Compacted Notes\n${clipHeadTailUtf8(task.compactedSummary, Math.floor(prevSummaryBudget * 0.7), Math.floor(prevSummaryBudget * 0.3)).text}`);
+  }
+
+  const digestBudget = Math.max(600, COMPACT_SUMMARY_BUDGET_CHARS - sections.join("\n\n").length);
+  const messagesToDigest = original ? newSincePrev.filter((m) => m.id !== original.id) : newSincePrev;
+  if (messagesToDigest.length > 0) {
+    sections.push(`### Digested Turns (${messagesToDigest.length})\n${digestMessagesFairly(messagesToDigest, digestBudget)}`);
+  }
+
+  const summary = clipHeadTailUtf8(sections.join("\n\n"), COMPACT_SUMMARY_BUDGET_CHARS, 800).text;
+  return {
+    summary,
+    compactedUpToMessageId: latestMsg?.id ?? task.compactedUpToMessageId ?? null,
+    compactedFiles,
+  };
+}
+
+export interface WorkspaceSignalSummary {
+  branch?: string | null;
+  baseBranch?: string | null;
+  diffStats?: TaskDiffStats;
+  changedFiles?: readonly string[];
+  codeTreeHash?: string | null;
+}
+
+export function formatWorkspaceStatusSection(
+  projectRoot: string,
+  task: TaskState,
+  workspace?: WorkspaceSignalSummary,
+): string {
+  const lines: string[] = [];
+  const branch = workspace?.branch ?? task.worktree.branch;
+  const baseBranch = workspace?.baseBranch ?? task.worktree.baseBranch;
+  const changedFiles = workspace?.changedFiles ?? [];
+  const diffStats = workspace?.diffStats;
+
+  if (branch) {
+    const statPart =
+      diffStats && (diffStats.filesChanged > 0 || diffStats.additions > 0 || diffStats.deletions > 0)
+        ? ` (${diffStats.filesChanged} files, +${diffStats.additions} -${diffStats.deletions})`
+        : "";
+    lines.push(`- Branch: \`${branch}\`${baseBranch ? ` -> \`${baseBranch}\`` : ""}${statPart}`);
+  }
+
+  if (changedFiles.length > 0) {
+    const listed = changedFiles.slice(0, MAX_MODIFIED_FILES_LISTED);
+    const suffix = changedFiles.length > listed.length ? ` (+${changedFiles.length - listed.length} more)` : "";
+    lines.push(`- Modified files: ${listed.map((f) => `\`${f}\``).join(", ")}${suffix}`);
+  }
+
+  const checks = task.latestChecks;
+  if (checks && checks.results.length > 0) {
+    const staleTag =
+      workspace?.codeTreeHash && checks.codeTreeHash && workspace.codeTreeHash !== checks.codeTreeHash
+        ? " (stale)"
+        : "";
+    const failed = checks.results.filter((r) => !r.passed && !r.skipped);
+    if (failed.length > 0) {
+      const checksDir = taskChecksDir(projectRoot, task.id);
+      const failDesc = failed
+        .slice(0, 6)
+        .map((r) => `\`${r.name}\` (log: \`${path.join(checksDir, path.basename(r.logPath))}\`)`)
+        .join(", ");
+      lines.push(`- Latest checks${staleTag}: FAILED — ${failDesc}`);
+    } else if (checks.allPassed) {
+      lines.push(`- Latest checks${staleTag}: all passed (${checks.results.length} commands)`);
+    }
+  }
+
+  const review = task.latestReview;
+  if (review && (review.verdict === "block" || review.verdict === "concern")) {
+    const stale = Boolean(
+      workspace?.codeTreeHash && review.reviewedCodeTreeHash && workspace.codeTreeHash !== review.reviewedCodeTreeHash,
+    );
+    if (!stale) {
+      const titles = (review.findings ?? []).slice(0, 6).map((f) => `[${f.severity}] ${f.title}`);
+      lines.push(
+        `- Latest review: **${review.verdict}**${titles.length > 0 ? ` — ${titles.join("; ")}` : ` — ${review.summary}`}`,
+      );
+    }
+  }
+
+  if (lines.length === 0) return "";
+  return `### Workspace & Verification Status\n${lines.join("\n")}`;
+}
+
+/**
+ * Deterministically builds the living `.workbench/tasks/<id>/handoff.md` archive (<= 16KB),
+ * readable on demand by any newly launched agent session.
+ */
+export function buildLivingHandoffMarkdown(input: {
+  projectRoot: string;
+  task: TaskState;
+  workspace?: WorkspaceSignalSummary;
+  recentCommitSubjects?: readonly string[];
+}): string {
+  const { projectRoot, task } = input;
+  const planFile = taskPlanPath(projectRoot, task.id);
+  const planContent = readTaskPlanMarkdown(projectRoot, task.id);
+  const sections: string[] = [
+    `# Task Handoff Archive: ${task.title} (\`${task.id}\`)`,
+    `_Updated: ${new Date().toISOString()} · Mode: ${task.mode} · Messages: ${task.messages.length}_`,
+  ];
+
+  const nonCompactMessages = task.messages.filter((m) => m.slashCommand !== "compact");
+  const original = nonCompactMessages.find(isOriginalUserRequest);
+  if (original) {
+    sections.push(`## Original Request\n${clipHeadTailUtf8(original.text.trim(), 4_000, 2_000).text}`);
+  }
+
+  if (planContent?.trim()) {
+    sections.push(`## Task Plan Pointer\n- File: \`${planFile}\`\n${extractPlanOutline(planContent, 800)}`);
+  }
+
+  if (task.compactedSummary?.trim()) {
+    sections.push(`## Compacted Milestones & Focus\n${task.compactedSummary.trim()}`);
+  }
+
+  const wsSection = formatWorkspaceStatusSection(projectRoot, task, input.workspace);
+  if (wsSection) {
+    sections.push(wsSection.replace(/^### /, "## "));
+  }
+
+  if (input.recentCommitSubjects && input.recentCommitSubjects.length > 0) {
+    sections.push(
+      `## Recent Commits\n${input.recentCommitSubjects
+        .slice(0, 8)
+        .map((s) => `- ${s}`)
+        .join("\n")}`,
+    );
+  }
+
+  if (task.latestReview && (task.latestReview.findings?.length ?? 0) > 0) {
+    const details = task.latestReview.findings!
+      .slice(0, 10)
+      .map(
+        (f) =>
+          `- **[${f.severity}] ${f.title}**${f.files?.length ? ` (${f.files.join(", ")})` : ""}${f.detail ? `: ${f.detail.slice(0, 300)}` : ""}`,
+      )
+      .join("\n");
+    sections.push(`## Latest Review Findings (${task.latestReview.verdict})\n${details}`);
+  }
+
+  const postCompaction = sliceMessagesAfterCompaction(nonCompactMessages, task.compactedUpToMessageId);
+  const digestList = original ? postCompaction.filter((m) => m.id !== original.id) : postCompaction;
+  if (digestList.length > 0) {
+    sections.push(`## Conversation Digest (Post-Compaction)\n${digestMessagesFairly(digestList, 6_000)}`);
+  }
+
+  return clipHeadTailUtf8(sections.join("\n\n"), LIVING_HANDOFF_MAX_BYTES - 512, 512).text;
+}
+
+/**
+ * Builds the thin ~1.5KB-3KB Hot Brief sections injected on `first_run` / `fresh_handoff` / `heal#2`.
+ */
+export function buildHotBriefSections(input: {
+  projectRoot: string;
+  task: TaskState;
+  handoffMode: "first_run" | "fresh_handoff";
+  excludeMessageId?: string;
+  workspace?: WorkspaceSignalSummary;
+}): string[] {
+  const { projectRoot, task } = input;
+  const sections: string[] = [];
+  const planFile = taskPlanPath(projectRoot, task.id);
+  const planContent = readTaskPlanMarkdown(projectRoot, task.id);
+  const handoffFile = taskHandoffPath(projectRoot, task.id);
+
+  const priorMessages = input.excludeMessageId
+    ? task.messages.filter((m) => m.id !== input.excludeMessageId)
+    : task.messages;
+  const nonCompactPrior = priorMessages.filter((m) => m.slashCommand !== "compact");
+
+  // 1. Original task request anchor (only if prior messages exist; on first_run the userMessage IS the request).
+  const originalRequest = nonCompactPrior.find(isOriginalUserRequest);
+  if (originalRequest) {
+    const trimmed = originalRequest.text.trim();
+    if (trimmed.length <= 1_500) {
+      sections.push(`### Original Task Request\n${trimmed}`);
+    } else {
+      sections.push(
+        `### Original Task Request\n${trimmed.slice(0, 1_200)}…\n> Full original request archived in \`${handoffFile}\`.`,
+      );
+    }
+  }
+
+  // 2. Plan.md smart split (<=120 lines && <=4,000 chars inline, else H1-H3 outline + pointer).
+  const planSection = formatPlanBriefSection(planFile, planContent);
+  if (planSection) sections.push(planSection);
+
+  // 3. Real Worktree & Verification Status (modified files + failing check logs + open review verdicts).
+  const wsSection = formatWorkspaceStatusSection(projectRoot, task, input.workspace);
+  if (wsSection) sections.push(wsSection);
+
+  // 4. Prior context pointer + recent post-compaction turns (fresh_handoff only).
+  if (input.handoffMode === "fresh_handoff") {
+    const postCompaction = sliceMessagesAfterCompaction(nonCompactPrior, task.compactedUpToMessageId);
+    const recentCandidates = originalRequest
+      ? postCompaction.filter((m) => m.id !== originalRequest.id)
+      : postCompaction;
+    const recentSlice = recentCandidates.slice(-HOT_BRIEF_RECENT_MESSAGES);
+    const hasOlderHistory =
+      Boolean(task.compactedSummary) || recentCandidates.length > recentSlice.length || fs.existsSync(handoffFile);
+
+    const priorLines: string[] = [];
+    if (hasOlderHistory) {
+      priorLines.push(
+        `Detailed prior history, earlier decisions, and check/review context are archived at \`${handoffFile}\` (read it if you need deeper background).`,
+      );
+    }
+    if (task.compactedSummary?.trim()) {
+      const compactSnippet = clipHeadTailUtf8(task.compactedSummary.trim(), 900, 300).text;
+      priorLines.push(`#### Compacted Context\n${compactSnippet}`);
+    }
+    if (recentSlice.length > 0) {
+      priorLines.push(`#### Recent Turns\n${digestMessagesFairly(recentSlice, HOT_BRIEF_RECENT_BUDGET_CHARS)}`);
+    }
+    if (priorLines.length > 0) {
+      sections.push(`### Prior Context\n${priorLines.join("\n\n")}`);
+    }
+  }
+
+  return sections;
+}

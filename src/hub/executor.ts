@@ -15,7 +15,9 @@ import {
   inspectTaskWorktree,
   listRecentCommitSubjects,
   makeRunId,
+  markTaskProviderSessionUnhealthy,
   readProjectMeta,
+  readTaskPlanMarkdown,
   readTaskState,
   recordTaskReview,
   recycleIdleCleanWorktrees,
@@ -68,7 +70,14 @@ import { shouldFallbackToHeadless } from "./drivers/headless_driver.ts";
 import { DEFAULT_RUN_DRIVERS, RunDriverRegistry } from "./drivers/registry.ts";
 import type { RunDriverSession, RunPermissionPolicy } from "./drivers/types.ts";
 import { ElicitationBroker } from "./elicitation_broker.ts";
-import { buildHarnessCommand } from "./harness_cmd.ts";
+import {
+  buildDeterministicCompaction,
+  buildLivingHandoffMarkdown,
+  computePlanHash,
+  detectExternalCodeChanges,
+  type WorkspaceSignalSummary,
+} from "./context_brief.ts";
+import { buildHarnessCommand, isSessionExpiredError } from "./harness_cmd.ts";
 import { computeRunCost, resolveModelSpec, resolveQuotaPool } from "./pricing.ts";
 import {
   buildDeliverySummaryPrompt,
@@ -239,7 +248,25 @@ export class HubExecutor {
   // External run requests reserve the task through async startup until the
   // registered active run (or its completion pipeline) owns the busy state.
   private readonly pendingRunStarts = new Set<string>();
-  private readonly pipelineBusyTasks = new Set<string>();
+  private readonly pipelineBusyTasks = new Map<string, Set<string>>();
+
+  private addPipelineBusy(taskKey: string, runId: string): void {
+    let set = this.pipelineBusyTasks.get(taskKey);
+    if (!set) {
+      set = new Set<string>();
+      this.pipelineBusyTasks.set(taskKey, set);
+    }
+    set.add(runId);
+  }
+
+  private removePipelineBusy(taskKey: string, runId: string): void {
+    const set = this.pipelineBusyTasks.get(taskKey);
+    if (!set) return;
+    set.delete(runId);
+    if (set.size === 0) {
+      this.pipelineBusyTasks.delete(taskKey);
+    }
+  }
   private readonly pipelinePhases = new Map<string, PipelinePhaseState>();
   private readonly listeners = new Set<(event: Record<string, unknown>) => void>();
   private readonly driverRegistry: RunDriverRegistry;
@@ -434,7 +461,7 @@ export class HubExecutor {
       }
     }
     const prefix = `${base}::`;
-    for (const key of this.pipelineBusyTasks) {
+    for (const key of this.pipelineBusyTasks.keys()) {
       if (key.startsWith(prefix)) ids.add(key.slice(prefix.length));
     }
     for (const key of this.pendingRunStarts) {
@@ -457,7 +484,7 @@ export class HubExecutor {
       });
     }
     const prefix = `${base}::`;
-    for (const key of this.pipelineBusyTasks) {
+    for (const key of this.pipelineBusyTasks.keys()) {
       if (!key.startsWith(prefix)) continue;
       const tid = key.slice(prefix.length);
       if (!map.has(tid)) {
@@ -691,7 +718,7 @@ export class HubExecutor {
       return { kind: "checks", checksAllPassed: snapshot.allPassed };
     }
 
-    // 3. Immediate context compaction: /compact
+    // 3. Immediate deterministic context compaction: /compact [focus]
     if (command === "compact") {
       await appendTaskMessage(base, taskId, {
         role: "user",
@@ -699,15 +726,42 @@ export class HubExecutor {
         slashCommand: "compact",
       });
       const latestState = readTaskState(base, taskId);
-      const summaryLines = latestState.messages
-        .slice(-12)
-        .map((m) => `- [${m.role}] ${m.text.slice(0, 260).replace(/\s+/g, " ")}`);
-      const compacted = `Compacted ${latestState.messages.length} messages at ${new Date().toISOString()}:\n${summaryLines.join("\n")}`;
-      await clearTaskProviderSessions(base, taskId, compacted);
-      await appendTaskMessage(base, taskId, {
-        role: "system",
-        text: "上下文已收敛压缩，下一轮将在干净会话中基于紧凑摘要继续。",
+      const insp = await inspectTaskWorktree(base, taskId, { syncIndex: false }).catch(() => null);
+      const compacted = buildDeterministicCompaction({
+        projectRoot: base,
+        task: latestState,
+        focus: rest || undefined,
+        changedFiles: insp?.changedFiles,
       });
+      const updatedTask = await clearTaskProviderSessions(base, taskId, compacted.summary, {
+        compactedUpToMessageId: compacted.compactedUpToMessageId,
+        compactedFiles: compacted.compactedFiles,
+      });
+      const modCount = compacted.compactedFiles.modified.length;
+      const sysNote =
+        modCount > 0
+          ? `上下文已收敛压缩（保留 ${modCount} 个已改文件与关键决策），下一轮将在干净会话中继续。`
+          : "上下文已收敛压缩，下一轮将在干净会话中基于紧凑摘要继续。";
+      const { state: postCompactState } = await appendTaskMessage(base, taskId, {
+        role: "system",
+        text: sysNote,
+      });
+      atomicWriteFile(
+        taskHandoffPath(base, taskId),
+        buildLivingHandoffMarkdown({
+          projectRoot: base,
+          task: postCompactState ?? updatedTask,
+          workspace: insp
+            ? {
+                branch: insp.branch,
+                baseBranch: postCompactState.worktree.baseBranch,
+                diffStats: insp.diffStats,
+                changedFiles: insp.changedFiles,
+                codeTreeHash: insp.codeTreeHash,
+              }
+            : undefined,
+        }),
+      );
       this.emit({ type: "task.updated", root: base, taskId });
       return { kind: "compacted" };
     }
@@ -980,6 +1034,7 @@ export class HubExecutor {
     healAttempt?: number;
     disableRpcStdio?: boolean;
     forceFreshHandoff?: boolean;
+    retriedExpiredSession?: boolean;
     parentRunId?: string;
     summarizeToken?: string;
     summarySignal?: AbortSignal;
@@ -1030,9 +1085,12 @@ export class HubExecutor {
       hubLanguage: hubPrefs.outputLanguage,
     });
 
-    // Build focused v7 prompt.
+    // Build focused v7 prompt (+ prebuilt fallbackFreshPrompt for transparent resume->new recovery).
     let prompt = "";
+    let fallbackFreshPrompt: string | undefined;
     let codeTreeBefore: string | null = null;
+    let headBefore: string | null = null;
+    let workspaceBefore: WorkspaceSignalSummary | undefined;
     if (opts.action === "summarize") {
       const diffRes = await getTaskDiff(base, opts.taskId);
       codeTreeBefore = diffRes.observation.fingerprint;
@@ -1070,6 +1128,14 @@ export class HubExecutor {
     } else if (opts.action === "heal" && task.latestChecks) {
       const insp = await inspectTaskWorktree(base, opts.taskId, { syncIndex: false });
       codeTreeBefore = insp.codeTreeHash;
+      headBefore = insp.head;
+      workspaceBefore = {
+        branch: insp.branch,
+        baseBranch: task.worktree.baseBranch,
+        diffStats: insp.diffStats,
+        changedFiles: insp.changedFiles,
+        codeTreeHash: insp.codeTreeHash,
+      };
       prompt = buildHealPrompt({
         projectRoot: base,
         codeRoot,
@@ -1077,34 +1143,73 @@ export class HubExecutor {
         checks: task.latestChecks,
         attempt: opts.healAttempt ?? 1,
         handoffMode,
+        workspace: workspaceBefore,
         outputLanguage,
       });
+      if (canResume) {
+        fallbackFreshPrompt = buildHealPrompt({
+          projectRoot: base,
+          codeRoot,
+          task,
+          checks: task.latestChecks,
+          attempt: opts.healAttempt ?? 1,
+          handoffMode: "fresh_handoff",
+          workspace: workspaceBefore,
+          outputLanguage,
+        });
+      }
     } else {
       const insp = await inspectTaskWorktree(base, opts.taskId, { syncIndex: false });
       codeTreeBefore = insp.codeTreeHash;
+      headBefore = insp.head;
+      workspaceBefore = {
+        branch: insp.branch,
+        baseBranch: task.worktree.baseBranch,
+        diffStats: insp.diffStats,
+        changedFiles: insp.changedFiles,
+        codeTreeHash: insp.codeTreeHash,
+      };
+      const externalCodeChanges = canResume
+        ? await detectExternalCodeChanges(codeRoot, existingCursor, insp)
+        : undefined;
+      const effectiveMode = opts.action === "plan" ? "plan" : "auto";
       prompt = buildTurnPrompt({
         projectRoot: base,
         codeRoot,
         task,
         userText: opts.userText,
-        mode: opts.action === "plan" ? "plan" : "auto",
+        mode: effectiveMode,
         handoffMode,
         lastSyncedMessageId: canResume ? existingCursor?.lastSyncedMessageId : undefined,
+        cursor: canResume ? existingCursor : undefined,
+        workspace: workspaceBefore,
+        externalCodeChanges,
         mentions: opts.mentions,
         attachments: opts.attachments,
         skillName: opts.skillName,
         outputLanguage,
         excludeMessageId: opts.userMessageId,
       });
+      if (canResume) {
+        fallbackFreshPrompt = buildTurnPrompt({
+          projectRoot: base,
+          codeRoot,
+          task,
+          userText: opts.userText,
+          mode: effectiveMode,
+          handoffMode: "fresh_handoff",
+          workspace: workspaceBefore,
+          mentions: opts.mentions,
+          attachments: opts.attachments,
+          skillName: opts.skillName,
+          outputLanguage,
+          excludeMessageId: opts.userMessageId,
+        });
+      }
     }
 
     opts.summarySignal?.throwIfAborted();
 
-    // Write bounded handoff snapshot for auditability. Summarize runs must not
-    // overwrite the task's real handoff snapshot (context snapshot still written).
-    if (opts.action !== "summarize") {
-      atomicWriteFile(taskHandoffPath(base, opts.taskId), clipHeadTailUtf8(prompt, 4096, 4096).text);
-    }
     atomicWriteJson(contextPath, {
       schemaVersion: 1,
       runId,
@@ -1336,6 +1441,7 @@ export class HubExecutor {
     const session = driver.attach(child, {
       cwd: codeRoot,
       prompt,
+      ...(fallbackFreshPrompt ? { fallbackFreshPrompt } : {}),
       harness: target.harness,
       model: target.model,
       reasoningEffort: target.reasoningEffort,
@@ -1362,9 +1468,13 @@ export class HubExecutor {
         lastActivityAt = Date.now();
         traceCollector.append(ev);
       },
+      onContextUsage: (update) => {
+        traceCollector.observeContextUsage(update);
+      },
       onAuthoritativeTotals: (totals) => {
         if (totals.usage) authoritativeUsage = totals.usage;
         if (totals.turnsCount !== undefined) authoritativeTurnsCount = totals.turnsCount;
+        traceCollector.setAuthoritativeTotals(totals);
       },
       onReplyText: (text) => {
         if (text.trim()) replyParts.push(text.trim());
@@ -1411,56 +1521,11 @@ export class HubExecutor {
         const exitCode = driverResult.exitCode;
         const timedOut = isTimedOut();
         const rateLimited = !handle.cancelled && detectRateLimitOrQuotaError(handle.rawLog, exitCode);
-        const succeeded = !handle.cancelled && !timedOut && !spawnErrorMsg && exitCode === 0 && !rateLimited;
-        const status: AgentRunRecord["status"] = handle.cancelled ? "cancelled" : succeeded ? "succeeded" : "failed";
-
-        handle.status = status;
-        handle.endedAt = endedAt;
-        handle.exitCode = exitCode;
-        handle.durationMs = durationMs;
-
-        const errorSummary =
-          status === "succeeded"
-            ? undefined
-            : handle.cancelled
-              ? "已手动停止"
-              : timedOut
-                ? "运行超时"
-                : rateLimited
-                  ? "触发模型限流（429）"
-                  : spawnErrorMsg || driverResult.errorMessage || `进程异常退出（code ${exitCode ?? "?"}）`;
-
-        const costSummary = computeRunCost(authoritativeUsage, modelSpec, billingMode, quotaPool);
-
-        traceCollector.append({
-          type: "run.end",
-          status,
-          exitCode,
-          durationMs,
-          ...(authoritativeTurnsCount !== undefined ? { turnsCount: authoritativeTurnsCount } : {}),
-          ...(authoritativeUsage ? { usage: authoritativeUsage } : {}),
-          ...(costSummary ? { cost: costSummary } : {}),
-          ...(errorSummary ? { errorSummary } : {}),
-        });
-        traceCollector.flushSync();
-        atomicWriteFile(logPath, sanitizeOutput(handle.rawLog, MAX_RUN_LOG_BYTES).text);
-
-        recordModelRunOutcome({
-          harness: target.harness,
-          model: target.model,
-          action: opts.action,
-          status,
-          durationMs,
-          quotaPool,
-          rateLimited,
-          timedOut,
-          ...(rateLimited ? { cooldownMs: 5 * 60_000 } : {}),
-          ...(authoritativeUsage ? { tokens: authoritativeUsage.totalTokens, cacheReadTokens: authoritativeUsage.cacheReadTokens } : {}),
-          ...(costSummary ? { apiCostUsd: costSummary.apiCostUsd, equivalentCostUsd: costSummary.equivalentCostUsd } : {}),
-        });
+        const effectiveHandoffMode: RunHandoffMode =
+          canResume && driverResult.resumed === false ? "fresh_handoff" : handoffMode;
 
         const taskKey = this.taskKey(base, opts.taskId);
-        this.pipelineBusyTasks.add(taskKey);
+        this.addPipelineBusy(taskKey, runId);
         try {
           // Clear active task lock before potential continuation.
           if (this.activeRunByTask.get(taskKey) === runId) {
@@ -1472,21 +1537,94 @@ export class HubExecutor {
           let codeChanged = false;
           let wipCommitHash: string | undefined;
           let afterCodeTreeHash: string | null = codeTreeBefore;
-          if (succeeded && isCodingRun) {
+          let afterHead: string | null = headBefore;
+          let afterWorkspace: WorkspaceSignalSummary | undefined = workspaceBefore;
+          const baseSucceeded = !handle.cancelled && !timedOut && !spawnErrorMsg && exitCode === 0 && !rateLimited;
+          if (baseSucceeded && isCodingRun) {
             this.setPipelinePhase(base, opts.taskId, runId, "wip");
           }
           if (isCodingRun) {
             const insp = await inspectTaskWorktree(base, opts.taskId, { syncIndex: true });
             afterCodeTreeHash = insp.codeTreeHash;
+            afterHead = insp.head;
+            afterWorkspace = {
+              branch: insp.branch,
+              baseBranch: task.worktree.baseBranch,
+              diffStats: insp.diffStats,
+              changedFiles: insp.changedFiles,
+              codeTreeHash: insp.codeTreeHash,
+            };
             codeChanged = Boolean(afterCodeTreeHash && afterCodeTreeHash !== codeTreeBefore);
             if (insp.dirty) {
               const wip = await commitTaskWipCheckpoint(base, opts.taskId, opts.action);
               if (wip.committed) {
                 codeChanged = true;
                 wipCommitHash = wip.commitHash;
+                afterHead = wip.commitHash ?? afterHead;
               }
             }
           }
+
+          // Degraded empty-completion guard (excludes Plan runs which may legitimately write plan.md only).
+          const rawReplyText = replyParts.join("\n\n").trim() || session.readReplyTail().trim();
+          const preMetrics = traceCollector.snapshotMetrics(endedAt);
+          const preUsage = authoritativeUsage ?? preMetrics.usage;
+          const prePeakCtx = preMetrics.peakContextTokens ?? preUsage?.inputTokens ?? 0;
+          const preCtxWin = preMetrics.contextWindow ?? modelSpec.contextWindow;
+          const degradedEmptyReply = Boolean(
+            baseSucceeded &&
+              isCodingRun &&
+              !codeChanged &&
+              rawReplyText === "" &&
+              (preMetrics.toolCallsCount ?? 0) === 0 &&
+              ((preUsage && preUsage.outputTokens <= 8 && (preUsage.inputTokens > 0 || prePeakCtx > 0)) ||
+                (preCtxWin && prePeakCtx >= preCtxWin * 0.85)),
+          );
+          const succeeded = baseSucceeded && !degradedEmptyReply;
+          const status: AgentRunRecord["status"] = handle.cancelled ? "cancelled" : succeeded ? "succeeded" : "failed";
+
+          handle.status = status;
+          handle.endedAt = endedAt;
+          handle.exitCode = exitCode;
+          handle.durationMs = durationMs;
+
+          const errorSummary =
+            status === "succeeded"
+              ? undefined
+              : handle.cancelled
+                ? "已手动停止"
+                : timedOut
+                  ? "运行超时"
+                  : rateLimited
+                    ? "触发模型限流（429）"
+                    : degradedEmptyReply
+                      ? `模型返回空响应（输入 ${preUsage?.inputTokens ?? prePeakCtx} / 输出 ${preUsage?.outputTokens ?? 0} tokens），疑似触及上下文窗口上限，建议执行 /compact 后重试`
+                      : spawnErrorMsg || driverResult.errorMessage || `进程异常退出（code ${exitCode ?? "?"}）`;
+
+          const traceFinal = traceCollector.finalizeRun({
+            status,
+            exitCode,
+            durationMs,
+            codeChanged,
+            errorSummary,
+          });
+          const effectiveUsage = authoritativeUsage ?? traceFinal.usage;
+          const costSummary = computeRunCost(effectiveUsage, modelSpec, billingMode, quotaPool);
+          atomicWriteFile(logPath, sanitizeOutput(handle.rawLog, MAX_RUN_LOG_BYTES).text);
+
+          recordModelRunOutcome({
+            harness: target.harness,
+            model: target.model,
+            action: opts.action,
+            status,
+            durationMs,
+            quotaPool,
+            rateLimited,
+            timedOut,
+            ...(rateLimited ? { cooldownMs: 5 * 60_000 } : {}),
+            ...(effectiveUsage ? { tokens: effectiveUsage.totalTokens, cacheReadTokens: effectiveUsage.cacheReadTokens } : {}),
+            ...(costSummary ? { apiCostUsd: costSummary.apiCostUsd, equivalentCostUsd: costSummary.equivalentCostUsd } : {}),
+          });
 
           // Establish the post-run phase before run.ended so the UI never falls back to idle
           // between the main run card disappearing and Checks starting.
@@ -1502,6 +1640,7 @@ export class HubExecutor {
 
           const finalRecord: AgentRunRecord = {
             ...initialRunRecord,
+            handoffMode: effectiveHandoffMode,
             status,
             endedAt,
             exitCode,
@@ -1511,9 +1650,23 @@ export class HubExecutor {
             ...(capturedSessionId ? { nativeSessionId: capturedSessionId } : {}),
             ...(rateLimited ? { rateLimited: true } : {}),
             ...(errorSummary ? { errorSummary } : {}),
-            ...(authoritativeUsage ? { usage: authoritativeUsage, usageSource: "reported" } : {}),
+            ...(effectiveUsage ? { usage: effectiveUsage, usageSource: "reported" } : {}),
             ...(costSummary ? { cost: costSummary } : {}),
-            ...(authoritativeTurnsCount !== undefined ? { turnsCount: authoritativeTurnsCount } : {}),
+            ...(authoritativeTurnsCount !== undefined
+              ? { turnsCount: authoritativeTurnsCount }
+              : traceFinal.turnsCount !== undefined
+                ? { turnsCount: traceFinal.turnsCount }
+                : {}),
+            ...(traceFinal.toolCallsCount !== undefined ? { toolCallsCount: traceFinal.toolCallsCount } : {}),
+            ...(traceFinal.toolErrorCount !== undefined ? { toolErrorCount: traceFinal.toolErrorCount } : {}),
+            ...(traceFinal.compactionCount !== undefined ? { compactionCount: traceFinal.compactionCount } : {}),
+            ...(traceFinal.peakContextTokens !== undefined ? { peakContextTokens: traceFinal.peakContextTokens } : {}),
+            ...(traceFinal.contextWindow !== undefined ? { contextWindow: traceFinal.contextWindow } : {}),
+            llmDurationMs: traceFinal.llmDurationMs,
+            toolDurationMs: traceFinal.toolDurationMs,
+            ...(traceFinal.ttftMs !== undefined ? { ttftMs: traceFinal.ttftMs } : {}),
+            ...(traceFinal.traceTruncated ? { traceTruncated: true } : {}),
+            ...(traceFinal.healthWarnings ? { healthWarnings: traceFinal.healthWarnings } : {}),
             codeChanged,
             ...(wipCommitHash ? { wipCommitHash } : {}),
           };
@@ -1543,15 +1696,37 @@ export class HubExecutor {
             } catch (err) {
               // The summary deadline can expire while preparing the successor.
               if (!opts.summarySignal?.aborted || err !== opts.summarySignal.reason) throw err;
-              this.pipelineBusyTasks.delete(taskKey);
+              this.removePipelineBusy(taskKey, runId);
               await this.drainNextQueuedTurn(base, opts.taskId);
             }
             return;
           }
 
+          // Headless CLI expired-session single-hop recovery: invalidate dead cursor and re-run with fresh_handoff.
+          if (
+            driver.id === "headless_cli" &&
+            canResume &&
+            !handle.cancelled &&
+            !succeeded &&
+            !codeChanged &&
+            !opts.retriedExpiredSession &&
+            isSessionExpiredError(handle.rawLog, exitCode)
+          ) {
+            await markTaskProviderSessionUnhealthy(base, opts.taskId, bucketKey);
+            this.clearPipelinePhase(base, opts.taskId, runId);
+            this.emit({ type: "run.ended", root: base, taskId: opts.taskId, run: finalRecord });
+            await this.startRunInternal({
+              ...opts,
+              runnerOverride: target,
+              forceFreshHandoff: true,
+              retriedExpiredSession: true,
+              parentRunId: runId,
+            });
+            return;
+          }
+
           const finalReply =
-            replyParts.join("\n\n").trim() ||
-            session.readReplyTail().trim() ||
+            rawReplyText ||
             (succeeded ? "已完成本轮处理。" : errorSummary || "执行失败。");
           const stepsSummary = summarizeTraceSteps(handle.traceEvents);
 
@@ -1616,11 +1791,12 @@ export class HubExecutor {
             latestMessageId = message.id;
           }
 
-          // Persist WB-26 provider session cursor on success. Summarize runs must not
-          // move the provider cursor nor leave an attention warning on failure.
+          // Persist WB-26 provider session cursor with 4 continuity watermarks on success.
+          // Summarize runs must not move the provider cursor nor leave an attention warning on failure.
           if (opts.action === "summarize") {
             // Intentionally skipped: one-shot runs have no conversation to sync.
           } else if (succeeded && capturedSessionId) {
+            const finalPlanHash = computePlanHash(readTaskPlanMarkdown(base, opts.taskId));
             await updateTaskProviderSession(base, opts.taskId, bucketKey, {
               harness: target.harness,
               model: target.model,
@@ -1631,6 +1807,10 @@ export class HubExecutor {
               lastDispatchId: runId,
               dispatchSeq,
               healthy: true,
+              lastSyncedPlanHash: finalPlanHash,
+              lastSyncedCodeTreeHash: afterCodeTreeHash,
+              lastSyncedHead: afterHead,
+              lastSyncedMode: opts.action === "plan" ? "plan" : "auto",
             });
           } else if (!succeeded && !handle.cancelled) {
             const failReason = errorSummary || "运行失败";
@@ -1648,6 +1828,23 @@ export class HubExecutor {
               body: failReason,
               at: Date.now(),
             });
+          }
+
+          // Refresh deterministic living handoff archive after every non-summarize run.
+          if (opts.action !== "summarize") {
+            try {
+              const latestTaskForHandoff = readTaskState(base, opts.taskId);
+              atomicWriteFile(
+                taskHandoffPath(base, opts.taskId),
+                buildLivingHandoffMarkdown({
+                  projectRoot: base,
+                  task: latestTaskForHandoff,
+                  workspace: afterWorkspace,
+                }),
+              );
+            } catch {
+              // Living handoff archive write is best-effort.
+            }
           }
 
           this.emit({ type: "run.ended", root: base, taskId: opts.taskId, run: finalRecord });
@@ -1737,12 +1934,12 @@ export class HubExecutor {
 
           // Finally, automatically dequeue and execute the next queued turn if present.
           if (!handle.cancelled) {
-            this.pipelineBusyTasks.delete(taskKey);
+            this.removePipelineBusy(taskKey, runId);
             await this.drainNextQueuedTurn(base, opts.taskId);
             return;
           }
         } finally {
-          this.pipelineBusyTasks.delete(taskKey);
+          this.removePipelineBusy(taskKey, runId);
           // Cleared after any successor run.started (review/heal/fallback/drained turn),
           // so the successor card takes over before the phase label disappears.
           this.clearPipelinePhase(base, opts.taskId, runId);
@@ -1759,7 +1956,7 @@ export class HubExecutor {
         if (this.activeRunByTask.get(activeKey) === runId) {
           this.activeRunByTask.delete(activeKey);
         }
-        this.pipelineBusyTasks.delete(activeKey);
+        this.removePipelineBusy(activeKey, runId);
         this.clearPipelinePhase(base, opts.taskId, runId);
         handle.status = "failed";
         handle.endedAt = Date.now();
