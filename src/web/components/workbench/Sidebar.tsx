@@ -17,6 +17,7 @@ import {
   RotateCcw,
   Search,
   Settings,
+  SquarePen,
   Sun,
   Trash2,
   X,
@@ -25,6 +26,12 @@ import type { TaskDerivedStatus, TaskSummary } from "../../../core/types.ts";
 import { api, type HubProjectSummary } from "../../api.ts";
 import { ApiError } from "../../api_error.ts";
 import { getBrowserNotificationPermission } from "../../lib/desktopNotifications.ts";
+import {
+  focusComposerInput,
+  formatQuickNewTaskTooltip,
+  getQuickNewTaskShortcutHint,
+  resolveQuickNewTaskTarget,
+} from "../../lib/quickNewTask.ts";
 import { invalidateProjectTasks, queryClient, qk, useHubStateQuery, useProjectQuery, useTasksQuery, useWorktreeOverlapsQuery } from "../../queries.ts";
 import { useUiStore, type TaskListFilter } from "../../stores/uiStore.ts";
 import { BrandMark } from "../BrandMark.tsx";
@@ -245,7 +252,12 @@ function ProjectTaskRows({
             key={task.id}
             data-testid={`sidebar-task-${task.id}`}
             title={`${task.title}${task.branch ? ` · ${task.branch}` : ""} · ${formatRelative(task.updatedAt)}`}
-            onClick={() => selectTask(task.id, projectId)}
+            onClick={() => {
+              if (projectId && projectId !== activeProjectId) {
+                void api.activateHubProject(projectId).catch(() => {});
+              }
+              selectTask(task.id, projectId);
+            }}
             className={`group flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-[13px] transition-colors ${
               isSelected
                 ? "bg-accent font-medium text-foreground"
@@ -344,6 +356,7 @@ export function Sidebar() {
   const sidebarToggleFocus = useUiStore((s) => s.sidebarToggleFocus);
   const consumeSidebarToggleFocus = useUiStore((s) => s.consumeSidebarToggleFocus);
   const activeProjectId = useUiStore((s) => s.activeProjectId);
+  const selectedTaskId = useUiStore((s) => s.selectedTaskId);
   const taskFilter = useUiStore((s) => s.taskFilter);
   const searchQuery = useUiStore((s) => s.searchQuery);
   const selectTask = useUiStore((s) => s.selectTask);
@@ -368,6 +381,20 @@ export function Sidebar() {
     collapseButtonRef.current?.focus();
     consumeSidebarToggleFocus();
   }, [sidebarToggleFocus, consumeSidebarToggleFocus]);
+
+  const quickTarget = resolveQuickNewTaskTarget(hub, activeProjectId);
+  const quickShortcutHint = getQuickNewTaskShortcutHint();
+  const quickNewTaskTooltip = formatQuickNewTaskTooltip(quickTarget, quickShortcutHint);
+  const isNewTaskCanvasActive = selectedTaskId === null && !quickTarget.disabled;
+
+  const handleQuickNewTask = () => {
+    if (quickTarget.disabled) return;
+    if (hub?.hubMode && quickTarget.projectId && quickTarget.projectId !== hub.activeProjectId) {
+      void api.activateHubProject(quickTarget.projectId).catch(() => {});
+    }
+    selectTask(null, quickTarget.projectId);
+    focusComposerInput();
+  };
 
   const projects: Array<{ id: string | null; name: string; root: string; runningCount: number; initialized: boolean }> =
     hub?.hubMode
@@ -459,8 +486,32 @@ export function Sidebar() {
         </Button>
       </div>
 
-      {/* Search & Filter (coss InputGroup + SegmentedControl) */}
+      {/* Quick New Task, Search & Filter (coss Button + InputGroup + SegmentedControl) */}
       <div className="flex flex-col gap-2 px-2.5 py-2.5">
+        <Button
+          size="sm"
+          variant={isNewTaskCanvasActive ? "secondary" : "outline"}
+          disabled={quickTarget.disabled}
+          title={quickNewTaskTooltip}
+          aria-label={quickTarget.projectName ? `新建任务（${quickTarget.projectName}）` : "新建任务"}
+          data-testid="sidebar-new-task-btn"
+          onClick={handleQuickNewTask}
+          className="w-full justify-between px-2.5 text-xs font-medium"
+        >
+          <span className="flex min-w-0 items-center gap-1.5">
+            <SquarePen className="size-3.5 shrink-0" />
+            <span>新建任务</span>
+          </span>
+          {quickTarget.isMultiProject && quickTarget.projectName && (
+            <span
+              data-testid="sidebar-new-task-project"
+              className="max-w-[120px] truncate font-normal text-muted-foreground"
+            >
+              {quickTarget.projectName}
+            </span>
+          )}
+        </Button>
+
         <div className="flex items-center gap-1.5">
           <InputGroup className="flex-1">
             <InputGroupAddon align="inline-start">
@@ -634,6 +685,7 @@ export function Sidebar() {
                             await api.activateHubProject(proj.id).catch(() => {});
                           }
                           selectTask(null, proj.id);
+                          focusComposerInput();
                         }}
                       >
                         <Plus className="size-3.5" />

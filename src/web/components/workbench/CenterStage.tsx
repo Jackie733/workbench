@@ -6,13 +6,20 @@ import {
   GitBranch,
   PanelLeft,
   PanelRight,
+  SquarePen,
   XCircle,
 } from "lucide-react";
 import type { ReviewFinding } from "../../../core/types.ts";
 import { api } from "../../api.ts";
 import { adoptPlanFallbackRun, evaluatePlanAutoOpen, type PendingPlanRun } from "../../lib/planAutoOpen.ts";
+import {
+  focusComposerInput,
+  formatQuickNewTaskTooltip,
+  getQuickNewTaskShortcutHint,
+  resolveQuickNewTaskTarget,
+} from "../../lib/quickNewTask.ts";
 import { formatReviewFixPrompt } from "../../lib/reviewFixPrompt.ts";
-import { invalidateProjectTasks, useTaskDetailQuery } from "../../queries.ts";
+import { invalidateProjectTasks, useHubStateQuery, useTaskDetailQuery } from "../../queries.ts";
 import { usePlanAutoOpenStore } from "../../stores/planAutoOpenStore.ts";
 import { pipelinePhaseKey, useStreamStore } from "../../stores/streamStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
@@ -84,6 +91,19 @@ export function CenterStage({ delivery }: { delivery: WorkspaceDeliveryControlle
   const showRightPanelTab = useUiStore((s) => s.showRightPanelTab);
   const selectTask = useUiStore((s) => s.selectTask);
   const showToast = useUiStore((s) => s.showToast);
+
+  const { data: hub } = useHubStateQuery();
+  const quickTarget = resolveQuickNewTaskTarget(hub, activeProjectId);
+  const quickNewTaskTooltip = formatQuickNewTaskTooltip(quickTarget, getQuickNewTaskShortcutHint());
+
+  const handleQuickNewTask = () => {
+    if (quickTarget.disabled) return;
+    if (hub?.hubMode && quickTarget.projectId && quickTarget.projectId !== hub.activeProjectId) {
+      void api.activateHubProject(quickTarget.projectId).catch(() => {});
+    }
+    selectTask(null, quickTarget.projectId);
+    focusComposerInput();
+  };
 
   const {
     data: taskData,
@@ -283,19 +303,32 @@ export function CenterStage({ delivery }: { delivery: WorkspaceDeliveryControlle
       <header className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-border/70 px-3 sm:px-4">
         <div className="flex min-w-0 items-center gap-2">
           {!sidebarOpen && (
-            <Button
-              ref={expandButtonRef}
-              size="icon-xs"
-              variant="ghost"
-              title="展开侧边栏"
-              aria-label="展开侧边栏"
-              aria-controls="wb-sidebar"
-              aria-expanded={sidebarOpen}
-              data-testid="sidebar-expand-btn"
-              onClick={() => setSidebarOpen(true)}
-            >
-              <PanelLeft className="size-4" />
-            </Button>
+            <div className="flex shrink-0 items-center gap-1">
+              <Button
+                ref={expandButtonRef}
+                size="icon-xs"
+                variant="ghost"
+                title="展开侧边栏"
+                aria-label="展开侧边栏"
+                aria-controls="wb-sidebar"
+                aria-expanded={sidebarOpen}
+                data-testid="sidebar-expand-btn"
+                onClick={() => setSidebarOpen(true)}
+              >
+                <PanelLeft className="size-4" />
+              </Button>
+              <Button
+                size="icon-xs"
+                variant={selectedTaskId === null && !quickTarget.disabled ? "secondary" : "ghost"}
+                disabled={quickTarget.disabled}
+                title={quickNewTaskTooltip}
+                aria-label={quickTarget.projectName ? `新建任务（${quickTarget.projectName}）` : "新建任务"}
+                data-testid="header-new-task-btn"
+                onClick={handleQuickNewTask}
+              >
+                <SquarePen className="size-4" />
+              </Button>
+            </div>
           )}
           {detail ? (
             editingTitle ? (

@@ -1066,4 +1066,123 @@ describe("Workbench v7 Browser E2E — Workspace Core & Settings", () => {
       await browser.close();
     }
   }, 60_000);
+
+  runTest("quick new task button in sidebar, collapsed header, and Mod+Shift+O default to the last selected project", async () => {
+    const alphaRepo = makeTempGitRepo();
+    const betaRepo = makeSiblingGitRepo(alphaRepo, "beta");
+    await initProject(alphaRepo, { name: "Alpha" });
+    await initProject(betaRepo, { name: "Beta" });
+    registerHubProject(alphaRepo);
+    registerHubProject(betaRepo, { activate: false });
+
+    const taskAlpha = await createTask(alphaRepo, { title: "Alpha Existing Task" });
+    await appendTaskMessage(alphaRepo, taskAlpha.id, { role: "user", text: "alpha message" });
+    const taskBeta = await createTask(betaRepo, { title: "Beta Existing Task" });
+    await appendTaskMessage(betaRepo, taskBeta.id, { role: "user", text: "beta message" });
+
+    const server = await startWorkbenchServer({
+      root: alphaRepo,
+      port: 0,
+      hubMode: true,
+      writeDiscovery: false,
+      executor: new HubExecutor({ initialHarnesses: [] }),
+    });
+    handles.push(server);
+
+    const puppeteer = (await import(browserEnv!.puppeteerPath)).default;
+    const browser = await puppeteer.launch({
+      executablePath: browserEnv!.chromePath,
+      headless: browserEnv!.headless,
+      args: ["--no-sandbox", "--disable-setuid-sandbox"],
+    });
+    const pageErrors: string[] = [];
+    const page: Page = await browser.newPage();
+
+    try {
+      await page.setViewport({ width: 1360, height: 860 });
+      page.on("pageerror", (err) => {
+        pageErrors.push(err instanceof Error ? err.message : String(err));
+      });
+
+      await page.goto(server.url, { waitUntil: "networkidle0" });
+      await page.waitForSelector('[data-testid="sidebar-new-task-btn"]', { timeout: 10_000 });
+      await page.waitForSelector(`[data-testid="sidebar-task-${taskAlpha.id}"]`, { timeout: 10_000 });
+      await page.waitForSelector(`[data-testid="sidebar-task-${taskBeta.id}"]`, { timeout: 10_000 });
+
+      // Initially targets the active Hub project (Alpha) and header quick button is hidden while sidebar is open.
+      expect(await page.$('[data-testid="header-new-task-btn"]')).toBeNull();
+      expect(
+        await page.$eval('[data-testid="sidebar-new-task-project"]', (el) => el.textContent?.trim()),
+      ).toBe("Alpha");
+
+      // Select Beta's task, then use sidebar quick button -> creates blank canvas targeting Beta and focuses composer.
+      await page.click(`[data-testid="sidebar-task-${taskBeta.id}"]`);
+      await page.waitForFunction(
+        () => document.querySelector('[data-testid="sidebar-new-task-project"]')?.textContent?.trim() === "Beta",
+        { timeout: 5_000 },
+      );
+      await page.click('[data-testid="sidebar-new-task-btn"]');
+      await page.waitForSelector('[data-testid="new-task-canvas"]', { timeout: 5_000 });
+      await page.waitForFunction(
+        () => document.querySelector('[data-testid="composer-project-btn"]')?.textContent?.includes("Beta"),
+        { timeout: 5_000 },
+      );
+      await page.waitForFunction(() => document.activeElement?.id === "wb-composer-input", { timeout: 5_000 });
+
+      // Select Alpha's task, collapse sidebar -> header quick button appears with Alpha tooltip and launches Alpha canvas.
+      await page.click(`[data-testid="sidebar-task-${taskAlpha.id}"]`);
+      await page.waitForFunction(
+        () => document.querySelector('[data-testid="new-task-canvas"]') === null,
+        { timeout: 5_000 },
+      );
+      await page.click('[data-testid="sidebar-collapse-btn"]');
+      await waitForPanelWidth(page, "wb-sidebar", 0);
+      await page.waitForSelector('[data-testid="header-new-task-btn"]', { visible: true, timeout: 5_000 });
+      const headerTooltip = await page.$eval('[data-testid="header-new-task-btn"]', (el) => el.getAttribute("title"));
+      expect(headerTooltip).toContain("Alpha");
+
+      await page.click('[data-testid="header-new-task-btn"]');
+      await page.waitForSelector('[data-testid="new-task-canvas"]', { timeout: 5_000 });
+      await page.waitForFunction(
+        () => document.querySelector('[data-testid="composer-project-btn"]')?.textContent?.includes("Alpha"),
+        { timeout: 5_000 },
+      );
+      await page.waitForFunction(() => document.activeElement?.id === "wb-composer-input", { timeout: 5_000 });
+      // Stays visible on the blank canvas so the header never shifts; clicking again keeps composer focused.
+      expect(await page.$('[data-testid="header-new-task-btn"]')).not.toBeNull();
+      await page.click('[data-testid="header-new-task-btn"]');
+      await page.waitForFunction(() => document.activeElement?.id === "wb-composer-input", { timeout: 5_000 });
+
+      // Reopen sidebar, select Beta's task, collapse sidebar, and trigger Ctrl+Shift+O shortcut.
+      await page.click('[data-testid="sidebar-expand-btn"]');
+      await page.waitForFunction(
+        () => (document.getElementById("wb-sidebar")?.getBoundingClientRect().width ?? 0) > 200,
+        { timeout: 5_000 },
+      );
+      await page.click(`[data-testid="sidebar-task-${taskBeta.id}"]`);
+      await page.waitForFunction(
+        () => document.querySelector('[data-testid="new-task-canvas"]') === null,
+        { timeout: 5_000 },
+      );
+      await page.click('[data-testid="sidebar-collapse-btn"]');
+      await waitForPanelWidth(page, "wb-sidebar", 0);
+
+      await page.keyboard.down("Control");
+      await page.keyboard.down("Shift");
+      await page.keyboard.press("KeyO");
+      await page.keyboard.up("Shift");
+      await page.keyboard.up("Control");
+
+      await page.waitForSelector('[data-testid="new-task-canvas"]', { timeout: 5_000 });
+      await page.waitForFunction(
+        () => document.querySelector('[data-testid="composer-project-btn"]')?.textContent?.includes("Beta"),
+        { timeout: 5_000 },
+      );
+      await page.waitForFunction(() => document.activeElement?.id === "wb-composer-input", { timeout: 5_000 });
+
+      expect(pageErrors).toEqual([]);
+    } finally {
+      await browser.close();
+    }
+  }, 60_000);
 });

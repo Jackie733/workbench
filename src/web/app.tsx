@@ -15,6 +15,11 @@ import { GlobalSettingsModal } from "./components/workbench/GlobalSettingsModal.
 import { AddProjectModal, ProjectSettingsModal } from "./components/workbench/Modals.tsx";
 import { Sidebar } from "./components/workbench/Sidebar.tsx";
 import { WorkbenchWorkspace } from "./components/workbench/WorkbenchWorkspace.tsx";
+import {
+  focusComposerInput,
+  isQuickNewTaskShortcut,
+  resolveQuickNewTaskTarget,
+} from "./lib/quickNewTask.ts";
 import { readCurrentTaskRoute } from "./lib/taskRoute.ts";
 import { connectWorkbenchWs, queryClient, useAuthQuery, useHubStateQuery } from "./queries.ts";
 import { useUiStore } from "./stores/uiStore.ts";
@@ -175,6 +180,26 @@ function WorkbenchShell() {
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
   }, []);
+
+  useEffect(() => {
+    if (!authed) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!isQuickNewTaskShortcut(event)) return;
+      const ui = useUiStore.getState();
+      if (ui.globalSettingsOpen || ui.settingsOpen || ui.addProjectOpen) return;
+      if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return;
+      const target = resolveQuickNewTaskTarget(hub, ui.activeProjectId);
+      if (target.disabled) return;
+      event.preventDefault();
+      if (hub?.hubMode && target.projectId && target.projectId !== hub.activeProjectId) {
+        void api.activateHubProject(target.projectId).catch(() => {});
+      }
+      ui.selectTask(null, target.projectId);
+      focusComposerInput();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [authed, hub]);
 
   useEffect(() => {
     if (!hub) return;
