@@ -466,6 +466,7 @@ export function CenterStage({ delivery }: { delivery: WorkspaceDeliveryControlle
           <Composer
             projectId={activeProjectId}
             taskId={selectedTaskId}
+            worktreePath={detail?.state.worktree.path ?? null}
             planMarkdown={detail ? detail.planMarkdown : undefined}
             taskRuns={detail?.state.runs ?? []}
             taskClosed={detail?.state.status === "closed"}

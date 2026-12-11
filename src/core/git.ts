@@ -18,6 +18,7 @@ export {
 } from "./git/commits.ts";
 export {
   getGitRemoteUrl,
+  readCurrentGitBranch,
   resolveDefaultBaseBranch,
   createFeatureBranchAtHead,
   pushBranchToRemote,

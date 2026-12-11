@@ -116,6 +116,32 @@ describe("Workbench v7 Browser E2E — Workspace Core & Settings", () => {
       expect(await page.$eval("#wb-right-panel", (panel) => [panel.hasAttribute("inert"), panel.getBoundingClientRect().width]))
         .toEqual([true, 0]);
 
+      // Composer shows current project/directory and toggles worktree between "Worktree" and the main branch name.
+      await page.waitForSelector('[data-testid="composer-project-indicator"]');
+      const projectIndicator = await page.$eval('[data-testid="composer-project-indicator"]', (el: Element) => ({
+        text: el.textContent?.trim() ?? "",
+        title: el.getAttribute("title") ?? "",
+      }));
+      expect(projectIndicator.text).toBe("V7Demo");
+      expect(projectIndicator.title).toContain(repoRoot);
+
+      const worktreeToggleSelector = '[data-testid="composer-worktree-toggle"]';
+      await page.waitForSelector(worktreeToggleSelector);
+      expect(await page.$eval(worktreeToggleSelector, (el: Element) => el.textContent?.trim() ?? "")).toBe("Worktree");
+      await page.click(worktreeToggleSelector);
+      await page.waitForFunction(
+        (sel: string) => (document.querySelector(sel)?.textContent?.trim() ?? "") === "main",
+        {},
+        worktreeToggleSelector,
+      );
+      expect(await page.$eval(worktreeToggleSelector, (el: Element) => el.textContent?.trim() ?? "")).toBe("main");
+      await page.click(worktreeToggleSelector);
+      await page.waitForFunction(
+        (sel: string) => (document.querySelector(sel)?.textContent?.trim() ?? "") === "Worktree",
+        {},
+        worktreeToggleSelector,
+      );
+
       // 2. Test slash command autocomplete menu
       await page.click('[data-testid="composer-input"]');
       await page.type('[data-testid="composer-input"]', "/rev");
@@ -149,6 +175,13 @@ describe("Workbench v7 Browser E2E — Workspace Core & Settings", () => {
       // Compact folded step summary line should appear!
       const feedText = await page.$eval('[data-testid="message-feed"]', (el: Element) => el.textContent ?? "");
       expect(feedText).toContain("编辑 hello.ts");
+      const taskProjectIndicator = await page.$eval('[data-testid="composer-project-indicator"]', (el: Element) => ({
+        text: el.textContent?.trim() ?? "",
+        title: el.getAttribute("title") ?? "",
+      }));
+      expect(taskProjectIndicator.text).toBe("V7Demo");
+      expect(taskProjectIndicator.title).toContain(repoRoot);
+      expect(taskProjectIndicator.title).toContain(editedWorktree);
 
       // Existing tasks can still reference Worktree files from the keyboard, without a toolbar button.
       expect(await page.$('[data-testid="wb-composer"] button[title="引用 Worktree 文件 (@)"]')).toBeNull();
@@ -787,9 +820,29 @@ describe("Workbench v7 Browser E2E — Workspace Core & Settings", () => {
         pageErrors.push(err instanceof Error ? err.message : String(err));
       });
 
-      // 1. Open root URL -> blank canvas on default project A.
+      // 1. Open root URL -> blank canvas on default project A; Composer exposes multi-project switcher.
       await page.goto(server.url, { waitUntil: "networkidle0" });
       await page.waitForSelector('[data-testid="new-task-canvas"]');
+      await page.waitForSelector('[data-testid="composer-project-btn"]');
+      expect(await page.$eval('[data-testid="composer-project-btn"]', (el: Element) => el.textContent?.trim() ?? "")).toContain("Reload Alpha");
+      await page.click('[data-testid="composer-project-btn"]');
+      await page.waitForSelector(`[data-testid="composer-project-option-${projectB.id}"]`);
+      expect(
+        await page.$eval(`[data-testid="composer-project-option-${projectB.id}"]`, (el: Element) => el.textContent ?? ""),
+      ).toContain(repoB);
+      await page.click(`[data-testid="composer-project-option-${projectB.id}"]`);
+      await page.waitForFunction(
+        () => (document.querySelector('[data-testid="composer-project-btn"]')?.textContent ?? "").includes("Reload Beta"),
+        { timeout: 10_000 },
+      );
+      expect(new URL(page.url()).searchParams.get("project")).toBe(projectB.id);
+      await page.click('[data-testid="composer-project-btn"]');
+      await page.waitForSelector(`[data-testid="composer-project-option-${projectA.id}"]`);
+      await page.click(`[data-testid="composer-project-option-${projectA.id}"]`);
+      await page.waitForFunction(
+        () => (document.querySelector('[data-testid="composer-project-btn"]')?.textContent ?? "").includes("Reload Alpha"),
+        { timeout: 10_000 },
+      );
 
       // 2. Select task in non-default project B -> URL tracks both project and task.
       await page.waitForSelector(`[data-testid="sidebar-task-${taskB.id}"]`, { timeout: 10_000 });
@@ -798,6 +851,7 @@ describe("Workbench v7 Browser E2E — Workspace Core & Settings", () => {
         () => (document.querySelector('[data-testid="message-feed"]')?.textContent ?? "").includes("Beta 助手回复内容"),
         { timeout: 10_000 },
       );
+      expect(await page.$eval('[data-testid="composer-project-indicator"]', (el: Element) => el.textContent?.trim() ?? "")).toBe("Reload Beta");
       const urlBeforeReload = new URL(page.url());
       expect(urlBeforeReload.searchParams.get("project")).toBe(projectB.id);
       expect(urlBeforeReload.searchParams.get("task")).toBe(taskB.id);

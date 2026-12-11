@@ -85,6 +85,8 @@ export interface ProjectStatusResponse {
   initialized: boolean;
   root: string;
   project: ProjectMetadata | null;
+  currentBranch?: string | null;
+  defaultBranch?: string | null;
   skills: DiscoveredSkill[];
   activeRuns: LiveRunInfo[];
   pendingElicitations: PendingElicitationItem[];

@@ -19,6 +19,26 @@ export async function getGitRemoteUrl(root: string, remote = "origin"): Promise<
   }
 }
 
+/** Reads the currently checked-out branch name in root (including unborn repos), or null if detached or non-Git. */
+export async function readCurrentGitBranch(root: string): Promise<string | null> {
+  const base = canonicalRoot(root);
+  try {
+    const sym = await execGit(base, ["symbolic-ref", "--short", "HEAD"]);
+    if (sym.code === 0) {
+      const name = sym.stdout.toString("utf8").trim();
+      if (name) return name;
+    }
+    const cur = await execGit(base, ["rev-parse", "--abbrev-ref", "HEAD"]);
+    if (cur.code === 0) {
+      const name = cur.stdout.toString("utf8").trim();
+      if (name && name !== "HEAD") return name;
+    }
+  } catch {
+    // Ignore git inspection failures.
+  }
+  return null;
+}
+
 /** Resolves the repository's default base branch from origin/HEAD or common branch names. */
 export async function resolveDefaultBaseBranch(
   root: string,

@@ -266,6 +266,54 @@ describe("Workbench v7 Server Task API", () => {
     expect(disk.automation).toEqual({ autoCheck: true, autoHeal: false });
   });
 
+  test("GET /api/project returns currentBranch and defaultBranch for git repos and null for non-git dirs", async () => {
+    const repoRoot = makeTempGitRepo();
+    await initProject(repoRoot, { name: "BranchDemo" });
+
+    const executor = new HubExecutor({
+      initialHarnesses: [],
+      driverRegistry: new RunDriverRegistry([]),
+    });
+    const server = await startWorkbenchServer({
+      root: repoRoot,
+      port: 0,
+      writeDiscovery: false,
+      hubMode: false,
+      executor,
+    });
+    handles.push(server);
+
+    const resMain = await fetch(`${server.url}/api/project`);
+    expect(resMain.status).toBe(200);
+    const mainPayload = (await resMain.json()) as { currentBranch: string | null; defaultBranch: string | null };
+    expect(mainPayload.currentBranch).toBe("main");
+    expect(mainPayload.defaultBranch).toBe("main");
+
+    execFileSync("git", ["-C", repoRoot, "checkout", "-b", "develop"], { stdio: "ignore" });
+    const resDev = await fetch(`${server.url}/api/project`);
+    expect(resDev.status).toBe(200);
+    const devPayload = (await resDev.json()) as { currentBranch: string | null; defaultBranch: string | null };
+    expect(devPayload.currentBranch).toBe("develop");
+    expect(devPayload.defaultBranch).toBe("main");
+
+    const plainDir = fs.mkdtempSync(path.join(os.tmpdir(), "wb-v7-plain-"));
+    tempDirs.push(plainDir);
+    const plainServer = await startWorkbenchServer({
+      root: plainDir,
+      port: 0,
+      writeDiscovery: false,
+      hubMode: false,
+      executor: new HubExecutor({ initialHarnesses: [], driverRegistry: new RunDriverRegistry([]) }),
+    });
+    handles.push(plainServer);
+
+    const resPlain = await fetch(`${plainServer.url}/api/project`);
+    expect(resPlain.status).toBe(200);
+    const plainPayload = (await resPlain.json()) as { currentBranch: string | null; defaultBranch: string | null };
+    expect(plainPayload.currentBranch).toBeNull();
+    expect(plainPayload.defaultBranch).toBeNull();
+  });
+
   test("deliver/suggest returns deterministic fallback without a usable harness and rejects invalid targets", async () => {
     const repoRoot = makeTempGitRepo();
     await initProject(repoRoot, { name: "Suggest", automation: { autoCheck: false, autoHeal: false } });

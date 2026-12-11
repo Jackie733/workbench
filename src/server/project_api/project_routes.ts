@@ -7,6 +7,7 @@ import {
   updateProjectConfig,
   type WorktreeFileOverlap,
 } from "../../core/engine.ts";
+import { readCurrentGitBranch, resolveDefaultBaseBranch } from "../../core/git.ts";
 import { normalizeOutputLanguage } from "../../core/language.ts";
 import { type PrivacyMode, type ProjectAutomationConfig, type ProjectChecksConfig, type ProjectGitHubConfig, type ProjectGiteeConfig, type ProjectWorktreeConfig } from "../../core/types.ts";
 import { jsonResponse, readBody, type ProjectApiContext } from "./shared.ts";
@@ -25,8 +26,19 @@ export async function handleProjectRoutes(
   if (method === "GET" && pathname === "/api/project") {
     const status = getProjectStatus(base);
     const skills = status.initialized ? discoverProjectSkills(base) : [];
+    const currentBranch = await readCurrentGitBranch(base);
+    const configuredDefaultBranch =
+      status.project?.github?.defaultBaseBranch?.trim() ||
+      status.project?.gitee?.defaultBaseBranch?.trim() ||
+      null;
+    const defaultBranch =
+      configuredDefaultBranch ||
+      (await resolveDefaultBaseBranch(base)) ||
+      currentBranch;
     return jsonResponse({
       ...status,
+      currentBranch,
+      defaultBranch,
       skills,
       activeRuns: ctx.executor.listActiveRuns(base),
       pendingElicitations: ctx.executor.listPendingElicitations(base),

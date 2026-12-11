@@ -2,9 +2,12 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUp,
   Brain,
+  Check,
   ChevronDown,
   CornerDownRight,
   FileCode2,
+  Folder,
+  FolderGit2,
   GitBranch,
   ListPlus,
   Paperclip,
@@ -88,6 +91,7 @@ const CORE_SLASH_COMMANDS: SlashEntry[] = [
 export function Composer({
   projectId,
   taskId,
+  worktreePath = null,
   planMarkdown,
   taskRuns,
   taskClosed,
@@ -98,6 +102,7 @@ export function Composer({
 }: {
   projectId: string | null;
   taskId: string | null;
+  worktreePath?: string | null;
   /**
    * Current plan.md, captured before dispatch as the next Plan run's baseline.
    * `undefined` means the task detail has not loaded yet, so no reliable
@@ -430,6 +435,39 @@ export function Composer({
   });
   const fileMentionHint = taskId ? " · 输入 @ 引用文件" : "";
 
+  const hubProjects = hub?.hubMode ? (hub.projects ?? []) : [];
+  const activeHubProject = hub?.hubMode && projectId
+    ? hubProjects.find((p) => p.id === projectId) ?? null
+    : null;
+  const projectRoot = projectData?.root ?? activeHubProject?.root ?? null;
+  const dirBasename = projectRoot
+    ? (projectRoot.split(/[\\/]/).filter(Boolean).pop() ?? projectRoot)
+    : null;
+  const projectName = activeHubProject?.name || projectData?.project?.name || dirBasename;
+  const mainBranchName = projectData?.currentBranch ?? projectData?.defaultBranch ?? null;
+  const isGitProject = activeHubProject
+    ? activeHubProject.isGitRepo
+    : projectData !== undefined
+      ? Boolean(projectData.currentBranch || projectData.defaultBranch)
+      : true;
+  const ProjectIcon = isGitProject ? FolderGit2 : Folder;
+  const canSwitchProject = !taskId && Boolean(hub?.hubMode) && hubProjects.length > 1;
+  const projectTooltip = [
+    projectName ? `项目：${projectName}` : null,
+    projectRoot ? `目录：${projectRoot}` : null,
+    taskId && worktreePath ? `Worktree：${worktreePath}` : null,
+  ]
+    .filter(Boolean)
+    .join("\n");
+  const nonWorktreeLabel = mainBranchName ?? "主目录";
+  const worktreeToggleTitle = draft.useWorktree
+    ? mainBranchName
+      ? `使用独立 Git Worktree 沙箱（基于 ${mainBranchName}）；点击切换为直接在 ${mainBranchName} 分支运行`
+      : "使用独立 Git Worktree 沙箱；点击切换为直接在项目主目录运行"
+    : mainBranchName
+      ? `直接在项目目录的 ${mainBranchName} 分支运行；点击切换为独立 Git Worktree 沙箱`
+      : "直接在项目主目录运行；点击切换为独立 Git Worktree 沙箱";
+
   return (
     <div className="shrink-0 px-4 pb-4 pt-1 sm:px-8">
       <div className="relative mx-auto w-full max-w-3xl">
@@ -653,22 +691,87 @@ export function Composer({
                 {uploading ? <Spinner className="size-3.5" /> : <Paperclip className="size-3.5" />}
               </Button>
 
-              {/* New-task Worktree Toggle */}
+              {/* Current Project / Directory Indicator (and Switcher in multi-project Hub new-task mode) */}
+              {projectName && (
+                canSwitchProject ? (
+                  <Menu>
+                    <MenuTrigger
+                      render={
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="ghost"
+                          data-testid="composer-project-btn"
+                          title={projectTooltip}
+                          className="max-w-[180px] text-muted-foreground"
+                        >
+                          <ProjectIcon className="size-3.5 shrink-0" />
+                          <span className="truncate">{projectName}</span>
+                          <ChevronDown className="size-3 shrink-0 opacity-70" />
+                        </Button>
+                      }
+                    />
+                    <MenuPopup align="start" side="top" sideOffset={6} className="max-w-80 min-w-52">
+                      {hubProjects.map((proj) => {
+                        const isCurrent = proj.id === projectId;
+                        return (
+                          <MenuItem
+                            key={proj.id}
+                            nativeButton
+                            data-testid={`composer-project-option-${proj.id}`}
+                            onClick={() => {
+                              if (proj.id === projectId) return;
+                              selectTask(null, proj.id);
+                              void api.activateHubProject(proj.id).catch(() => {});
+                            }}
+                            render={<button type="button" />}
+                          >
+                            <div className="flex min-w-0 flex-1 flex-col items-start gap-0.5">
+                              <span className="max-w-full truncate font-medium text-foreground">
+                                {proj.name}
+                              </span>
+                              <span
+                                className="max-w-full truncate font-mono text-[11px] text-muted-foreground"
+                                title={proj.root}
+                              >
+                                {proj.root}
+                              </span>
+                            </div>
+                            {isCurrent && <Check className="size-3.5 shrink-0 text-primary" />}
+                          </MenuItem>
+                        );
+                      })}
+                    </MenuPopup>
+                  </Menu>
+                ) : (
+                  <div
+                    data-testid="composer-project-indicator"
+                    title={projectTooltip}
+                    className="inline-flex h-7 max-w-[180px] items-center gap-1 rounded-md px-1.5 text-sm font-medium text-muted-foreground select-none sm:h-6 sm:text-xs"
+                  >
+                    <ProjectIcon className="size-3.5 shrink-0 opacity-80" />
+                    <span className="truncate">{projectName}</span>
+                  </div>
+                )
+              )}
+
+              {/* New-task Worktree / Main-Branch Toggle */}
               {!taskId && (
                 <Button
                   type="button"
                   size="xs"
                   variant="ghost"
-                  title="是否为新任务分配独立 Git Worktree 沙箱"
+                  data-testid="composer-worktree-toggle"
+                  title={worktreeToggleTitle}
                   onClick={() => patchDraft(draftKey, { useWorktree: !draft.useWorktree })}
                   className={
                     draft.useWorktree
-                      ? "text-emerald-700 hover:bg-emerald-500/10 dark:text-emerald-400"
-                      : "text-muted-foreground"
+                      ? "max-w-[150px] text-emerald-700 hover:bg-emerald-500/10 dark:text-emerald-400"
+                      : "max-w-[150px] text-muted-foreground"
                   }
                 >
-                  <GitBranch className="size-3.5" />
-                  <span>{draft.useWorktree ? "Worktree" : "主目录"}</span>
+                  <GitBranch className="size-3.5 shrink-0" />
+                  <span className="truncate">{draft.useWorktree ? "Worktree" : nonWorktreeLabel}</span>
                 </Button>
               )}
             </ComposerActionGroup>
