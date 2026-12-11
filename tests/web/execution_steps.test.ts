@@ -62,6 +62,7 @@ describe("ExecutionSteps helpers", () => {
         summary: "bun run typecheck",
         output: "error TS2322",
         isError: true,
+        exitCode: 2,
         durationMs: 500,
       },
       {
@@ -106,6 +107,7 @@ describe("ExecutionSteps helpers", () => {
       category: "bash",
       title: "bun run typecheck",
       status: "error",
+      exitCode: 2,
       durationMs: 500,
     });
     expect(getStepCategoryLabel(steps[2]!)).toBe("命令");

@@ -13,6 +13,7 @@ import type {
 } from "../../../core/types.ts";
 import { taskAttachmentUrl, type LiveRunInfo } from "../../api.ts";
 import { useChatScroll } from "../../hooks/useChatScroll.ts";
+import { resolveLiveReplyText } from "../../lib/toolShape.ts";
 import { useStreamStore, type PipelinePhaseInfo } from "../../stores/streamStore.ts";
 import { Alert, AlertDescription, AlertTitle } from "../ui/alert.tsx";
 import { Badge } from "../ui/badge.tsx";
@@ -26,6 +27,8 @@ import { ExecutionSteps } from "./ExecutionSteps.tsx";
 import { MarkdownContent } from "./MarkdownContent.tsx";
 import { ReviewFindingsList } from "./ReviewFindingsList.tsx";
 
+const EMPTY_TRACE_EVENTS: never[] = [];
+
 function LiveRunStream({
   projectId,
   taskId,
@@ -36,7 +39,7 @@ function LiveRunStream({
   run: LiveRunInfo;
 }) {
   const delta = useStreamStore((s) => s.deltasByRun[run.id]);
-  const hasTraceEvents = useStreamStore((s) => (s.tracesByRun[run.id]?.length ?? 0) > 0);
+  const traceEvents = useStreamStore((s) => s.tracesByRun[run.id] ?? EMPTY_TRACE_EVENTS);
   const [elapsedSec, setElapsedSec] = useState(() => Math.max(0, Math.floor((Date.now() - run.startedAt) / 1000)));
 
   useEffect(() => {
@@ -54,7 +57,11 @@ function LiveRunStream({
         : run.action === "plan"
           ? "规划分析中"
           : "执行中";
-  const waitingFirstOutput = !delta?.text && !delta?.thinking && !hasTraceEvents;
+
+  const liveReplyText = useMemo(
+    () => resolveLiveReplyText(traceEvents, delta),
+    [traceEvents, delta],
+  );
 
   return (
     <div data-testid="live-run-stream" className="min-w-0 py-3">
@@ -76,8 +83,7 @@ function LiveRunStream({
         defaultExpanded
       />
 
-      {waitingFirstOutput && <ChatTypingIndicator label="等待模型响应…" />}
-      {delta?.text && <MarkdownContent content={delta.text} />}
+      {liveReplyText && <MarkdownContent content={liveReplyText} />}
     </div>
   );
 }

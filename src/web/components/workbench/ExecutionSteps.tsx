@@ -18,7 +18,9 @@ import type {
   TaskMessageStepSummary,
 } from "../../../core/types.ts";
 import { api } from "../../api.ts";
+import { inferToolShape } from "../../lib/toolShape.ts";
 import { useStreamStore } from "../../stores/streamStore.ts";
+import { useUiStore } from "../../stores/uiStore.ts";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible.tsx";
 import { Spinner } from "../ui/spinner.tsx";
 
@@ -32,6 +34,7 @@ export interface ExecutionStepItem {
   durationMs?: number;
   detail?: string;
   output?: string;
+  exitCode?: number | null;
   filesTouched?: string[];
   startedAt?: number;
 }
@@ -181,6 +184,7 @@ export function extractExecutionSteps(
           status: ev.isError ? "error" : "done",
           durationMs: computedDuration,
           output: ev.output,
+          exitCode: ev.exitCode,
           filesTouched: files,
         };
       } else {
@@ -194,6 +198,7 @@ export function extractExecutionSteps(
           status: ev.isError ? "error" : "done",
           durationMs: ev.durationMs,
           output: ev.output,
+          exitCode: ev.exitCode,
           filesTouched: ev.filesTouched,
         });
       }
@@ -262,7 +267,16 @@ function StepRow({
   open: boolean;
   onToggle: () => void;
 }) {
-  const hasDetail = Boolean(step.detail?.trim() || step.output?.trim());
+  const showRightPanelTab = useUiStore((s) => s.showRightPanelTab);
+  const [showFullOutput, setShowFullOutput] = useState(false);
+  const shape = useMemo(() => inferToolShape(step), [step]);
+  const hasDetail = Boolean(
+    step.detail?.trim() ||
+      step.output?.trim() ||
+      shape.kind === "patch" ||
+      shape.kind === "plan" ||
+      (shape.kind === "write" && (shape.filePath || shape.preview)),
+  );
   const categoryLabel = getStepCategoryLabel(step);
   const durationLabel = formatDurationMs(step.durationMs);
 
@@ -281,9 +295,26 @@ function StepRow({
         {step.title}
       </span>
       <span className="flex shrink-0 items-center gap-1.5 text-[11px] text-muted-foreground/80">
+        {shape.kind === "patch" && (shape.additions > 0 || shape.deletions > 0) && (
+          <span className="font-mono text-[10.5px] tabular-nums">
+            <span className="text-emerald-600 dark:text-emerald-400">+{shape.additions}</span>{" "}
+            <span className="text-destructive">-{shape.deletions}</span>
+          </span>
+        )}
+        {shape.kind === "command" && shape.exitCode !== null && step.status !== "running" && (
+          <span
+            className={`rounded px-1 py-0.5 font-mono text-[10px] leading-none tabular-nums ${
+              shape.exitCode === 0
+                ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
+                : "bg-destructive/10 text-destructive"
+            }`}
+          >
+            exit {shape.exitCode}
+          </span>
+        )}
         {step.status === "running" && <span className="text-info">进行中</span>}
-        {step.status === "error" && <span className="text-destructive">失败</span>}
-        {step.status === "done" && !durationLabel && step.kind === "tool" && (
+        {step.status === "error" && shape.kind !== "command" && <span className="text-destructive">失败</span>}
+        {step.status === "done" && !durationLabel && step.kind === "tool" && shape.kind !== "command" && (
           <Check className="size-3 text-emerald-600/80 dark:text-emerald-400/80" />
         )}
         {durationLabel && <span className="font-mono tabular-nums">{durationLabel}</span>}
@@ -323,6 +354,142 @@ function StepRow({
           {step.kind === "thinking" ? (
             <div className="max-h-56 overflow-auto p-2.5 text-xs leading-relaxed text-muted-foreground whitespace-pre-wrap break-words">
               {step.detail}
+            </div>
+          ) : shape.kind === "command" ? (
+            <div className="divide-y divide-border/50">
+              <div className="flex items-center justify-between gap-2 bg-muted/35 px-2.5 py-1.5 font-mono text-[11px]">
+                <span className="min-w-0 flex-1 truncate text-foreground/90" title={shape.command}>
+                  $ {shape.command}
+                </span>
+                {shape.exitCode !== null && (
+                  <span
+                    className={`shrink-0 text-[10.5px] tabular-nums ${
+                      shape.exitCode === 0 ? "text-emerald-600 dark:text-emerald-400" : "text-destructive"
+                    }`}
+                  >
+                    exit {shape.exitCode}
+                  </span>
+                )}
+              </div>
+              {step.output?.trim() && (
+                <div className="p-2.5">
+                  {shape.truncated && !showFullOutput && (
+                    <div className="mb-1 flex items-center justify-between text-[10.5px] text-muted-foreground">
+                      <span>尾部 5 行（共 {shape.totalOutputLines} 行）</span>
+                      <button
+                        type="button"
+                        onClick={() => setShowFullOutput(true)}
+                        className="cursor-pointer text-info hover:underline"
+                      >
+                        展开全部输出
+                      </button>
+                    </div>
+                  )}
+                  <pre className="max-h-56 overflow-auto font-mono text-[11px] leading-relaxed text-foreground/85 whitespace-pre-wrap break-all">
+                    {showFullOutput || !shape.truncated ? step.output.trim() : shape.tailLines.join("\n")}
+                  </pre>
+                </div>
+              )}
+            </div>
+          ) : shape.kind === "patch" ? (
+            <div className="divide-y divide-border/50">
+              <div className="flex items-center justify-between gap-2 bg-muted/35 px-2.5 py-1.5 text-[11px]">
+                {shape.filePath ? (
+                  <button
+                    type="button"
+                    onClick={() => showRightPanelTab("diff")}
+                    className="min-w-0 truncate cursor-pointer font-mono text-foreground/90 hover:text-info hover:underline"
+                    title="在右侧 Diff 面板查看"
+                  >
+                    {shape.filePath}
+                  </button>
+                ) : (
+                  <span className="font-mono text-muted-foreground">补丁改动</span>
+                )}
+                <span className="shrink-0 font-mono text-[10.5px] tabular-nums">
+                  <span className="text-emerald-600 dark:text-emerald-400">+{shape.additions}</span>{" "}
+                  <span className="text-destructive">-{shape.deletions}</span>
+                </span>
+              </div>
+              {shape.diffLines.length > 0 && (
+                <div className="max-h-60 overflow-auto font-mono text-[11px] leading-relaxed">
+                  {shape.diffLines.map((line, i) => (
+                    <div
+                      key={i}
+                      className={`px-2.5 whitespace-pre-wrap break-all ${
+                        line.kind === "add"
+                          ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
+                          : line.kind === "del"
+                            ? "bg-destructive/10 text-destructive"
+                            : line.kind === "hunk"
+                              ? "bg-muted/50 text-muted-foreground"
+                              : "text-foreground/75"
+                      }`}
+                    >
+                      {line.text || " "}
+                    </div>
+                  ))}
+                  {shape.truncated && (
+                    <div className="px-2.5 py-1 text-[10.5px] text-muted-foreground">
+                      …已截断，点击上方文件名查看完整 Diff
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          ) : shape.kind === "write" ? (
+            <div className="divide-y divide-border/50">
+              <div className="flex items-center justify-between gap-2 bg-muted/35 px-2.5 py-1.5 text-[11px]">
+                {shape.filePath ? (
+                  <button
+                    type="button"
+                    onClick={() => showRightPanelTab("diff")}
+                    className="min-w-0 truncate cursor-pointer font-mono text-foreground/90 hover:text-info hover:underline"
+                    title="在右侧 Diff 面板查看"
+                  >
+                    {shape.filePath}
+                  </button>
+                ) : (
+                  <span className="font-mono text-muted-foreground">写入文件</span>
+                )}
+                {shape.lineCount !== undefined && (
+                  <span className="shrink-0 font-mono text-[10.5px] text-muted-foreground">
+                    {shape.lineCount} 行
+                  </span>
+                )}
+              </div>
+              {(shape.preview || step.output?.trim()) && (
+                <pre className="max-h-48 overflow-auto p-2.5 font-mono text-[11px] leading-relaxed text-foreground/85 whitespace-pre-wrap break-all">
+                  {shape.preview || step.output?.trim()}
+                </pre>
+              )}
+            </div>
+          ) : shape.kind === "plan" ? (
+            <div className="flex flex-col gap-1 p-2.5 text-xs">
+              {shape.items.map((item, idx) => (
+                <div key={idx} className="flex items-start gap-2">
+                  <span className="mt-0.5 shrink-0 font-mono text-[11px] text-muted-foreground">
+                    {item.status === "done"
+                      ? "✓"
+                      : item.status === "in_progress"
+                        ? "▸"
+                        : item.status === "cancelled"
+                          ? "–"
+                          : "○"}
+                  </span>
+                  <span
+                    className={
+                      item.status === "done"
+                        ? "text-muted-foreground line-through"
+                        : item.status === "in_progress"
+                          ? "font-medium text-foreground"
+                          : "text-foreground/85"
+                    }
+                  >
+                    {item.label}
+                  </span>
+                </div>
+              ))}
             </div>
           ) : (
             <div className="divide-y divide-border/50">
@@ -435,7 +602,7 @@ export function ExecutionSteps({
   );
 
   const summaryLabel = summary ? buildStepSummaryLine(summary) : "";
-  if (steps.length === 0 && !summaryLabel) {
+  if (!live && steps.length === 0 && !summaryLabel) {
     return null;
   }
 
@@ -443,9 +610,11 @@ export function ExecutionSteps({
   const errorCount = steps.filter((s) => s.status === "error").length;
 
   const headerText = live
-    ? runningCount > 0
-      ? `执行步骤 · ${steps.length} 步（${runningCount} 进行中）`
-      : `执行步骤 · 已完成 ${steps.length} 步`
+    ? steps.length === 0
+      ? "执行步骤 · 等待模型响应…"
+      : runningCount > 0
+        ? `执行步骤 · ${steps.length} 步（${runningCount} 进行中）`
+        : `执行步骤 · 已完成 ${steps.length} 步`
     : summaryLabel
       ? `执行步骤 · ${summaryLabel}`
       : `执行步骤 · 共 ${steps.length} 步`;
@@ -504,7 +673,14 @@ export function ExecutionSteps({
               <span>加载执行步骤...</span>
             </div>
           ) : steps.length === 0 ? (
-            <div className="px-2 py-1 text-xs text-muted-foreground">无更多步骤明细</div>
+            live ? (
+              <div className="flex items-center gap-1.5 px-2 py-1 text-xs text-muted-foreground">
+                <Spinner className="size-3 text-info" />
+                <span>等待模型输出…</span>
+              </div>
+            ) : (
+              <div className="px-2 py-1 text-xs text-muted-foreground">无更多步骤明细</div>
+            )
           ) : (
             <div className="flex min-w-0 flex-col gap-0.5">
               {hiddenCount > 0 && (

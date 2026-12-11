@@ -1,10 +1,15 @@
 import { create } from "zustand";
+import { isBriefPreToolCommentary } from "../../core/reply_segments.ts";
 import type { PendingElicitationItem, RunTraceEvent } from "../../core/types.ts";
 import type { LiveRunInfo } from "../api.ts";
 
 export interface LiveDeltaState {
   thinking: string;
   text: string;
+  /** Unflushed streaming text since the latest tool.start or assistant.message trace event. */
+  segmentText?: string;
+  /** Substantial pre-tool delta segments retained when a driver omits assistant.message events. */
+  retainedSegments?: string[];
   needsTextBreak?: boolean;
   updatedAt: number;
 }
@@ -100,7 +105,10 @@ export const useStreamStore = create<StreamStoreState>((set) => ({
       return {
         lastEventAt: Math.max(state.lastEventAt, at),
         activeRuns: { ...state.activeRuns, [run.id]: run },
-        deltasByRun: { ...state.deltasByRun, [run.id]: { thinking: "", text: "", updatedAt: at } },
+        deltasByRun: {
+          ...state.deltasByRun,
+          [run.id]: { thinking: "", text: "", segmentText: "", retainedSegments: [], updatedAt: at },
+        },
         tracesByRun: { ...state.tracesByRun, [run.id]: [] },
         endedRunsByTask: nextEnded,
       };
@@ -175,8 +183,15 @@ export const useStreamStore = create<StreamStoreState>((set) => ({
 
   handleRunDelta: (runId, kind, text, at) =>
     set((state) => {
-      const prev = state.deltasByRun[runId] ?? { thinking: "", text: "", updatedAt: 0 };
+      const prev = state.deltasByRun[runId] ?? {
+        thinking: "",
+        text: "",
+        segmentText: "",
+        retainedSegments: [],
+        updatedAt: 0,
+      };
       let nextText = prev.text;
+      let nextSegmentText = prev.segmentText ?? "";
       let needsTextBreak = prev.needsTextBreak;
       if (kind === "text") {
         if (needsTextBreak && prev.text.trim().length > 0 && text.trim().length > 0) {
@@ -186,10 +201,15 @@ export const useStreamStore = create<StreamStoreState>((set) => ({
         } else {
           nextText = prev.text + text;
         }
+        nextSegmentText += text;
       }
       const next: LiveDeltaState = {
         thinking: kind === "thinking" ? prev.thinking + text : prev.thinking,
         text: nextText,
+        segmentText: nextSegmentText,
+        ...(prev.retainedSegments && prev.retainedSegments.length > 0
+          ? { retainedSegments: prev.retainedSegments }
+          : {}),
         ...(needsTextBreak ? { needsTextBreak: true } : {}),
         updatedAt: at,
       };
@@ -206,17 +226,34 @@ export const useStreamStore = create<StreamStoreState>((set) => ({
         return state;
       }
       const prevDelta = state.deltasByRun[runId];
-      const shouldMarkBreak =
-        (event.type === "tool.start" || event.type === "assistant.message") &&
-        Boolean(prevDelta && prevDelta.text.trim().length > 0 && !prevDelta.needsTextBreak);
+      const isBoundary = event.type === "tool.start" || event.type === "assistant.message";
+      let nextDelta: LiveDeltaState | undefined;
+      if (isBoundary && prevDelta) {
+        const shouldMarkBreak = prevDelta.text.trim().length > 0 && !prevDelta.needsTextBreak;
+        const segTrimmed = (prevDelta.segmentText ?? "").trim();
+        let nextRetained = prevDelta.retainedSegments ?? [];
+        if (
+          event.type === "tool.start" &&
+          segTrimmed &&
+          !isBriefPreToolCommentary(segTrimmed, event.toolName)
+        ) {
+          nextRetained = [...nextRetained, segTrimmed];
+        }
+        nextDelta = {
+          ...prevDelta,
+          segmentText: "",
+          ...(nextRetained.length > 0 ? { retainedSegments: nextRetained } : {}),
+          ...(shouldMarkBreak ? { needsTextBreak: true } : {}),
+        };
+      }
       return {
         lastEventAt: Math.max(state.lastEventAt, at),
         tracesByRun: { ...state.tracesByRun, [runId]: [...prev.slice(-400), event] },
-        ...(shouldMarkBreak && prevDelta
+        ...(nextDelta
           ? {
               deltasByRun: {
                 ...state.deltasByRun,
-                [runId]: { ...prevDelta, needsTextBreak: true },
+                [runId]: nextDelta,
               },
             }
           : {}),

@@ -1,0 +1,455 @@
+import { isBriefPreToolCommentary, partitionTraceAssistantMessages } from "../../core/reply_segments.ts";
+import type { RunToolCategory, RunTraceEvent } from "../../core/types.ts";
+
+export interface ToolShapeInput {
+  kind: "thinking" | "tool";
+  category?: RunToolCategory;
+  toolName?: string;
+  title: string;
+  status: "running" | "done" | "error";
+  detail?: string;
+  output?: string;
+  exitCode?: number | null;
+  filesTouched?: string[];
+}
+
+export interface DiffPreviewLine {
+  kind: "add" | "del" | "hunk" | "ctx";
+  text: string;
+}
+
+export interface PlanChecklistItem {
+  label: string;
+  status: "done" | "in_progress" | "pending" | "cancelled";
+}
+
+export type ToolShape =
+  | {
+      kind: "command";
+      command: string;
+      exitCode: number | null;
+      tailLines: string[];
+      totalOutputLines: number;
+      truncated: boolean;
+    }
+  | {
+      kind: "patch";
+      filePath?: string;
+      additions: number;
+      deletions: number;
+      diffLines: DiffPreviewLine[];
+      truncated: boolean;
+    }
+  | {
+      kind: "write";
+      filePath?: string;
+      lineCount?: number;
+      preview?: string;
+    }
+  | {
+      kind: "plan";
+      items: PlanChecklistItem[];
+    }
+  | {
+      kind: "other";
+    };
+
+const COMMAND_TOOL_RE = /^(?:bash|shell|exec_command|run_command|terminal|sh|zsh|cmd)$/i;
+const PATCH_TOOL_RE = /(?:edit|patch|diff|replace|apply_patch|str_replace)/i;
+const PLAN_TOOL_RE = /(?:todo|update_plan|update_steps|task_list|plan_write|write_todos)/i;
+const MAX_DIFF_PREVIEW_LINES = 60;
+const COMMAND_TAIL_LINES = 5;
+
+function tryParseJsonObject(raw?: string): Record<string, unknown> | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return null;
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function firstString(obj: Record<string, unknown>, keys: string[]): string | undefined {
+  for (const key of keys) {
+    const value = obj[key];
+    if (typeof value === "string" && value.trim()) return value.trim();
+  }
+  return undefined;
+}
+
+function extractCommandText(step: ToolShapeInput, jsonDetail: Record<string, unknown> | null): string {
+  if (jsonDetail) {
+    const cmd = firstString(jsonDetail, ["command", "cmd", "CommandLine", "script"]);
+    if (cmd) return cmd;
+  }
+  const firstLine = step.detail
+    ?.split(/\r?\n/)
+    .map((line) => line.trim())
+    .find(Boolean);
+  return firstLine || step.title;
+}
+
+function extractTailLines(output?: string): { tailLines: string[]; totalOutputLines: number; truncated: boolean } {
+  if (!output) return { tailLines: [], totalOutputLines: 0, truncated: false };
+  const rawLines = output.replace(/\r\n/g, "\n").split("\n");
+  while (rawLines.length > 0 && rawLines[rawLines.length - 1] === "") {
+    rawLines.pop();
+  }
+  const totalOutputLines = rawLines.length;
+  if (totalOutputLines <= COMMAND_TAIL_LINES) {
+    return { tailLines: rawLines, totalOutputLines, truncated: false };
+  }
+  return {
+    tailLines: rawLines.slice(-COMMAND_TAIL_LINES),
+    totalOutputLines,
+    truncated: true,
+  };
+}
+
+function parseUnifiedDiff(text: string): {
+  filePath?: string;
+  additions: number;
+  deletions: number;
+  diffLines: DiffPreviewLine[];
+  truncated: boolean;
+} | null {
+  const lines = text.replace(/\r\n/g, "\n").split("\n");
+  let sawDiffMarker = false;
+  let filePath: string | undefined;
+  let additions = 0;
+  let deletions = 0;
+  const diffLines: DiffPreviewLine[] = [];
+
+  for (const line of lines) {
+    if (line.startsWith("*** Update File:") || line.startsWith("*** Add File:")) {
+      sawDiffMarker = true;
+      const candidate = line.replace(/^\*\*\*\s+(?:Update|Add)\s+File:\s*/i, "").trim();
+      if (candidate && !filePath) filePath = candidate;
+      continue;
+    }
+    if (line.startsWith("+++ ")) {
+      sawDiffMarker = true;
+      const candidate = line.slice(4).trim().replace(/^b\//, "");
+      if (candidate && candidate !== "/dev/null" && !filePath) filePath = candidate;
+      continue;
+    }
+    if (line.startsWith("--- ") || line.startsWith("diff --git ")) {
+      sawDiffMarker = true;
+      continue;
+    }
+    if (line.startsWith("@@")) {
+      sawDiffMarker = true;
+      if (diffLines.length < MAX_DIFF_PREVIEW_LINES) {
+        diffLines.push({ kind: "hunk", text: line });
+      }
+      continue;
+    }
+    if (sawDiffMarker) {
+      if (line.startsWith("+") && !line.startsWith("+++")) {
+        additions += 1;
+        if (diffLines.length < MAX_DIFF_PREVIEW_LINES) {
+          diffLines.push({ kind: "add", text: line });
+        }
+      } else if (line.startsWith("-") && !line.startsWith("---")) {
+        deletions += 1;
+        if (diffLines.length < MAX_DIFF_PREVIEW_LINES) {
+          diffLines.push({ kind: "del", text: line });
+        }
+      } else if (line.startsWith(" ") || line === "") {
+        if (diffLines.length < MAX_DIFF_PREVIEW_LINES && diffLines.length > 0) {
+          diffLines.push({ kind: "ctx", text: line });
+        }
+      }
+    }
+  }
+
+  if (!sawDiffMarker || (additions === 0 && deletions === 0 && diffLines.length === 0)) {
+    return null;
+  }
+
+  const totalBodyLines = additions + deletions;
+  return {
+    filePath,
+    additions,
+    deletions,
+    diffLines,
+    truncated: totalBodyLines > MAX_DIFF_PREVIEW_LINES || diffLines.length >= MAX_DIFF_PREVIEW_LINES,
+  };
+}
+
+function buildReplacementDiff(
+  oldText: string,
+  newText: string,
+  filePath?: string,
+): {
+  filePath?: string;
+  additions: number;
+  deletions: number;
+  diffLines: DiffPreviewLine[];
+  truncated: boolean;
+} {
+  const oldLines = oldText === "" ? [] : oldText.replace(/\r\n/g, "\n").split("\n");
+  const newLines = newText === "" ? [] : newText.replace(/\r\n/g, "\n").split("\n");
+  const diffLines: DiffPreviewLine[] = [];
+  for (const line of oldLines) {
+    if (diffLines.length < MAX_DIFF_PREVIEW_LINES) {
+      diffLines.push({ kind: "del", text: `-${line}` });
+    }
+  }
+  for (const line of newLines) {
+    if (diffLines.length < MAX_DIFF_PREVIEW_LINES) {
+      diffLines.push({ kind: "add", text: `+${line}` });
+    }
+  }
+  const totalLines = oldLines.length + newLines.length;
+  return {
+    filePath,
+    additions: newLines.length,
+    deletions: oldLines.length,
+    diffLines,
+    truncated: totalLines > MAX_DIFF_PREVIEW_LINES,
+  };
+}
+
+function normalizePlanStatus(raw: unknown): PlanChecklistItem["status"] {
+  if (typeof raw !== "string") return "pending";
+  const lower = raw.trim().toLowerCase();
+  if (lower === "done" || lower === "completed" || lower === "complete" || lower === "passed") {
+    return "done";
+  }
+  if (lower === "in_progress" || lower === "in-progress" || lower === "running" || lower === "active") {
+    return "in_progress";
+  }
+  if (lower === "cancelled" || lower === "canceled" || lower === "skipped") {
+    return "cancelled";
+  }
+  return "pending";
+}
+
+function parsePlanItems(step: ToolShapeInput, jsonDetail: Record<string, unknown> | null): PlanChecklistItem[] | null {
+  const candidates: unknown[] = [];
+  if (jsonDetail) {
+    const arr = jsonDetail.todos ?? jsonDetail.steps ?? jsonDetail.plan ?? jsonDetail.items;
+    if (Array.isArray(arr)) candidates.push(...arr);
+  }
+  if (candidates.length > 0) {
+    const items: PlanChecklistItem[] = [];
+    for (const entry of candidates) {
+      if (typeof entry === "string" && entry.trim()) {
+        items.push({ label: entry.trim(), status: "pending" });
+      } else if (entry && typeof entry === "object") {
+        const rec = entry as Record<string, unknown>;
+        const label = firstString(rec, ["content", "title", "step", "label", "text", "description"]);
+        if (label) {
+          items.push({ label, status: normalizePlanStatus(rec.status ?? rec.state) });
+        }
+      }
+    }
+    if (items.length > 0) return items;
+  }
+
+  const text = `${step.detail ?? ""}\n${step.output ?? ""}`;
+  const checklist: PlanChecklistItem[] = [];
+  for (const line of text.split(/\r?\n/)) {
+    const match = line.match(/^\s*[-*]\s+\[([ xX~-])\]\s+(.+)$/);
+    if (!match) continue;
+    const mark = match[1]!;
+    const label = match[2]!.trim();
+    if (!label) continue;
+    checklist.push({
+      label,
+      status:
+        mark === "x" || mark === "X"
+          ? "done"
+          : mark === "~"
+            ? "in_progress"
+            : mark === "-"
+              ? "cancelled"
+              : "pending",
+    });
+  }
+  return checklist.length > 0 ? checklist : null;
+}
+
+export function inferToolShape(step: ToolShapeInput): ToolShape {
+  if (step.kind !== "tool") return { kind: "other" };
+  const toolName = step.toolName ?? "";
+  const jsonDetail = tryParseJsonObject(step.detail);
+
+  // 1. Plan / todo checklist tools
+  if (PLAN_TOOL_RE.test(toolName)) {
+    const items = parsePlanItems(step, jsonDetail);
+    if (items && items.length > 0) {
+      return { kind: "plan", items };
+    }
+  }
+
+  // 2. Shell / CLI command tools
+  if (step.category === "bash" || step.category === "wb_cli" || COMMAND_TOOL_RE.test(toolName)) {
+    const command = extractCommandText(step, jsonDetail);
+    const { tailLines, totalOutputLines, truncated } = extractTailLines(step.output);
+    const exitCode =
+      typeof step.exitCode === "number"
+        ? step.exitCode
+        : step.status === "error"
+          ? 1
+          : step.status === "done"
+            ? 0
+            : null;
+    return {
+      kind: "command",
+      command,
+      exitCode,
+      tailLines,
+      totalOutputLines,
+      truncated,
+    };
+  }
+
+  // 3. Patch / diff tools
+  const filePath =
+    step.filesTouched?.[0] ||
+    (jsonDetail ? firstString(jsonDetail, ["path", "Path", "file_path", "filePath", "filename"]) : undefined);
+
+  if (step.category === "write" || PATCH_TOOL_RE.test(toolName)) {
+    if (jsonDetail) {
+      const oldText =
+        typeof jsonDetail.old_string === "string"
+          ? jsonDetail.old_string
+          : typeof jsonDetail.Target === "string"
+            ? jsonDetail.Target
+            : typeof jsonDetail.target === "string"
+              ? jsonDetail.target
+              : undefined;
+      const newText =
+        typeof jsonDetail.new_string === "string"
+          ? jsonDetail.new_string
+          : typeof jsonDetail.Replacement === "string"
+            ? jsonDetail.Replacement
+            : typeof jsonDetail.replacement === "string"
+              ? jsonDetail.replacement
+              : undefined;
+      if (oldText !== undefined && newText !== undefined) {
+        const built = buildReplacementDiff(oldText, newText, filePath);
+        return { kind: "patch", ...built };
+      }
+
+      if (Array.isArray(jsonDetail.Edits) && jsonDetail.Edits.length > 0) {
+        let additions = 0;
+        let deletions = 0;
+        const diffLines: DiffPreviewLine[] = [];
+        let truncated = false;
+        for (const edit of jsonDetail.Edits) {
+          if (!edit || typeof edit !== "object") continue;
+          const rec = edit as Record<string, unknown>;
+          const t = typeof rec.Target === "string" ? rec.Target : "";
+          const r = typeof rec.Replacement === "string" ? rec.Replacement : "";
+          const part = buildReplacementDiff(t, r, filePath);
+          additions += part.additions;
+          deletions += part.deletions;
+          for (const dl of part.diffLines) {
+            if (diffLines.length < MAX_DIFF_PREVIEW_LINES) diffLines.push(dl);
+            else truncated = true;
+          }
+          if (part.truncated) truncated = true;
+        }
+        if (additions > 0 || deletions > 0) {
+          return { kind: "patch", filePath, additions, deletions, diffLines, truncated };
+        }
+      }
+    }
+
+    const parsedFromDetail = step.detail ? parseUnifiedDiff(step.detail) : null;
+    if (parsedFromDetail) {
+      return {
+        kind: "patch",
+        ...parsedFromDetail,
+        filePath: filePath || parsedFromDetail.filePath,
+      };
+    }
+
+    const parsedFromOutput = step.output ? parseUnifiedDiff(step.output) : null;
+    if (parsedFromOutput) {
+      return {
+        kind: "patch",
+        ...parsedFromOutput,
+        filePath: filePath || parsedFromOutput.filePath,
+      };
+    }
+
+    // 4. Plain write_file / create file
+    if (step.category === "write") {
+      const content = jsonDetail
+        ? firstString(jsonDetail, ["content", "Content", "text"])
+        : undefined;
+      const lineCount = content ? content.replace(/\r\n/g, "\n").split("\n").length : undefined;
+      const preview = content
+        ? content.replace(/\r\n/g, "\n").split("\n").slice(0, 8).join("\n")
+        : undefined;
+      return {
+        kind: "write",
+        filePath,
+        lineCount,
+        preview,
+      };
+    }
+  }
+
+  return { kind: "other" };
+}
+
+export interface LiveReplyDeltaInput {
+  text: string;
+  segmentText?: string;
+  retainedSegments?: string[];
+}
+
+/**
+ * Resolve the live reply markdown shown during a running turn using the exact same
+ * pre-tool commentary partitioning rules as backend persistence (`partitionTraceAssistantMessages`).
+ * Prevents layout jumps when a run ends and brief commentary is stripped from the saved reply.
+ */
+export function resolveLiveReplyText(
+  events: readonly RunTraceEvent[],
+  delta?: LiveReplyDeltaInput,
+): string {
+  const { answerSegments, allAssistantMessages } = partitionTraceAssistantMessages(events);
+  const hasTraceMessages = allAssistantMessages.length > 0;
+  const hasToolStart = events.some((ev) => ev.type === "tool.start");
+
+  // Unflushed streaming tokens after the most recent tool.start or assistant.message
+  const trailing = (delta?.segmentText ?? (hasTraceMessages || hasToolStart ? "" : (delta?.text ?? ""))).trim();
+  const lastAllMsg = allAssistantMessages[allAssistantMessages.length - 1] ?? "";
+
+  const parts: string[] = [];
+  if (hasTraceMessages) {
+    parts.push(...answerSegments);
+  } else if (delta?.retainedSegments && delta.retainedSegments.length > 0) {
+    parts.push(...delta.retainedSegments);
+  }
+
+  if (trailing) {
+    const alreadyFlushed =
+      Boolean(lastAllMsg) && (lastAllMsg === trailing || lastAllMsg.endsWith(trailing));
+    // If no tool has started yet, avoid flashing a tiny 1-line pre-tool commentary?
+    // Actually streaming tokens before any tool start MUST be visible immediately when a turn has no tools.
+    if (!alreadyFlushed) {
+      parts.push(trailing);
+    }
+  }
+
+  // Fallback for drivers that emit delta.text without assistant.message or tool.start
+  if (parts.length === 0 && !hasTraceMessages && !hasToolStart && delta?.text.trim()) {
+    return delta.text.trim();
+  }
+
+  return parts.join("\n\n").trim();
+}
+
+export { isBriefPreToolCommentary };
