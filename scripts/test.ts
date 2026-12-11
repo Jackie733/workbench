@@ -27,7 +27,13 @@ function estimateWeight(relPath: string): number {
   ) {
     return 600;
   }
-  if (relPath.endsWith("_browser.test.ts")) return 300;
+  if (relPath.endsWith("_browser.test.ts")) {
+    try {
+      return 300 + Math.ceil(fs.statSync(path.join(ROOT, relPath)).size / 512);
+    } catch {
+      return 300;
+    }
+  }
   if (relPath.includes("delivery.test.ts") || relPath.includes("hub.test.ts")) return 150;
   try {
     return Math.min(120, Math.ceil(fs.statSync(path.join(ROOT, relPath)).size / 512));
@@ -117,16 +123,23 @@ function isHeavyBrowserTest(relPath: string): boolean {
   return relPath.endsWith("_browser.test.ts") || relPath.endsWith("web/acceptance_history.test.ts");
 }
 
+function isSmokeBrowserTest(relPath: string): boolean {
+  return relPath.endsWith("smoke_browser.test.ts");
+}
+
 async function main(): Promise<number> {
   const rawArgs = process.argv.slice(2);
   let noBrowser = false;
   let browserOnly = false;
+  let browserSmoke = false;
   const passthroughArgs: string[] = [];
   for (const arg of rawArgs) {
     if (arg === "--no-browser") {
       noBrowser = true;
     } else if (arg === "--browser-only") {
       browserOnly = true;
+    } else if (arg === "--browser-smoke") {
+      browserSmoke = true;
     } else {
       passthroughArgs.push(arg);
     }
@@ -139,7 +152,9 @@ async function main(): Promise<number> {
   let files = collectTestFiles(TESTS_DIR).sort(
     (a, b) => estimateWeight(b) - estimateWeight(a) || a.localeCompare(b),
   );
-  if (noBrowser && !browserOnly) {
+  if (browserSmoke) {
+    files = files.filter((f) => isSmokeBrowserTest(f));
+  } else if (noBrowser && !browserOnly) {
     files = files.filter((f) => !isHeavyBrowserTest(f));
   } else if (browserOnly && !noBrowser) {
     files = files.filter((f) => isHeavyBrowserTest(f));
@@ -152,7 +167,9 @@ async function main(): Promise<number> {
   const defaultWorkers = Math.min(6, Math.max(2, Math.floor(os.cpus().length / 2)));
   const concurrency = Math.max(1, Math.min(files.length, Number.isFinite(rawWorkers) && rawWorkers > 0 ? Math.floor(rawWorkers) : defaultWorkers));
   const rawBrowserWorkers = Number(process.env.WORKBENCH_BROWSER_WORKERS ?? "");
-  const defaultBrowserWorkers = 1;
+  const defaultBrowserWorkers = browserOnly
+    ? Math.min(3, Math.max(2, Math.floor(os.cpus().length / 4)))
+    : Math.min(2, concurrency);
   const maxBrowserWorkers = Math.max(
     1,
     Math.min(

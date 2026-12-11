@@ -80,10 +80,11 @@ Do not start a foreground Hub alongside a managed service Hub for the same insta
 ### 3. Typecheck & Tests
 
 ```sh
-bun run typecheck       # strict tsc --noEmit
-bun run test:fast       # isolated non-browser test suite
-bun run test:browser    # Chromium browser E2E suite
-bun run test            # full isolated regression
+bun run typecheck          # strict tsc --noEmit
+bun run test:fast          # isolated non-browser test suite
+bun run test:browser:smoke # fast Chromium bundle & shell smoke test
+bun run test:browser       # parallel Chromium browser E2E suites
+bun run test               # full isolated regression
 ```
 
 ---

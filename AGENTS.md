@@ -25,7 +25,8 @@ bun run serve --hub --host 127.0.0.1 --port 4318 --root "$PWD"  # foreground Hub
 bun run typecheck                                               # strict tsc --noEmit
 bun test tests/core/task_engine.test.ts                         # focused domain tests
 bun run test:fast                                               # isolated non-browser regression
-bun run test:browser                                            # Chromium browser E2E suite
+bun run test:browser:smoke                                      # fast Chromium bundle & shell smoke test
+bun run test:browser                                            # parallel Chromium browser E2E suites
 bun run test                                                    # isolated full regression
 ```
 
@@ -46,4 +47,6 @@ There is no standalone build or lint script. The server bundles the browser entr
 
 ## Testing & QA
 
-Use `bun:test`. During iteration, run `bun run typecheck` and affected `tests/<area>/*.test.ts` (Workbench `autoCheck` automatically runs `typecheck` and `bun run test:fast` after code-changing turns, so avoid redundantly running the full Chromium suite on every turn). Before merging/delivery, run `bun run test:fast` — and for UI changes (`src/web/**`, `src/server/web_assets.ts`), confirm `bun run test:browser` (`tests/web/workbench_browser.test.ts`) actually ran in Chromium (not skipped).
+Use `bun:test`. During iteration, run `bun run typecheck` and affected `tests/<area>/*.test.ts` (Workbench `autoCheck` automatically runs `typecheck` and `bun run test:fast` after code-changing turns, so avoid redundantly running the full Chromium suite on every turn). Before merging/delivery, run `bun run test:fast`. For UI changes (`src/web/**`, `src/server/web_assets.ts`), scale browser verification to the change size and confirm Chromium actually ran (not skipped):
+- Small UI tweaks (copy, styles, minor layout/component adjustments): run `bun run test:browser:smoke` (and optionally a targeted test via `bun test tests/web/<domain>_browser.test.ts -t "<pattern>"`).
+- Core UI interaction changes (`workspace_core`, `conversation_scroll`, `diff_review`, `plan`, `delivery`), asset bundling (`src/server/web_assets.ts`), or pre-merge full verification: run the affected `tests/web/*_browser.test.ts` suite(s) or full parallel `bun run test:browser`.

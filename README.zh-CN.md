@@ -80,10 +80,11 @@ WORKBENCH_DEV_WEB=1 bun run serve --hub --host 127.0.0.1 --port 4318 --root "$PW
 ### 3. 类型检查与测试
 
 ```sh
-bun run typecheck       # 严格 tsc --noEmit
-bun run test:fast       # 隔离无浏览器快速回归
-bun run test:browser    # Chromium 浏览器 E2E 测试
-bun run test            # 完整隔离回归
+bun run typecheck          # 严格 tsc --noEmit
+bun run test:fast          # 隔离无浏览器快速回归
+bun run test:browser:smoke # 极速 Chromium 打包与三栏冒烟测试
+bun run test:browser       # 并行 Chromium 浏览器 E2E 测试
+bun run test               # 完整隔离回归
 ```
 
 ---

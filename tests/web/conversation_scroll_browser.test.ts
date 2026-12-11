@@ -1,0 +1,1402 @@
+import { describe, expect } from "bun:test";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import type { HTTPRequest } from "puppeteer-core";
+import { createTask, createTaskWorktree, getTask, initProject, updateProjectConfig } from "../../src/core/engine.ts";
+import { withProjectWriteLock } from "../../src/core/fs.ts";
+import { HubExecutor } from "../../src/hub/executor.ts";
+import { RunDriverRegistry } from "../../src/hub/drivers/registry.ts";
+import type { HarnessRunDriver } from "../../src/hub/drivers/types.ts";
+import { startWorkbenchServer } from "../../src/server/index.ts";
+import { createBrowserTestHarness, FEED_VIEWPORT, makeSiblingGitRepo, readFeedDistance, readFeedScrollTop, sampleComposerMotion, seedLongConversation, waitForCompletedTaskRuns, waitForComposerSettled, waitForFeedBottom, waitForRunCount } from "./browser_helpers.ts";
+
+const { browserEnv, runTest, handles, makeTempGitRepo } = createBrowserTestHarness();
+
+describe("Workbench v7 Browser E2E — Conversation, Composer & Scroll", () => {
+  runTest("dispatches to the latest run's model while task detail is still loading", async () => {
+    const repoRoot = makeTempGitRepo();
+    await initProject(repoRoot, {
+      name: "V7LazyDetail",
+      automation: { autoCheck: false, autoHeal: false },
+      checks: { commands: [] },
+    });
+    const created = await createTask(repoRoot, { title: "Lazy detail task" });
+    const taskId = created.id;
+    await createTaskWorktree(repoRoot, taskId);
+
+    const spawnedTargets: Array<{ harness: string; model: string }> = [];
+    const mockDriver: HarnessRunDriver = {
+      id: "headless_cli",
+      canHandle: () => true,
+      resolveSpawn: (ctx) => {
+        spawnedTargets.push({ harness: ctx.target.harness, model: ctx.target.model });
+        return { command: "true", args: [], displayCommand: "mock", stdioPipe: false };
+      },
+      capabilities: () => ({
+        steerMode: "native_mid_turn",
+        tokenStreaming: true,
+        nativeResume: true,
+      }),
+      attach: (_child, options) => {
+        const done = (async () => {
+          options.onReplyText("已处理。");
+          return { exitCode: 0 };
+        })();
+        return {
+          driverId: "headless_cli",
+          capabilities: {
+            steerMode: "native_mid_turn",
+            tokenStreaming: true,
+            nativeResume: true,
+          },
+          done,
+          cancel: () => {},
+          steer: async () => ({ accepted: true, mode: "native_mid_turn" as const }),
+          flush: () => {},
+          readReplyTail: () => "",
+        };
+      },
+    };
+    const executor = new HubExecutor({
+      initialHarnesses: [
+        {
+          id: "codex",
+          label: "Codex",
+          subscription: "none",
+          installed: true,
+          executable: "codex",
+          defaultModel: "gpt-6.2-sol",
+          detectedAt: Date.now(),
+          models: [{ id: "gpt-6.2-sol", label: "GPT-6.2-Sol", tier: "sota", source: "detected" }],
+        },
+        {
+          id: "agy",
+          label: "AGY",
+          subscription: "none",
+          installed: true,
+          executable: "agy",
+          defaultModel: "gemini-4-neon",
+          detectedAt: Date.now(),
+          models: [{ id: "gemini-4-neon", label: "Gemini 4 Neon", tier: "sota", source: "detected" }],
+        },
+      ],
+      driverRegistry: new RunDriverRegistry([mockDriver]),
+    });
+
+    // Seed the latest conversation run on AGY, distinct from the CLI default (codex).
+    await executor.dispatchTaskTurn(repoRoot, taskId, {
+      text: "先跑一轮",
+      runnerOverride: { harness: "agy", model: "gemini-4-neon" },
+    });
+    await waitForRunCount(repoRoot, taskId, 1);
+    expect(getTask(repoRoot, taskId).state.runs.at(-1)).toMatchObject({
+      action: "turn",
+      harness: "agy",
+      model: "gemini-4-neon",
+    });
+    spawnedTargets.length = 0;
+
+    const server = await startWorkbenchServer({
+      root: repoRoot,
+      port: 0,
+      writeDiscovery: false,
+      hubMode: false,
+      executor,
+    });
+    handles.push(server);
+
+    const puppeteer = (await import(browserEnv!.puppeteerPath)).default;
+    const browser = await puppeteer.launch({
+      executablePath: browserEnv!.chromePath,
+      headless: browserEnv!.headless,
+      args: ["--no-sandbox", "--disable-setuid-sandbox"],
+    });
+    const pageErrors: string[] = [];
+    const dispatchBodies: Array<Record<string, unknown>> = [];
+    let releaseDispatch: (() => void) | null = null;
+    const dispatchSeen = new Promise<void>((resolve) => {
+      releaseDispatch = resolve;
+    });
+    try {
+      const page = await browser.newPage();
+      await page.setViewport({ width: 1400, height: 900 });
+      page.on("pageerror", (err: Error) => pageErrors.push(err.message));
+      await page.setRequestInterception(true);
+      let delayedDetail = false;
+      page.on("request", (request: HTTPRequest) => {
+        const url = new URL(request.url());
+        if (request.method() === "POST" && url.pathname === `/api/tasks/${taskId}/turns`) {
+          dispatchBodies.push(JSON.parse(request.postData() ?? "{}"));
+          releaseDispatch?.();
+        }
+        if (request.method() === "GET" && url.pathname === `/api/tasks/${taskId}` && !delayedDetail) {
+          // Hold the detail response so the Composer sees an empty run history.
+          delayedDetail = true;
+          setTimeout(() => void request.continue(), 1500);
+          return;
+        }
+        void request.continue();
+      });
+
+      await page.goto(server.url, { waitUntil: "networkidle0" });
+      await page.waitForSelector(`[data-testid="sidebar-task-${taskId}"]`);
+      await page.click(`[data-testid="sidebar-task-${taskId}"]`);
+      // Selection is committed while the detail request is still pending.
+      await page.waitForFunction(
+        (sel: string) => document.querySelector(sel)?.classList.contains("bg-accent") === true,
+        { timeout: 5_000 },
+        `[data-testid="sidebar-task-${taskId}"]`,
+      );
+      await page.type('[data-testid="composer-input"]', "详情加载中发送");
+      await page.click('[data-testid="composer-send-btn"]');
+      await dispatchSeen;
+      await waitForRunCount(repoRoot, taskId, 2);
+
+      expect(dispatchBodies.at(-1)?.runnerOverride).toBeUndefined();
+      expect(spawnedTargets.at(-1)).toEqual({ harness: "agy", model: "gemini-4-neon" });
+      expect(getTask(repoRoot, taskId).state.runs.at(-1)).toMatchObject({
+        action: "turn",
+        harness: "agy",
+        model: "gemini-4-neon",
+      });
+      expect(pageErrors).toEqual([]);
+    } finally {
+      await browser.close();
+    }
+  }, 30_000);
+
+  runTest("answers an agent question and renders expandable independent execution step rows", async () => {
+    const repoRoot = makeTempGitRepo();
+    await initProject(repoRoot, {
+      name: "StepsAndElicitationDemo",
+      automation: { autoCheck: false, autoHeal: false },
+    });
+
+    const command = "grep -n sidebar src/web/stores/uiStore.ts";
+
+    const mockDriver: HarnessRunDriver = {
+      id: "headless_cli",
+      canHandle: () => true,
+      resolveSpawn: () => ({ command: "true", args: [], displayCommand: "mock", stdioPipe: false }),
+      capabilities: () => ({ steerMode: "native_mid_turn", tokenStreaming: true, nativeResume: true }),
+      attach: (_child, options) => {
+        const done = (async () => {
+          options.onDelta("thinking", "先读取 uiStore 并检索相关组件");
+          options.onTraceEvent({
+            type: "thinking",
+            turnIndex: 1,
+            text: "先读取 uiStore 并检索相关组件",
+          });
+          options.onTraceEvent({
+            type: "tool.start",
+            turnIndex: 1,
+            callId: "step-read-1",
+            toolName: "read_file",
+            category: "read",
+            summary: "读取 src/web/stores/uiStore.ts",
+            inputText: '{"path":"src/web/stores/uiStore.ts"}',
+            filesTouched: ["src/web/stores/uiStore.ts"],
+          });
+          options.onTraceEvent({
+            type: "tool.end",
+            turnIndex: 1,
+            callId: "step-read-1",
+            toolName: "read_file",
+            category: "read",
+            summary: "读取 src/web/stores/uiStore.ts",
+            output: "export const useUiStore = create(...);",
+            durationMs: 120,
+            filesTouched: ["src/web/stores/uiStore.ts"],
+          });
+          options.onTraceEvent({
+            type: "tool.start",
+            turnIndex: 1,
+            callId: "step-cmd-2",
+            toolName: "bash",
+            category: "bash",
+            summary: command,
+            inputText: command,
+          });
+          options.onDelta("text", "正在检查侧边栏状态定义。");
+
+          const response = await options.onElicitationRequest?.({
+            message: "要检查哪个侧边栏状态？",
+            requestedSchema: {
+              type: "object",
+              properties: { state: { type: "string", title: "状态", enum: ["sidebarOpen", "sidebarClosed"] } },
+              required: ["state"],
+            },
+          });
+          const state = response?.action === "accept" ? response.content?.state : undefined;
+
+          options.onTraceEvent({
+            type: "tool.end",
+            turnIndex: 1,
+            callId: "step-cmd-2",
+            toolName: "bash",
+            category: "bash",
+            summary: command,
+            output: `已检查 ${state}`,
+            durationMs: 340,
+          });
+          options.onReplyText("已完成检查，所有步骤均已独立展示并支持展开查看。");
+          return { exitCode: 0 };
+        })();
+        return {
+          driverId: "headless_cli",
+          capabilities: { steerMode: "native_mid_turn", tokenStreaming: true, nativeResume: true },
+          done,
+          cancel: () => {},
+          steer: async () => ({ accepted: true, mode: "native_mid_turn" as const }),
+          flush: () => {},
+          readReplyTail: () => "",
+        };
+      },
+    };
+
+    const executor = new HubExecutor({ initialHarnesses: [], driverRegistry: new RunDriverRegistry([mockDriver]) });
+    const server = await startWorkbenchServer({
+      root: repoRoot,
+      port: 0,
+      writeDiscovery: false,
+      hubMode: false,
+      executor,
+    });
+    handles.push(server);
+
+    const puppeteer = (await import(browserEnv!.puppeteerPath)).default;
+    const browser = await puppeteer.launch({
+      executablePath: browserEnv!.chromePath,
+      headless: browserEnv!.headless,
+      args: ["--no-sandbox", "--disable-setuid-sandbox"],
+    });
+
+    const pageErrors: string[] = [];
+    try {
+      const page = await browser.newPage();
+      await page.setViewport({ width: 1280, height: 860 });
+      page.on("pageerror", (err: Error) => pageErrors.push(err.message));
+
+      await page.goto(server.url, { waitUntil: "networkidle0" });
+      await page.waitForSelector('[data-testid="composer-input"]');
+
+      await page.type('[data-testid="composer-input"]', "检查侧边栏状态并执行 grep 命令");
+      await page.click('[data-testid="composer-send-btn"]');
+
+      // The question and live execution steps are both visible while the run waits for an answer.
+      const questionCard = '[data-testid^="elicitation-card-"]';
+      const question = await page.waitForSelector(questionCard, { timeout: 10_000 });
+      expect(await question!.evaluate((el: Element) => el.textContent)).toContain("要检查哪个侧边栏状态？");
+      await page.waitForSelector('[data-testid="live-execution-steps"]', { timeout: 10_000 });
+      await page.waitForSelector('[data-testid="execution-step-step-read-1"]', { timeout: 10_000 });
+      await page.waitForSelector('[data-testid="execution-step-step-cmd-2"]', { timeout: 10_000 });
+
+      // Live rows and the block can be expanded and collapsed before answering.
+      await page.click('[data-testid="execution-step-toggle-step-read-1"]');
+      await page.waitForSelector('[data-testid="execution-step-detail-step-read-1"]');
+      const detailText = await page.$eval(
+        '[data-testid="execution-step-detail-step-read-1"]',
+        (el: Element) => el.textContent ?? "",
+      );
+      expect(detailText).toContain("useUiStore");
+
+      await page.click('[data-testid="execution-step-toggle-step-read-1"]');
+      await page.waitForFunction(() => !document.querySelector('[data-testid="execution-step-detail-step-read-1"]'));
+
+      // Collapse entire live steps block, then expand it again.
+      await page.click('[data-testid="live-execution-steps-trigger"]');
+      await page.waitForFunction(() => {
+        const trigger = document.querySelector('[data-testid="live-execution-steps-trigger"]');
+        return trigger?.textContent?.includes("展开");
+      });
+      await page.click('[data-testid="live-execution-steps-trigger"]');
+      await page.waitForFunction(() => {
+        const trigger = document.querySelector('[data-testid="live-execution-steps-trigger"]');
+        return trigger?.textContent?.includes("收起");
+      });
+
+      const choose = await page.waitForFunction((selector: string) =>
+        Array.from(document.querySelectorAll<HTMLButtonElement>(`${selector} button`))
+          .find((button) => button.textContent === "sidebarClosed"), {}, questionCard);
+      await choose.asElement()!.click();
+      const confirm = await page.waitForFunction((selector: string) =>
+        Array.from(document.querySelectorAll<HTMLButtonElement>(`${selector} button`))
+          .find((button) => button.textContent === "确认并继续"), {}, questionCard);
+      await confirm.asElement()!.click();
+      await page.waitForSelector(questionCard, { hidden: true });
+
+      await page.waitForFunction(
+        () => (document.querySelector('[data-testid="message-feed"]')?.textContent ?? "").includes("所有步骤均已独立展示"),
+        { timeout: 10_000 },
+      );
+
+      // Latest completed message shows independent step rows and supports expanding detail & folding block.
+      await page.waitForSelector('[data-testid="message-execution-steps"]');
+      await page.waitForSelector('[data-testid="execution-step-step-cmd-2"]');
+      await page.click('[data-testid="execution-step-toggle-step-cmd-2"]');
+      await page.waitForSelector('[data-testid="execution-step-detail-step-cmd-2"]');
+      const completedDetail = await page.$eval(
+        '[data-testid="execution-step-detail-step-cmd-2"]',
+        (el: Element) => el.textContent ?? "",
+      );
+      expect(completedDetail).toContain("已检查 sidebarClosed");
+
+      await page.click('[data-testid="message-execution-steps-trigger"]');
+      await page.waitForFunction(() => {
+        const trigger = document.querySelector('[data-testid="message-execution-steps-trigger"]');
+        return trigger?.textContent?.includes("展开");
+      });
+
+      expect(pageErrors).toEqual([]);
+    } finally {
+      await browser.close();
+    }
+  }, 30_000);
+
+  runTest("scrolls composer slash and mention menus to keep the active item visible", async () => {
+    const repoRoot = makeTempGitRepo();
+    await initProject(repoRoot, { automation: { autoCheck: false, autoHeal: false } });
+    for (let i = 0; i < 14; i++) {
+      const name = `demo-skill-${String(i).padStart(2, "0")}`;
+      const dir = path.join(repoRoot, ".workbench", "skills", name);
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, "SKILL.md"), `---\nname: ${name}\ndescription: Demo skill ${i}\n---\n\nDemo body.\n`);
+    }
+    const task = await createTask(repoRoot, { title: "Scroll menu task" });
+    const worktree = await createTaskWorktree(repoRoot, task.id);
+    const manyDir = path.join(worktree.path!, "many");
+    fs.mkdirSync(manyDir, { recursive: true });
+    for (let i = 0; i < 24; i++) {
+      fs.writeFileSync(path.join(manyDir, `file-${String(i).padStart(2, "0")}.ts`), "export {};\n");
+    }
+
+    const server = await startWorkbenchServer({
+      root: repoRoot,
+      port: 0,
+      writeDiscovery: false,
+      hubMode: false,
+      executor: new HubExecutor({ initialHarnesses: [] }),
+    });
+    handles.push(server);
+
+    const puppeteer = (await import(browserEnv!.puppeteerPath)).default;
+    const browser = await puppeteer.launch({
+      executablePath: browserEnv!.chromePath,
+      headless: browserEnv!.headless,
+      args: ["--no-sandbox", "--disable-setuid-sandbox"],
+    });
+    try {
+      const page = await browser.newPage();
+      await page.setViewport({ width: 1280, height: 860 });
+      await page.goto(server.url, { waitUntil: "networkidle0" });
+      await page.waitForSelector(`[data-testid="sidebar-task-${task.id}"]`);
+      await page.click(`[data-testid="sidebar-task-${task.id}"]`);
+      await page.waitForSelector('[data-testid="composer-input"]');
+
+      const readMenu = (testId: string) =>
+        page.$eval(`[data-testid="${testId}"]`, (menu: Element) => {
+          const viewport = menu.querySelector('[data-slot="scroll-area-viewport"]') as HTMLElement;
+          const buttons = Array.from(menu.querySelectorAll("button"));
+          const activeIndex = buttons.findIndex((button) => button.classList.contains("bg-accent"));
+          const active = buttons[activeIndex];
+          if (!active) return { count: buttons.length, activeIndex, visible: false, scrollTop: viewport.scrollTop };
+          const viewportRect = viewport.getBoundingClientRect();
+          const activeRect = active.getBoundingClientRect();
+          return {
+            count: buttons.length,
+            activeIndex,
+            visible: activeRect.top >= viewportRect.top - 0.5 && activeRect.bottom <= viewportRect.bottom + 0.5,
+            scrollTop: viewport.scrollTop,
+          };
+        });
+
+      const pressArrowDown = async (times: number) => {
+        for (let i = 0; i < times; i++) await page.keyboard.press("ArrowDown");
+      };
+
+      await page.click('[data-testid="composer-input"]');
+      await page.type('[data-testid="composer-input"]', "/");
+      await page.waitForSelector('[data-testid="composer-slash-menu"]');
+      await page.waitForFunction(
+        () => document.querySelectorAll('[data-testid="composer-slash-menu"] button').length > 9,
+      );
+      await pressArrowDown(12);
+      const slash = await readMenu("composer-slash-menu");
+      expect(slash.activeIndex).toBe(12);
+      expect(slash.visible).toBe(true);
+      expect(slash.scrollTop).toBeGreaterThan(0);
+      await page.keyboard.press("Escape");
+
+      await page.click('[data-testid="composer-input"]');
+      await page.keyboard.down("Control");
+      await page.keyboard.press("KeyA");
+      await page.keyboard.up("Control");
+      await page.keyboard.press("Backspace");
+      await page.type('[data-testid="composer-input"]', "@");
+      await page.waitForSelector('[data-testid="composer-mention-menu"]');
+      await page.waitForFunction(
+        () => document.querySelectorAll('[data-testid="composer-mention-menu"] button').length > 9,
+      );
+      await pressArrowDown(12);
+      const mention = await readMenu("composer-mention-menu");
+      expect(mention.activeIndex).toBe(12);
+      expect(mention.visible).toBe(true);
+      expect(mention.scrollTop).toBeGreaterThan(0);
+    } finally {
+      await browser.close();
+    }
+  }, 30_000);
+
+  runTest("snaps to the newest message when switching between cached conversations", async () => {
+    const repoRoot = makeTempGitRepo();
+    await initProject(repoRoot);
+    const taskA = await seedLongConversation(repoRoot, "Cached A", "SESSION-ALPHA");
+    const taskB = await seedLongConversation(repoRoot, "Cached B", "SESSION-BETA");
+
+    const server = await startWorkbenchServer({
+      root: repoRoot,
+      port: 0,
+      writeDiscovery: false,
+      hubMode: false,
+      executor: new HubExecutor({ initialHarnesses: [] }),
+    });
+    handles.push(server);
+
+    const puppeteer = (await import(browserEnv!.puppeteerPath)).default;
+    const browser = await puppeteer.launch({
+      executablePath: browserEnv!.chromePath,
+      headless: browserEnv!.headless,
+      args: ["--no-sandbox", "--disable-setuid-sandbox"],
+    });
+    try {
+      const page = await browser.newPage();
+      const pageErrors: string[] = [];
+      page.on("pageerror", (err: unknown) => pageErrors.push(err instanceof Error ? err.message : String(err)));
+      await page.setViewport({ width: 1360, height: 860 });
+      await page.goto(server.url, { waitUntil: "networkidle0" });
+
+      const openTask = async (id: string, marker: string) => {
+        await page.waitForSelector(`[data-testid="sidebar-task-${id}"]`);
+        await page.click(`[data-testid="sidebar-task-${id}"]`);
+        await page.waitForFunction(
+          (text: string) => (document.querySelector('[data-testid="message-feed"]')?.textContent ?? "").includes(text),
+          { timeout: 10_000 },
+          marker,
+        );
+      };
+
+      // Warm both detail caches so the final switch reuses identical-length cached message lists.
+      await openTask(taskA.id, "SESSION-ALPHA");
+      await openTask(taskB.id, "SESSION-BETA");
+      await openTask(taskA.id, "SESSION-ALPHA");
+
+      // Browse history far from the bottom: the jump button must appear.
+      await page.$eval(FEED_VIEWPORT, (el: Element) => {
+        (el as HTMLElement).scrollTop = 0;
+      });
+      await page.waitForSelector('[data-testid="scroll-to-bottom-btn"]', { visible: true });
+      expect(await readFeedDistance(page)).toBeGreaterThan(500);
+
+      // Switching to the cached, equally sized conversation must land on its newest content.
+      await openTask(taskB.id, "SESSION-BETA");
+      await waitForFeedBottom(page);
+      expect(await page.$('[data-testid="scroll-to-bottom-btn"]')).toBeNull();
+      expect(pageErrors).toEqual([]);
+    } finally {
+      await browser.close();
+    }
+  }, 30_000);
+
+  runTest("lets a small wheel scroll pause following while the reply grows", async () => {
+    const repoRoot = makeTempGitRepo();
+    await initProject(repoRoot, { automation: { autoCheck: false, autoHeal: false } });
+    const task = await seedLongConversation(repoRoot, "Streaming task", "STREAM-MARKER");
+    const stream = Promise.withResolvers<(text: string) => void>();
+    const finish = Promise.withResolvers<void>();
+    const capabilities = { steerMode: "native_mid_turn", tokenStreaming: true, nativeResume: true } as const;
+    const mockDriver: HarnessRunDriver = {
+      id: "headless_cli",
+      canHandle: () => true,
+      resolveSpawn: () => ({ command: "true", args: [], displayCommand: "mock", stdioPipe: false }),
+      capabilities: () => capabilities,
+      attach: (_child, options) => {
+        stream.resolve((text) => options.onDelta("text", text));
+        return {
+          driverId: "headless_cli",
+          capabilities,
+          done: finish.promise.then(() => {
+            options.onReplyText("Streaming complete");
+            return { exitCode: 0 };
+          }),
+          cancel: finish.resolve,
+          steer: async () => ({ accepted: true, mode: "native_mid_turn" }),
+          flush: () => {},
+          readReplyTail: () => "",
+        };
+      },
+    };
+    const server = await startWorkbenchServer({
+      root: repoRoot,
+      port: 0,
+      writeDiscovery: false,
+      hubMode: false,
+      executor: new HubExecutor({ initialHarnesses: [], driverRegistry: new RunDriverRegistry([mockDriver]) }),
+    });
+    handles.push(server);
+
+    const puppeteer = (await import(browserEnv!.puppeteerPath)).default;
+    const browser = await puppeteer.launch({
+      executablePath: browserEnv!.chromePath,
+      headless: browserEnv!.headless,
+      args: ["--no-sandbox", "--disable-setuid-sandbox"],
+    });
+    try {
+      const page = await browser.newPage();
+      await page.setViewport({ width: 1360, height: 860 });
+      await page.goto(server.url, { waitUntil: "networkidle0" });
+      await page.click(`[data-testid="sidebar-task-${task.id}"]`);
+      await page.waitForSelector(FEED_VIEWPORT);
+      await page.type('[data-testid="composer-input"]', "Stream a reply");
+      await page.click('[data-testid="composer-send-btn"]');
+      await page.waitForSelector('[data-testid="live-run-stream"]');
+      const emit = await stream.promise;
+      emit("Initial streamed text");
+      await page.waitForFunction(() =>
+        document.querySelector('[data-testid="live-run-stream"]')?.textContent?.includes("Initial streamed text"));
+      await waitForFeedBottom(page);
+
+      const { x, y } = await page.$eval(FEED_VIEWPORT, (el: Element) => {
+        const rect = el.getBoundingClientRect();
+        return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+      });
+      await page.mouse.move(x, y);
+      await page.mouse.wheel({ deltaY: -40 });
+      await page.waitForFunction((selector: string) => {
+        const viewport = document.querySelector<HTMLElement>(selector)!;
+        const distance = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight;
+        return distance >= 39 && distance <= 41;
+      }, { timeout: 2000 }, FEED_VIEWPORT);
+      const readingTop = await readFeedScrollTop(page);
+      expect(await page.$('[data-testid="scroll-to-bottom-btn"]')).toBeNull();
+
+      emit("\n\n" + "More streamed text.\n\n".repeat(8) + "Streamed tail marker");
+      await page.waitForFunction(() =>
+        document.querySelector('[data-testid="live-run-stream"]')?.textContent?.includes("Streamed tail marker"));
+      await page.waitForSelector('[data-testid="scroll-to-bottom-btn"]', { visible: true });
+      expect(await readFeedDistance(page)).toBeGreaterThan(80);
+      expect(await readFeedScrollTop(page)).toBeCloseTo(readingTop, 0);
+
+      // Returning to the actual bottom re-enables following for the next streamed block.
+      await page.mouse.wheel({ deltaY: 1000 });
+      await waitForFeedBottom(page);
+      emit("\n\nAnother streamed block.");
+      await page.waitForFunction(() =>
+        document.querySelector('[data-testid="live-run-stream"]')?.textContent?.includes("Another streamed block."));
+      await waitForFeedBottom(page);
+      expect(await page.$('[data-testid="scroll-to-bottom-btn"]')).toBeNull();
+
+      finish.resolve();
+      await page.waitForSelector('[data-testid="live-run-stream"]', { hidden: true });
+    } finally {
+      finish.resolve();
+      await browser.close();
+    }
+  }, 30_000);
+
+  runTest("keeps background status visible from main run exit through slow checks and settles without auto-review", async () => {
+    const repoRoot = makeTempGitRepo();
+    await initProject(repoRoot);
+    await updateProjectConfig(repoRoot, {
+      checks: { commands: [{ id: "slow", name: "SlowCheck", command: "sleep 2 && echo ok", runOnAutoCheck: true }] },
+      automation: { autoCheck: true, autoHeal: false },
+    });
+    const task = await seedLongConversation(repoRoot, "Pipeline visibility", "PIPE-MARKER");
+    await createTaskWorktree(repoRoot, task.id);
+    const capabilities = { steerMode: "native_mid_turn", tokenStreaming: true, nativeResume: true } as const;
+    const mockDriver: HarnessRunDriver = {
+      id: "headless_cli",
+      canHandle: () => true,
+      resolveSpawn: () => ({ command: "true", args: [], displayCommand: "mock", stdioPipe: false }),
+      capabilities: () => capabilities,
+      attach: (_child, options) => ({
+        driverId: "headless_cli",
+        capabilities,
+        done: (async () => {
+          fs.writeFileSync(path.join(options.cwd, "hello.ts"), "export const greeting = 'v7';\n", "utf8");
+          options.onReplyText("已更新。");
+          return { exitCode: 0 };
+        })(),
+        cancel: () => {},
+        steer: async () => ({ accepted: true, mode: "native_mid_turn" as const }),
+        flush: () => {},
+        readReplyTail: () => "",
+      }),
+    };
+    const server = await startWorkbenchServer({
+      root: repoRoot,
+      port: 0,
+      writeDiscovery: false,
+      hubMode: false,
+      executor: new HubExecutor({ initialHarnesses: [], driverRegistry: new RunDriverRegistry([mockDriver]) }),
+    });
+    handles.push(server);
+
+    const puppeteer = (await import(browserEnv!.puppeteerPath)).default;
+    const browser = await puppeteer.launch({
+      executablePath: browserEnv!.chromePath,
+      headless: browserEnv!.headless,
+      args: ["--no-sandbox", "--disable-setuid-sandbox"],
+    });
+    try {
+      const page = await browser.newPage();
+      const pageErrors: string[] = [];
+      page.on("pageerror", (err: unknown) => pageErrors.push(err instanceof Error ? err.message : String(err)));
+      await page.setViewport({ width: 1360, height: 860 });
+      await page.goto(server.url, { waitUntil: "networkidle0" });
+      await page.click(`[data-testid="sidebar-task-${task.id}"]`);
+      await page.waitForSelector(FEED_VIEWPORT);
+      await page.type('[data-testid="composer-input"]', "更新 greeting");
+      await page.click('[data-testid="composer-send-btn"]');
+      await page.waitForSelector('[data-testid="live-run-stream"]');
+
+      // Main run exits: the checks phase banner takes over with no idle gap.
+      await page.waitForFunction(
+        () =>
+          document.querySelector('[data-testid="pipeline-phase-stream"]')?.textContent?.includes("SlowCheck"),
+        { timeout: 10_000 },
+      );
+      expect(await page.$('[data-testid="live-run-stream"]')).toBeNull();
+      // Composer reflects the busy-but-not-running state: queue hint, no stop button.
+      expect(await page.$('[data-testid="composer-stop-btn"]')).toBeNull();
+      const placeholder = await page.$eval(
+        '[data-testid="composer-input"]',
+        (el: Element) => el.getAttribute("placeholder") ?? "",
+      );
+      expect(placeholder).toContain("待发队列");
+
+      // Once checks complete, the phase banner clears and no automatic review starts.
+      await page.waitForFunction(
+        () =>
+          (document.querySelector('[data-testid="message-feed"]')?.textContent ?? "").includes("项目 Checks"),
+        { timeout: 15_000 },
+      );
+      await page.waitForFunction(() => !document.querySelector('[data-testid="pipeline-phase-stream"]'), {
+        timeout: 10_000,
+      });
+      expect(await page.$('[data-testid="live-run-stream"]')).toBeNull();
+      expect(getTask(repoRoot, task.id).state.latestReview).toBeNull();
+      expect(pageErrors).toEqual([]);
+    } finally {
+      await browser.close();
+    }
+  }, 30_000);
+
+  runTest("keeps heal preparation visible with a stale task detail until the heal run card takes over", async () => {
+    const repoRoot = makeTempGitRepo();
+    await initProject(repoRoot);
+    await updateProjectConfig(repoRoot, {
+      checks: { commands: [{ id: "healed", name: "HealedCheck", command: "grep -q healed hello.ts", runOnAutoCheck: true }] },
+      automation: { autoCheck: true, autoHeal: true },
+    });
+    const task = await seedLongConversation(repoRoot, "Heal preparation visibility", "HEAL-MARKER");
+    await createTaskWorktree(repoRoot, task.id);
+
+    const healProbeGate = Promise.withResolvers<void>();
+    const healProbeEntered = Promise.withResolvers<void>();
+    const finishHeal = Promise.withResolvers<void>();
+    let holdLockPromise: Promise<void> | undefined;
+    let attachCount = 0;
+    const capabilities = { steerMode: "native_mid_turn", tokenStreaming: true, nativeResume: true } as const;
+    const mockDriver: HarnessRunDriver = {
+      id: "headless_cli",
+      canHandle: () => true,
+      resolveSpawn: () => ({ command: "true", args: [], displayCommand: "mock", stdioPipe: false }),
+      capabilities: () => capabilities,
+      attach: (_child, options) => {
+        attachCount += 1;
+        const isHeal = attachCount > 1;
+        return {
+          driverId: "headless_cli",
+          capabilities,
+          done: (async () => {
+            if (isHeal) {
+              await finishHeal.promise;
+              fs.writeFileSync(path.join(options.cwd, "hello.ts"), "export const greeting = 'healed';\n", "utf8");
+              options.onReplyText("已修复。");
+            } else {
+              fs.writeFileSync(path.join(options.cwd, "hello.ts"), "export const greeting = 'broken';\n", "utf8");
+              options.onReplyText("已更新。");
+            }
+            return { exitCode: 0 };
+          })(),
+          cancel: finishHeal.resolve,
+          steer: async () => ({ accepted: true, mode: "native_mid_turn" as const }),
+          flush: () => {},
+          readReplyTail: () => "",
+        };
+      },
+    };
+    const executor = new HubExecutor({
+      initialHarnesses: [],
+      driverRegistry: new RunDriverRegistry([mockDriver]),
+      onBroadcast: (ev) => {
+        if (ev.type === "pipeline.phase" && ev.phase === "heal_prepare" && !holdLockPromise) {
+          holdLockPromise = withProjectWriteLock(repoRoot, async () => {
+            healProbeEntered.resolve();
+            await healProbeGate.promise;
+          });
+        }
+      },
+    });
+    const server = await startWorkbenchServer({
+      root: repoRoot,
+      port: 0,
+      writeDiscovery: false,
+      hubMode: false,
+      executor,
+    });
+    handles.push(server);
+
+    const puppeteer = (await import(browserEnv!.puppeteerPath)).default;
+    const browser = await puppeteer.launch({
+      executablePath: browserEnv!.chromePath,
+      headless: browserEnv!.headless,
+      args: ["--no-sandbox", "--disable-setuid-sandbox"],
+    });
+    // Held detail responses keep the cached detail at its pre-run idle snapshot
+    // (isRunning: false), so the heal_prepare phase alone must signal busy.
+    let holdDetail = false;
+    const heldDetailRequests: HTTPRequest[] = [];
+    const releaseHeldDetails = () => {
+      holdDetail = false;
+      for (const request of heldDetailRequests.splice(0)) {
+        void request.continue().catch(() => {});
+      }
+    };
+    try {
+      const page = await browser.newPage();
+      const pageErrors: string[] = [];
+      page.on("pageerror", (err: unknown) => pageErrors.push(err instanceof Error ? err.message : String(err)));
+      await page.setViewport({ width: 1360, height: 860 });
+      await page.setRequestInterception(true);
+      page.on("request", (request: HTTPRequest) => {
+        const url = new URL(request.url());
+        if (holdDetail && request.method() === "GET" && url.pathname === `/api/tasks/${task.id}`) {
+          heldDetailRequests.push(request);
+          return;
+        }
+        void request.continue();
+      });
+      await page.goto(server.url, { waitUntil: "networkidle0" });
+      await page.click(`[data-testid="sidebar-task-${task.id}"]`);
+      await page.waitForSelector(FEED_VIEWPORT);
+      await page.waitForFunction(
+        () => (document.querySelector('[data-testid="message-feed"]')?.textContent ?? "").includes("HEAL-MARKER"),
+        { timeout: 10_000 },
+      );
+
+      holdDetail = true;
+      await page.type('[data-testid="composer-input"]', "更新 greeting");
+      await page.click('[data-testid="composer-send-btn"]');
+      await page.waitForSelector('[data-testid="live-run-stream"]');
+
+      // Failing Checks trigger auto-heal; preparation is held open here.
+      await Promise.race([
+        healProbeEntered.promise,
+        new Promise<never>((_, reject) => setTimeout(() => reject(new Error("Timed out waiting for heal preparation")), 10_000)),
+      ]);
+
+      // No active run and the cached detail still says idle, yet the busy
+      // phase must stay visible and the Composer must stay in queue mode.
+      await page.waitForFunction(
+        () =>
+          document.querySelector('[data-testid="pipeline-phase-stream"]')?.textContent?.includes("正在准备自动修复"),
+        { timeout: 10_000 },
+      );
+      expect(await page.$('[data-testid="live-run-stream"]')).toBeNull();
+      expect(await page.$('[data-testid="composer-stop-btn"]')).toBeNull();
+      const placeholder = await page.$eval(
+        '[data-testid="composer-input"]',
+        (el: Element) => el.getAttribute("placeholder") ?? "",
+      );
+      expect(placeholder).toContain("待发队列");
+
+      // Releasing preparation lets the heal run card take over from the phase.
+      healProbeGate.resolve();
+      await page.waitForFunction(
+        () => document.querySelector('[data-testid="live-run-stream"]')?.textContent?.includes("自动修复中"),
+        { timeout: 10_000 },
+      );
+      await page.waitForFunction(() => !document.querySelector('[data-testid="pipeline-phase-stream"]'), {
+        timeout: 5000,
+      });
+
+      releaseHeldDetails();
+      finishHeal.resolve();
+      await page.waitForSelector('[data-testid="live-run-stream"]', { hidden: true });
+      await page.waitForFunction(
+        () =>
+          (document.querySelector('[data-testid="message-feed"]')?.textContent ?? "").includes("HealedCheck"),
+        { timeout: 10_000 },
+      );
+      await page.waitForFunction(() => !document.querySelector('[data-testid="pipeline-phase-stream"]'), {
+        timeout: 10_000,
+      });
+      expect(pageErrors).toEqual([]);
+    } finally {
+      healProbeGate.resolve();
+      finishHeal.resolve();
+      releaseHeldDetails();
+      await browser.close();
+    }
+  }, 30_000);
+
+  runTest("keeps following the bottom when content grows during the jump animation", async () => {
+    const repoRoot = makeTempGitRepo();
+    await initProject(repoRoot);
+    const task = await seedLongConversation(repoRoot, "Growing task", "GROWTH-MARKER");
+
+    const server = await startWorkbenchServer({
+      root: repoRoot,
+      port: 0,
+      writeDiscovery: false,
+      hubMode: false,
+      executor: new HubExecutor({ initialHarnesses: [] }),
+    });
+    handles.push(server);
+
+    const puppeteer = (await import(browserEnv!.puppeteerPath)).default;
+    const browser = await puppeteer.launch({
+      executablePath: browserEnv!.chromePath,
+      headless: browserEnv!.headless,
+      args: ["--no-sandbox", "--disable-setuid-sandbox"],
+    });
+    try {
+      const page = await browser.newPage();
+      const pageErrors: string[] = [];
+      page.on("pageerror", (err: unknown) => pageErrors.push(err instanceof Error ? err.message : String(err)));
+      await page.setViewport({ width: 1360, height: 860 });
+      await page.goto(server.url, { waitUntil: "networkidle0" });
+
+      await page.waitForSelector(`[data-testid="sidebar-task-${task.id}"]`);
+      // Move back to the top as soon as initial layout has pinned the new conversation,
+      // before the browser can deliver a separate scroll event for that initial position.
+      await page.evaluate((selector: string) => {
+        const attached = new MutationObserver(() => {
+          const viewport = document.querySelector<HTMLElement>(selector);
+          if (!viewport) return;
+          attached.disconnect();
+          const positioned = new ResizeObserver(() => {
+            const distance = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight;
+            if (viewport.scrollTop < 500 || distance > 2) return;
+            positioned.disconnect();
+            viewport.scrollTo({ top: 0, behavior: "instant" });
+          });
+          positioned.observe(viewport);
+          positioned.observe(viewport.firstElementChild!);
+        });
+        attached.observe(document.body, { childList: true, subtree: true });
+      }, FEED_VIEWPORT);
+      await page.click(`[data-testid="sidebar-task-${task.id}"]`);
+      await page.waitForSelector('[data-testid="scroll-to-bottom-btn"]', { visible: true });
+      expect(await readFeedScrollTop(page)).toBe(0);
+
+      // Register the growth trigger before clicking: only grow once the viewport has started
+      // moving down but is still far from the original bottom, proving the animation is live.
+      // A separate evaluate after the click could land after the smooth scroll has finished.
+      await page.evaluate(() => {
+        const viewport = document.querySelector<HTMLElement>(
+          '[data-testid="message-feed"] [data-slot="scroll-area-viewport"]',
+        );
+        const content = document.querySelector<HTMLElement>(
+          '[data-testid="message-feed"] [data-slot="scroll-area-content"] > div',
+        );
+        if (!viewport || !content) throw new Error("message feed missing");
+        const startTop = viewport.scrollTop;
+        const growth = { applied: false };
+        (window as unknown as { __feedGrowth?: typeof growth }).__feedGrowth = growth;
+        const onScroll = () => {
+          const moved = viewport.scrollTop > startTop;
+          const remaining = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight;
+          if (!moved || remaining <= 80) return;
+          viewport.removeEventListener("scroll", onScroll);
+          content.style.minHeight = `${content.getBoundingClientRect().height + 600}px`;
+          growth.applied = true;
+        };
+        viewport.addEventListener("scroll", onScroll, { passive: true });
+      });
+
+      await page.click('[data-testid="scroll-to-bottom-btn"]');
+
+      await waitForFeedBottom(page);
+      const growthApplied = await page.evaluate(
+        () => Boolean((window as unknown as { __feedGrowth?: { applied: boolean } }).__feedGrowth?.applied),
+      );
+      expect(growthApplied).toBe(true);
+      expect(await page.$('[data-testid="scroll-to-bottom-btn"]')).toBeNull();
+      expect(pageErrors).toEqual([]);
+    } finally {
+      await browser.close();
+    }
+  }, 30_000);
+
+  runTest("hides the jump button when content shrinks back inside the viewport", async () => {
+    const repoRoot = makeTempGitRepo();
+    await initProject(repoRoot);
+    const task = await seedLongConversation(repoRoot, "Shrinking task", "SHRINK-MARKER");
+
+    const server = await startWorkbenchServer({
+      root: repoRoot,
+      port: 0,
+      writeDiscovery: false,
+      hubMode: false,
+      executor: new HubExecutor({ initialHarnesses: [] }),
+    });
+    handles.push(server);
+
+    const puppeteer = (await import(browserEnv!.puppeteerPath)).default;
+    const browser = await puppeteer.launch({
+      executablePath: browserEnv!.chromePath,
+      headless: browserEnv!.headless,
+      args: ["--no-sandbox", "--disable-setuid-sandbox"],
+    });
+    try {
+      const page = await browser.newPage();
+      const pageErrors: string[] = [];
+      page.on("pageerror", (err: unknown) => pageErrors.push(err instanceof Error ? err.message : String(err)));
+      await page.setViewport({ width: 1360, height: 860 });
+      await page.goto(server.url, { waitUntil: "networkidle0" });
+
+      await page.waitForSelector(`[data-testid="sidebar-task-${task.id}"]`);
+      await page.click(`[data-testid="sidebar-task-${task.id}"]`);
+      await page.waitForSelector('[data-testid="message-feed"]');
+      await waitForFeedBottom(page);
+
+      await page.$eval(FEED_VIEWPORT, (el: Element) => {
+        (el as HTMLElement).scrollTop = 0;
+      });
+      await page.waitForSelector('[data-testid="scroll-to-bottom-btn"]', { visible: true });
+
+      // Collapse the conversation so it fits without scrolling. The distance drops to 0 without
+      // any scroll event, so the button state must sync from the content resize alone.
+      await page.evaluate(() => {
+        const content = document.querySelector<HTMLElement>(
+          '[data-testid="message-feed"] [data-slot="scroll-area-content"] > div',
+        );
+        if (!content) throw new Error("message content missing");
+        content.style.height = "240px";
+        content.style.overflow = "hidden";
+      });
+      await page.waitForFunction(
+        (selector: string) => {
+          const viewport = document.querySelector<HTMLElement>(selector);
+          return Boolean(viewport && viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight <= 2);
+        },
+        { timeout: 2000 },
+        FEED_VIEWPORT,
+      );
+      await page.waitForFunction(() => document.querySelector('[data-testid="scroll-to-bottom-btn"]') === null, {
+        timeout: 2000,
+      });
+      expect(pageErrors).toEqual([]);
+    } finally {
+      await browser.close();
+    }
+  }, 30_000);
+
+  runTest("stays pinned to the bottom and refreshes the jump button when the viewport shrinks", async () => {
+    const repoRoot = makeTempGitRepo();
+    await initProject(repoRoot);
+    const task = await seedLongConversation(repoRoot, "Resize task", "RESIZE-MARKER");
+
+    const server = await startWorkbenchServer({
+      root: repoRoot,
+      port: 0,
+      writeDiscovery: false,
+      hubMode: false,
+      executor: new HubExecutor({ initialHarnesses: [] }),
+    });
+    handles.push(server);
+
+    const puppeteer = (await import(browserEnv!.puppeteerPath)).default;
+    const browser = await puppeteer.launch({
+      executablePath: browserEnv!.chromePath,
+      headless: browserEnv!.headless,
+      args: ["--no-sandbox", "--disable-setuid-sandbox"],
+    });
+    try {
+      const page = await browser.newPage();
+      const pageErrors: string[] = [];
+      page.on("pageerror", (err: unknown) => pageErrors.push(err instanceof Error ? err.message : String(err)));
+      await page.setViewport({ width: 1360, height: 860 });
+      await page.goto(server.url, { waitUntil: "networkidle0" });
+
+      await page.waitForSelector(`[data-testid="sidebar-task-${task.id}"]`);
+      await page.click(`[data-testid="sidebar-task-${task.id}"]`);
+      await page.waitForSelector('[data-testid="message-feed"]');
+      await waitForFeedBottom(page);
+
+      const originalHeight = await page.$eval(FEED_VIEWPORT, (el: Element) => (el as HTMLElement).clientHeight);
+      await page.$eval(FEED_VIEWPORT, (el: Element) => {
+        const viewport = el as HTMLElement;
+        viewport.style.maxHeight = `${viewport.clientHeight - 150}px`;
+      });
+      await page.waitForFunction(
+        (previous: number) => {
+          const viewport = document.querySelector<HTMLElement>(
+            '[data-testid="message-feed"] [data-slot="scroll-area-viewport"]',
+          );
+          return Boolean(viewport && viewport.clientHeight <= previous - 100);
+        },
+        { timeout: 2000 },
+        originalHeight,
+      );
+
+      // Following state: shrinking the viewport keeps the newest content pinned and the button hidden.
+      await waitForFeedBottom(page);
+      expect(await page.$('[data-testid="scroll-to-bottom-btn"]')).toBeNull();
+
+      // Browsing history: shrinking the viewport keeps the jump button visible.
+      await page.$eval(FEED_VIEWPORT, (el: Element) => {
+        (el as HTMLElement).scrollTop = 0;
+      });
+      await page.waitForSelector('[data-testid="scroll-to-bottom-btn"]', { visible: true });
+      const browsingHeight = await page.$eval(FEED_VIEWPORT, (el: Element) => (el as HTMLElement).clientHeight);
+      await page.$eval(FEED_VIEWPORT, (el: Element) => {
+        const viewport = el as HTMLElement;
+        viewport.style.maxHeight = `${viewport.clientHeight - 80}px`;
+      });
+      await page.waitForFunction(
+        (previous: number) => {
+          const viewport = document.querySelector<HTMLElement>(
+            '[data-testid="message-feed"] [data-slot="scroll-area-viewport"]',
+          );
+          return Boolean(viewport && viewport.clientHeight <= previous - 60);
+        },
+        { timeout: 2000 },
+        browsingHeight,
+      );
+      expect(await page.$('[data-testid="scroll-to-bottom-btn"]')).not.toBeNull();
+      expect(pageErrors).toEqual([]);
+    } finally {
+      await browser.close();
+    }
+  }, 30_000);
+
+  runTest("remembers the last explicitly chosen model per project for new tasks", async () => {
+    const repoRoot = makeTempGitRepo();
+    await initProject(repoRoot, {
+      name: "Alpha",
+      automation: { autoCheck: false, autoHeal: false },
+      checks: { commands: [] },
+    });
+    const repoRootB = makeSiblingGitRepo(repoRoot, "repo-b");
+    await initProject(repoRootB, {
+      name: "Beta",
+      automation: { autoCheck: false, autoHeal: false },
+      checks: { commands: [] },
+    });
+
+    const spawnedTargets: Array<{ harness: string; model: string; reasoningEffort?: string }> = [];
+    const mockDriver: HarnessRunDriver = {
+      id: "headless_cli",
+      canHandle: () => true,
+      resolveSpawn: (ctx) => {
+        spawnedTargets.push({
+          harness: ctx.target.harness,
+          model: ctx.target.model,
+          ...(ctx.target.reasoningEffort ? { reasoningEffort: ctx.target.reasoningEffort } : {}),
+        });
+        return { command: "true", args: [], displayCommand: "mock", stdioPipe: false };
+      },
+      capabilities: () => ({
+        steerMode: "native_mid_turn",
+        tokenStreaming: true,
+        nativeResume: true,
+      }),
+      attach: (_child, options) => {
+        const done = (async () => {
+          options.onReplyText("已处理。");
+          return { exitCode: 0 };
+        })();
+        return {
+          driverId: "headless_cli",
+          capabilities: {
+            steerMode: "native_mid_turn",
+            tokenStreaming: true,
+            nativeResume: true,
+          },
+          done,
+          cancel: () => {},
+          steer: async () => ({ accepted: true, mode: "native_mid_turn" as const }),
+          flush: () => {},
+          readReplyTail: () => "",
+        };
+      },
+    };
+    const executor = new HubExecutor({
+      initialHarnesses: [
+        {
+          id: "codex",
+          label: "Codex",
+          executable: "codex",
+          defaultModel: "gpt-6.2-sol",
+          detectedAt: Date.now(),
+          installed: true,
+          subscription: "CLI",
+          models: [
+            {
+              id: "gpt-6.2-sol",
+              label: "GPT-6.2-Sol",
+              tier: "sota",
+              source: "detected",
+              supportedEfforts: ["low", "medium", "high", "xhigh"],
+              defaultEffort: "medium",
+            },
+          ],
+        },
+        {
+          id: "agy",
+          label: "Antigravity",
+          executable: "agy",
+          defaultModel: "gemini-4-neon",
+          detectedAt: Date.now(),
+          installed: true,
+          subscription: "CLI",
+          models: [
+            {
+              id: "gemini-4-neon",
+              label: "Gemini 4 Neon",
+              tier: "sota",
+              source: "detected",
+              supportedEfforts: ["low", "medium", "high", "xhigh"],
+              defaultEffort: "high",
+            },
+          ],
+        },
+      ],
+      driverRegistry: new RunDriverRegistry([mockDriver]),
+    });
+    const server = await startWorkbenchServer({
+      root: repoRoot,
+      port: 0,
+      writeDiscovery: false,
+      hubMode: true,
+      executor,
+    });
+    handles.push(server);
+
+    const addProject = async (root: string, name: string) => {
+      const res = await fetch(`${server.url}/api/hub/projects`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ root, name, activate: false }),
+      });
+      const body = (await res.json()) as { project: { id: string } };
+      expect(res.status).toBe(201);
+      return body.project.id;
+    };
+    const projectAId = await addProject(repoRoot, "Alpha");
+    const projectBId = await addProject(repoRootB, "Beta");
+    await fetch(`${server.url}/api/hub/projects/${encodeURIComponent(projectAId)}/activate`, { method: "POST" });
+
+    const puppeteer = (await import(browserEnv!.puppeteerPath)).default;
+    const browser = await puppeteer.launch({
+      executablePath: browserEnv!.chromePath,
+      headless: browserEnv!.headless,
+      args: ["--no-sandbox", "--disable-setuid-sandbox"],
+    });
+
+    const pageErrors: string[] = [];
+    try {
+      const page = await browser.newPage();
+      await page.setViewport({ width: 1400, height: 900 });
+      page.on("pageerror", (err: unknown) => pageErrors.push(err instanceof Error ? err.message : String(err)));
+      await page.goto(server.url, { waitUntil: "networkidle0" });
+      await page.waitForSelector('[data-testid="new-task-canvas"]');
+
+      const modelButtonShows = (label: string) =>
+        page.waitForFunction(
+          (text: string) => document.querySelector('[data-testid="composer-model-btn"]')?.textContent?.includes(text) === true,
+          { timeout: 10_000 },
+          label,
+        );
+      const effortButtonShows = (label: string) =>
+        page.waitForFunction(
+          (text: string) => document.querySelector('[data-testid="composer-effort-btn"]')?.textContent?.includes(text) === true,
+          { timeout: 10_000 },
+          label,
+        );
+
+      // Project Alpha starts from the installed CLI default before anything was remembered.
+      await modelButtonShows("codex/gpt-6.2-sol");
+
+      // Auto/Plan toggle is removed; model + effort controls sit in the right action group next to Send.
+      expect(await page.$('[data-testid="composer-mode-toggle"]')).toBeNull();
+      const rightGroupLayout = await page.evaluate(() => {
+        const endGroup = document.querySelector('[data-slot="composer-action-group"][data-align="end"]');
+        const modelBtn = document.querySelector('[data-testid="composer-model-btn"]');
+        const effortBtn = document.querySelector('[data-testid="composer-effort-btn"]');
+        const sendBtn = document.querySelector('[data-testid="composer-send-btn"]');
+        if (!endGroup || !modelBtn || !effortBtn || !sendBtn) return null;
+        const m = modelBtn.getBoundingClientRect();
+        const e = effortBtn.getBoundingClientRect();
+        const s = sendBtn.getBoundingClientRect();
+        return {
+          inEndGroup: endGroup.contains(modelBtn) && endGroup.contains(effortBtn) && endGroup.contains(sendBtn),
+          ordered: m.right <= e.left + 1 && e.right <= s.left + 1,
+        };
+      });
+      expect(rightGroupLayout).toEqual({ inEndGroup: true, ordered: true });
+
+      // Shift+Tab toggles the /plan prefix directly in the composer input.
+      await page.focus('[data-testid="composer-input"]');
+      await page.keyboard.down("Shift");
+      await page.keyboard.press("Tab");
+      await page.keyboard.up("Shift");
+      expect(await page.$eval('[data-testid="composer-input"]', (el: Element) => (el as HTMLTextAreaElement).value)).toBe("/plan ");
+      await page.keyboard.down("Shift");
+      await page.keyboard.press("Tab");
+      await page.keyboard.up("Shift");
+      expect(await page.$eval('[data-testid="composer-input"]', (el: Element) => (el as HTMLTextAreaElement).value)).toBe("");
+
+      // Explicitly pick AGY + neon and an xhigh thinking depth on the blank canvas.
+      await page.click('[data-testid="composer-model-btn"]');
+      await page.waitForSelector('[data-testid="composer-model-search"]');
+      await page.type('[data-testid="composer-model-search"]', "gemini-4");
+      await page.waitForSelector('[data-testid="composer-model-option-agy::gemini-4-neon"]');
+      await page.click('[data-testid="composer-model-option-agy::gemini-4-neon"]');
+      await modelButtonShows("agy/gemini-4-neon");
+
+      await page.click('[data-testid="composer-effort-btn"]');
+      await page.waitForFunction(() =>
+        [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].some((item) =>
+          item.textContent?.includes("极高"),
+        ),
+      );
+      await page.evaluate(() => {
+        [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+          .find((item) => item.textContent?.includes("极高"))
+          ?.click();
+      });
+      await effortButtonShows("xhigh");
+
+      // The first task must run the model the Composer showed.
+      await page.type('[data-testid="composer-input"]', "记住模型的第一个任务");
+      await page.click('[data-testid="composer-send-btn"]');
+      const firstRuns = await waitForCompletedTaskRuns(repoRoot, 1);
+      expect(firstRuns[0]!.at(-1)).toMatchObject({
+        action: "turn",
+        harness: "agy",
+        model: "gemini-4-neon",
+        reasoningEffort: "xhigh",
+      });
+      expect(spawnedTargets.at(-1)).toEqual({ harness: "agy", model: "gemini-4-neon", reasoningEffort: "xhigh" });
+
+      // Back on a fresh blank canvas the remembered pick is still shown.
+      const newCanvasMotion = await sampleComposerMotion(page, () => page.click(`[data-testid="new-task-btn-${projectAId}"]`));
+      expect(newCanvasMotion.end).toBeLessThan(newCanvasMotion.start);
+      await page.waitForSelector('[data-testid="new-task-canvas"]');
+      await modelButtonShows("agy/gemini-4-neon");
+      await effortButtonShows("xhigh");
+
+      // A reload drops in-memory drafts; localStorage must keep the memory alive.
+      await page.reload({ waitUntil: "networkidle0" });
+      await page.waitForSelector('[data-testid="new-task-canvas"]');
+      await modelButtonShows("agy/gemini-4-neon");
+      await effortButtonShows("xhigh");
+
+      // Without any draft override the submitted task still dispatches the displayed model.
+      await page.type('[data-testid="composer-input"]', "沿用项目记忆的模型发送");
+      await page.click('[data-testid="composer-send-btn"]');
+      const bothRuns = await waitForCompletedTaskRuns(repoRoot, 2);
+      for (const runs of bothRuns) {
+        expect(runs.at(-1)).toMatchObject({
+          action: "turn",
+          harness: "agy",
+          model: "gemini-4-neon",
+          reasoningEffort: "xhigh",
+        });
+      }
+      expect(spawnedTargets.at(-1)).toEqual({ harness: "agy", model: "gemini-4-neon", reasoningEffort: "xhigh" });
+
+      // Project Beta is not polluted by Alpha's memory and keeps the CLI default.
+      await page.click(`[data-testid="new-task-btn-${projectBId}"]`);
+      await page.waitForSelector('[data-testid="new-task-canvas"]');
+      await modelButtonShows("codex/gpt-6.2-sol");
+      await effortButtonShows("默认深度");
+
+      // Switching back to Alpha restores its own memory.
+      await page.click(`[data-testid="new-task-btn-${projectAId}"]`);
+      await page.waitForSelector('[data-testid="new-task-canvas"]');
+      await modelButtonShows("agy/gemini-4-neon");
+      await effortButtonShows("xhigh");
+
+      await waitForComposerSettled(page);
+
+      // Regression: a submitted blank-canvas pick must not shadow a later in-task switch.
+      // Pick model A on the blank canvas and create a task with it.
+      await page.click('[data-testid="composer-model-btn"]');
+      await page.waitForSelector('[data-testid="composer-model-search"]');
+      await page.type('[data-testid="composer-model-search"]', "gemini-4");
+      await page.waitForSelector('[data-testid="composer-model-option-agy::gemini-4-neon"]');
+      await page.click('[data-testid="composer-model-option-agy::gemini-4-neon"]');
+      await modelButtonShows("agy/gemini-4-neon");
+      await page.type('[data-testid="composer-input"]', "旧模型任务");
+      await page.click('[data-testid="composer-send-btn"]');
+      await waitForCompletedTaskRuns(repoRoot, 3);
+      expect(spawnedTargets.at(-1)).toEqual({ harness: "agy", model: "gemini-4-neon", reasoningEffort: "xhigh" });
+      await page.waitForFunction(() => !document.querySelector('[data-testid="new-task-canvas"]'), { timeout: 10_000 });
+
+      // Coordinate clicks must wait until the Composer has reached its destination.
+      await waitForComposerSettled(page);
+      // Switch to model B inside that existing task; only its own draft and project memory change.
+      await page.click('[data-testid="composer-model-btn"]');
+      await page.waitForSelector('[data-testid="composer-model-search"]');
+      await page.type('[data-testid="composer-model-search"]', "gpt-6.2");
+      await page.waitForSelector('[data-testid="composer-model-option-codex::gpt-6.2-sol"]');
+      await page.click('[data-testid="composer-model-option-codex::gpt-6.2-sol"]');
+      await modelButtonShows("codex/gpt-6.2-sol");
+      await page.click('[data-testid="composer-effort-btn"]');
+      await page.waitForFunction(() =>
+        [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].some((item) =>
+          item.textContent?.includes("中 (medium)"),
+        ),
+      );
+      await page.evaluate(() => {
+        [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+          .find((item) => item.textContent?.includes("中 (medium)"))
+          ?.click();
+      });
+      await effortButtonShows("medium");
+
+      // A fresh blank canvas must follow the project's latest pick (B), not the submitted draft A.
+      await sampleComposerMotion(page, () => page.click(`[data-testid="new-task-btn-${projectAId}"]`));
+      await page.waitForSelector('[data-testid="new-task-canvas"]');
+      await modelButtonShows("codex/gpt-6.2-sol");
+      await effortButtonShows("medium");
+
+      const knownTaskIds = new Set(
+        fs.readdirSync(path.join(repoRoot, ".workbench", "tasks")).filter((name) => name.startsWith("task-")),
+      );
+      await page.type('[data-testid="composer-input"]', "新任务沿用项目内最新切换的模型");
+      await page.click('[data-testid="composer-send-btn"]');
+      await waitForCompletedTaskRuns(repoRoot, 4);
+      const newestTaskId = fs
+        .readdirSync(path.join(repoRoot, ".workbench", "tasks"))
+        .filter((name) => name.startsWith("task-"))
+        .find((name) => !knownTaskIds.has(name));
+      expect(newestTaskId).toBeDefined();
+      expect(getTask(repoRoot, newestTaskId!).state.runs.at(-1)).toMatchObject({
+        action: "turn",
+        harness: "codex",
+        model: "gpt-6.2-sol",
+        reasoningEffort: "medium",
+      });
+      expect(spawnedTargets.at(-1)).toEqual({ harness: "codex", model: "gpt-6.2-sol", reasoningEffort: "medium" });
+      expect(pageErrors).toEqual([]);
+    } finally {
+      await browser.close();
+    }
+  }, 60_000);
+});

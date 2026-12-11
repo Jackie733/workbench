@@ -13,6 +13,7 @@
     "deploy:check": "bun run scripts/check-deployment.ts",
     "test": "bun run scripts/test.ts",
     "test:fast": "bun run scripts/test.ts --no-browser",
+    "test:browser:smoke": "bun run scripts/test.ts --browser-smoke",
     "test:browser": "bun run scripts/test.ts --browser-only",
     "typecheck": "tsc --noEmit"
   },
